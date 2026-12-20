@@ -13,9 +13,9 @@ interface WristButton {
 }
 
 const CANVAS_W = 512;
-const CANVAS_H = 320;
-const PANEL_W = 0.24;
-const PANEL_H = 0.15;
+const CANVAS_H = 420;
+const PANEL_W = 0.25;
+const PANEL_H = 0.205;
 
 function drawRoundRect(
   ctx: CanvasRenderingContext2D,
@@ -220,32 +220,33 @@ export class VrWristMenu {
 
   private buildButtons(state: AppUiState): WristButton[] {
     const h = this.store.getHandlers();
+    const isRight = state.settings.handedness === 'right';
+    const inClubhouse = state.match.phase === 'clubhouse';
     return [
       {
         id: 'w-snap',
         label: 'Snap to Ball',
         x: 18,
-        y: 64,
+        y: 62,
         w: 230,
-        h: 72,
+        h: 68,
         accent: '#22c55e',
         onClick: () => this.actions.snapToBall(),
       },
       {
         id: 'w-tee',
-        label:
-          state.match.phase === 'clubhouse'
-            ? 'Reset to Tee'
-            : state.match.scorecardOpen
-              ? 'Hide Score'
-              : 'Scorecard',
+        label: inClubhouse
+          ? 'Reset to Tee'
+          : state.match.scorecardOpen
+            ? 'Hide Score'
+            : 'Scorecard',
         x: 264,
-        y: 64,
+        y: 62,
         w: 230,
-        h: 72,
+        h: 68,
         accent: '#38bdf8',
         onClick: () => {
-          if (state.match.phase === 'clubhouse') {
+          if (inClubhouse) {
             h.resetBallToTee?.();
           } else {
             h.toggleScorecard?.();
@@ -253,15 +254,28 @@ export class VrWristMenu {
         },
       },
       {
+        id: 'w-hand',
+        label: isRight ? 'Putter: Right' : 'Putter: Left',
+        x: 18,
+        y: 140,
+        w: 230,
+        h: 68,
+        accent: '#06b6d4',
+        onClick: () =>
+          h.updateSettings?.({
+            handedness: isRight ? 'left' : 'right',
+          }),
+      },
+      {
         id: 'w-move',
         label:
           state.settings.locomotionMode === 'smooth_walk'
             ? 'Move: Walk'
             : 'Move: Teleport',
-        x: 18,
-        y: 148,
+        x: 264,
+        y: 140,
         w: 230,
-        h: 72,
+        h: 68,
         accent: '#a855f7',
         onClick: () =>
           h.updateSettings?.({
@@ -275,10 +289,10 @@ export class VrWristMenu {
         id: 'w-turn',
         label:
           state.settings.turnMode === 'snap' ? 'Turn: Snap' : 'Turn: Smooth',
-        x: 264,
-        y: 148,
+        x: 18,
+        y: 218,
         w: 230,
-        h: 72,
+        h: 68,
         accent: '#f59e0b',
         onClick: () =>
           h.updateSettings?.({
@@ -287,17 +301,22 @@ export class VrWristMenu {
       },
       {
         id: 'w-voice',
-        label: state.voice.connected
-          ? state.voice.muted
-            ? 'Unmute Mic'
-            : 'Mute Mic'
-          : 'Join Voice',
-        x: 18,
-        y: 232,
+        label: !state.activeRoom
+          ? 'Voice (No Room)'
+          : state.voice.connected
+            ? state.voice.receiveOnly
+              ? 'Listen-Only'
+              : state.voice.muted
+                ? 'Unmute Mic'
+                : 'Mute Mic'
+            : 'Join Voice',
+        x: 264,
+        y: 218,
         w: 230,
         h: 68,
         accent: state.voice.connected ? '#10b981' : '#0ea5e9',
         onClick: () => {
+          if (!state.activeRoom) return;
           if (state.voice.connected) {
             h.toggleVoiceMute?.();
           } else {
@@ -314,9 +333,9 @@ export class VrWristMenu {
               ? 'Play Again'
               : state.match.phase === 'playing'
                 ? 'Clubhouse'
-                : 'Board',
-        x: 264,
-        y: 232,
+                : 'Go to Board',
+        x: 18,
+        y: 296,
         w: 230,
         h: 68,
         accent:
@@ -336,6 +355,16 @@ export class VrWristMenu {
           }
         },
       },
+      {
+        id: 'w-exit-vr',
+        label: 'Exit VR',
+        x: 264,
+        y: 296,
+        w: 230,
+        h: 68,
+        accent: '#ef4444',
+        onClick: () => void h.toggleXr?.(),
+      },
     ];
   }
 
@@ -348,10 +377,14 @@ export class VrWristMenu {
       m.par,
       m.scorecardOpen ? '1' : '0',
       m.isLocalTurn ? '1' : '0',
+      state.settings.handedness,
       state.settings.locomotionMode,
       state.settings.turnMode,
+      state.activeRoom ? '1' : '0',
       state.voice.connected ? '1' : '0',
+      state.voice.receiveOnly ? '1' : '0',
       state.voice.muted ? '1' : '0',
+      state.voice.lastError ?? '',
       this.hoveredButtonId ?? '',
     ].join('|');
     if (sig === this.lastSignature) return;
@@ -396,6 +429,19 @@ export class VrWristMenu {
       ctx.textBaseline = 'middle';
       ctx.fillText(b.label, b.x + b.w * 0.5, b.y + b.h * 0.5);
     }
+
+    // Helpful footer tip for VR sign-in / first-time mic permissions
+    ctx.fillStyle = '#94d3b8';
+    ctx.font = '16px system-ui, sans-serif';
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    const footer =
+      state.voice.lastError || state.voice.receiveOnly
+        ? 'Mic permission needed — tap Exit VR to accept in browser'
+        : !state.authUser && state.lobbyAvailable
+          ? 'Need Lobby Sign-In? Tap Exit VR to sign in via browser'
+          : 'Switch Putter Hand swaps putter & wrist menu hands';
+    ctx.fillText(footer, CANVAS_W * 0.5, 392);
 
     this.texture.needsUpdate = true;
   }

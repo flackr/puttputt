@@ -1235,9 +1235,27 @@ async function boot(): Promise<void> {
   // Bind UI action handlers (used identically by 2D DOM UI and 3D VR Clubhouse Board)
   store.bindHandlers({
     async signIn() {
+      // Browser OAuth popups cannot render inside an active WebXR session:
+      // cleanly exit VR first and guide the user right to the Sign In button!
+      if (sceneRenderer.isInXr()) {
+        try {
+          const presenting = await sceneRenderer.toggleXrSession();
+          store.setXrStatus(true, presenting);
+        } catch {
+          // ignore if session already ended
+        }
+        store.setActiveTab('multiplayer');
+        store.setMenuCollapsed(false);
+        store.setStatusBanner({
+          kind: 'info',
+          text: 'Exited VR — click "Sign In via Lobby" below to complete sign-in, then re-enter VR!',
+        });
+        return;
+      }
+
       try {
         store.setAuthUser(store.getState().authUser, true);
-        const auth = await lobby.signIn(sceneRenderer.isInXr());
+        const auth = await lobby.signIn(false);
         if (auth) {
           store.setAuthUser(auth.user, false);
           await store.getHandlers().refreshRooms?.();
@@ -1863,6 +1881,14 @@ async function boot(): Promise<void> {
           receiveOnly,
           masterVolume: store.getState().settings.voiceMasterVolume,
         });
+        if (!receiveOnly && spatialVoice.getSnapshot().receiveOnly) {
+          store.setStatusBanner({
+            kind: 'info',
+            text: sceneRenderer.isInXr()
+              ? 'Connected in Listen-Only mode — Exit VR to allow microphone permission in the browser.'
+              : 'Connected in Listen-Only mode (microphone permission not granted).',
+          });
+        }
       } catch (err) {
         store.setStatusBanner({
           kind: 'error',

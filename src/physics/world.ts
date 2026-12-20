@@ -19,6 +19,7 @@ import {
   SLOW_SETTLE_DURATION_SEC,
   SLOW_SETTLE_SPEED_THRESHOLD,
   SURFACE_PHYSICS,
+  computeEffectiveRollingFriction,
 } from './constants.ts';
 import {
   resolvePutterImpact,
@@ -697,7 +698,8 @@ export class PhysicsWorld {
       const tSpeed = Math.hypot(tvx, tvy, tvz);
 
       if (tSpeed > 1e-6) {
-        const decel = (props.rollingFriction * GRAVITY * ny + 0.11 * tSpeed) * dt;
+        const effectiveMu = computeEffectiveRollingFriction(props, tSpeed);
+        const decel = (effectiveMu * GRAVITY * ny + 0.11 * tSpeed) * dt;
         const nextSpeed = Math.max(0, tSpeed - decel);
         const ratio = nextSpeed / tSpeed;
         ball.velocity[0] = tvx * ratio + vn * nx;

@@ -926,15 +926,21 @@ export class CameraRigController {
   /**
    * Returns current local head/camera world pose for spatial voice listener
    * positioning and Lobby transient avatar broadcasting.
+   *
+   * IMPORTANT (WebXR): Never call `renderer.xr.getCamera().getWorldPosition()` —
+   * `cameraXR` has `parent === null`, so `getWorldPosition()` recalculates its
+   * matrixWorld from its raw local pose and WIPES OUT `xrRig` smooth-walk/teleport
+   * movement! Instead, `this.camera` is a child of `this.xrRig` and receives the
+   * exact local headset pose in `updateUserCamera()`, so updating `xrRig` and
+   * reading `this.camera.getWorldPosition()` ALWAYS reflects where the player is
+   * actually looking from (in VR, Desktop Free Walk, Putting, and Mobile)!
    */
   getListenerPose(out: WorldPose): WorldPose {
-    const activeCam = this.renderer.xr.isPresenting
-      ? this.renderer.xr.getCamera()
-      : this.camera;
+    this.xrRig.updateMatrixWorld(true);
 
-    activeCam.getWorldPosition(this.scratchWorldPos);
-    activeCam.getWorldQuaternion(this.scratchWorldQuat);
-    activeCam.getWorldDirection(this.scratchForward);
+    this.camera.getWorldPosition(this.scratchWorldPos);
+    this.camera.getWorldQuaternion(this.scratchWorldQuat);
+    this.camera.getWorldDirection(this.scratchForward);
 
     out.position[0] = this.scratchWorldPos.x;
     out.position[1] = this.scratchWorldPos.y;

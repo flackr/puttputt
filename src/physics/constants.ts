@@ -23,7 +23,8 @@ export const PUTTER_STRIKE_COOLDOWN_SEC = 0.35;
 export const BALL_BALL_RESTITUTION = 0.88;
 
 export interface SurfacePhysicsProps {
-  rollingFriction: number; // Coefficient of rolling resistance mu_r
+  rollingFriction: number; // High-speed coefficient of rolling/skid resistance mu_r
+  lowSpeedFrictionRatio?: number; // Fraction of rollingFriction at slow pure-rolling speed (0..1)
   staticSlopeThreshold: number; // sin(theta) below which a slow ball can come to rest
   restitution: number; // Normal bounce restitution e
   tangentialDamping: number; // Fraction of tangential velocity lost per bounce
@@ -31,46 +32,71 @@ export interface SurfacePhysicsProps {
   boostAccel?: number; // m/s^2 along boostDirection
 }
 
+export const ROLLING_FRICTION_HIGH_SPEED = 1.25; // m/s at which full high-speed friction applies
+
+/**
+ * Computes effective rolling friction coefficient as a smooth function of ball speed:
+ * preserves full high-speed turf resistance while smoothly lowering friction into pure
+ * rolling as the ball slows down.
+ */
+export function computeEffectiveRollingFriction(
+  props: SurfacePhysicsProps,
+  tangentialSpeed: number
+): number {
+  const lowRatio = props.lowSpeedFrictionRatio ?? 0.85;
+  if (lowRatio >= 1) return props.rollingFriction;
+  const u = Math.max(0, Math.min(1, tangentialSpeed / ROLLING_FRICTION_HIGH_SPEED));
+  const smooth = u * u * (3 - 2 * u);
+  return props.rollingFriction * (lowRatio + (1 - lowRatio) * smooth);
+}
+
 export const SURFACE_PHYSICS: Record<SurfaceMaterialId, SurfacePhysicsProps> = {
   fairway: {
     rollingFriction: 0.088,
-    staticSlopeThreshold: 0.062,
+    lowSpeedFrictionRatio: 0.45,
+    staticSlopeThreshold: 0.044,
     restitution: 0.36,
     tangentialDamping: 0.08,
   },
   rough: {
     rollingFriction: 0.28,
+    lowSpeedFrictionRatio: 0.85,
     staticSlopeThreshold: 0.15,
     restitution: 0.22,
     tangentialDamping: 0.2,
   },
   sand: {
     rollingFriction: 0.55,
+    lowSpeedFrictionRatio: 0.88,
     staticSlopeThreshold: 0.28,
     restitution: 0.08,
     tangentialDamping: 0.45,
   },
   ice: {
     rollingFriction: 0.008,
+    lowSpeedFrictionRatio: 0.7,
     staticSlopeThreshold: 0.006,
     restitution: 0.55,
     tangentialDamping: 0.02,
   },
   wood_bumper: {
     rollingFriction: 0.08,
-    staticSlopeThreshold: 0.06,
+    lowSpeedFrictionRatio: 0.5,
+    staticSlopeThreshold: 0.05,
     restitution: 0.76,
     tangentialDamping: 0.05,
   },
   stone: {
     rollingFriction: 0.05,
-    staticSlopeThreshold: 0.05,
+    lowSpeedFrictionRatio: 0.5,
+    staticSlopeThreshold: 0.04,
     restitution: 0.65,
     tangentialDamping: 0.06,
   },
   boost: {
     rollingFriction: 0.04,
-    staticSlopeThreshold: 0.04,
+    lowSpeedFrictionRatio: 0.45,
+    staticSlopeThreshold: 0.035,
     restitution: 0.42,
     tangentialDamping: 0.04,
     boostAccel: 6.5,

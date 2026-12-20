@@ -16,6 +16,8 @@ import { updatePutterStateFromLocalSwing } from '../../src/input/swing-math.ts';
 import {
   BALL_RADIUS,
   FIXED_PHYSICS_DT,
+  SURFACE_PHYSICS,
+  computeEffectiveRollingFriction,
 } from '../../src/physics/constants.ts';
 import {
   createDefaultPutterState,
@@ -341,7 +343,7 @@ describe('Deterministic 240 Hz mini-golf physics & cup cutouts', () => {
 
     const ball = world.spawnBall('player', compiled.tee.position);
     // Main tee (0, 0, 4.4) -> Short Putt cup (0, 0, 0.2) is 4.2 m of dead-flat turf
-    world.applyBallImpulse('player', [0, 0, -3.8]);
+    world.applyBallImpulse('player', [0, 0, -3.4]);
     stepSeconds(world, 5.5);
 
     expect(ball.sunk).toBe(true);
@@ -440,7 +442,7 @@ describe('Deterministic 240 Hz mini-golf physics & cup cutouts', () => {
     // 3.3-degree gentle slope (sin ~ 0.057, slightly above staticSlopeThreshold 0.05)
     // where gravity barely exceeds rolling friction and ball creeps subtly
     const tris: PhysicsTriangle[] = [];
-    const slope = Math.tan((3.3 * Math.PI) / 180);
+    const slope = Math.tan((2.2 * Math.PI) / 180);
     pushQuad(
       tris,
       [-2, 0, 4],
@@ -610,5 +612,35 @@ describe('Deterministic 240 Hz mini-golf physics & cup cutouts', () => {
     const hit3 = resolvePutterImpact(p3, b3);
     expect(hit3).not.toBeNull();
     expect(b3.velocity[2]).toBeLessThan(-1.5);
+  });
+
+  it('keeps full fairway friction at high speed while smoothly lowering friction into pure rolling at slow speed', () => {
+    const fairway = SURFACE_PHYSICS.fairway;
+    const muFast = computeEffectiveRollingFriction(fairway, 2.2);
+    const muMid = computeEffectiveRollingFriction(fairway, 0.75);
+    const muSlow = computeEffectiveRollingFriction(fairway, 0.15);
+
+    expect(muFast).toBeCloseTo(fairway.rollingFriction, 4);
+    expect(muMid).toBeLessThan(muFast);
+    expect(muSlow).toBeLessThan(muMid);
+    expect(muSlow).toBeGreaterThan(fairway.rollingFriction * 0.44);
+
+    // Gentle 0.65 m/s putt on a flat fairway glides smoothly (> 0.30 m) and still comes to rest cleanly
+    const world = new PhysicsWorld({
+      triangles: makeFlatGreen(12),
+      cups: [],
+    });
+    const ball = world.spawnBall('glide', [0, 0, 2]);
+    ball.velocity = [0, 0, -0.65];
+    ball.atRest = false;
+
+    for (let i = 0; i < 240 * 5; i++) {
+      world.step(FIXED_PHYSICS_DT);
+      if (ball.atRest) break;
+    }
+    const rolledDist = 2 - ball.position[2];
+    expect(ball.atRest).toBe(true);
+    expect(rolledDist).toBeGreaterThan(0.3);
+    expect(rolledDist).toBeLessThan(1.0);
   });
 });

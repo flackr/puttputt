@@ -250,10 +250,15 @@ export class AvatarManager {
     headGroup.position.set(peer.headPos[0], peer.headPos[1], peer.headPos[2]);
     root.add(headGroup);
 
-    // Stylized floating torso below head
+    // Stylized floating torso directly below head
     const bodyMesh = new THREE.Mesh(
       new THREE.ConeGeometry(0.22, 0.52, 7),
       headMat
+    );
+    bodyMesh.position.set(
+      peer.headPos[0],
+      peer.headPos[1] - 0.44,
+      peer.headPos[2]
     );
     bodyMesh.castShadow = true;
     root.add(bodyMesh);
@@ -298,7 +303,7 @@ export class AvatarManager {
 
       entity.bodyMesh.position.set(
         entity.headGroup.position.x,
-        Math.max(0.32, entity.headGroup.position.y - 0.44),
+        entity.headGroup.position.y - 0.44,
         entity.headGroup.position.z
       );
 

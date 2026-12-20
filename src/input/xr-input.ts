@@ -51,6 +51,7 @@ export class XrPutterInput {
   private prevOffTriggerPressed = false;
   private holdingDropBall = false;
   private wasTracking = false;
+  private lastHandedness: 'left' | 'right' | null = null;
   private lastSampleTimeSec = 0;
   private shaftLength = 0.88;
 
@@ -135,6 +136,15 @@ export class XrPutterInput {
       this.activeGamepad = null;
       this.offHandGamepad = null;
       return { snapToBall: false, dropBallPosition: null };
+    }
+
+    if (this.lastHandedness !== settings.handedness) {
+      // Reset tracking ring when player swaps dominant putter hand so no phantom swing jump fires
+      this.lastHandedness = settings.handedness;
+      this.wasTracking = false;
+      this.ringCount = 0;
+      this.holdingDropBall = false;
+      this.heldBallMesh.visible = false;
     }
 
     let dominantIndex = -1;

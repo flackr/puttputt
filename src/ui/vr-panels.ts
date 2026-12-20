@@ -1,5 +1,5 @@
 import * as THREE from 'three';
-import type { AppStore, AppUiState } from './store.ts';
+import type { AppStore, AppUiState, CourseCatalogItem } from './store.ts';
 
 interface BoardButton {
   id: string;
@@ -10,19 +10,15 @@ interface BoardButton {
   w: number;
   h: number;
   accent?: string;
+  primary?: boolean;
   onClick: () => void;
 }
 
-const CANVAS_W = 1024;
-const CANVAS_H = 512;
-const PANEL_W = 3.04;
+const CANVAS_W = 1280;
+const CANVAS_H = 720;
+const PANEL_W = 3.16;
 const PANEL_H = 1.78;
 
-/**
- * World-space 3D interactive Clubhouse Board mounted on the signboard in the
- * 3D Clubhouse. Binds directly to the shared `AppStore` so WebXR VR players
- * interact with the exact same menus, rooms, voice, and settings as 2D users.
- */
 function drawRoundRectPath(
   ctx: CanvasRenderingContext2D,
   x: number,
@@ -45,6 +41,17 @@ function drawRoundRectPath(
   ctx.closePath();
 }
 
+function getPlayableCourses(state: AppUiState): CourseCatalogItem[] {
+  const playable = state.courses.filter((c) => c.id !== 'clubhouse-island');
+  return playable.length > 0 ? playable : state.courses;
+}
+
+/**
+ * World-space 3D interactive Clubhouse Board mounted on the signboard in the
+ * 3D Clubhouse. Binds directly to the shared `AppStore` so WebXR VR players
+ * have full control parity with PC players (Solo/Room Course Picker, Start Round,
+ * Room Rules, Open Room Join, Spatial Voice, Handedness, Locomotion & Exit VR).
+ */
 export class ClubhouseVrBoard {
   readonly mesh: THREE.Mesh;
   private readonly store: AppStore;
@@ -121,6 +128,7 @@ export class ClubhouseVrBoard {
       this.controllerRays.push(rayLine);
 
       controller.addEventListener('selectstart', () => {
+        if (!this.mesh.visible) return;
         const hit = this.raycastController(controller);
         if (hit) {
           hit.onClick();
@@ -130,6 +138,7 @@ export class ClubhouseVrBoard {
   }
 
   private raycastController(controller: THREE.Object3D): BoardButton | null {
+    if (!this.mesh.visible) return null;
     controller.getWorldPosition(this.scratchOrigin);
     this.scratchMat.extractRotation(controller.matrixWorld);
     this.scratchDir
@@ -164,7 +173,7 @@ export class ClubhouseVrBoard {
 
     for (let i = 0; i < this.controllerRays.length; i++) {
       this.controllerRays[i].visible = inXr;
-      if (inXr) {
+      if (inXr && this.mesh.visible) {
         const controller = renderer.xr.getController(i);
         const hit = this.raycastController(controller);
         if (hit) {
@@ -182,30 +191,92 @@ export class ClubhouseVrBoard {
   private buildButtons(state: AppUiState): BoardButton[] {
     const handlers = this.store.getHandlers();
     const list: BoardButton[] = [];
+    const courses = getPlayableCourses(state);
+    const soloIdx = Math.max(
+      0,
+      courses.findIndex((c) => c.id === state.selectedSoloCourseId)
+    );
+    const soloCourse = courses[soloIdx] ?? state.courses[0];
+    const isRight = state.settings.handedness === 'right';
 
-    // Left column: primary destinations
+    // Top Header Controls: Handedness Swap + Exit VR
+    list.push({
+      id: 'btn-hand',
+      label: isRight ? 'Putter: Right' : 'Putter: Left',
+      x: 780,
+      y: 34,
+      w: 230,
+      h: 64,
+      accent: '#06b6d4',
+      onClick: () =>
+        handlers.updateSettings?.({
+          handedness: isRight ? 'left' : 'right',
+        }),
+    });
+
+    if (state.inXr) {
+      list.push({
+        id: 'btn-exit-vr',
+        label: 'Exit VR',
+        x: 1028,
+        y: 34,
+        w: 210,
+        h: 64,
+        accent: '#ef4444',
+        onClick: () => void handlers.toggleXr?.(),
+      });
+    }
+
+    // --- LEFT COLUMN: Solo Play, Course Selector & VR Comfort ---
     list.push(
       {
-        id: 'btn-solo',
-        label: 'Play Solo',
-        sublabel: 'Practice Green / Offline',
+        id: 'btn-solo-prev',
+        label: '◀',
         x: 42,
-        y: 146,
-        w: 440,
-        h: 88,
-        accent: '#22c55e',
-        onClick: () => handlers.startSoloCourse?.(state.selectedSoloCourseId),
+        y: 190,
+        w: 74,
+        h: 78,
+        accent: '#38bdf8',
+        onClick: () => {
+          const prev = courses[(soloIdx - 1 + courses.length) % courses.length];
+          if (prev) this.store.setSelectedSoloCourse(prev.id);
+        },
       },
       {
-        id: 'btn-designer',
-        label: 'Course Designer',
-        sublabel: 'Modular + Splines & Shapes',
+        id: 'btn-solo-course-info',
+        label: soloCourse.name,
+        sublabel: `${soloCourse.holeCount} hole${soloCourse.holeCount === 1 ? '' : 's'} • ${soloCourse.source === 'custom' ? 'Custom' : 'Built-in'}`,
+        x: 126,
+        y: 190,
+        w: 400,
+        h: 78,
+        accent: '#22c55e',
+        onClick: () => handlers.startSoloCourse?.(soloCourse.id),
+      },
+      {
+        id: 'btn-solo-next',
+        label: '▶',
+        x: 536,
+        y: 190,
+        w: 74,
+        h: 78,
+        accent: '#38bdf8',
+        onClick: () => {
+          const next = courses[(soloIdx + 1) % courses.length];
+          if (next) this.store.setSelectedSoloCourse(next.id);
+        },
+      },
+      {
+        id: 'btn-solo-start',
+        label: `▶ Start Solo: ${soloCourse.name}`,
+        sublabel: 'Play full course offline or solo',
         x: 42,
-        y: 248,
-        w: 440,
-        h: 88,
-        accent: '#f59e0b',
-        onClick: () => handlers.enterCourseDesigner?.(),
+        y: 284,
+        w: 568,
+        h: 96,
+        accent: '#22c55e',
+        primary: true,
+        onClick: () => handlers.startSoloCourse?.(soloCourse.id),
       },
       {
         id: 'btn-locomotion',
@@ -213,12 +284,12 @@ export class ClubhouseVrBoard {
           state.settings.locomotionMode === 'smooth_walk'
             ? 'Move: Smooth Walk'
             : 'Move: Teleport Arc',
-        sublabel: 'Click to toggle VR locomotion',
+        sublabel: 'Left thumbstick movement',
         x: 42,
-        y: 350,
-        w: 440,
-        h: 84,
-        accent: '#38bdf8',
+        y: 398,
+        w: 276,
+        h: 92,
+        accent: '#a855f7',
         onClick: () =>
           handlers.updateSettings?.({
             locomotionMode:
@@ -226,64 +297,235 @@ export class ClubhouseVrBoard {
                 ? 'teleport'
                 : 'smooth_walk',
           }),
+      },
+      {
+        id: 'btn-turn',
+        label:
+          state.settings.turnMode === 'snap' ? 'Turn: Snap' : 'Turn: Smooth',
+        sublabel: 'Right thumbstick turn',
+        x: 334,
+        y: 398,
+        w: 276,
+        h: 92,
+        accent: '#f59e0b',
+        onClick: () =>
+          handlers.updateSettings?.({
+            turnMode: state.settings.turnMode === 'snap' ? 'smooth' : 'snap',
+          }),
+      },
+      {
+        id: 'btn-reset-tee',
+        label: 'Reset Practice Ball',
+        sublabel: 'Return ball to Clubhouse tee',
+        x: 42,
+        y: 508,
+        w: 276,
+        h: 88,
+        accent: '#38bdf8',
+        onClick: () => handlers.resetBallToTee?.(),
+      },
+      {
+        id: 'btn-designer',
+        label: 'Course Designer',
+        sublabel: 'Build courses (best in 2D)',
+        x: 334,
+        y: 508,
+        w: 276,
+        h: 88,
+        accent: '#f59e0b',
+        onClick: () => handlers.enterCourseDesigner?.(),
       }
     );
 
-    // Right column: Lobby room & spatial voice
+    // --- RIGHT COLUMN: Multiplayer Lobby, Rooms, Rules, Voice & Start Round ---
     if (!state.activeRoom) {
       if (!state.authUser) {
         list.push({
           id: 'btn-signin',
-          label: state.lobbyAvailable ? 'Sign In to Lobby' : 'Offline Mode',
-          sublabel: state.lobbyAvailable
-            ? 'Multiplayer & Spatial Voice'
-            : 'Reconnect for Lobby rooms',
-          x: 520,
-          y: 146,
-          w: 462,
-          h: 102,
+          label: !state.lobbyAvailable
+            ? 'Multiplayer Offline'
+            : state.inXr
+              ? 'Exit VR to Sign In'
+              : 'Sign In to Lobby',
+          sublabel: !state.lobbyAvailable
+            ? 'Check connection & reload'
+            : state.inXr
+              ? 'Exits VR so you can sign in via browser popup'
+              : 'Multiplayer rooms & 3D spatial voice',
+          x: 650,
+          y: 266,
+          w: 588,
+          h: 112,
           accent: '#6366f1',
+          primary: state.lobbyAvailable,
           onClick: () => {
-            if (state.lobbyAvailable) {
-              void handlers.signIn?.();
-            }
+            if (!state.lobbyAvailable) return;
+            void handlers.signIn?.();
           },
         });
       } else {
-        list.push({
-          id: 'btn-create-room',
-          label: 'Create Clubhouse Room',
-          sublabel: `Signed in as ${state.authUser.alias}`,
-          x: 520,
-          y: 146,
-          w: 462,
-          h: 102,
-          accent: '#6366f1',
-          onClick: () =>
-            void handlers.createRoom?.({
-              name: `${state.authUser?.alias ?? 'Player'}'s Green`,
-              visibility: 'public',
-              mode: 'simultaneous',
-              ballCollisions: false,
-            }),
+        list.push(
+          {
+            id: 'btn-create-room',
+            label: '+ Create Public Room',
+            sublabel: `Host as ${state.authUser.alias}`,
+            x: 650,
+            y: 190,
+            w: 394,
+            h: 88,
+            accent: '#6366f1',
+            primary: true,
+            onClick: () =>
+              void handlers.createRoom?.({
+                name: `${state.authUser?.alias ?? 'Player'}'s Green`,
+                visibility: 'public',
+                mode: 'simultaneous',
+                ballCollisions: false,
+              }),
+          },
+          {
+            id: 'btn-refresh-rooms',
+            label: state.roomsLoading ? 'Loading…' : '↻ Refresh',
+            sublabel: 'Open rooms',
+            x: 1058,
+            y: 190,
+            w: 180,
+            h: 88,
+            accent: '#38bdf8',
+            onClick: () => void handlers.refreshRooms?.(),
+          }
+        );
+
+        // Up to 3 joinable open rooms right from VR!
+        const visibleRooms = state.rooms.slice(0, 3);
+        visibleRooms.forEach((rm, idx) => {
+          list.push({
+            id: `btn-join-${rm.id}`,
+            label: `Join: ${rm.name}`,
+            sublabel: `${rm.description || rm.visibility} • Code: ${rm.code ?? '—'}`,
+            x: 650,
+            y: 300 + idx * 100,
+            w: 588,
+            h: 86,
+            accent: '#10b981',
+            onClick: () => void handlers.joinRoom?.({ roomId: rm.id }),
+          });
         });
       }
     } else {
+      const room = state.activeRoom;
+      const roomCourseId = room.course?.courseId ?? courses[0]?.id;
+      const rIdx = Math.max(
+        0,
+        courses.findIndex((c) => c.id === roomCourseId)
+      );
+      const roomCourse = courses[rIdx] ?? courses[0];
+
       list.push(
+        {
+          id: 'btn-start-room',
+          label: `▶ Start Round (${roomCourse.name})`,
+          sublabel: `Launch match for all ${room.players.length} player(s)`,
+          x: 650,
+          y: 190,
+          w: 588,
+          h: 96,
+          accent: '#22c55e',
+          primary: true,
+          onClick: () => void handlers.startRoomMatch?.(),
+        },
+        {
+          id: 'btn-room-course-prev',
+          label: '◀',
+          x: 650,
+          y: 302,
+          w: 72,
+          h: 72,
+          accent: '#38bdf8',
+          onClick: () => {
+            const prev = courses[(rIdx - 1 + courses.length) % courses.length];
+            if (prev) void handlers.selectRoomCourse?.(prev.id);
+          },
+        },
+        {
+          id: 'btn-room-course-name',
+          label: `Course: ${roomCourse.name}`,
+          sublabel: `${roomCourse.holeCount} hole${roomCourse.holeCount === 1 ? '' : 's'}`,
+          x: 732,
+          y: 302,
+          w: 424,
+          h: 72,
+          accent: '#38bdf8',
+          onClick: () => {
+            const next = courses[(rIdx + 1) % courses.length];
+            if (next) void handlers.selectRoomCourse?.(next.id);
+          },
+        },
+        {
+          id: 'btn-room-course-next',
+          label: '▶',
+          x: 1166,
+          y: 302,
+          w: 72,
+          h: 72,
+          accent: '#38bdf8',
+          onClick: () => {
+            const next = courses[(rIdx + 1) % courses.length];
+            if (next) void handlers.selectRoomCourse?.(next.id);
+          },
+        },
+        {
+          id: 'btn-room-mode',
+          label:
+            room.config.mode === 'turn_based'
+              ? 'Mode: Turn-Based'
+              : 'Mode: Simultaneous',
+          sublabel: 'Click to toggle round mode',
+          x: 650,
+          y: 390,
+          w: 288,
+          h: 84,
+          accent: '#6366f1',
+          onClick: () =>
+            void handlers.updateRoomConfig?.({
+              mode:
+                room.config.mode === 'turn_based'
+                  ? 'simultaneous'
+                  : 'turn_based',
+            }),
+        },
+        {
+          id: 'btn-room-coll',
+          label: room.config.ballCollisions
+            ? 'Collisions: On'
+            : 'Collisions: Off',
+          sublabel: 'Ball-to-ball physics',
+          x: 950,
+          y: 390,
+          w: 288,
+          h: 84,
+          accent: '#f59e0b',
+          onClick: () =>
+            void handlers.updateRoomConfig?.({
+              ballCollisions: !room.config.ballCollisions,
+            }),
+        },
         {
           id: 'btn-voice',
           label: state.voice.connected
-            ? state.voice.muted
-              ? 'Unmute Spatial Mic'
-              : 'Mute Spatial Mic'
+            ? state.voice.receiveOnly
+              ? 'Listen-Only (No Mic)'
+              : state.voice.muted
+                ? 'Unmute Spatial Mic'
+                : 'Mute Spatial Mic'
             : 'Join Spatial Voice',
           sublabel: state.voice.connected
             ? `${state.voice.participants.length + 1} in voice • ${state.voice.spatialMode}`
-            : 'Hear players directionally in 3D',
-          x: 520,
-          y: 256,
-          w: 462,
-          h: 84,
+            : 'First time? Exit VR if mic prompt hidden',
+          x: 650,
+          y: 490,
+          w: 382,
+          h: 92,
           accent: state.voice.connected ? '#10b981' : '#0ea5e9',
           onClick: () => {
             if (state.voice.connected) {
@@ -296,11 +538,11 @@ export class ClubhouseVrBoard {
         {
           id: 'btn-leave-room',
           label: 'Leave Room',
-          sublabel: `Code: ${state.activeRoom.code ?? '—'}`,
-          x: 520,
-          y: 350,
-          w: 462,
-          h: 84,
+          sublabel: `Code: ${room.code ?? '—'}`,
+          x: 1046,
+          y: 490,
+          w: 192,
+          h: 92,
           accent: '#ef4444',
           onClick: () => void handlers.leaveRoom?.(),
         }
@@ -316,16 +558,25 @@ export class ClubhouseVrBoard {
       state.inXr ? '1' : '0',
       state.lobbyAvailable ? '1' : '0',
       state.authUser?.alias ?? '',
+      state.selectedSoloCourseId,
+      state.courses.length,
+      state.rooms.map((rm) => rm.id).join(','),
+      state.roomsLoading ? '1' : '0',
+      state.settings.handedness,
       state.settings.locomotionMode,
+      state.settings.turnMode,
       r?.name ?? '',
       r?.code ?? '',
       r?.players.length ?? 0,
+      r?.course?.courseId ?? '',
       r?.config.mode ?? '',
       r?.config.ballCollisions ? '1' : '0',
       state.voice.connected ? '1' : '0',
+      state.voice.receiveOnly ? '1' : '0',
       state.voice.muted ? '1' : '0',
       state.voice.spatialMode,
       state.voice.participants.length,
+      state.voice.lastError ?? '',
       this.hoveredButtonId ?? '',
     ].join('|');
   }
@@ -343,11 +594,11 @@ export class ClubhouseVrBoard {
     // Rich dark clubhouse slate backdrop
     const grad = ctx.createLinearGradient(0, 0, 0, CANVAS_H);
     grad.addColorStop(0, '#102821');
-    grad.addColorStop(1, '#0a1915');
+    grad.addColorStop(1, '#091814');
     ctx.fillStyle = grad;
     ctx.fillRect(0, 0, CANVAS_W, CANVAS_H);
 
-    // Subtle border
+    // Outer frame border
     ctx.strokeStyle = 'rgba(255, 255, 255, 0.16)';
     ctx.lineWidth = 4;
     ctx.strokeRect(12, 12, CANVAS_W - 24, CANVAS_H - 24);
@@ -357,82 +608,117 @@ export class ClubhouseVrBoard {
     ctx.font = 'bold 46px system-ui, -apple-system, sans-serif';
     ctx.textAlign = 'left';
     ctx.textBaseline = 'top';
-    ctx.fillText('PUTTPUTT CLUBHOUSE', 42, 34);
+    ctx.fillText('PUTTPUTT CLUBHOUSE', 42, 30);
 
     ctx.fillStyle = '#94d3b8';
-    ctx.font = '22px system-ui, -apple-system, sans-serif';
+    ctx.font = '23px system-ui, -apple-system, sans-serif';
     const subtitle = state.activeRoom
       ? `Room: ${state.activeRoom.name}  •  Code: ${state.activeRoom.code ?? '—'}  •  ${state.activeRoom.players.length} Player(s)`
-      : '3D Multiplayer Mini-Golf • Practice Green Ready';
-    ctx.fillText(subtitle, 44, 94);
+      : state.authUser
+        ? `Signed in as ${state.authUser.alias}  •  Point & pull trigger to select`
+        : '3D Multiplayer Mini-Golf • Point & pull trigger to select';
+    ctx.fillText(subtitle, 44, 88);
 
     // Divider
-    ctx.fillStyle = 'rgba(255, 255, 255, 0.12)';
-    ctx.fillRect(42, 134, CANVAS_W - 84, 2);
+    ctx.fillStyle = 'rgba(255, 255, 255, 0.14)';
+    ctx.fillRect(42, 128, CANVAS_W - 84, 2);
 
-    // Room status card on right when in a room
-    if (state.activeRoom) {
-      ctx.fillStyle = 'rgba(255, 255, 255, 0.06)';
-      drawRoundRectPath(ctx, 520, 146, 462, 96, 16);
+    // Column Section Titles
+    ctx.fillStyle = '#7dd3fc';
+    ctx.font = 'bold 22px system-ui, sans-serif';
+    ctx.fillText('SOLO PLAY & VR SETTINGS', 44, 148);
+    ctx.fillText(
+      state.activeRoom ? 'MULTIPLAYER ROOM & VOICE' : 'MULTIPLAYER LOBBY',
+      652,
+      148
+    );
+
+    // Guidance card when not signed in
+    if (!state.activeRoom && !state.authUser) {
+      ctx.fillStyle = 'rgba(99, 102, 241, 0.16)';
+      drawRoundRectPath(ctx, 650, 190, 588, 62, 12);
       ctx.fill();
-
-      ctx.fillStyle = '#e2e8f0';
-      ctx.font = 'bold 24px system-ui, sans-serif';
-      ctx.fillText(
-        `Mode: ${state.activeRoom.config.mode === 'turn_based' ? 'Turn-Based' : 'Simultaneous'}`,
-        542,
-        164
-      );
-      ctx.fillStyle = '#94a3b8';
+      ctx.fillStyle = '#e0e7ff';
       ctx.font = '20px system-ui, sans-serif';
       ctx.fillText(
-        `Ball Collisions: ${state.activeRoom.config.ballCollisions ? 'On' : 'Off'}  •  Voice: ${state.voice.connected ? 'Live' : 'Off'}`,
-        542,
-        202
+        'Browser sign-in & first-time mic permission require 2D view.',
+        668,
+        210
       );
     }
 
-    // Draw interactive buttons
+    // Empty room hint
+    if (!state.activeRoom && state.authUser && state.rooms.length === 0) {
+      ctx.fillStyle = '#94a3b8';
+      ctx.font = '22px system-ui, sans-serif';
+      ctx.fillText(
+        state.roomsLoading
+          ? 'Checking open Lobby rooms…'
+          : 'No open rooms right now — create one above or tap Refresh!',
+        654,
+        312
+      );
+    }
+
+    // Draw all interactive buttons
     for (const btn of this.buttons) {
       const hovered = this.hoveredButtonId === btn.id;
       ctx.fillStyle = hovered
-        ? 'rgba(255, 255, 255, 0.18)'
-        : 'rgba(255, 255, 255, 0.08)';
-      drawRoundRectPath(ctx, btn.x, btn.y, btn.w, btn.h, 16);
+        ? 'rgba(255, 255, 255, 0.22)'
+        : btn.primary
+          ? 'rgba(34, 197, 94, 0.22)'
+          : 'rgba(255, 255, 255, 0.08)';
+      drawRoundRectPath(ctx, btn.x, btn.y, btn.w, btn.h, 14);
       ctx.fill();
 
       ctx.strokeStyle = hovered
         ? '#ffffff'
         : (btn.accent ?? 'rgba(255, 255, 255, 0.25)');
-      ctx.lineWidth = hovered ? 4 : 3;
+      ctx.lineWidth = hovered ? 4 : 2.5;
       ctx.stroke();
 
-      // Left accent stripe
-      ctx.fillStyle = btn.accent ?? '#38bdf8';
-      drawRoundRectPath(ctx, btn.x + 12, btn.y + 14, 10, btn.h - 28, 5);
-      ctx.fill();
+      const isIconOnly = btn.w <= 80;
+      if (isIconOnly) {
+        ctx.fillStyle = '#f8fafc';
+        ctx.font = 'bold 30px system-ui, sans-serif';
+        ctx.textAlign = 'center';
+        ctx.textBaseline = 'middle';
+        ctx.fillText(btn.label, btn.x + btn.w * 0.5, btn.y + btn.h * 0.5);
+      } else {
+        // Left accent stripe
+        ctx.fillStyle = btn.accent ?? '#38bdf8';
+        drawRoundRectPath(ctx, btn.x + 10, btn.y + 12, 8, btn.h - 24, 4);
+        ctx.fill();
 
-      ctx.fillStyle = '#f8fafc';
-      ctx.font = 'bold 28px system-ui, -apple-system, sans-serif';
-      ctx.fillText(btn.label, btn.x + 38, btn.y + 18);
+        ctx.textAlign = 'left';
+        ctx.textBaseline = btn.sublabel ? 'top' : 'middle';
+        ctx.fillStyle = '#f8fafc';
+        ctx.font = 'bold 25px system-ui, -apple-system, sans-serif';
+        ctx.fillText(
+          btn.label,
+          btn.x + 30,
+          btn.sublabel ? btn.y + 14 : btn.y + btn.h * 0.5
+        );
 
-      if (btn.sublabel) {
-        ctx.fillStyle = '#cbd5e1';
-        ctx.font = '20px system-ui, -apple-system, sans-serif';
-        ctx.fillText(btn.sublabel, btn.x + 38, btn.y + 54);
+        if (btn.sublabel) {
+          ctx.fillStyle = '#cbd5e1';
+          ctx.font = '19px system-ui, -apple-system, sans-serif';
+          ctx.fillText(btn.sublabel, btn.x + 30, btn.y + 48);
+        }
       }
     }
 
-    // Footer hint
-    ctx.fillStyle = '#94a3b8';
+    // Bottom status / permission hint strip
+    ctx.textAlign = 'left';
+    ctx.textBaseline = 'middle';
+    const note =
+      state.voice.lastError || state.voice.receiveOnly
+        ? '⚠ Mic permission blocked in VR — click Exit VR to allow microphone in browser, then re-enter VR.'
+        : 'Tip: Look at your off-hand wrist (or press B/Y) anytime for Wrist Menu • Switch Putter Hand • Exit VR.';
+    ctx.fillStyle =
+      state.voice.lastError || state.voice.receiveOnly ? '#fde68a' : '#94d3b8';
     ctx.font = '20px system-ui, sans-serif';
-    ctx.fillText(
-      state.inXr
-        ? 'VR Tip: Point controller laser at a button & pull trigger'
-        : 'Drag to orbit • WASD to walk around the Clubhouse • Switch modes anytime',
-      42,
-      CANVAS_H - 46
-    );
+    ctx.fillText(note, 44, 654);
 
     this.texture.needsUpdate = true;
   }

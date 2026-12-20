@@ -269,7 +269,9 @@ export class VrScorecardPanel {
     const m = state.match;
     const h = this.store.getHandlers();
     const canAdvance =
-      !m.isMultiplayer || Boolean(state.activeRoom?.isBroadcaster);
+      !m.isMultiplayer ||
+      Boolean(state.activeRoom?.isBroadcaster) ||
+      (state.activeRoom?.players.length ?? 0) <= 1;
     const btnY = CANVAS_H - 96;
     const btnH = 64;
 

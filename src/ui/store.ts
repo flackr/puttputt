@@ -79,6 +79,14 @@ export interface MatchHudState {
   lastHoleCallout: string | null;
   isNewPersonalBest: boolean;
   personalBestStrokes: number | null;
+  spectateTargetClientId: string | null;
+  spectateTargetAlias: string | null;
+  spectateView: 'follow' | 'overview';
+  unfinishedPlayers: Array<{
+    clientId: string;
+    alias: string;
+    strokes: number;
+  }>;
 }
 
 export interface CourseCatalogItem {
@@ -212,7 +220,9 @@ export interface UiActionHandlers {
   requestMotionSensors(): Promise<void>;
   setMotionArmed(armed: boolean): void;
   flipMotionSide(): void;
-  beginTouchPadSwing(touch: Touch): void;
+  beginTouchPadSwing(touch: Touch, padEl?: HTMLElement | null): void;
+  cycleSpectateTarget(delta: -1 | 1): void;
+  toggleSpectateView(): void;
   toggleScorecard(): void;
   advanceNextHole(): Promise<void>;
   skipCurrentTurn(): Promise<void>;
@@ -265,6 +275,10 @@ export const DEFAULT_MATCH_HUD: MatchHudState = {
   lastHoleCallout: null,
   isNewPersonalBest: false,
   personalBestStrokes: null,
+  spectateTargetClientId: null,
+  spectateTargetAlias: null,
+  spectateView: 'follow',
+  unfinishedPlayers: [],
 };
 
 /**

@@ -643,4 +643,35 @@ describe('Deterministic 240 Hz mini-golf physics & cup cutouts', () => {
     expect(rolledDist).toBeGreaterThan(0.3);
     expect(rolledDist).toBeLessThan(1.0);
   });
+
+  it('maps continuous upward touch swipes smoothly from soft tap-ins to fast angled putts', () => {
+    // Gentle short upward swipe -> soft tap-in speed, straight angle
+    const tapIn = computeSwipeStrike(
+      [
+        { x: 200, y: 700, t: 0 },
+        { x: 200, y: 660, t: 90 },
+        { x: 200, y: 625, t: 180 },
+      ],
+      800
+    );
+    expect(tapIn).not.toBeNull();
+    expect(tapIn!.clubSpeed).toBeGreaterThanOrEqual(0.34);
+    expect(tapIn!.clubSpeed).toBeLessThan(1.4);
+    expect(Math.abs(tapIn!.arcRad)).toBeLessThan(0.02);
+
+    // Long brisk upward swipe angled left -> higher club speed, negative arcRad
+    const firmLeft = computeSwipeStrike(
+      [
+        { x: 240, y: 700, t: 0 },
+        { x: 220, y: 580, t: 45 },
+        { x: 195, y: 450, t: 90 },
+        { x: 170, y: 330, t: 135 },
+      ],
+      800
+    );
+    expect(firmLeft).not.toBeNull();
+    expect(firmLeft!.clubSpeed).toBeGreaterThan(tapIn!.clubSpeed * 2.2);
+    expect(firmLeft!.clubSpeed).toBeLessThanOrEqual(4.8);
+    expect(firmLeft!.arcRad).toBeLessThan(-0.15);
+  });
 });

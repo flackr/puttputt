@@ -41,6 +41,7 @@ function drawRoundRect(
 
 export interface WristMenuActions {
   snapToBall(): void;
+  spectateActivePlayer?(): void;
   goToBoard(): void;
 }
 
@@ -222,16 +223,29 @@ export class VrWristMenu {
     const h = this.store.getHandlers();
     const isRight = state.settings.handedness === 'right';
     const inClubhouse = state.match.phase === 'clubhouse';
+    const canSpectate =
+      state.putting.sunk &&
+      state.match.phase === 'playing' &&
+      state.match.unfinishedPlayers.length > 0;
+    const spectateName = state.match.spectateTargetAlias
+      ? state.match.spectateTargetAlias.slice(0, 10)
+      : 'Player';
     return [
       {
         id: 'w-snap',
-        label: 'Snap to Ball',
+        label: canSpectate ? `Watch ${spectateName}` : 'Snap to Ball',
         x: 18,
         y: 62,
         w: 230,
         h: 68,
-        accent: '#22c55e',
-        onClick: () => this.actions.snapToBall(),
+        accent: canSpectate ? '#38bdf8' : '#22c55e',
+        onClick: () => {
+          if (canSpectate && this.actions.spectateActivePlayer) {
+            this.actions.spectateActivePlayer();
+          } else {
+            this.actions.snapToBall();
+          }
+        },
       },
       {
         id: 'w-tee',
@@ -372,11 +386,14 @@ export class VrWristMenu {
     const m = state.match;
     const sig = [
       state.putting.strokes,
+      state.putting.sunk ? '1' : '0',
       m.phase,
       m.holeIndex,
       m.par,
       m.scorecardOpen ? '1' : '0',
       m.isLocalTurn ? '1' : '0',
+      m.spectateTargetAlias ?? '',
+      m.unfinishedPlayers.length,
       state.settings.handedness,
       state.settings.locomotionMode,
       state.settings.turnMode,

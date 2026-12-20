@@ -27,6 +27,22 @@ export interface UserSettings {
   avatarColor: string;
 }
 
+export interface BallColorPreset {
+  name: string;
+  hex: string;
+}
+
+export const BALL_COLOR_PRESETS: readonly BallColorPreset[] = [
+  { name: 'Classic White', hex: '#ffffff' },
+  { name: 'Solar Yellow', hex: '#facc15' },
+  { name: 'Coral Red', hex: '#ef4444' },
+  { name: 'Tangerine', hex: '#fb923c' },
+  { name: 'Hot Pink', hex: '#ec4899' },
+  { name: 'Sky Blue', hex: '#38bdf8' },
+  { name: 'Neon Mint', hex: '#4ade80' },
+  { name: 'Royal Purple', hex: '#a855f7' },
+];
+
 export const DEFAULT_SETTINGS: UserSettings = {
   handedness: 'right',
   locomotionMode: 'smooth_walk',

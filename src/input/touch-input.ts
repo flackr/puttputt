@@ -16,14 +16,15 @@ export interface ComputedSwipeStrike {
   arcRad: number; // radians: + = swiped right of aim line, - = swiped left
 }
 
-const MAX_SWIPE_ARC_RAD = 0.6; // ±34 deg deliberate swipe-arc steering
-const MAX_SWIPE_CLUB_SPEED = 4.8; // ~7.0 m/s max ball speed (plenty for ramps, never wild)
-const MIN_SWIPE_CLUB_SPEED = 0.35; // gentle tap-in floor
+const MAX_SWIPE_ARC_RAD = 0.62; // ±35 deg deliberate swipe-arc steering
+const MAX_SWIPE_CLUB_SPEED = 4.8; // ~7.0 m/s max ball speed (climbs ramps cleanly)
+const MIN_SWIPE_CLUB_SPEED = 0.34; // gentle tap-in floor
 
 /**
- * Pure deterministic mapper from recent touch swipe samples to putter club speed
- * and swipe-arc steering angle. Normalized to viewport height so feel is consistent
- * across all phone screen sizes.
+ * Pure deterministic mapper from a continuous upward touch swipe (starting from
+ * the bottom Putt button upwards) into:
+ *  - `clubSpeed`: blended from peak upward velocity + total upward stroke travel
+ *  - `arcRad`: steering angle of the upward stroke relative to aim line
  */
 export function computeSwipeStrike(
   samples: readonly TouchSwipeSample[],
@@ -31,48 +32,64 @@ export function computeSwipeStrike(
 ): ComputedSwipeStrike | null {
   if (samples.length < 2) return null;
 
-  const end = samples[samples.length - 1];
-  // Measure velocity over the last ~80 ms of the forward stroke
-  let start = samples[0];
-  for (let i = samples.length - 2; i >= 0; i--) {
-    start = samples[i];
-    if (end.t - start.t >= 80) break;
-  }
-
-  // Prefer the forward-moving portion (skip any downward backswing at start of window)
-  for (let i = samples.length - 2; i >= 0; i--) {
-    if (samples[i].t < start.t) break;
-    if (samples[i].y > start.y) {
-      start = samples[i];
+  // Locate the bottom-most point of the gesture (handles both direct upward swipes
+  // and pull-down-then-swipe-up strokes seamlessly!)
+  let lowestIdx = 0;
+  for (let i = 1; i < samples.length; i++) {
+    if (samples[i].y >= samples[lowestIdx].y) {
+      lowestIdx = i;
     }
   }
+  // If user ended at the bottom-most point (swiped downward), ignore
+  if (lowestIdx >= samples.length - 1) return null;
 
-  const dtSec = Math.max(0.016, (end.t - start.t) / 1000);
-  const dxPx = end.x - start.x;
-  const upPx = start.y - end.y; // screen +Y is down, so upward swipe is positive
-  if (upPx < 14) return null;
+  const start = samples[lowestIdx];
+  const end = samples[samples.length - 1];
+  const totalUpPx = start.y - end.y;
+  const totalDxPx = end.x - start.x;
+  if (totalUpPx < 22) return null;
 
-  const vxPx = dxPx / dtSec;
-  const vyUpPx = upPx / dtSec;
-  const speedPx = Math.hypot(vxPx, vyUpPx);
   const refH = Math.max(480, viewportHeight || 740);
-  const normSpeed = speedPx / refH; // viewport-heights per second
 
-  if (normSpeed < 0.08) return null;
+  // Measure velocity across the active upward release window (~110 ms before release)
+  let velIdx = lowestIdx;
+  for (let i = samples.length - 2; i >= lowestIdx; i--) {
+    velIdx = i;
+    if (end.t - samples[i].t >= 110) break;
+  }
+  const velStart = samples[velIdx];
+  const velDtSec = Math.max(0.016, (end.t - velStart.t) / 1000);
+  const velUpPx = Math.max(0, velStart.y - end.y);
+  const velDxPx = end.x - velStart.x;
 
-  // Responsive, predictable power curve calibrated to 0.125 mini-golf carpet friction:
-  //  - gentle flick (~0.30 vh/s) -> ~0.8 m/s club (~0.5 m roll)
-  //  - medium swipe (~1.0 vh/s)  -> ~2.0 m/s club (~2.8 m roll)
-  //  - firm swipe   (~1.6 vh/s)  -> ~2.9 m/s club (~4.8 m roll)
-  //  - fast flick   (~2.5+ vh/s) -> ~4.2–4.8 m/s club (climbs ramps smoothly)
+  // Also check overall upward stroke speed in case user slowed slightly right at liftoff
+  const fullDtSec = Math.max(0.02, (end.t - start.t) / 1000);
+  const releaseSpeedNorm = Math.hypot(velDxPx, velUpPx) / velDtSec / refH;
+  const avgSpeedNorm = Math.hypot(totalDxPx, totalUpPx) / fullDtSec / refH;
+  const effectiveSpeedNorm = Math.max(releaseSpeedNorm, avgSpeedNorm * 0.92);
+  const distanceNorm = Math.min(1.0, totalUpPx / (refH * 0.52));
+
+  if (effectiveSpeedNorm < 0.06 && distanceNorm < 0.08) return null;
+
+  // Smooth, predictable power curve combining swipe speed (70%) + stroke length (30%):
+  //  - short gentle swipe   -> ~0.5–1.0 m/s club (soft tap-in)
+  //  - medium upward swipe  -> ~1.7–2.5 m/s club (classic 3–4 m putt)
+  //  - fast full-screen rip -> ~4.0–4.8 m/s club (climbs ramps easily)
+  const speedPower = Math.pow(effectiveSpeedNorm, 0.82) * 1.78;
+  const distPower = distanceNorm * 2.2;
+  const rawClubSpeed = 0.2 + speedPower * 0.7 + distPower * 0.3;
   const clubSpeed = Math.max(
     MIN_SWIPE_CLUB_SPEED,
-    Math.min(MAX_SWIPE_CLUB_SPEED, 0.18 + Math.pow(normSpeed, 0.85) * 1.82)
+    Math.min(MAX_SWIPE_CLUB_SPEED, rawClubSpeed)
   );
 
+  // Putt steering angle: blend overall stroke direction (65%) + final release direction (35%)
+  const overallAngle = Math.atan2(totalDxPx, Math.max(1, totalUpPx));
+  const releaseAngle =
+    velUpPx > 12 ? Math.atan2(velDxPx, Math.max(1, velUpPx)) : overallAngle;
   const arcRad = Math.max(
     -MAX_SWIPE_ARC_RAD,
-    Math.min(MAX_SWIPE_ARC_RAD, Math.atan2(vxPx, Math.max(1, vyUpPx)))
+    Math.min(MAX_SWIPE_ARC_RAD, overallAngle * 0.65 + releaseAngle * 0.35)
   );
 
   return { clubSpeed, arcRad };
@@ -81,8 +98,10 @@ export function computeSwipeStrike(
 /**
  * Mobile touch-swipe putter input.
  * - Drag anywhere on the viewport (outside the PUTT pad) to rotate aim.
- * - Touch the bottom PUTT pad and swipe upward through the ball: your swipe
- *   speed and swipe-arc direction map directly into a crisp unified putter strike!
+ * - Touch the bottom PUTT pad and perform a continuous upward swipe:
+ *   NEVER destroys/re-renders the pad DOM mid-touch, tracks the full stroke
+ *   from pad to release, and maps swipe speed, distance, and angle
+ *   directly into the unified physical `PutterHeadState` strike!
  */
 export class TouchSwingInput {
   private readonly canvas: HTMLCanvasElement;
@@ -98,6 +117,7 @@ export class TouchSwingInput {
   private lowestY = 0;
   private samples: TouchSwipeSample[] = [];
   private pendingStrike: ComputedSwipeStrike | null = null;
+  private activePadEl: HTMLElement | null = null;
 
   private forwardOffset = PUTTER_ADDRESS_OFFSET;
   private lateralOffset = 0;
@@ -119,6 +139,7 @@ export class TouchSwingInput {
     this.enabled = enabled;
     this.aimOnly = aimOnly;
     if (!enabled || aimOnly) {
+      this.clearPadVisual();
       this.swingTouchId = null;
       this.pendingStrike = null;
       this.samples = [];
@@ -133,13 +154,40 @@ export class TouchSwingInput {
     return this.swingTouchId !== null;
   }
 
+  private updatePadVisual(armed: boolean, powerPct = 0): void {
+    const el =
+      this.activePadEl ??
+      (typeof document !== 'undefined'
+        ? document.getElementById('touch-putt-pad')
+        : null);
+    if (!el) return;
+    el.classList.toggle('armed', armed);
+    if (armed) {
+      el.textContent =
+        powerPct > 5
+          ? `SWIPING UP • ${Math.round(powerPct)}% POWER`
+          : 'SWIPE UP THROUGH BALL & RELEASE';
+    } else {
+      el.textContent = 'SWIPE UP FROM HERE • SPEED & ANGLE CONTROL PUTT';
+    }
+  }
+
+  private clearPadVisual(): void {
+    if (this.activePadEl || this.swingTouchId !== null) {
+      this.updatePadVisual(false, 0);
+      this.activePadEl = null;
+    }
+  }
+
   /**
-   * Called by the on-screen mobile PUTT pad when the user touches down.
+   * Called by the on-screen mobile PUTT pad on `touchstart` WITHOUT triggering
+   * a full DOM re-render (preserving the active browser touch stream!).
    */
-  beginPadTouch(touch: Touch): void {
+  beginPadTouch(touch: Touch, padEl?: HTMLElement | null): void {
     if (!this.enabled || this.aimOnly) return;
     const now = typeof performance !== 'undefined' ? performance.now() : Date.now();
     this.swingTouchId = touch.identifier;
+    this.activePadEl = padEl ?? null;
     this.startX = touch.clientX;
     this.startY = touch.clientY;
     this.lowestY = touch.clientY;
@@ -149,9 +197,11 @@ export class TouchSwingInput {
     this.forwardOffset = -0.14;
     this.lateralOffset = 0;
     this.faceTwistRad = 0;
+    this.updatePadVisual(true, 0);
   }
 
   notifyBallStruck(): void {
+    this.clearPadVisual();
     this.swingTouchId = null;
     this.pendingStrike = null;
     this.samples = [];
@@ -191,8 +241,11 @@ export class TouchSwingInput {
       if (t.identifier === this.swingTouchId && !this.aimOnly) {
         e.preventDefault();
         this.samples.push({ x: t.clientX, y: t.clientY, t: now });
-        // Trim rolling history to last 140 ms (always keeping at least 2 samples)
-        while (this.samples.length > 2 && now - this.samples[0].t > 140) {
+        // Keep up to 64 samples / 650 ms for the entire continuous swipe
+        while (
+          this.samples.length > 64 ||
+          (this.samples.length > 4 && now - this.samples[0].t > 650)
+        ) {
           this.samples.shift();
         }
         if (t.clientY > this.lowestY) {
@@ -203,20 +256,30 @@ export class TouchSwingInput {
         const dxFromStart = t.clientX - this.startX;
         const pullFromStart = t.clientY - this.startY; // + = pulled down, - = swiped up
 
-        // Visual feedback: putter follows thumb smoothly back & up toward the ball
+        // Live 3D clubhead preview following the thumb smoothly!
         this.forwardOffset = Math.max(
-          -0.48,
-          Math.min(-0.04, -0.14 - pullFromStart * 0.0014)
+          -0.46,
+          Math.min(0.06, -0.14 - pullFromStart * 0.0011)
         );
-        this.lateralOffset = Math.max(-0.05, Math.min(0.05, dxFromStart * 0.0003));
-        this.faceTwistRad = Math.max(-0.35, Math.min(0.35, -dxFromStart * 0.0022));
+        this.lateralOffset = Math.max(
+          -0.06,
+          Math.min(0.06, dxFromStart * 0.00035)
+        );
+        this.faceTwistRad = Math.max(
+          -0.42,
+          Math.min(0.42, -dxFromStart * 0.0022)
+        );
 
-        // Trigger crisply as soon as the swipe clearly crosses through the ball!
-        if (upFromLowest >= 68) {
+        const pct = Math.min(100, (upFromLowest / (viewH * 0.52)) * 100);
+        this.updatePadVisual(true, pct);
+
+        // Auto-fire cleanly if user completes a full-screen upward swipe (> 62% viewport height)
+        if (upFromLowest >= viewH * 0.62) {
           const strike = computeSwipeStrike(this.samples, viewH);
-          if (strike && strike.clubSpeed >= 0.45) {
+          if (strike) {
             this.pendingStrike = strike;
             this.followArcRad = strike.arcRad;
+            this.clearPadVisual();
             this.swingTouchId = null;
             this.samples = [];
           }
@@ -231,17 +294,21 @@ export class TouchSwingInput {
 
   private readonly onTouchEnd = (e: TouchEvent): void => {
     const viewH = typeof window !== 'undefined' ? window.innerHeight || 740 : 740;
+    const now = typeof performance !== 'undefined' ? performance.now() : Date.now();
     for (let i = 0; i < e.changedTouches.length; i++) {
       const t = e.changedTouches[i];
       if (t.identifier === this.swingTouchId) {
-        const upFromLowest = this.lowestY - t.clientY;
-        if (upFromLowest >= 22) {
-          const strike = computeSwipeStrike(this.samples, viewH);
-          if (strike) {
-            this.pendingStrike = strike;
-            this.followArcRad = strike.arcRad;
-          }
+        // Record final release sample so short quick flicks always have exact endpoint!
+        const last = this.samples[this.samples.length - 1];
+        if (!last || Math.hypot(t.clientX - last.x, t.clientY - last.y) > 1) {
+          this.samples.push({ x: t.clientX, y: t.clientY, t: now });
         }
+        const strike = computeSwipeStrike(this.samples, viewH);
+        if (strike) {
+          this.pendingStrike = strike;
+          this.followArcRad = strike.arcRad;
+        }
+        this.clearPadVisual();
         this.swingTouchId = null;
         this.samples = [];
         if (!this.pendingStrike) {
@@ -284,6 +351,10 @@ export class TouchSwingInput {
     }
 
     if (!ballAtRest) {
+      if (this.swingTouchId !== null || this.activePadEl) {
+        this.activePadEl?.classList.remove('armed');
+        this.activePadEl = null;
+      }
       this.swingTouchId = null;
       this.pendingStrike = null;
       putterOut.active = false;
@@ -291,7 +362,7 @@ export class TouchSwingInput {
       return;
     }
 
-    // Fire the queued swipe strike straight through the unified physical PutterHeadState!
+    // Fire the queued continuous swipe strike straight through unified PutterHeadState!
     if (this.pendingStrike) {
       const { clubSpeed, arcRad } = this.pendingStrike;
       this.pendingStrike = null;
@@ -335,7 +406,7 @@ export class TouchSwingInput {
           forwardOffset: this.forwardOffset,
           lateralOffset: this.lateralOffset,
           faceTwistRad: this.faceTwistRad,
-          armed: false, // Strike fires cleanly from swipe velocity/arc rather than OBB brush
+          armed: false,
           visible: true,
         },
         dt,
@@ -365,6 +436,7 @@ export class TouchSwingInput {
   }
 
   dispose(): void {
+    this.clearPadVisual();
     this.canvas.removeEventListener('touchstart', this.onCanvasTouchStart);
     window.removeEventListener('touchmove', this.onTouchMove);
     window.removeEventListener('touchend', this.onTouchEnd);

@@ -28,9 +28,10 @@ import { DesignerGizmos } from './designer/gizmos.ts';
 import {
   SoloMatchSession,
   canLocalPlayerPutt,
-  isHoleComplete,
+  isPlayerFinishedOnHole,
   pickNextTurnPlayer,
   pickSkipTurnPlayer,
+  reconcileMatchProgress,
 } from './game/match-controller.ts';
 import {
   buildScorecardRows,
@@ -796,6 +797,33 @@ async function boot(): Promise<void> {
   vrBoard.attachXrControllers(sceneRenderer.renderer, sceneRenderer.xrRig);
   sceneRenderer.scene.add(vrBoard.mesh);
 
+  const spectateBallScratch: Vec3Tuple = [0, 0, 0];
+  const resolveSpectatedBallPosition = (
+    targetClientId: string | null,
+    out: Vec3Tuple
+  ): Vec3Tuple => {
+    if (targetClientId) {
+      const remote = remoteBalls.getRemoteBallPositions().get(targetClientId);
+      if (remote) {
+        out[0] = remote.pos[0];
+        out[1] = remote.pos[1];
+        out[2] = remote.pos[2];
+        return out;
+      }
+      const committed = latestRoomSnapshot?.committedBalls[targetClientId];
+      if (committed && committed.holeIndex === activeHoleIndex) {
+        out[0] = committed.position[0];
+        out[1] = committed.position[1];
+        out[2] = committed.position[2];
+        return out;
+      }
+    }
+    out[0] = activeHole.tee.position[0];
+    out[1] = activeHole.tee.position[1];
+    out[2] = activeHole.tee.position[2];
+    return out;
+  };
+
   // Off-hand VR Wrist Menu (look at wrist or press B/Y to toggle)
   const vrWristMenu = new VrWristMenu(store, {
     snapToBall: () => {
@@ -805,6 +833,22 @@ async function boot(): Promise<void> {
         aimYawRad,
         store.getState().settings.handedness
       );
+    },
+    spectateActivePlayer: () => {
+      const m = store.getState().match;
+      if (m.unfinishedPlayers.length === 0) return;
+      if (m.unfinishedPlayers.length > 1) {
+        store.getHandlers().cycleSpectateTarget?.(1);
+      }
+      const nextTargetId =
+        store.getState().match.spectateTargetClientId ??
+        m.unfinishedPlayers[0].clientId;
+      const ballPos = resolveSpectatedBallPosition(
+        nextTargetId,
+        spectateBallScratch
+      );
+      const cupPos = activeHole.cups[0]?.position ?? activeHole.tee.position;
+      cameraRig.snapXrRigToSpectate(ballPos, cupPos);
     },
     goToBoard: () => {
       sceneRenderer.xrRig.position.set(0, 0, -1.2);
@@ -1105,6 +1149,56 @@ async function boot(): Promise<void> {
       maxStrokesOverPar: snap.config.maxStrokesOverPar,
     });
 
+    const unfinishedPlayers =
+      matchPhase === 'playing'
+        ? Object.values(snap.players)
+            .filter(
+              (pl) =>
+                pl.clientId !== snap.localClientId &&
+                !isPlayerFinishedOnHole(
+                  pl.clientId,
+                  holeIdx,
+                  holeDef.par,
+                  snap.config.maxStrokesOverPar,
+                  snap.scores,
+                  snap.committedBalls
+                )
+            )
+            .sort((a, b) => a.alias.localeCompare(b.alias))
+            .map((pl) => ({
+              clientId: pl.clientId,
+              alias: pl.alias,
+              strokes:
+                snap.scores[pl.clientId]?.strokesByHole?.[holeIdx] ??
+                snap.committedBalls[pl.clientId]?.strokeCount ??
+                0,
+            }))
+        : [];
+
+    const prevMatch = store.getState().match;
+    let spectateTargetClientId: string | null = null;
+    if (unfinishedPlayers.length > 0) {
+      if (
+        prevMatch.spectateTargetClientId &&
+        unfinishedPlayers.some(
+          (u) => u.clientId === prevMatch.spectateTargetClientId
+        )
+      ) {
+        spectateTargetClientId = prevMatch.spectateTargetClientId;
+      } else if (
+        activeTurnId &&
+        unfinishedPlayers.some((u) => u.clientId === activeTurnId)
+      ) {
+        spectateTargetClientId = activeTurnId;
+      } else {
+        spectateTargetClientId = unfinishedPlayers[0].clientId;
+      }
+    }
+    const spectateTargetAlias = spectateTargetClientId
+      ? (unfinishedPlayers.find((u) => u.clientId === spectateTargetClientId)
+          ?.alias ?? null)
+      : null;
+
     store.updateMatch({
       phase: matchPhase,
       isMultiplayer: true,
@@ -1124,32 +1218,42 @@ async function boot(): Promise<void> {
         activeTurnId === null ||
         activeTurnId === snap.localClientId,
       canPutt: canPuttNow,
+      scorecardOpen:
+        needsMount || matchPhase !== 'playing' ? false : prevMatch.scorecardOpen,
       holePars,
       scorecardRows: rows,
+      spectateTargetClientId,
+      spectateTargetAlias,
+      unfinishedPlayers,
     });
 
-    // Broadcaster automatically transitions hole -> hole_summary / course_complete once all finish!
+    // Broadcaster reconciles match progress on every stroke or peer departure:
+    // - Advances to hole_summary / course_complete once all remaining players finish
+    // - Reassigns turn immediately if the active turn holder left in Turn-Based mode
     if (snap.isBroadcaster && matchPhase === 'playing') {
-      const rosterIds =
-        snap.match.turnOrder.length > 0
-          ? snap.match.turnOrder.filter((id) => Boolean(snap.players[id]))
-          : Object.keys(snap.players);
-      if (
-        rosterIds.length > 0 &&
-        isHoleComplete(
-          rosterIds,
-          holeIdx,
-          holeDef.par,
-          snap.config.maxStrokesOverPar,
-          snap.scores,
-          snap.committedBalls
-        )
-      ) {
+      const cupPos = activeHole.cups[0]?.position ?? activeHole.tee.position;
+      const progress = reconcileMatchProgress({
+        mode: snap.config.mode,
+        turnOrder: snap.match.turnOrder,
+        presentPlayerIds: Object.keys(snap.players),
+        activeTurnClientId: snap.match.activeTurnClientId,
+        holeIndex: holeIdx,
+        par: holeDef.par,
+        maxStrokesOverPar: snap.config.maxStrokesOverPar,
+        cupPosition: cupPos,
+        teePosition: activeHole.tee.position,
+        scores: snap.scores,
+        committedBalls: snap.committedBalls,
+      });
+
+      if (progress.holeComplete) {
         const nextPhase =
           holeIdx >= course.holes.length - 1
             ? 'course_complete'
             : 'hole_summary';
         void stateSync?.setMatchPhase(nextPhase, holeIdx);
+      } else if (progress.shouldAdvanceTurn) {
+        void stateSync?.setActiveTurn(progress.nextTurnClientId);
       }
     }
   };
@@ -1335,8 +1439,22 @@ async function boot(): Promise<void> {
     },
 
     async leaveRoom() {
+      const wasInMultiMatch =
+        store.getState().match.isMultiplayer &&
+        store.getState().match.phase !== 'clubhouse';
       cleanupRoomSession();
       await lobby.leaveRoom();
+      if (wasInMultiMatch) {
+        if (activeHoleIndex !== -1) {
+          mountHole(clubhouseCourse, 0, true);
+        }
+        store.setMode('clubhouse');
+        store.setMenuCollapsed(false);
+        store.updatePutting({ active: false, placingBall: false });
+        store.updateMatch({ ...DEFAULT_MATCH_HUD });
+        syncPuttingDrivers(false);
+        cameraRig.applyPreset('practice_green');
+      }
       store.setStatusBanner({ kind: 'info', text: 'Left room.' });
       await store.getHandlers().refreshRooms?.();
     },
@@ -1550,9 +1668,32 @@ async function boot(): Promise<void> {
       motionSwing.flipStanceSide();
     },
 
-    beginTouchPadSwing(touch) {
-      touchSwing.beginPadTouch(touch);
-      store.updatePutting({ armed: true });
+    beginTouchPadSwing(touch, padEl) {
+      // Never trigger a store re-render on touchstart — replacing innerHTML destroys
+      // the touch target and aborts mobile browsers' active touchmove/touchend stream!
+      touchSwing.beginPadTouch(touch, padEl);
+    },
+
+    cycleSpectateTarget(delta) {
+      const m = store.getState().match;
+      const list = m.unfinishedPlayers;
+      if (list.length === 0) return;
+      const idx = Math.max(
+        0,
+        list.findIndex((u) => u.clientId === m.spectateTargetClientId)
+      );
+      const next = list[(idx + delta + list.length) % list.length];
+      store.updateMatch({
+        spectateTargetClientId: next.clientId,
+        spectateTargetAlias: next.alias,
+      });
+    },
+
+    toggleSpectateView() {
+      const cur = store.getState().match.spectateView;
+      store.updateMatch({
+        spectateView: cur === 'follow' ? 'overview' : 'follow',
+      });
     },
 
     enterCourseDesigner(courseId) {
@@ -1860,8 +2001,18 @@ async function boot(): Promise<void> {
       soloSession = null;
       designerGizmos.rebuild(null, null, 'select', false);
       cameraRig.setDesignerOrbitMode(false);
-      if (stateSync && stateSync.getSnapshot().match.phase !== 'clubhouse') {
-        void stateSync.setMatchPhase('clubhouse', 0);
+      if (stateSync) {
+        const snap = stateSync.getSnapshot();
+        if (snap.match.phase !== 'clubhouse') {
+          if (snap.isBroadcaster || Object.keys(snap.players).length <= 1) {
+            void stateSync.setMatchPhase('clubhouse', 0);
+          } else {
+            // Non-host leaving an active multiplayer course exits the room cleanly
+            // so the remaining players can continue their round uninterrupted!
+            void store.getHandlers().leaveRoom?.();
+            return;
+          }
+        }
       }
       if (activeHoleIndex !== -1) {
         mountHole(clubhouseCourse, 0, true);
@@ -1999,6 +2150,9 @@ async function boot(): Promise<void> {
   };
   window.addEventListener('resize', handleResize);
   window.visualViewport?.addEventListener('resize', handleResize);
+  window.addEventListener('pagehide', () => {
+    stateSync?.dispose();
+  });
 
   // Reusable per-frame scratch buffers (zero allocations in animation loop)
   const listenerPose: WorldPose = {
@@ -2146,7 +2300,7 @@ async function boot(): Promise<void> {
       }
 
       const nowArmed = putterState.active;
-      if (nowArmed !== lastArmedUi) {
+      if (!touchSwing.isArmed() && nowArmed !== lastArmedUi) {
         lastArmedUi = nowArmed;
         store.updatePutting({ armed: nowArmed });
       }
@@ -2180,7 +2334,28 @@ async function boot(): Promise<void> {
     // Show full shaft + grip in VR (held in hand); show clean unobstructed putter head only on flat screens
     putterVisual.sync(putterState, shaftLengthMeters, !presenting);
 
-    if (
+    const spectatingActive =
+      !presenting &&
+      currentState.match.phase === 'playing' &&
+      localBall.sunk &&
+      currentState.match.unfinishedPlayers.length > 0 &&
+      currentState.menuCollapsed &&
+      !currentState.match.scorecardOpen;
+
+    if (spectatingActive) {
+      const targetPos = resolveSpectatedBallPosition(
+        currentState.match.spectateTargetClientId,
+        spectateBallScratch
+      );
+      const cupPos = activeHole.cups[0]?.position ?? activeHole.tee.position;
+      cameraRig.updateSpectateCamera(
+        dt,
+        targetPos,
+        cupPos,
+        activeHole.bounds,
+        currentState.match.spectateView === 'overview'
+      );
+    } else if (
       !presenting &&
       currentState.putting.active &&
       currentState.menuCollapsed &&
@@ -2336,7 +2511,7 @@ async function boot(): Promise<void> {
         }
       }
 
-      avatarManager.update(dt, elapsedSec);
+      avatarManager.update(dt, elapsedSec, listenerPose.position);
     }
 
     sceneRenderer.renderer.render(sceneRenderer.scene, sceneRenderer.camera);

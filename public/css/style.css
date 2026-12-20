@@ -497,6 +497,71 @@ body {
   gap: 8px;
 }
 
+.ball-color-picker {
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+  padding: 10px 12px;
+  border-radius: 12px;
+  background: rgba(255, 255, 255, 0.04);
+  border: 1px solid rgba(255, 255, 255, 0.1);
+}
+
+.ball-color-label {
+  font-size: 12px;
+  font-weight: 700;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+  color: var(--text-muted);
+}
+
+.ball-swatch-row {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.ball-swatch {
+  width: 28px;
+  height: 28px;
+  border-radius: 50%;
+  border: 2px solid rgba(255, 255, 255, 0.3);
+  cursor: pointer;
+  padding: 0;
+  box-shadow: inset -3px -3px 6px rgba(0, 0, 0, 0.28);
+  transition: transform 0.1s ease, border-color 0.1s ease;
+}
+
+.ball-swatch:hover {
+  transform: scale(1.1);
+  border-color: #ffffff;
+}
+
+.ball-swatch.selected {
+  border: 3px solid #ffffff;
+  box-shadow:
+    0 0 0 2px #22c55e,
+    inset -3px -3px 6px rgba(0, 0, 0, 0.25);
+  transform: scale(1.12);
+}
+
+.ball-custom-wrap {
+  display: inline-flex;
+  align-items: center;
+  cursor: pointer;
+}
+
+.ball-custom-input {
+  width: 28px;
+  height: 28px;
+  border: 1px solid rgba(255, 255, 255, 0.3);
+  border-radius: 50%;
+  background: transparent;
+  padding: 0;
+  cursor: pointer;
+}
+
 .invite-note {
   margin: 0;
   padding: 9px 11px;
@@ -575,6 +640,34 @@ body {
   font-size: 16px;
 }
 
+.spectate-bar {
+  pointer-events: auto;
+  margin: auto auto 8px;
+  padding: 10px 14px;
+  border-radius: 16px;
+  background: rgba(10, 28, 24, 0.92);
+  border: 1px solid rgba(56, 189, 248, 0.55);
+  box-shadow: var(--shadow);
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: center;
+  gap: 10px;
+  max-width: min(740px, 95vw);
+}
+
+.spectate-target {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.spectate-label {
+  font-size: 13px;
+  color: #e2e8f0;
+  white-space: nowrap;
+}
+
 .mobile-putt-hud {
   margin-top: auto;
   display: flex;
@@ -593,19 +686,23 @@ body {
 
 .touch-putt-pad {
   pointer-events: auto;
-  width: min(320px, 86vw);
+  width: min(330px, 88vw);
   height: 112px;
+  padding: 0 14px;
+  text-align: center;
   border-radius: 18px;
-  background: rgba(15, 35, 29, 0.65);
-  border: 2px dashed rgba(255, 255, 255, 0.35);
+  background: rgba(15, 35, 29, 0.72);
+  border: 2px dashed rgba(255, 255, 255, 0.38);
   display: flex;
   align-items: center;
   justify-content: center;
   font-weight: 700;
-  font-size: 13px;
-  letter-spacing: 0.05em;
+  font-size: 12px;
+  letter-spacing: 0.04em;
   color: #e2e8f0;
   touch-action: none;
+  user-select: none;
+  -webkit-user-select: none;
 }
 
 .touch-putt-pad.armed {

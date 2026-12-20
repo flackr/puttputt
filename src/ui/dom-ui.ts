@@ -1,6 +1,7 @@
 import type { AppStore, AppUiState } from './store.ts';
 import type { RoomVisibility } from '../multiplayer/lobby-types.ts';
 import type { GameRoundMode } from '../core/types.ts';
+import { BALL_COLOR_PRESETS } from '../core/settings.ts';
 import {
   bindDesignerEvents,
   renderDesignerLibraryTab,
@@ -224,7 +225,9 @@ export class DomUiController {
     if (m.phase === 'clubhouse') return '';
 
     const canAdvance =
-      !m.isMultiplayer || Boolean(state.activeRoom?.isBroadcaster);
+      !m.isMultiplayer ||
+      Boolean(state.activeRoom?.isBroadcaster) ||
+      (state.activeRoom?.players.length ?? 0) <= 1;
 
     if (m.phase === 'course_complete') {
       const podium = m.scorecardRows
@@ -280,6 +283,7 @@ export class DomUiController {
                   ? `<button class="primary-btn" data-action="next-hole">${isLast ? 'View Final Podium' : `Start Hole ${m.holeIndex + 2}`}</button>`
                   : '<span class="muted small">Waiting for host to advance to next hole…</span>'
               }
+              <button class="secondary-btn" data-action="return-clubhouse">Clubhouse</button>
             </div>
           </div>
         </div>
@@ -288,7 +292,7 @@ export class DomUiController {
 
     if (m.scorecardOpen) {
       return `
-        <div class="match-modal-backdrop">
+        <div class="match-modal-backdrop" data-close-scorecard="1">
           <div class="match-modal">
             <div class="modal-header-row">
               <h2 class="panel-subtitle">📋 ${escapeHtml(m.courseName)} Scorecard</h2>
@@ -341,6 +345,32 @@ export class DomUiController {
         `
         : '';
 
+    const spectatingOthers =
+      p.sunk && onCourse && m.unfinishedPlayers.length > 0;
+
+    if (spectatingOthers) {
+      const target =
+        m.unfinishedPlayers.find(
+          (u) => u.clientId === m.spectateTargetClientId
+        ) ?? m.unfinishedPlayers[0];
+      const hasMultiple = m.unfinishedPlayers.length > 1;
+      const viewLabel =
+        m.spectateView === 'overview' ? '📷 Follow Ball' : '🗺 Hole View';
+      return `
+        ${turnBanner}
+        <div class="spectate-bar">
+          <span class="stroke-badge">⛳ ${escapeHtml(m.lastHoleCallout ?? 'Finished')} (${p.strokes})</span>
+          <div class="spectate-target">
+            ${hasMultiple ? '<button class="chip-btn" data-action="spectate-prev" aria-label="Previous player">◀</button>' : ''}
+            <span class="spectate-label">👀 Watching <strong>${escapeHtml(target.alias)}</strong> (${target.strokes} str)</span>
+            ${hasMultiple ? '<button class="chip-btn" data-action="spectate-next" aria-label="Next player">▶</button>' : ''}
+          </div>
+          <button class="chip-btn" data-action="spectate-view">${viewLabel}</button>
+          <button class="chip-btn" data-action="toggle-scorecard">📋 Score</button>
+        </div>
+      `;
+    }
+
     const sunkCard =
       p.sunk && m.phase === 'clubhouse'
         ? `
@@ -354,7 +384,7 @@ export class DomUiController {
           ? `
             <div class="sunk-toast">
               <strong>⛳ ${escapeHtml(m.lastHoleCallout ?? 'In the Cup!')}</strong>
-              <span>${p.strokes} stroke${p.strokes === 1 ? '' : 's'} • Waiting for other players…</span>
+              <span>${p.strokes} stroke${p.strokes === 1 ? '' : 's'} • Finishing hole…</span>
             </div>
           `
           : '';
@@ -395,7 +425,13 @@ export class DomUiController {
           p.placingBall
             ? `<div class="roam-hint">Tap anywhere on the green to place your ball</div>`
             : `<div id="touch-putt-pad" class="touch-putt-pad ${p.armed ? 'armed' : ''}">
-                 ${p.ballAtRest ? (p.armed ? 'SWIPE UP & AIM ARC TO PUTT' : 'SWIPE UP FROM HERE TO PUTT') : 'BALL ROLLING…'}
+                 ${
+                   onCourse && !m.canPutt && !p.sunk
+                     ? `WAITING FOR ${escapeHtml((m.activeTurnAlias ?? 'NEXT PLAYER').toUpperCase())}…`
+                     : p.ballAtRest
+                       ? 'SWIPE UP FROM HERE • SPEED & ANGLE CONTROL PUTT'
+                       : 'BALL ROLLING…'
+                 }
                </div>`
         }
       </div>
@@ -452,6 +488,33 @@ export class DomUiController {
     }
   }
 
+  private renderBallColorPicker(selectedHex: string): string {
+    const normalized = selectedHex.toLowerCase();
+    const swatches = BALL_COLOR_PRESETS.map((preset) => {
+      const active = preset.hex.toLowerCase() === normalized;
+      return `<button
+        type="button"
+        class="ball-swatch ${active ? 'selected' : ''}"
+        style="background:${escapeHtml(preset.hex)}"
+        data-ball-color="${escapeHtml(preset.hex)}"
+        title="${escapeHtml(preset.name)}"
+        aria-label="Ball color ${escapeHtml(preset.name)}"
+        aria-pressed="${active ? 'true' : 'false'}"
+      ></button>`;
+    }).join('');
+    return `
+      <div class="ball-color-picker">
+        <span class="ball-color-label">Ball Color</span>
+        <div class="ball-swatch-row">
+          ${swatches}
+          <label class="ball-custom-wrap" title="Custom ball color">
+            <input type="color" class="ball-custom-input" data-custom-ball-color="1" value="${escapeHtml(selectedHex)}" aria-label="Custom ball color" />
+          </label>
+        </div>
+      </div>
+    `;
+  }
+
   private renderHomeTab(state: AppUiState): string {
     const roomSummary = state.activeRoom
       ? `Connected to <strong>${escapeHtml(state.activeRoom.name)}</strong> (Code: <code>${escapeHtml(state.activeRoom.code ?? '—')}</code>)`
@@ -465,6 +528,7 @@ export class DomUiController {
       <div class="section">
         <h1 class="panel-title">Welcome to the Clubhouse</h1>
         <p class="muted">${roomSummary}</p>
+        ${this.renderBallColorPicker(state.settings.ballColor)}
         <div class="card-grid">
           <button class="action-card accent-green" data-action="goto-solo">
             <strong>Play Solo</strong>
@@ -505,6 +569,7 @@ export class DomUiController {
     return `
       <div class="section">
         <h2 class="panel-subtitle">Solo Play (Offline Ready)</h2>
+        ${this.renderBallColorPicker(state.settings.ballColor)}
         <div class="stack">${cards}</div>
         <button class="primary-btn" data-action="start-solo">Launch Selected Course</button>
       </div>
@@ -633,7 +698,7 @@ export class DomUiController {
         return `
           <div class="player-row ${speaking ? 'speaking' : ''}">
             <div class="player-info">
-              <span class="swatch" style="background:${escapeHtml(p.avatarColor)}"></span>
+              <span class="swatch" style="background:${escapeHtml(p.ballColor)}" title="Ball color"></span>
               <div>
                 <strong>${escapeHtml(p.alias)}${isSelf ? ' (You)' : ''}</strong>
                 <div class="muted small">${escapeHtml(p.platform.toUpperCase())}${p.clientId === room.config.hostClientId ? ' • Host' : ''}</div>
@@ -712,6 +777,10 @@ export class DomUiController {
 
         <div class="divider"></div>
 
+        ${this.renderBallColorPicker(state.settings.ballColor)}
+
+        <div class="divider"></div>
+
         <h3 class="section-heading">Players in Room (${room.players.length})</h3>
         <div class="stack-sm">${playerRows || '<p class="muted small">Syncing players…</p>'}</div>
 
@@ -783,12 +852,11 @@ export class DomUiController {
           <input id="setting-mouse-sens" type="range" min="0.4" max="2.5" step="0.1" value="${s.mouseSensitivity}" />
         </label>
 
+        ${this.renderBallColorPicker(s.ballColor)}
+
         <label class="field-row">
-          <span>Avatar & Ball Color</span>
-          <div class="color-pair">
-            <input id="setting-avatar-color" type="color" value="${escapeHtml(s.avatarColor)}" title="Avatar Color" />
-            <input id="setting-ball-color" type="color" value="${escapeHtml(s.ballColor)}" title="Ball Color" />
-          </div>
+          <span>Avatar Color</span>
+          <input id="setting-avatar-color" type="color" value="${escapeHtml(s.avatarColor)}" title="Avatar Color" />
         </label>
       </div>
     `;
@@ -808,9 +876,21 @@ export class DomUiController {
     });
 
     const onClick = (action: string, fn: () => void) => {
-      const btn = this.root.querySelector(`[data-action="${action}"]`);
-      if (btn) btn.addEventListener('click', fn);
+      this.root.querySelectorAll(`[data-action="${action}"]`).forEach((btn) => {
+        btn.addEventListener('click', fn);
+      });
     };
+
+    const scorecardBackdrop = this.root.querySelector<HTMLElement>(
+      '[data-close-scorecard="1"]'
+    );
+    if (scorecardBackdrop) {
+      scorecardBackdrop.addEventListener('click', (e) => {
+        if (e.target === scorecardBackdrop) {
+          handlers.toggleScorecard?.();
+        }
+      });
+    }
 
     onClick('dismiss-banner', () => this.store.setStatusBanner(null));
     onClick('toggle-menu', () =>
@@ -841,7 +921,7 @@ export class DomUiController {
       handlers.enterPracticePutting?.();
     });
 
-    // Touch swipe Putt Pad listener
+    // Touch swipe Putt Pad listener (starts continuous swipe directly on pad)
     const touchPad = this.root.querySelector<HTMLElement>('#touch-putt-pad');
     if (touchPad) {
       touchPad.addEventListener(
@@ -849,11 +929,15 @@ export class DomUiController {
         (e) => {
           e.preventDefault();
           const t = e.changedTouches[0];
-          if (t) handlers.beginTouchPadSwing?.(t);
+          if (t) handlers.beginTouchPadSwing?.(t, touchPad);
         },
         { passive: false }
       );
     }
+
+    onClick('spectate-prev', () => handlers.cycleSpectateTarget?.(-1));
+    onClick('spectate-next', () => handlers.cycleSpectateTarget?.(1));
+    onClick('spectate-view', () => handlers.toggleSpectateView?.());
 
     // Unobtrusive side/corner Hold-to-Arm button for Magic Window phone swing
     const motionArmBtn =
@@ -1096,19 +1180,31 @@ export class DomUiController {
         });
       });
 
+    // Ball color swatches & custom color picker (Clubhouse, Solo, Room & Settings)
+    this.root
+      .querySelectorAll<HTMLButtonElement>('[data-ball-color]')
+      .forEach((btn) => {
+        btn.addEventListener('click', () => {
+          const hex = btn.dataset.ballColor;
+          if (hex) {
+            handlers.updateSettings?.({ ballColor: hex });
+          }
+        });
+      });
+
+    this.root
+      .querySelectorAll<HTMLInputElement>('[data-custom-ball-color]')
+      .forEach((input) => {
+        input.addEventListener('change', () => {
+          handlers.updateSettings?.({ ballColor: input.value });
+        });
+      });
+
     this.root
       .querySelector<HTMLInputElement>('#setting-avatar-color')
       ?.addEventListener('change', (e) => {
         handlers.updateSettings?.({
           avatarColor: (e.target as HTMLInputElement).value,
-        });
-      });
-
-    this.root
-      .querySelector<HTMLInputElement>('#setting-ball-color')
-      ?.addEventListener('change', (e) => {
-        handlers.updateSettings?.({
-          ballColor: (e.target as HTMLInputElement).value,
         });
       });
   }

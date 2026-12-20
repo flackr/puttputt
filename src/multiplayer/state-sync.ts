@@ -176,10 +176,75 @@ export class RoomStateSync {
         room.onBroadcasterChange((clientId) => {
           if (clientId === this.room.clientId) {
             void this.updateConfig({ hostClientId: clientId });
+            this.pruneDisconnectedPlayers();
           }
           this.emitSnapshot();
         })
       );
+    }
+
+    if (typeof room.onConnectionChange === 'function') {
+      this.unsubs.push(
+        room.onConnectionChange(() => {
+          if (this.room.isBroadcaster) {
+            this.pruneDisconnectedPlayers();
+          }
+          this.emitSnapshot();
+        })
+      );
+    }
+
+    if (typeof room.mesh?.onPeerLeft === 'function') {
+      this.unsubs.push(
+        room.mesh.onPeerLeft((leftClientId) => {
+          this.handlePeerDeparted(leftClientId);
+        })
+      );
+    }
+  }
+
+  private handlePeerDeparted(leftClientId: string): void {
+    if (!leftClientId || leftClientId === this.room.clientId) return;
+    if (this.room.isBroadcaster) {
+      try {
+        void this.state.eventual.at('players').at(leftClientId).delete();
+        void this.state.transient.at('poses').at(leftClientId).delete();
+        void this.state.transient.at('liveBalls').at(leftClientId).delete();
+      } catch {
+        // Ignore if room is closing
+      }
+    }
+    this.emitSnapshot();
+  }
+
+  /**
+   * When promoted to broadcaster (e.g. previous host closed their tab abruptly),
+   * prune any ghost players no longer present in the live Lobby peer directory.
+   */
+  private pruneDisconnectedPlayers(): void {
+    if (!this.room.isBroadcaster || typeof this.room.getPeers !== 'function') {
+      return;
+    }
+    try {
+      const peers = this.room.getPeers();
+      if (!Array.isArray(peers)) return;
+      const connectedIds = new Set<string>([
+        this.room.clientId,
+        ...peers.map((p) => p.clientId),
+      ]);
+      const rawPlayers =
+        (this.state
+          .at<Record<string, Partial<RoomPlayerProfile>>>('players')
+          .get() ?? {}) as Record<string, Partial<RoomPlayerProfile>>;
+      for (const cid of Object.keys(rawPlayers)) {
+        if (!connectedIds.has(cid)) {
+          void this.state.eventual.at('players').at(cid).delete();
+          void this.state.transient.at('poses').at(cid).delete();
+          void this.state.transient.at('liveBalls').at(cid).delete();
+        }
+      }
+    } catch {
+      // Ignore if mesh directory isn't populated yet
     }
   }
 

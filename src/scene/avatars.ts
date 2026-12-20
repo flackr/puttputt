@@ -12,6 +12,22 @@ export interface RemoteAvatarInput {
   speaking: boolean;
 }
 
+export const AVATAR_FADE_NEAR_M = 0.55;
+export const AVATAR_FADE_FAR_M = 1.35;
+
+/**
+ * Smoothly fades nearby player avatars to opacity 0 when close to the viewer's
+ * head so players standing near each other on tees or greens never block vision.
+ */
+export function computeAvatarProximityAlpha(distanceMeters: number): number {
+  if (distanceMeters <= AVATAR_FADE_NEAR_M) return 0;
+  if (distanceMeters >= AVATAR_FADE_FAR_M) return 1;
+  const u =
+    (distanceMeters - AVATAR_FADE_NEAR_M) /
+    (AVATAR_FADE_FAR_M - AVATAR_FADE_NEAR_M);
+  return u * u * (3 - 2 * u);
+}
+
 interface AvatarEntity {
   clientId: string;
   root: THREE.Group;
@@ -21,6 +37,7 @@ interface AvatarEntity {
   speakingRing: THREE.Mesh;
   nameSprite: THREE.Sprite;
   headMat: THREE.MeshLambertMaterial;
+  fadeMaterials: Array<THREE.Material & { opacity: number }>;
   targetHeadPos: THREE.Vector3;
   targetHeadQuat: THREE.Quaternion;
   targetPutterPos: THREE.Vector3;
@@ -29,6 +46,7 @@ interface AvatarEntity {
   alias: string;
   color: string;
   speaking: boolean;
+  currentAlpha: number;
 }
 
 function createNameplateTexture(alias: string): THREE.CanvasTexture | null {
@@ -75,19 +93,25 @@ function createNameplateTexture(alias: string): THREE.CanvasTexture | null {
   return tex;
 }
 
-function createPutterMesh(): THREE.Group {
+function createPutterMesh(): {
+  group: THREE.Group;
+  materials: Array<THREE.MeshLambertMaterial>;
+} {
   const putter = new THREE.Group();
   const shaftMat = new THREE.MeshLambertMaterial({
     color: 0xdbe4ea,
     flatShading: true,
+    transparent: true,
   });
   const gripMat = new THREE.MeshLambertMaterial({
     color: 0x1e293b,
     flatShading: true,
+    transparent: true,
   });
   const headMat = new THREE.MeshLambertMaterial({
     color: 0x475569,
     flatShading: true,
+    transparent: true,
   });
 
   const shaft = new THREE.Mesh(
@@ -111,7 +135,7 @@ function createPutterMesh(): THREE.Group {
   blade.position.set(0.04, 0.02, 0);
   putter.add(blade);
 
-  return putter;
+  return { group: putter, materials: [shaftMat, gripMat, headMat] };
 }
 
 /**
@@ -203,34 +227,32 @@ export class AvatarManager {
     const headMat = new THREE.MeshLambertMaterial({
       color: peer.avatarColor,
       flatShading: true,
+      transparent: true,
     });
     const head = new THREE.Mesh(new THREE.IcosahedronGeometry(0.16, 1), headMat);
     head.castShadow = true;
     headGroup.add(head);
 
     // Visor indicating look direction (-Z forward)
-    const visor = new THREE.Mesh(
-      new THREE.BoxGeometry(0.22, 0.08, 0.08),
-      new THREE.MeshLambertMaterial({
-        color: 0x0f172a,
-        flatShading: true,
-      })
-    );
+    const visorMat = new THREE.MeshLambertMaterial({
+      color: 0x0f172a,
+      flatShading: true,
+      transparent: true,
+    });
+    const visor = new THREE.Mesh(new THREE.BoxGeometry(0.22, 0.08, 0.08), visorMat);
     visor.position.set(0, 0.02, -0.13);
     headGroup.add(visor);
 
     // Spatial-voice speaking halo
     const ringGeo = new THREE.RingGeometry(0.21, 0.27, 18);
     ringGeo.rotateX(-Math.PI / 2);
-    const speakingRing = new THREE.Mesh(
-      ringGeo,
-      new THREE.MeshBasicMaterial({
-        color: 0x4ade80,
-        side: THREE.DoubleSide,
-        transparent: true,
-        opacity: 0.9,
-      })
-    );
+    const ringMat = new THREE.MeshBasicMaterial({
+      color: 0x4ade80,
+      side: THREE.DoubleSide,
+      transparent: true,
+      opacity: 0.9,
+    });
+    const speakingRing = new THREE.Mesh(ringGeo, ringMat);
     speakingRing.position.y = 0.22;
     speakingRing.visible = false;
     headGroup.add(speakingRing);
@@ -263,9 +285,18 @@ export class AvatarManager {
     bodyMesh.castShadow = true;
     root.add(bodyMesh);
 
-    const putterGroup = createPutterMesh();
+    const putterBuilt = createPutterMesh();
+    const putterGroup = putterBuilt.group;
     putterGroup.visible = false;
     root.add(putterGroup);
+
+    const fadeMaterials: Array<THREE.Material & { opacity: number }> = [
+      headMat,
+      visorMat,
+      ringMat,
+      spriteMat,
+      ...putterBuilt.materials,
+    ];
 
     return {
       clientId: peer.clientId,
@@ -276,6 +307,7 @@ export class AvatarManager {
       speakingRing,
       nameSprite,
       headMat,
+      fadeMaterials,
       targetHeadPos: new THREE.Vector3(...peer.headPos),
       targetHeadQuat: new THREE.Quaternion(...peer.headQuat),
       targetPutterPos: new THREE.Vector3(),
@@ -284,17 +316,19 @@ export class AvatarManager {
       alias: peer.alias,
       color: peer.avatarColor,
       speaking: peer.speaking,
+      currentAlpha: 1,
     };
   }
 
   private disposeEntity(entity: AvatarEntity): void {
-    entity.headMat.dispose();
     const spriteMat = entity.nameSprite.material as THREE.SpriteMaterial;
     spriteMat.map?.dispose();
-    spriteMat.dispose();
+    for (const mat of entity.fadeMaterials) {
+      mat.dispose();
+    }
   }
 
-  update(dt: number, elapsedSec: number): void {
+  update(dt: number, elapsedSec: number, localHeadPos?: Vec3Tuple): void {
     const lerpAlpha = 1 - Math.exp(-14 * dt);
 
     for (const entity of this.entities.values()) {
@@ -317,6 +351,33 @@ export class AvatarManager {
       if (entity.speaking) {
         const pulse = 1 + Math.sin(elapsedSec * 10) * 0.12;
         entity.speakingRing.scale.set(pulse, 1, pulse);
+      }
+
+      // Smoothly fade avatar to opacity 0 when close to the viewer so players never block views
+      let targetAlpha = 1;
+      if (localHeadPos) {
+        const dx = entity.headGroup.position.x - localHeadPos[0];
+        const dz = entity.headGroup.position.z - localHeadPos[2];
+        const horizDist = Math.hypot(dx, dz);
+        targetAlpha = computeAvatarProximityAlpha(horizDist);
+      }
+      entity.currentAlpha +=
+        (targetAlpha - entity.currentAlpha) * Math.min(1, dt * 16);
+
+      if (entity.currentAlpha <= 0.015) {
+        entity.root.visible = false;
+      } else {
+        entity.root.visible = true;
+        const writeDepth = entity.currentAlpha > 0.78;
+        for (const mat of entity.fadeMaterials) {
+          mat.opacity =
+            mat === entity.speakingRing.material
+              ? entity.currentAlpha * 0.9
+              : entity.currentAlpha;
+          if (mat !== entity.nameSprite.material) {
+            mat.depthWrite = writeDepth;
+          }
+        }
       }
     }
   }

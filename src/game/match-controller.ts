@@ -151,6 +151,137 @@ export function pickSkipTurnPlayer(
 }
 
 /**
+ * Computes the active match roster by removing players who left the room while
+ * preserving the original `turnOrder` and deterministically appending any newly
+ * present players.
+ */
+export function resolveActiveRoster(
+  turnOrder: readonly string[],
+  presentPlayerIds: readonly string[]
+): string[] {
+  const presentSet = new Set(presentPlayerIds);
+  const roster: string[] = [];
+  const seen = new Set<string>();
+
+  for (const cid of turnOrder) {
+    if (presentSet.has(cid) && !seen.has(cid)) {
+      roster.push(cid);
+      seen.add(cid);
+    }
+  }
+
+  const extras = presentPlayerIds.filter((cid) => !seen.has(cid)).sort();
+  for (const cid of extras) {
+    roster.push(cid);
+  }
+  return roster;
+}
+
+export interface MatchProgressReconciliation {
+  activeRoster: string[];
+  holeComplete: boolean;
+  shouldAdvanceTurn: boolean;
+  nextTurnClientId: string | null;
+}
+
+/**
+ * Reconciles active hole progress & turn ownership after any stroke or peer
+ * departure so remaining players can always continue the course cleanly.
+ */
+export function reconcileMatchProgress(params: {
+  mode: GameRoundMode;
+  turnOrder: readonly string[];
+  presentPlayerIds: readonly string[];
+  activeTurnClientId: string | null;
+  holeIndex: number;
+  par: number;
+  maxStrokesOverPar: number;
+  cupPosition: Vec3Tuple;
+  teePosition: Vec3Tuple;
+  scores: Readonly<Record<string, PlayerHoleScores>>;
+  committedBalls: Readonly<Record<string, CommittedBallState>>;
+}): MatchProgressReconciliation {
+  const activeRoster = resolveActiveRoster(
+    params.turnOrder,
+    params.presentPlayerIds
+  );
+  if (activeRoster.length === 0) {
+    return {
+      activeRoster,
+      holeComplete: false,
+      shouldAdvanceTurn: false,
+      nextTurnClientId: null,
+    };
+  }
+
+  const holeComplete = isHoleComplete(
+    activeRoster,
+    params.holeIndex,
+    params.par,
+    params.maxStrokesOverPar,
+    params.scores,
+    params.committedBalls
+  );
+  if (holeComplete) {
+    return {
+      activeRoster,
+      holeComplete: true,
+      shouldAdvanceTurn: false,
+      nextTurnClientId: null,
+    };
+  }
+
+  if (params.mode !== 'turn_based') {
+    return {
+      activeRoster,
+      holeComplete: false,
+      shouldAdvanceTurn: false,
+      nextTurnClientId: params.activeTurnClientId,
+    };
+  }
+
+  const activePresent =
+    params.activeTurnClientId !== null &&
+    activeRoster.includes(params.activeTurnClientId);
+  const activeFinished =
+    activePresent &&
+    isPlayerFinishedOnHole(
+      params.activeTurnClientId!,
+      params.holeIndex,
+      params.par,
+      params.maxStrokesOverPar,
+      params.scores,
+      params.committedBalls
+    );
+
+  if (!activePresent || activeFinished) {
+    const nextTurnClientId = pickNextTurnPlayer(
+      activeRoster,
+      params.holeIndex,
+      params.par,
+      params.maxStrokesOverPar,
+      params.cupPosition,
+      params.teePosition,
+      params.scores,
+      params.committedBalls
+    );
+    return {
+      activeRoster,
+      holeComplete: false,
+      shouldAdvanceTurn: nextTurnClientId !== params.activeTurnClientId,
+      nextTurnClientId,
+    };
+  }
+
+  return {
+    activeRoster,
+    holeComplete: false,
+    shouldAdvanceTurn: false,
+    nextTurnClientId: params.activeTurnClientId,
+  };
+}
+
+/**
  * Determines whether the local player is allowed to strike their ball right now.
  */
 export function canLocalPlayerPutt(params: {

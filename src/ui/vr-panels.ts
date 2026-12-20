@@ -1,4 +1,5 @@
 import * as THREE from 'three';
+import { BALL_COLOR_PRESETS } from '../core/settings.ts';
 import type { AppStore, AppUiState, CourseCatalogItem } from './store.ts';
 
 interface BoardButton {
@@ -11,6 +12,8 @@ interface BoardButton {
   h: number;
   accent?: string;
   primary?: boolean;
+  swatchColor?: string;
+  selected?: boolean;
   onClick: () => void;
 }
 
@@ -337,6 +340,22 @@ export class ClubhouseVrBoard {
       }
     );
 
+    // Ball Color Picker Strip (left column bottom)
+    const activeBallColor = state.settings.ballColor.toLowerCase();
+    BALL_COLOR_PRESETS.forEach((preset, idx) => {
+      list.push({
+        id: `btn-ball-color-${idx}`,
+        label: '',
+        x: 196 + idx * 52,
+        y: 616,
+        w: 44,
+        h: 44,
+        swatchColor: preset.hex,
+        selected: preset.hex.toLowerCase() === activeBallColor,
+        onClick: () => handlers.updateSettings?.({ ballColor: preset.hex }),
+      });
+    });
+
     // --- RIGHT COLUMN: Multiplayer Lobby, Rooms, Rules, Voice & Start Round ---
     if (!state.activeRoom) {
       if (!state.authUser) {
@@ -565,6 +584,7 @@ export class ClubhouseVrBoard {
       state.settings.handedness,
       state.settings.locomotionMode,
       state.settings.turnMode,
+      state.settings.ballColor,
       r?.name ?? '',
       r?.code ?? '',
       r?.players.length ?? 0,
@@ -660,9 +680,31 @@ export class ClubhouseVrBoard {
       );
     }
 
+    // Ball Color strip label
+    ctx.fillStyle = '#94d3b8';
+    ctx.font = 'bold 20px system-ui, sans-serif';
+    ctx.textAlign = 'left';
+    ctx.textBaseline = 'middle';
+    ctx.fillText('BALL COLOR:', 44, 638);
+
     // Draw all interactive buttons
     for (const btn of this.buttons) {
       const hovered = this.hoveredButtonId === btn.id;
+      if (btn.swatchColor) {
+        const cx = btn.x + btn.w * 0.5;
+        const cy = btn.y + btn.h * 0.5;
+        const rad = btn.w * 0.42;
+        ctx.beginPath();
+        ctx.arc(cx, cy, rad, 0, Math.PI * 2);
+        ctx.fillStyle = btn.swatchColor;
+        ctx.fill();
+        ctx.lineWidth = btn.selected ? 5 : hovered ? 4 : 2;
+        ctx.strokeStyle =
+          btn.selected || hovered ? '#ffffff' : 'rgba(255, 255, 255, 0.35)';
+        ctx.stroke();
+        continue;
+      }
+
       ctx.fillStyle = hovered
         ? 'rgba(255, 255, 255, 0.22)'
         : btn.primary

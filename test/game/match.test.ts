@@ -7,7 +7,13 @@ import {
   isHoleComplete,
   pickNextTurnPlayer,
   pickSkipTurnPlayer,
+  reconcileMatchProgress,
 } from '../../src/game/match-controller.ts';
+import {
+  AVATAR_FADE_FAR_M,
+  AVATAR_FADE_NEAR_M,
+  computeAvatarProximityAlpha,
+} from '../../src/scene/avatars.ts';
 import {
   buildScorecardRows,
   formatRelativePar,
@@ -199,5 +205,75 @@ describe('Scorecard, Solo round loop & Multiplayer match rules', () => {
     expect(solo.isNewPersonalBest).toBe(true);
     const totalPar = course.holes.reduce((s, h) => s + h.par, 0);
     expect(solo.personalBest?.bestStrokes).toBe(totalPar);
+  });
+
+  it('reconciles turn ownership and hole completion cleanly when a player leaves mid-hole', () => {
+    const cup: [number, number, number] = [0, 0, -6];
+    const tee: [number, number, number] = [0, 0, 4];
+
+    // Turn-based: p1 is active turn holder, then p1 leaves the room!
+    // p2 and p3 remain unfinished -> turn must immediately hand off to furthest remaining player (p3).
+    const afterActiveLeaves = reconcileMatchProgress({
+      mode: 'turn_based',
+      turnOrder: ['p1', 'p2', 'p3'],
+      presentPlayerIds: ['p2', 'p3'],
+      activeTurnClientId: 'p1',
+      holeIndex: 0,
+      par: 3,
+      maxStrokesOverPar: 5,
+      cupPosition: cup,
+      teePosition: tee,
+      scores: {},
+      committedBalls: {
+        p2: {
+          holeIndex: 0,
+          position: [0, 0, -2],
+          atRest: true,
+          sunk: false,
+          strokeCount: 1,
+          lastStrokeId: 'p2-0-1',
+        },
+        p3: {
+          holeIndex: 0,
+          position: [0, 0, 2],
+          atRest: true,
+          sunk: false,
+          strokeCount: 1,
+          lastStrokeId: 'p3-0-1',
+        },
+      },
+    });
+    expect(afterActiveLeaves.holeComplete).toBe(false);
+    expect(afterActiveLeaves.shouldAdvanceTurn).toBe(true);
+    expect(afterActiveLeaves.nextTurnClientId).toBe('p3');
+
+    // Simultaneous: p2 already sunk, p3 hasn't sunk yet -> p3 leaves!
+    // All remaining players ([p2]) are finished -> hole completes cleanly.
+    const afterUnfinishedLeaves = reconcileMatchProgress({
+      mode: 'simultaneous',
+      turnOrder: ['p2', 'p3'],
+      presentPlayerIds: ['p2'],
+      activeTurnClientId: null,
+      holeIndex: 0,
+      par: 3,
+      maxStrokesOverPar: 5,
+      cupPosition: cup,
+      teePosition: tee,
+      scores: {
+        p2: { strokesByHole: { 0: 2 }, sunkByHole: { 0: true } },
+      },
+      committedBalls: {},
+    });
+    expect(afterUnfinishedLeaves.holeComplete).toBe(true);
+    expect(afterUnfinishedLeaves.activeRoster).toEqual(['p2']);
+  });
+
+  it('fades nearby player avatars smoothly to opacity 0 to prevent blocking vision', () => {
+    expect(computeAvatarProximityAlpha(0)).toBe(0);
+    expect(computeAvatarProximityAlpha(AVATAR_FADE_NEAR_M)).toBe(0);
+    const mid = (AVATAR_FADE_NEAR_M + AVATAR_FADE_FAR_M) * 0.5;
+    expect(computeAvatarProximityAlpha(mid)).toBeCloseTo(0.5, 4);
+    expect(computeAvatarProximityAlpha(AVATAR_FADE_FAR_M)).toBe(1);
+    expect(computeAvatarProximityAlpha(4.0)).toBe(1);
   });
 });

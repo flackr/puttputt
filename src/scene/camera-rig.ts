@@ -343,6 +343,121 @@ export class CameraRigController {
   }
 
   /**
+   * Teleports the WebXR rig to a comfortable elevated gallery vantage point
+   * behind & slightly to the side of a spectated player's ball overlooking the
+   * ball-to-cup line (far enough back not to block or crowd them).
+   */
+  snapXrRigToSpectate(targetBallPos: Vec3Tuple, cupPos: Vec3Tuple): void {
+    const dx = cupPos[0] - targetBallPos[0];
+    const dz = cupPos[2] - targetBallPos[2];
+    const dist = Math.hypot(dx, dz);
+    const dirX = dist > 1e-3 ? dx / dist : 0;
+    const dirZ = dist > 1e-3 ? dz / dist : -1;
+    // Stand 2.1m behind and 1.1m to the side so we have a clear gallery angle
+    const rightX = -dirZ;
+    const rightZ = dirX;
+    const standX = targetBallPos[0] - dirX * 2.1 + rightX * 1.1;
+    const standZ = targetBallPos[2] - dirZ * 2.1 + rightZ * 1.1;
+    const sampledY = this.walkable?.sampleGroundHeight(
+      standX,
+      standZ,
+      targetBallPos[1]
+    );
+    const standY = sampledY ?? Math.max(-0.05, targetBallPos[1]);
+
+    // Face the midpoint between ball and cup
+    const lookX = targetBallPos[0] + dirX * Math.min(2.0, dist * 0.45) - standX;
+    const lookZ = targetBallPos[2] + dirZ * Math.min(2.0, dist * 0.45) - standZ;
+    const rigYaw = Math.atan2(-lookX, -lookZ);
+    this.xrRig.rotation.y = rigYaw;
+
+    const localX = this.renderer.xr.isPresenting ? this.camera.position.x : 0;
+    const localZ = this.renderer.xr.isPresenting ? this.camera.position.z : 0;
+    const cosR = Math.cos(rigYaw);
+    const sinR = Math.sin(rigYaw);
+    const worldOffX = localX * cosR + localZ * sinR;
+    const worldOffZ = -localX * sinR + localZ * cosR;
+
+    this.xrRig.position.set(standX - worldOffX, standY, standZ - worldOffZ);
+    this.targetXrFootY = standY;
+    this.xrRig.updateMatrixWorld(true);
+  }
+
+  /**
+   * Smooth gallery camera for spectating unfinished players after sinking out.
+   * - Follow mode: elevated broadcast angle behind the spectated ball looking toward the cup.
+   * - Overview mode: high panoramic vantage framing the entire hole so you can watch everyone.
+   */
+  updateSpectateCamera(
+    dt: number,
+    targetBallPos: Vec3Tuple,
+    cupPos: Vec3Tuple,
+    holeBounds: { min: THREE.Vector3; max: THREE.Vector3 },
+    overviewMode: boolean
+  ): void {
+    if (this.renderer.xr.isPresenting) return;
+
+    this.xrRig.position.set(0, 0, 0);
+    this.xrRig.rotation.set(0, 0, 0);
+
+    if (overviewMode) {
+      const cx = (holeBounds.min.x + holeBounds.max.x) * 0.5;
+      const cz = (holeBounds.min.z + holeBounds.max.z) * 0.5;
+      const cy = Math.max(holeBounds.min.y, 0);
+      const spanX = holeBounds.max.x - holeBounds.min.x;
+      const spanZ = holeBounds.max.z - holeBounds.min.z;
+      const span = Math.max(6, Math.hypot(spanX, spanZ));
+      const backDist = Math.min(18, span * 0.62 + 3.2);
+      const height = Math.min(14, span * 0.52 + 3.8);
+
+      // Gentle angled panoramic viewpoint overlooking the whole green
+      const dx = cupPos[0] - cx;
+      const dz = cupPos[2] - cz;
+      const d = Math.hypot(dx, dz);
+      const axisX = d > 1e-3 ? dx / d : 0.45;
+      const axisZ = d > 1e-3 ? dz / d : -0.89;
+      // Offset 32 degrees off-axis for depth perception
+      const cosA = 0.848;
+      const sinA = 0.53;
+      const viewX = axisX * cosA - axisZ * sinA;
+      const viewZ = axisX * sinA + axisZ * cosA;
+
+      this.desiredCamPos.set(
+        cx - viewX * backDist,
+        cy + height,
+        cz - viewZ * backDist
+      );
+      this.desiredLookAt.set(cx, cy + 0.15, cz);
+    } else {
+      const dx = cupPos[0] - targetBallPos[0];
+      const dz = cupPos[2] - targetBallPos[2];
+      const dist = Math.hypot(dx, dz);
+      const dirX = dist > 1e-3 ? dx / dist : 0;
+      const dirZ = dist > 1e-3 ? dz / dist : -1;
+      const rightX = -dirZ;
+      const rightZ = dirX;
+
+      // Elevated broadcast angle 2.8m behind + 0.65m off-center looking past the ball toward the cup
+      this.desiredCamPos.set(
+        targetBallPos[0] - dirX * 2.8 + rightX * 0.65,
+        targetBallPos[1] + 1.95,
+        targetBallPos[2] - dirZ * 2.8 + rightZ * 0.65
+      );
+      const lead = Math.min(2.2, dist * 0.45);
+      this.desiredLookAt.set(
+        targetBallPos[0] + dirX * lead,
+        targetBallPos[1] + 0.08,
+        targetBallPos[2] + dirZ * lead
+      );
+    }
+
+    const damp = 1 - Math.exp(-5.5 * dt);
+    this.camera.position.lerp(this.desiredCamPos, damp);
+    this.currentLookAt.lerp(this.desiredLookAt, damp);
+    this.camera.lookAt(this.currentLookAt);
+  }
+
+  /**
    * Snaps Desktop/Mobile camera, Free Walk feet, and Orbit focus cleanly to a
    * newly mounted hole's tee so advancing to the next hole starts right at the tee.
    */

@@ -206,6 +206,11 @@ export interface LobbyRoomLike {
   readonly voice: VoiceChatLike;
   readonly state: RoomSharedStateLike;
   readonly description?: StateNodeLike<string | null>;
+  readonly mesh?: {
+    onPeerLeft?(listener: (clientId: string) => void): () => void;
+    onPeerDisconnected?(listener: (clientId: string) => void): () => void;
+  };
+  getPeers?(): Array<{ clientId: string }>;
   defineState?(defaults: Record<string, unknown>): RoomSharedStateLike;
   now?(): number;
   onConnectionChange?(

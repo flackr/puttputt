@@ -130,7 +130,8 @@ export type ObstacleKind =
   | 'wedge_ramp'
   | 'boost_pad'
   | 'rotating_windmill'
-  | 'sliding_gate';
+  | 'sliding_gate'
+  | 'pendulum_blocker';
 
 export interface ObstacleInstance {
   id: string;
@@ -141,6 +142,8 @@ export interface ObstacleInstance {
   radius?: number;
   height?: number;
   material?: SurfaceMaterialId;
+  speed?: number;
+  amplitude?: number;
   rpm?: number;
   phaseOffset?: number;
   periodSec?: number;

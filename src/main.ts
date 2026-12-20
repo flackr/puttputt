@@ -3,12 +3,31 @@ import { SoundEffects } from './audio/sfx.ts';
 import { FixedStepLoop } from './core/loop.ts';
 import { loadSettings } from './core/settings.ts';
 import type { PlatformKind, Vec3Tuple } from './core/types.ts';
+import {
+  BUILTIN_COURSES,
+  getBuiltinCourseById,
+} from './course/builtin/catalog.ts';
 import { createClubhouseCourse } from './course/builtin/clubhouse.ts';
 import {
   compileHole,
   samplePlayableSurfaceHeight,
   type CompiledHole,
 } from './course/compiler.ts';
+import type { CourseDefinition } from './course/schema.ts';
+import {
+  SoloMatchSession,
+  canLocalPlayerPutt,
+  isHoleComplete,
+  pickNextTurnPlayer,
+  pickSkipTurnPlayer,
+} from './game/match-controller.ts';
+import {
+  buildScorecardRows,
+  getScoreCallout,
+  getStrokeCap,
+  loadPersonalBest,
+  type ScorecardPlayerInfo,
+} from './game/scorecard.ts';
 import {
   MotionSwingInput,
   type MagicWindowPose,
@@ -23,18 +42,22 @@ import {
 } from './multiplayer/lobby-client.ts';
 import type { LobbyRoomLike } from './multiplayer/lobby-types.ts';
 import { SpatialVoiceController } from './multiplayer/spatial-voice.ts';
-import { RoomStateSync } from './multiplayer/state-sync.ts';
+import {
+  RoomStateSync,
+  type SyncedRoomSnapshot,
+} from './multiplayer/state-sync.ts';
 import { FIXED_PHYSICS_DT } from './physics/constants.ts';
 import { createDefaultPutterState } from './physics/putter-impact.ts';
 import { WalkableCollider } from './physics/walkable.ts';
-import { PhysicsWorld } from './physics/world.ts';
+import { PhysicsWorld, type BallState } from './physics/world.ts';
 import { AvatarManager, type RemoteAvatarInput } from './scene/avatars.ts';
 import { BallVisual } from './scene/ball-visuals.ts';
 import { CameraRigController, type WorldPose } from './scene/camera-rig.ts';
 import { PutterVisual } from './scene/putter-visual.ts';
+import { RemoteBallManager } from './scene/remote-balls.ts';
 import { createSceneRenderer } from './scene/renderer.ts';
 import { DomUiController } from './ui/dom-ui.ts';
-import { AppStore } from './ui/store.ts';
+import { AppStore, DEFAULT_MATCH_HUD } from './ui/store.ts';
 import { ClubhouseVrBoard } from './ui/vr-panels.ts';
 import { VrWristMenu } from './ui/vr-wrist-menu.ts';
 
@@ -108,39 +131,16 @@ async function boot(): Promise<void> {
     }
   );
 
-  // 2. Compile & mount the First Environment: 3D Clubhouse & Practice Green
+  // 2. Active Course & Hole Lifecycle (starts in the 3D Clubhouse & Practice Green)
   const clubhouseCourse = createClubhouseCourse();
-  const clubhouseHole: CompiledHole = compileHole(
-    clubhouseCourse.holes[0],
-    clubhouseCourse.environment.terrainColor
-  );
-  sceneRenderer.scene.add(clubhouseHole.renderGroup);
-  sceneRenderer.applyEnvironment(
-    clubhouseCourse.environment,
-    clubhouseHole.bounds
-  );
-
-  // 3. Deterministic 240 Hz Physics World + Live Ball & Putter Visuals
-  const fixedLoop = new FixedStepLoop(FIXED_PHYSICS_DT, 8, 0.05);
-  const physics = new PhysicsWorld({
-    triangles: clubhouseHole.staticTriangles,
-    cups: clubhouseHole.cups.map((c) => ({
-      id: c.id,
-      position: c.position,
-      normal: c.normal,
-    })),
-    oobMinY: clubhouseCourse.holes[0].oobMinY,
-    waterLevel: clubhouseCourse.environment.waterLevel,
-    ballCollisions: false,
-  });
-  cameraRig.setWalkableCollider(
-    new WalkableCollider(clubhouseHole.staticTriangles)
-  );
-
   const LOCAL_BALL_ID = 'local-player';
-  const localBall = physics.spawnBall(LOCAL_BALL_ID, clubhouseHole.tee.position);
+  const fixedLoop = new FixedStepLoop(FIXED_PHYSICS_DT, 8, 0.05);
+
   const ballVisual = new BallVisual(initialSettings.ballColor);
   sceneRenderer.scene.add(ballVisual.group);
+
+  const remoteBalls = new RemoteBallManager();
+  sceneRenderer.scene.add(remoteBalls.group);
 
   const putterState = createDefaultPutterState();
   const putterVisual = new PutterVisual();
@@ -154,15 +154,54 @@ async function boot(): Promise<void> {
   sceneRenderer.scene.add(xrPutter.heldBallMesh);
   store.updatePutting({ motionPermission: motionSwing.getPermissionState() });
 
+  // Active hole / physics / match runtime state
+  let activeCourse: CourseDefinition = clubhouseCourse;
+  let activeHoleIndex = -1; // -1 = Clubhouse practice green, 0..N-1 = course hole
+  let activeHole: CompiledHole = compileHole(
+    clubhouseCourse.holes[0],
+    clubhouseCourse.environment.terrainColor
+  );
+  let physics: PhysicsWorld = new PhysicsWorld({
+    triangles: activeHole.staticTriangles,
+    cups: activeHole.cups.map((c) => ({
+      id: c.id,
+      position: c.position,
+      normal: c.normal,
+    })),
+    oobMinY: clubhouseCourse.holes[0].oobMinY,
+    waterLevel: clubhouseCourse.environment.waterLevel,
+    ballCollisions: false,
+  });
+  let localBall: BallState = physics.spawnBall(
+    LOCAL_BALL_ID,
+    activeHole.tee.position
+  );
+  let unsubPhysics: (() => void) | null = null;
+  let soloSession: SoloMatchSession | null = null;
+  let activeMatchStartTimeMs = Date.now();
+  let lastSyncedCommittedStrokeId: string | null = null;
+  let latestRoomSnapshot: SyncedRoomSnapshot | null = null;
+  let vrBoardRef: ClubhouseVrBoard | null = null;
+
+  sceneRenderer.scene.add(activeHole.renderGroup);
+  sceneRenderer.applyEnvironment(
+    clubhouseCourse.environment,
+    activeHole.bounds
+  );
+  cameraRig.setWalkableCollider(
+    new WalkableCollider(activeHole.staticTriangles)
+  );
+
   let aimYawRad = computeAimYawToward(
     localBall.position,
-    clubhouseHole.cups[0].position
+    activeHole.cups[0].position
   );
 
   const alignAimToNearestCup = (): void => {
-    let bestCup = clubhouseHole.cups[0];
+    if (activeHole.cups.length === 0) return;
+    let bestCup = activeHole.cups[0];
     let bestDist = Infinity;
-    for (const cup of clubhouseHole.cups) {
+    for (const cup of activeHole.cups) {
       const d = Math.hypot(
         cup.position[0] - localBall.position[0],
         cup.position[2] - localBall.position[2]
@@ -175,7 +214,7 @@ async function boot(): Promise<void> {
     aimYawRad = computeAimYawToward(localBall.position, bestCup.position);
   };
 
-  // Putting keyboard shortcuts (A/D aim, R align cup, T reset tee, Tab aerial preview)
+  // Putting & match keyboard shortcuts (A/D aim, R align cup, T reset tee, P place, S scorecard, Tab overview)
   const puttKeys = new Set<string>();
   window.addEventListener('keydown', (e) => {
     const active = document.activeElement;
@@ -188,13 +227,17 @@ async function boot(): Promise<void> {
       return;
     }
     puttKeys.add(e.code);
+    if (e.code === 'KeyS' && store.getState().match.phase !== 'clubhouse') {
+      store.toggleScorecardOpen();
+      return;
+    }
     if (!store.getState().putting.active) return;
 
     if (e.code === 'KeyR') {
       alignAimToNearestCup();
-    } else if (e.code === 'KeyT') {
+    } else if (e.code === 'KeyT' && store.getState().match.phase === 'clubhouse') {
       store.getHandlers().resetBallToTee?.();
-    } else if (e.code === 'KeyP') {
+    } else if (e.code === 'KeyP' && store.getState().match.phase === 'clubhouse') {
       store.getHandlers().togglePlaceBallMode?.();
     } else if (e.code === 'Escape' && store.getState().putting.placingBall) {
       store.getHandlers().togglePlaceBallMode?.();
@@ -207,63 +250,369 @@ async function boot(): Promise<void> {
     puttKeys.delete(e.code);
   });
 
-  // Subscribe to physics events for Web Audio SFX, VR haptics, and UI feedback
-  physics.onEvent((ev) => {
-    if (ev.type === 'putt') {
-      sfx.playPutt(ev.speed);
-      xrPutter.triggerImpactHaptic(ev.speed);
-      mouseSwing.notifyBallStruck();
-      touchSwing.notifyBallStruck();
-      motionSwing.notifyBallStruck();
-      store.updatePutting({
-        strokes: localBall.strokes,
-        ballAtRest: false,
-        armed: false,
-        lastPuttSpeed: ev.speed,
-      });
-    } else if (ev.type === 'bounce') {
-      sfx.playBounce(ev.speed, ev.material);
-    } else if (ev.type === 'rim') {
-      sfx.playRimRattle(ev.speed);
-    } else if (ev.type === 'sunk') {
-      sfx.playCupDrop();
-      const cup = clubhouseHole.cups.find((c) => c.id === ev.cupId);
-      store.updatePutting({
-        sunk: true,
-        sunkCupLabel: cup?.label ?? 'Cup',
-        strokes: ev.strokes,
-        ballAtRest: true,
-      });
-    } else if (ev.type === 'oob') {
-      if (ev.reason === 'water') {
-        sfx.playSplash();
-      } else {
-        sfx.playRimRattle(0.4);
+  // Forward declarations initialized below (needed by mountHole & physics callbacks)
+  let stateSync: RoomStateSync | null = null;
+
+  const broadcastLocalBallNow = (): void => {
+    if (!stateSync) return;
+    stateSync.publishLiveBall(
+      activeHoleIndex,
+      localBall.position,
+      localBall.velocity,
+      !localBall.atRest && !localBall.sunk,
+      localBall.sunk,
+      performance.now(),
+      true
+    );
+  };
+
+  const refreshSoloMatchHud = (): void => {
+    if (!soloSession) return;
+    const hole = soloSession.getCurrentHole();
+    const st = store.getState();
+    const soloPlayer: ScorecardPlayerInfo = {
+      clientId: soloSession.playerId,
+      alias: st.authUser?.alias ?? 'You',
+      ballColor: st.settings.ballColor,
+      avatarColor: st.settings.avatarColor,
+      isLocal: true,
+    };
+    const holePars = soloSession.course.holes.map((h) => h.par);
+    const rows = buildScorecardRows(
+      [soloPlayer],
+      { [soloSession.playerId]: soloSession.scores },
+      holePars
+    );
+    const cap = soloSession.getCurrentStrokeCap();
+    const callout =
+      soloSession.phase === 'hole_summary' ||
+      soloSession.phase === 'course_complete'
+        ? getScoreCallout(
+            soloSession.scores.strokesByHole[soloSession.holeIndex] ??
+              localBall.strokes,
+            hole.par,
+            soloSession.lastHoleHitCap
+          )
+        : null;
+    const pb =
+      soloSession.personalBest ?? loadPersonalBest(soloSession.course.id);
+
+    store.updateMatch({
+      phase: soloSession.phase,
+      isMultiplayer: false,
+      courseId: soloSession.course.id,
+      courseName: soloSession.course.name,
+      holeIndex: soloSession.holeIndex,
+      holeCount: soloSession.course.holes.length,
+      holeName: hole.name,
+      par: hole.par,
+      strokeCap: cap,
+      mode: 'simultaneous',
+      ballCollisions: false,
+      activeTurnClientId: soloSession.playerId,
+      activeTurnAlias: soloPlayer.alias,
+      isLocalTurn: true,
+      canPutt: soloSession.phase === 'playing' && !localBall.sunk,
+      holePars,
+      scorecardRows: rows,
+      lastHoleCallout: callout,
+      isNewPersonalBest: soloSession.isNewPersonalBest,
+      personalBestStrokes: pb?.bestStrokes ?? null,
+    });
+  };
+
+  const commitLocalBallToRoom = async (
+    sunk: boolean,
+    hitCap = false
+  ): Promise<void> => {
+    if (!stateSync) return;
+    const snap = stateSync.getSnapshot();
+    const cid = snap.localClientId;
+
+    // Collect any remote balls disturbed during a ball-collision stroke
+    const disturbedBalls: Array<{
+      clientId: string;
+      position: Vec3Tuple;
+      sunk: boolean;
+    }> = [];
+    if (snap.config.ballCollisions && snap.config.mode === 'turn_based') {
+      for (const b of physics.getAllBalls()) {
+        if (b.id === LOCAL_BALL_ID) continue;
+        disturbedBalls.push({
+          clientId: b.id,
+          position: [b.position[0], b.position[1], b.position[2]],
+          sunk: b.sunk,
+        });
       }
-      ballVisual.clearTrail();
-      alignAimToNearestCup();
-      store.updatePutting({
-        strokes: localBall.strokes,
-        ballAtRest: true,
-      });
-      store.setStatusBanner({
-        kind: 'info',
-        text:
-          ev.reason === 'off_green'
-            ? 'Ball stopped off the green (+1 stroke) — reset onto the green.'
-            : 'Out of bounds (+1 stroke) — ball returned to last safe lie.',
-      });
-    } else if (ev.type === 'rest') {
-      alignAimToNearestCup();
-      store.updatePutting({ ballAtRest: true });
     }
-  });
+
+    if (snap.match.phase !== 'playing' || activeHoleIndex < 0) {
+      await stateSync.commitBallAndScore({
+        holeIndex: -1,
+        position: localBall.position,
+        atRest: true,
+        sunk,
+        strokeCount: localBall.strokes,
+        recordScore: false,
+      });
+      return;
+    }
+
+    const holeDef = activeCourse.holes[activeHoleIndex];
+    const par = holeDef?.par ?? 3;
+    const cap = getStrokeCap(par, snap.config.maxStrokesOverPar);
+    const finalStrokes = hitCap ? cap : localBall.strokes;
+    const finished = sunk || finalStrokes >= cap;
+
+    // Build prospective committedBalls & scores to pick exact honor-order next turn
+    const nextCommitted = {
+      ...snap.committedBalls,
+      [cid]: {
+        holeIndex: activeHoleIndex,
+        position: [
+          localBall.position[0],
+          localBall.position[1],
+          localBall.position[2],
+        ] as Vec3Tuple,
+        atRest: true,
+        sunk: finished,
+        strokeCount: finalStrokes,
+        lastStrokeId: `${cid}-${activeHoleIndex}-${finalStrokes}`,
+      },
+    };
+    const prevScore = snap.scores[cid] ?? {
+      strokesByHole: {},
+      sunkByHole: {},
+    };
+    const nextScores = {
+      ...snap.scores,
+      [cid]: {
+        strokesByHole: {
+          ...prevScore.strokesByHole,
+          [activeHoleIndex]: finalStrokes,
+        },
+        sunkByHole: {
+          ...prevScore.sunkByHole,
+          [activeHoleIndex]: finished,
+        },
+      },
+    };
+
+    const cupPos = activeHole.cups[0]?.position ?? [0, 0, 0];
+    const turnOrder =
+      snap.match.turnOrder.length > 0
+        ? snap.match.turnOrder
+        : Object.keys(snap.players).sort();
+    const nextTurnClientId =
+      snap.config.mode === 'turn_based'
+        ? pickNextTurnPlayer(
+            turnOrder,
+            activeHoleIndex,
+            par,
+            snap.config.maxStrokesOverPar,
+            cupPos,
+            activeHole.tee.position,
+            nextScores,
+            nextCommitted
+          )
+        : undefined;
+
+    await stateSync.commitBallAndScore({
+      holeIndex: activeHoleIndex,
+      position: localBall.position,
+      atRest: true,
+      sunk: finished,
+      strokeCount: finalStrokes,
+      recordScore: true,
+      nextTurnClientId,
+      disturbedBalls,
+    });
+  };
+
+  const attachPhysicsEvents = (): void => {
+    unsubPhysics?.();
+    unsubPhysics = physics.onEvent((ev) => {
+      if (ev.type === 'ball_hit') {
+        sfx.playPutt(Math.min(2.5, ev.pair.impactSpeed * 0.8));
+        return;
+      }
+      if (ev.ballId !== LOCAL_BALL_ID) return;
+
+      if (ev.type === 'putt') {
+        sfx.playPutt(ev.speed);
+        xrPutter.triggerImpactHaptic(ev.speed);
+        mouseSwing.notifyBallStruck();
+        touchSwing.notifyBallStruck();
+        motionSwing.notifyBallStruck();
+        store.updatePutting({
+          strokes: localBall.strokes,
+          ballAtRest: false,
+          armed: false,
+          lastPuttSpeed: ev.speed,
+        });
+        if (soloSession) {
+          soloSession.recordLiveStrokes(localBall.strokes);
+          refreshSoloMatchHud();
+        }
+        broadcastLocalBallNow();
+      } else if (ev.type === 'bounce') {
+        sfx.playBounce(ev.speed, ev.material);
+        broadcastLocalBallNow();
+      } else if (ev.type === 'rim') {
+        sfx.playRimRattle(ev.speed);
+      } else if (ev.type === 'sunk') {
+        sfx.playCupDrop();
+        const cup = activeHole.cups.find((c) => c.id === ev.cupId);
+        const par =
+          activeHoleIndex >= 0
+            ? (activeCourse.holes[activeHoleIndex]?.par ?? 3)
+            : 2;
+        const callout = getScoreCallout(ev.strokes, par, false);
+
+        store.updatePutting({
+          sunk: true,
+          sunkCupLabel: cup?.label ?? 'Cup',
+          strokes: ev.strokes,
+          ballAtRest: true,
+        });
+        store.updateMatch({ lastHoleCallout: callout });
+        broadcastLocalBallNow();
+
+        if (soloSession) {
+          soloSession.completeCurrentHole(ev.strokes, false);
+          refreshSoloMatchHud();
+        } else if (stateSync) {
+          void commitLocalBallToRoom(true, false);
+        }
+      } else if (ev.type === 'oob') {
+        if (ev.reason === 'water') {
+          sfx.playSplash();
+        } else {
+          sfx.playRimRattle(0.4);
+        }
+        ballVisual.clearTrail();
+        alignAimToNearestCup();
+        store.updatePutting({
+          strokes: localBall.strokes,
+          ballAtRest: true,
+        });
+        store.setStatusBanner({
+          kind: 'info',
+          text:
+            ev.reason === 'off_green'
+              ? 'Ball stopped off the green (+1 stroke) — reset onto the green.'
+              : 'Out of bounds (+1 stroke) — ball returned to last safe lie.',
+        });
+        broadcastLocalBallNow();
+
+        // Check stroke cap after OOB penalty
+        const m = store.getState().match;
+        if (m.phase === 'playing' && localBall.strokes >= m.strokeCap) {
+          localBall.sunk = true;
+          store.updatePutting({ sunk: true, ballAtRest: true });
+          if (soloSession) {
+            soloSession.completeCurrentHole(localBall.strokes, true);
+            refreshSoloMatchHud();
+          } else if (stateSync) {
+            void commitLocalBallToRoom(true, true);
+          }
+        } else if (soloSession) {
+          soloSession.recordLiveStrokes(localBall.strokes);
+          refreshSoloMatchHud();
+        } else if (stateSync) {
+          void commitLocalBallToRoom(false, false);
+        }
+      } else if (ev.type === 'rest') {
+        alignAimToNearestCup();
+        store.updatePutting({ ballAtRest: true });
+        broadcastLocalBallNow();
+
+        const m = store.getState().match;
+        if (m.phase === 'playing' && localBall.strokes >= m.strokeCap) {
+          localBall.sunk = true;
+          store.updatePutting({ sunk: true, ballAtRest: true });
+          if (soloSession) {
+            soloSession.completeCurrentHole(localBall.strokes, true);
+            refreshSoloMatchHud();
+          } else if (stateSync) {
+            void commitLocalBallToRoom(true, true);
+          }
+        } else if (stateSync) {
+          void commitLocalBallToRoom(false, false);
+        }
+      }
+    });
+  };
+  attachPhysicsEvents();
+
+  /**
+   * Unmounts the current 3D hole, compiles and mounts the target hole (Clubhouse or
+   * any built-in/custom course hole), rebuilds PhysicsWorld + WalkableCollider, and
+   * snaps the ball to the tee.
+   */
+  const mountHole = (
+    course: CourseDefinition,
+    holeIndex: number,
+    isClubhouse: boolean
+  ): void => {
+    const holeDef = course.holes[Math.max(0, Math.min(course.holes.length - 1, holeIndex))];
+
+    sceneRenderer.scene.remove(activeHole.renderGroup);
+    activeHole.dispose();
+    remoteBalls.clear();
+
+    activeCourse = course;
+    activeHoleIndex = isClubhouse ? -1 : holeIndex;
+    activeHole = compileHole(holeDef, course.environment.terrainColor);
+    sceneRenderer.scene.add(activeHole.renderGroup);
+    sceneRenderer.applyEnvironment(course.environment, activeHole.bounds);
+
+    if (vrBoardRef) {
+      vrBoardRef.mesh.visible = isClubhouse;
+    }
+
+    const ballCollisions = Boolean(
+      latestRoomSnapshot?.config.ballCollisions && !isClubhouse
+    );
+    physics = new PhysicsWorld({
+      triangles: activeHole.staticTriangles,
+      cups: activeHole.cups.map((c) => ({
+        id: c.id,
+        position: c.position,
+        normal: c.normal,
+      })),
+      oobMinY: holeDef.oobMinY,
+      waterLevel: course.environment.waterLevel,
+      ballCollisions,
+    });
+    physics.setDynamicTriangles(activeHole.movingObstacles.dynamicTriangles);
+    localBall = physics.spawnBall(LOCAL_BALL_ID, activeHole.tee.position);
+    lastSyncedCommittedStrokeId = null;
+
+    cameraRig.setWalkableCollider(
+      new WalkableCollider(activeHole.staticTriangles)
+    );
+    ballVisual.clearTrail();
+    alignAimToNearestCup();
+    attachPhysicsEvents();
+
+    store.updatePutting({
+      strokes: 0,
+      ballAtRest: true,
+      sunk: false,
+      sunkCupLabel: null,
+      armed: false,
+      placingBall: false,
+    });
+
+    broadcastLocalBallNow();
+  };
 
   // 5. Mount Multiplayer Avatar Manager & World-Space VR Clubhouse Board
   const avatarManager = new AvatarManager();
   sceneRenderer.scene.add(avatarManager.group);
 
-  const boardTransform = clubhouseHole.boardMountTransform ?? {
+  const boardTransform = activeHole.boardMountTransform ?? {
     position: new THREE.Vector3(0, 1.53, -4.07),
     quaternion: new THREE.Quaternion(),
   };
@@ -272,6 +621,7 @@ async function boot(): Promise<void> {
     boardTransform.position,
     boardTransform.quaternion
   );
+  vrBoardRef = vrBoard;
   vrBoard.attachXrControllers(sceneRenderer.renderer, sceneRenderer.xrRig);
   sceneRenderer.scene.add(vrBoard.mesh);
 
@@ -295,9 +645,9 @@ async function boot(): Promise<void> {
   // Free Practice Ball Placement (click/tap anywhere on green when placingBall=true)
   const placeRaycaster = new THREE.Raycaster();
   const placePointerNdc = new THREE.Vector2();
-  const fairwayMesh = clubhouseHole.renderGroup.getObjectByName('surface:fairway');
   canvas.addEventListener('pointerdown', (e) => {
     const st = store.getState();
+    const fairwayMesh = activeHole.renderGroup.getObjectByName('surface:fairway');
     if (!st.putting.active || !st.putting.placingBall || !fairwayMesh) return;
     const rect = canvas.getBoundingClientRect();
     placePointerNdc.x = ((e.clientX - rect.left) / Math.max(1, rect.width)) * 2 - 1;
@@ -317,6 +667,8 @@ async function boot(): Promise<void> {
       });
       syncPuttingDrivers(true);
       sfx.playPutt(0.3);
+      broadcastLocalBallNow();
+      void commitLocalBallToRoom(false, false);
     }
   });
 
@@ -326,10 +678,152 @@ async function boot(): Promise<void> {
 
   // 7. Lobby Multiplayer & Spatial Voice Lifecycle
   const lobby = new LobbyAdapter();
-  let stateSync: RoomStateSync | null = null;
   let spatialVoice: SpatialVoiceController | null = null;
   let unsubSync: (() => void) | null = null;
   let unsubVoice: (() => void) | null = null;
+
+  const resolveCourseForRoom = (snap: SyncedRoomSnapshot): CourseDefinition => {
+    if (snap.course?.customPayload) {
+      return snap.course.customPayload;
+    }
+    const id = snap.course?.courseId ?? BUILTIN_COURSES[0].id;
+    return getBuiltinCourseById(id) ?? getBuiltinCourseById(BUILTIN_COURSES[0].id)!;
+  };
+
+  const applyMultiplayerSnapshot = (snap: SyncedRoomSnapshot): void => {
+    latestRoomSnapshot = snap;
+    store.applyRoomSnapshot(snap);
+    if (spatialVoice) {
+      spatialVoice.setSpatialMode(snap.config.spatialVoiceMode);
+    }
+    physics.ballCollisions = snap.config.ballCollisions;
+
+    const matchPhase = snap.match.phase;
+    if (matchPhase === 'clubhouse') {
+      if (activeHoleIndex >= 0 && !soloSession) {
+        mountHole(clubhouseCourse, 0, true);
+        store.setMode('clubhouse');
+        store.updateMatch({ ...DEFAULT_MATCH_HUD });
+        cameraRig.applyPreset('practice_green');
+      }
+      return;
+    }
+
+    // Active Multiplayer Match (`playing` | `hole_summary` | `course_complete`)
+    soloSession = null;
+    const course = resolveCourseForRoom(snap);
+    const holeIdx = Math.max(
+      0,
+      Math.min(course.holes.length - 1, snap.match.holeIndex)
+    );
+    activeMatchStartTimeMs = snap.match.startTimeMs || Date.now();
+
+    const needsMount =
+      activeCourse.id !== course.id || activeHoleIndex !== holeIdx;
+    if (needsMount) {
+      mountHole(course, holeIdx, false);
+      store.setMode('playing');
+      store.setMenuCollapsed(true);
+      store.updatePutting({ active: true });
+      syncPuttingDrivers(true);
+    }
+
+    // Reconcile local ball if another player disturbed it in Turn-Based + Collisions mode
+    const myCommitted = snap.committedBalls[snap.localClientId];
+    if (
+      myCommitted &&
+      myCommitted.holeIndex === holeIdx &&
+      myCommitted.lastStrokeId &&
+      myCommitted.lastStrokeId !== lastSyncedCommittedStrokeId &&
+      !myCommitted.lastStrokeId.startsWith(`${snap.localClientId}-`) &&
+      localBall.atRest
+    ) {
+      lastSyncedCommittedStrokeId = myCommitted.lastStrokeId;
+      localBall.position[0] = myCommitted.position[0];
+      localBall.position[1] = myCommitted.position[1];
+      localBall.position[2] = myCommitted.position[2];
+      localBall.lastSafePosition[0] = myCommitted.position[0];
+      localBall.lastSafePosition[1] = myCommitted.position[1];
+      localBall.lastSafePosition[2] = myCommitted.position[2];
+      alignAimToNearestCup();
+    }
+
+    const holeDef = course.holes[holeIdx];
+    const holePars = course.holes.map((h) => h.par);
+    const playersInfo: ScorecardPlayerInfo[] = Object.values(snap.players).map(
+      (pl) => ({
+        clientId: pl.clientId,
+        alias: pl.alias,
+        ballColor: pl.ballColor,
+        avatarColor: pl.avatarColor,
+        isLocal: pl.clientId === snap.localClientId,
+      })
+    );
+    const rows = buildScorecardRows(playersInfo, snap.scores, holePars);
+    const activeTurnId = snap.match.activeTurnClientId;
+    const activeTurnAlias = activeTurnId
+      ? (snap.players[activeTurnId]?.alias ?? 'Player')
+      : null;
+    const cap = getStrokeCap(holeDef.par, snap.config.maxStrokesOverPar);
+    const canPuttNow = canLocalPlayerPutt({
+      phase: matchPhase,
+      mode: snap.config.mode,
+      activeTurnClientId: activeTurnId,
+      localClientId: snap.localClientId,
+      localSunk: localBall.sunk,
+      localStrokes: localBall.strokes,
+      par: holeDef.par,
+      maxStrokesOverPar: snap.config.maxStrokesOverPar,
+    });
+
+    store.updateMatch({
+      phase: matchPhase,
+      isMultiplayer: true,
+      courseId: course.id,
+      courseName: course.name,
+      holeIndex: holeIdx,
+      holeCount: course.holes.length,
+      holeName: holeDef.name,
+      par: holeDef.par,
+      strokeCap: cap,
+      mode: snap.config.mode,
+      ballCollisions: snap.config.ballCollisions,
+      activeTurnClientId: activeTurnId,
+      activeTurnAlias,
+      isLocalTurn:
+        snap.config.mode !== 'turn_based' ||
+        activeTurnId === null ||
+        activeTurnId === snap.localClientId,
+      canPutt: canPuttNow,
+      holePars,
+      scorecardRows: rows,
+    });
+
+    // Broadcaster automatically transitions hole -> hole_summary / course_complete once all finish!
+    if (snap.isBroadcaster && matchPhase === 'playing') {
+      const rosterIds =
+        snap.match.turnOrder.length > 0
+          ? snap.match.turnOrder.filter((id) => Boolean(snap.players[id]))
+          : Object.keys(snap.players);
+      if (
+        rosterIds.length > 0 &&
+        isHoleComplete(
+          rosterIds,
+          holeIdx,
+          holeDef.par,
+          snap.config.maxStrokesOverPar,
+          snap.scores,
+          snap.committedBalls
+        )
+      ) {
+        const nextPhase =
+          holeIdx >= course.holes.length - 1
+            ? 'course_complete'
+            : 'hole_summary';
+        void stateSync?.setMatchPhase(nextPhase, holeIdx);
+      }
+    }
+  };
 
   const cleanupRoomSession = (): void => {
     unsubSync?.();
@@ -340,7 +834,9 @@ async function boot(): Promise<void> {
     spatialVoice = null;
     stateSync?.dispose();
     stateSync = null;
+    latestRoomSnapshot = null;
     avatarManager.syncPeers([]);
+    remoteBalls.clear();
     store.setActiveRoomMeta(null);
   };
 
@@ -363,11 +859,7 @@ async function boot(): Promise<void> {
     );
 
     unsubSync = stateSync.subscribe((snap) => {
-      store.applyRoomSnapshot(snap);
-      if (spatialVoice) {
-        spatialVoice.setSpatialMode(snap.config.spatialVoiceMode);
-      }
-      physics.ballCollisions = snap.config.ballCollisions;
+      applyMultiplayerSnapshot(snap);
     });
 
     await stateSync.waitUntilReady();
@@ -382,6 +874,9 @@ async function boot(): Promise<void> {
       ready: false,
       voiceJoined: false,
     });
+    // Immediately broadcast our ball on the Clubhouse practice green so friends see it right away!
+    broadcastLocalBallNow();
+    void commitLocalBallToRoom(localBall.sunk, false);
 
     let lastVoiceJoined = false;
     unsubVoice = spatialVoice.subscribe((voiceSnap) => {
@@ -515,15 +1010,114 @@ async function boot(): Promise<void> {
       });
     },
 
-    startSoloCourse() {
+    startSoloCourse(courseId) {
+      const course =
+        getBuiltinCourseById(courseId) ??
+        getBuiltinCourseById(BUILTIN_COURSES[0].id)!;
+      if (course.id === 'clubhouse-island') {
+        soloSession = null;
+        if (activeHoleIndex >= 0) {
+          mountHole(clubhouseCourse, 0, true);
+        }
+        store.setMode('clubhouse');
+        store.updateMatch({ ...DEFAULT_MATCH_HUD });
+        store.getHandlers().enterPracticePutting?.();
+        return;
+      }
+
+      soloSession = new SoloMatchSession(course, 'solo-player', 5, Date.now());
+      activeMatchStartTimeMs = soloSession.startTimeMs;
+      mountHole(course, 0, false);
       store.setMode('playing');
+      refreshSoloMatchHud();
       store.getHandlers().enterPracticePutting?.();
     },
 
     async startRoomMatch() {
-      await stateSync?.setMatchPhase('playing', 0);
-      store.setMode('playing');
-      store.getHandlers().enterPracticePutting?.();
+      if (!stateSync) {
+        store.getHandlers().startSoloCourse?.(store.getState().selectedSoloCourseId);
+        return;
+      }
+      const snap = stateSync.getSnapshot();
+      const selectedId = snap.course?.courseId ?? BUILTIN_COURSES[0].id;
+      const course =
+        snap.course?.customPayload ??
+        getBuiltinCourseById(selectedId) ??
+        getBuiltinCourseById(BUILTIN_COURSES[0].id)!;
+      if (!snap.course) {
+        await stateSync.selectCourse({
+          source: 'builtin',
+          courseId: course.id,
+          courseName: course.name,
+          courseHash: course.id,
+          holeCount: course.holes.length,
+        });
+      }
+      await stateSync.setMatchPhase('playing', 0, {
+        resetScores: true,
+        teePosition: course.holes[0].tee.position,
+      });
+    },
+
+    toggleScorecard() {
+      store.toggleScorecardOpen();
+    },
+
+    async advanceNextHole() {
+      if (soloSession) {
+        const hasNext = soloSession.advanceToNextHole();
+        if (hasNext) {
+          mountHole(soloSession.course, soloSession.holeIndex, false);
+          refreshSoloMatchHud();
+          store.updatePutting({ active: true });
+          syncPuttingDrivers(true);
+        } else {
+          refreshSoloMatchHud();
+        }
+        return;
+      }
+      if (stateSync) {
+        const snap = stateSync.getSnapshot();
+        const course = resolveCourseForRoom(snap);
+        const nextIdx = snap.match.holeIndex + 1;
+        if (nextIdx >= course.holes.length) {
+          await stateSync.setMatchPhase('course_complete', snap.match.holeIndex);
+        } else {
+          await stateSync.setMatchPhase('playing', nextIdx, {
+            teePosition: course.holes[nextIdx].tee.position,
+          });
+        }
+      }
+    },
+
+    async skipCurrentTurn() {
+      if (!stateSync) return;
+      const snap = stateSync.getSnapshot();
+      const course = resolveCourseForRoom(snap);
+      const holeDef = course.holes[snap.match.holeIndex];
+      if (!holeDef) return;
+      const order =
+        snap.match.turnOrder.length > 0
+          ? snap.match.turnOrder
+          : Object.keys(snap.players).sort();
+      const next = pickSkipTurnPlayer(
+        order,
+        snap.match.activeTurnClientId,
+        snap.match.holeIndex,
+        holeDef.par,
+        snap.config.maxStrokesOverPar,
+        snap.scores,
+        snap.committedBalls
+      );
+      await stateSync.setActiveTurn(next);
+    },
+
+    async playAgain() {
+      if (soloSession) {
+        store.getHandlers().startSoloCourse?.(soloSession.course.id);
+        return;
+      }
+      await store.getHandlers().startRoomMatch?.();
     },
 
     enterPracticePutting() {
@@ -534,7 +1128,7 @@ async function boot(): Promise<void> {
     },
 
     resetBallToTee() {
-      physics.resetBall(LOCAL_BALL_ID, clubhouseHole.tee.position, true);
+      physics.resetBall(LOCAL_BALL_ID, activeHole.tee.position, true);
       ballVisual.clearTrail();
       alignAimToNearestCup();
       store.updatePutting({
@@ -546,6 +1140,8 @@ async function boot(): Promise<void> {
         placingBall: false,
       });
       syncPuttingDrivers(store.getState().putting.active);
+      broadcastLocalBallNow();
+      void commitLocalBallToRoom(false, false);
     },
 
     togglePlaceBallMode() {
@@ -606,9 +1202,17 @@ async function boot(): Promise<void> {
     },
 
     returnToClubhouse() {
+      soloSession = null;
+      if (stateSync && stateSync.getSnapshot().match.phase !== 'clubhouse') {
+        void stateSync.setMatchPhase('clubhouse', 0);
+      }
+      if (activeHoleIndex >= 0) {
+        mountHole(clubhouseCourse, 0, true);
+      }
       store.setMode('clubhouse');
       store.setMenuCollapsed(false);
       store.updatePutting({ active: false });
+      store.updateMatch({ ...DEFAULT_MATCH_HUD });
       syncPuttingDrivers(false);
       cameraRig.applyPreset('practice_green');
     },
@@ -752,7 +1356,7 @@ async function boot(): Promise<void> {
   let lastPeerSyncMs = 0;
 
   const sampleGround = (x: number, z: number, hintY: number): number =>
-    samplePlayableSurfaceHeight(x, z, hintY, clubhouseHole.staticTriangles);
+    samplePlayableSurfaceHeight(x, z, hintY, activeHole.staticTriangles);
 
   sceneRenderer.renderer.setAnimationLoop((timeMs) => {
     // Never issue WebGL draw calls while context is lost
@@ -769,6 +1373,19 @@ async function boot(): Promise<void> {
       syncPuttingDrivers(currentState.putting.active);
     }
 
+    // 0. Update deterministic moving obstacles from synchronized match clock
+    if (activeHole.movingObstacles.hasObstacles()) {
+      const nowMs = stateSync ? stateSync.getRoomNowMs() : Date.now();
+      const matchElapsedSec = Math.max(
+        0,
+        (nowMs - activeMatchStartTimeMs) * 0.001
+      );
+      activeHole.movingObstacles.update(matchElapsedSec);
+    }
+
+    const canPuttRightNow =
+      currentState.match.phase === 'clubhouse' || currentState.match.canPutt;
+
     // 1. Update active physical putter driver (VR, Desktop Mouse, Mobile Touch, or Magic Window Motion)
     let shaftLengthMeters = 0.88;
     if (presenting) {
@@ -780,6 +1397,9 @@ async function boot(): Promise<void> {
         sceneRenderer.camera,
         sampleGround
       );
+      if (!canPuttRightNow) {
+        putterState.active = false;
+      }
       shaftLengthMeters = xrPutter.getShaftLength();
       if (xrRes.snapToBall) {
         alignAimToNearestCup();
@@ -789,7 +1409,7 @@ async function boot(): Promise<void> {
           currentState.settings.handedness
         );
       }
-      if (xrRes.dropBallPosition) {
+      if (xrRes.dropBallPosition && currentState.match.phase === 'clubhouse') {
         physics.dropBallFromAir(LOCAL_BALL_ID, xrRes.dropBallPosition);
         ballVisual.clearTrail();
         store.updatePutting({
@@ -798,12 +1418,17 @@ async function boot(): Promise<void> {
           sunkCupLabel: null,
         });
         sfx.playPutt(0.25);
+        broadcastLocalBallNow();
       }
     } else if (
       currentState.putting.active &&
-      (!currentState.menuCollapsed || currentState.putting.placingBall)
+      (!currentState.menuCollapsed ||
+        currentState.putting.placingBall ||
+        currentState.match.scorecardOpen ||
+        currentState.match.phase === 'hole_summary' ||
+        currentState.match.phase === 'course_complete')
     ) {
-      // Pause putting when menu overlay or free ball-placement mode is open
+      // Pause putting when menu, scorecard, summary modal, or placement mode is open
       putterState.active = false;
       putterState.visible = false;
     } else if (currentState.putting.active) {
@@ -816,7 +1441,10 @@ async function boot(): Promise<void> {
         aimYawRad -= aimSpeed * dt;
       }
 
-      if (currentState.platform === 'mobile') {
+      if (!canPuttRightNow) {
+        putterState.active = false;
+        putterState.visible = false;
+      } else if (currentState.platform === 'mobile') {
         aimYawRad += touchSwing.consumeAimYawDelta();
         if (currentState.settings.mobileSwingMode === 'motion') {
           motionSwing.update(
@@ -859,7 +1487,7 @@ async function boot(): Promise<void> {
     }
 
     // 2. Step deterministic 240 Hz physics + test unified putter-ball impact
-    if (putterState.active) {
+    if (putterState.active && canPuttRightNow) {
       physics.applyPutterStrike(LOCAL_BALL_ID, putterState);
     }
     fixedLoop.advance(dt, (subDt) => {
@@ -870,8 +1498,10 @@ async function boot(): Promise<void> {
     ballVisual.update(
       localBall,
       dt,
-      currentState.putting.active && !presenting ? aimYawRad : null,
-      clubhouseHole.cups
+      currentState.putting.active && !presenting && canPuttRightNow
+        ? aimYawRad
+        : null,
+      activeHole.cups
     );
     const useMagic =
       !presenting &&
@@ -902,7 +1532,7 @@ async function boot(): Promise<void> {
     vrBoard.updateXrPointer(sceneRenderer.renderer);
     vrWristMenu.update(sceneRenderer.renderer, sceneRenderer.camera);
 
-    // 4. Broadcast local head & putter pose + update remote avatars + 3D spatial voice
+    // 4. Broadcast local head, putter & live ball + update remote avatars, remote balls & spatial voice
     cameraRig.getListenerPose(listenerPose);
 
     if (stateSync) {
@@ -918,6 +1548,66 @@ async function boot(): Promise<void> {
             }
           : undefined
       );
+
+      // Stream local ball at 25 Hz while rolling (and periodic heartbeat at rest)
+      stateSync.publishLiveBall(
+        activeHoleIndex,
+        localBall.position,
+        localBall.velocity,
+        !localBall.atRest && !localBall.sunk,
+        localBall.sunk,
+        timeMs,
+        false
+      );
+
+      // Stream disturbed remote balls too during Turn-Based + Collisions shots
+      if (
+        latestRoomSnapshot?.config.ballCollisions &&
+        latestRoomSnapshot.config.mode === 'turn_based' &&
+        !localBall.atRest
+      ) {
+        for (const b of physics.getAllBalls()) {
+          if (b.id === LOCAL_BALL_ID || b.atRest) continue;
+          stateSync.publishLiveBall(
+            activeHoleIndex,
+            b.position,
+            b.velocity,
+            true,
+            b.sunk,
+            timeMs,
+            false,
+            b.id
+          );
+        }
+      }
+
+      // Smooth 60-90 Hz visual rendering of all remote peers' golf balls (Clubhouse & course!)
+      if (latestRoomSnapshot) {
+        const liveBalls = stateSync.getLiveBalls();
+        remoteBalls.sync({
+          localClientId: latestRoomSnapshot.localClientId,
+          activeHoleIndex,
+          activeTurnClientId: latestRoomSnapshot.match.activeTurnClientId,
+          players: latestRoomSnapshot.players,
+          liveBalls,
+          committedBalls: latestRoomSnapshot.committedBalls,
+          dt,
+          elapsedSec,
+        });
+
+        // Sync resting remote balls into PhysicsWorld when Ball Collisions is enabled
+        if (latestRoomSnapshot.config.ballCollisions && localBall.atRest) {
+          for (const [cid, info] of remoteBalls.getRemoteBallPositions()) {
+            physics.syncExternalBall(
+              cid,
+              info.pos,
+              info.vel,
+              info.moving,
+              info.sunk
+            );
+          }
+        }
+      }
 
       // Sync remote avatars & read Lobby poses at 20 Hz (not 60 Hz deep-cloning!)
       if (timeMs - lastPeerSyncMs >= 50) {

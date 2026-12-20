@@ -10,7 +10,7 @@ interface PoseSample {
   z: number;
 }
 
-const VELOCITY_WINDOW_SEC = 0.035; // 35 ms velocity smoothing window
+const VELOCITY_WINDOW_SEC = 0.022; // 22 ms velocity smoothing window (responsive on quick reversals)
 const RING_SIZE = 12;
 const MIN_SHAFT_LENGTH = 0.35; // meters
 const MAX_SHAFT_LENGTH = 1.35; // meters max extension toward ground level
@@ -50,6 +50,8 @@ export class XrPutterInput {
   private prevSnapPressed = false;
   private prevOffTriggerPressed = false;
   private holdingDropBall = false;
+  private wasTracking = false;
+  private lastSampleTimeSec = 0;
   private shaftLength = 0.88;
 
   // Scratch vectors/quaternions (zero per-frame allocations)
@@ -128,6 +130,8 @@ export class XrPutterInput {
       putterOut.visible = false;
       this.heldBallMesh.visible = false;
       this.holdingDropBall = false;
+      this.wasTracking = false;
+      this.ringCount = 0;
       this.activeGamepad = null;
       this.offHandGamepad = null;
       return { snapToBall: false, dropBallPosition: null };
@@ -202,6 +206,7 @@ export class XrPutterInput {
     if (dominantIndex < 0) {
       putterOut.active = false;
       putterOut.visible = false;
+      this.wasTracking = false;
       return { snapToBall: snapTriggered, dropBallPosition };
     }
 
@@ -278,23 +283,52 @@ export class XrPutterInput {
       }
     }
 
-    putterOut.previousPosition[0] = putterOut.position[0];
-    putterOut.previousPosition[1] = putterOut.position[1];
-    putterOut.previousPosition[2] = putterOut.position[2];
+    const frameDt = Math.max(0.004, elapsedSec - this.lastSampleTimeSec);
+    this.lastSampleTimeSec = elapsedSec;
+
+    if (!this.wasTracking) {
+      // First tracked frame: anchor previousPosition so there's no phantom jump sweep
+      putterOut.previousPosition[0] = this.clubHeadPos.x;
+      putterOut.previousPosition[1] = this.clubHeadPos.y;
+      putterOut.previousPosition[2] = this.clubHeadPos.z;
+      this.wasTracking = true;
+    } else {
+      putterOut.previousPosition[0] = putterOut.position[0];
+      putterOut.previousPosition[1] = putterOut.position[1];
+      putterOut.previousPosition[2] = putterOut.position[2];
+    }
 
     putterOut.position[0] = this.clubHeadPos.x;
     putterOut.position[1] = this.clubHeadPos.y;
     putterOut.position[2] = this.clubHeadPos.z;
 
+    const instVx = (this.clubHeadPos.x - putterOut.previousPosition[0]) / frameDt;
+    const instVy = (this.clubHeadPos.y - putterOut.previousPosition[1]) / frameDt;
+    const instVz = (this.clubHeadPos.z - putterOut.previousPosition[2]) / frameDt;
+
     const span = elapsedSec - oldest.timeSec;
     if (span > 0.004) {
-      putterOut.velocity[0] = (this.clubHeadPos.x - oldest.x) / span;
-      putterOut.velocity[1] = (this.clubHeadPos.y - oldest.y) / span;
-      putterOut.velocity[2] = (this.clubHeadPos.z - oldest.z) / span;
+      const winVx = (this.clubHeadPos.x - oldest.x) / span;
+      const winVy = (this.clubHeadPos.y - oldest.y) / span;
+      const winVz = (this.clubHeadPos.z - oldest.z) / span;
+      // If the player just reversed from backswing into forward stroke within the
+      // smoothing window, window velocity can cancel out — trust instantaneous frame velocity!
+      const align = winVx * instVx + winVy * instVy + winVz * instVz;
+      const instSpdSq = instVx * instVx + instVy * instVy + instVz * instVz;
+      const winSpdSq = winVx * winVx + winVy * winVy + winVz * winVz;
+      if (align < 0 || instSpdSq > winSpdSq * 2.25) {
+        putterOut.velocity[0] = instVx;
+        putterOut.velocity[1] = instVy;
+        putterOut.velocity[2] = instVz;
+      } else {
+        putterOut.velocity[0] = winVx * 0.6 + instVx * 0.4;
+        putterOut.velocity[1] = winVy * 0.6 + instVy * 0.4;
+        putterOut.velocity[2] = winVz * 0.6 + instVz * 0.4;
+      }
     } else {
-      putterOut.velocity[0] = 0;
-      putterOut.velocity[1] = 0;
-      putterOut.velocity[2] = 0;
+      putterOut.velocity[0] = instVx;
+      putterOut.velocity[1] = instVy;
+      putterOut.velocity[2] = instVz;
     }
 
     putterOut.faceNormal[0] = this.faceNormal.x;

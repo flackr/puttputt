@@ -97,6 +97,7 @@ function isPlayableGreenMaterial(material: SurfaceMaterialId): boolean {
  */
 export class PhysicsWorld {
   private readonly bvh: TriangleBVH;
+  private dynamicTriangles: readonly PhysicsTriangle[] = [];
   private readonly cups: readonly PhysicsCupTarget[];
   private readonly oobMinY: number;
   private readonly waterLevel: number | undefined;
@@ -223,6 +224,40 @@ export class PhysicsWorld {
     ball.slowSettleTimer = 0;
     ball.cupSettleTimer = 0;
     ball.strikeCooldown = 0.25;
+  }
+
+  setDynamicTriangles(triangles: readonly PhysicsTriangle[]): void {
+    this.dynamicTriangles = triangles;
+  }
+
+  removeBall(id: string): void {
+    this.balls.delete(id);
+  }
+
+  /**
+   * Synchronizes a remote multiplayer peer's ball into the local physics world
+   * (used when `ballCollisions: true` so local putts can bounce off friends' balls).
+   */
+  syncExternalBall(
+    id: string,
+    position: Vec3Tuple,
+    velocity: Vec3Tuple,
+    moving: boolean,
+    sunk: boolean
+  ): BallState {
+    let ball = this.balls.get(id);
+    if (!ball) {
+      ball = this.spawnBall(id, [position[0], position[1] - BALL_RADIUS, position[2]]);
+    }
+    ball.position[0] = position[0];
+    ball.position[1] = position[1];
+    ball.position[2] = position[2];
+    ball.velocity[0] = velocity[0];
+    ball.velocity[1] = velocity[1];
+    ball.velocity[2] = velocity[2];
+    ball.atRest = !moving;
+    ball.sunk = sunk;
+    return ball;
   }
 
   getBall(id: string): BallState | undefined {
@@ -365,14 +400,13 @@ export class PhysicsWorld {
       // Strongly prefer actual turf/playable surfaces over curb/wall bevels so a
       // ball resting right against a wood bumper on a banked ramp stays ON the green!
       const priority =
-        material === 'fairway' ||
-        material === 'sand' ||
-        material === 'ice' ||
-        material === 'boost'
-          ? 2
-          : material === 'rough'
-            ? 1
-            : 0;
+        material === 'sand' || material === 'ice' || material === 'boost'
+          ? 3
+          : material === 'fairway'
+            ? 2
+            : material === 'rough'
+              ? 1
+              : 0;
       if (
         !ball.grounded ||
         priority > bestGroundPriority ||
@@ -441,6 +475,22 @@ export class PhysicsWorld {
         );
       }
 
+      const staticCount = this.bvh.triangles.length;
+      for (let i = 0; i < this.dynamicTriangles.length; i++) {
+        sweepSphereAgainstTriangle(
+          p0x,
+          p0y,
+          p0z,
+          dx,
+          dy,
+          dz,
+          BALL_RADIUS,
+          this.dynamicTriangles[i],
+          staticCount + i,
+          this.scratchHit
+        );
+      }
+
       if (this.scratchHit.triIndex < 0 || this.scratchHit.t > 1) {
         // Free path for the rest of this substep!
         ball.position[0] = p1x;
@@ -451,7 +501,10 @@ export class PhysicsWorld {
 
       // Advance ball right to the exact point of impact on the ray (minus tiny skin margin)
       const hitT = Math.max(0, this.scratchHit.t);
-      const tri = this.bvh.triangles[this.scratchHit.triIndex];
+      const tri =
+        this.scratchHit.triIndex < staticCount
+          ? this.bvh.triangles[this.scratchHit.triIndex]
+          : this.dynamicTriangles[this.scratchHit.triIndex - staticCount];
       let nx = this.scratchHit.normalX;
       let ny = this.scratchHit.normalY;
       let nz = this.scratchHit.normalZ;
@@ -531,8 +584,13 @@ export class PhysicsWorld {
     );
 
     for (let iter = 0; iter < 2; iter++) {
-      for (let i = 0; i < this.candidateIndices.length; i++) {
-        const tri = this.bvh.triangles[this.candidateIndices[i]];
+      const totalCands =
+        this.candidateIndices.length + this.dynamicTriangles.length;
+      for (let i = 0; i < totalCands; i++) {
+        const tri =
+          i < this.candidateIndices.length
+            ? this.bvh.triangles[this.candidateIndices[i]]
+            : this.dynamicTriangles[i - this.candidateIndices.length];
         closestPointOnTriangle(
           ball.position[0],
           ball.position[1],
@@ -639,7 +697,7 @@ export class PhysicsWorld {
       const tSpeed = Math.hypot(tvx, tvy, tvz);
 
       if (tSpeed > 1e-6) {
-        const decel = (props.rollingFriction * GRAVITY * ny + 0.16 * tSpeed) * dt;
+        const decel = (props.rollingFriction * GRAVITY * ny + 0.11 * tSpeed) * dt;
         const nextSpeed = Math.max(0, tSpeed - decel);
         const ratio = nextSpeed / tSpeed;
         ball.velocity[0] = tvx * ratio + vn * nx;

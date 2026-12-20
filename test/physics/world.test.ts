@@ -73,10 +73,10 @@ describe('Deterministic 240 Hz mini-golf physics & cup cutouts', () => {
     world.applyBallImpulse('p1', [0, 0, -3.0]);
     stepSeconds(world, 6);
 
-    // Realistic mini-golf carpet roll: ~3 m putt stops cleanly near z ≈ 0
+    // Realistic mini-golf felt roll: 3 m/s putt rolls ~4.2 m and stops cleanly
     expect(ball.atRest).toBe(true);
-    expect(ball.position[2]).toBeLessThan(0.5);
-    expect(ball.position[2]).toBeGreaterThan(-0.8);
+    expect(ball.position[2]).toBeLessThan(0.0);
+    expect(ball.position[2]).toBeGreaterThan(-1.6);
     expect(ball.position[1]).toBeCloseTo(BALL_RADIUS, 3);
     expect(events.some((e) => e.type === 'rest')).toBe(true);
   });
@@ -551,5 +551,64 @@ describe('Deterministic 240 Hz mini-golf physics & cup cutouts', () => {
     expect(bz).toBeGreaterThan(-4.15);
 
     compiled.dispose();
+  });
+
+  it('never misses fast 1-frame VR swings, diagonal heel/toe sweeps, or back-face symmetric blade swings', () => {
+    // 1. Ultra-fast 70 cm 1-frame swing jumping completely past the ball
+    const b1 = {
+      position: [0, BALL_RADIUS, 0] as [number, number, number],
+      velocity: [0, 0, 0] as [number, number, number],
+      atRest: true,
+      sunk: false,
+      strikeCooldown: 0,
+    };
+    const p1 = createDefaultPutterState();
+    p1.active = true;
+    p1.previousPosition = [0, BALL_RADIUS, 0.35];
+    p1.position = [0, BALL_RADIUS, -0.35];
+    p1.velocity = [0, 0, -5.0];
+    p1.faceNormal = [0, 0, -1];
+    p1.rightAxis = [1, 0, 0];
+    const hit1 = resolvePutterImpact(p1, b1);
+    expect(hit1).not.toBeNull();
+    expect(b1.velocity[2]).toBeLessThan(-3.0);
+
+    // 2. Diagonal sweep where blade heel/toe clips the ball even though center path passes off-axis
+    const b2 = {
+      position: [0.045, BALL_RADIUS, 0] as [number, number, number],
+      velocity: [0, 0, 0] as [number, number, number],
+      atRest: true,
+      sunk: false,
+      strikeCooldown: 0,
+    };
+    const p2 = createDefaultPutterState();
+    p2.active = true;
+    p2.previousPosition = [-0.03, BALL_RADIUS, 0.25];
+    p2.position = [0.09, BALL_RADIUS, -0.25];
+    p2.velocity = [0.4, 0, -2.5];
+    p2.faceNormal = [0, 0, -1];
+    p2.rightAxis = [1, 0, 0];
+    const hit2 = resolvePutterImpact(p2, b2);
+    expect(hit2).not.toBeNull();
+    expect(b2.velocity[2]).toBeLessThan(-1.5);
+
+    // 3. Back-face symmetric blade swing (faceNormal points +Z while swinging fast along -Z)
+    const b3 = {
+      position: [0, BALL_RADIUS, 0] as [number, number, number],
+      velocity: [0, 0, 0] as [number, number, number],
+      atRest: true,
+      sunk: false,
+      strikeCooldown: 0,
+    };
+    const p3 = createDefaultPutterState();
+    p3.active = true;
+    p3.previousPosition = [0, BALL_RADIUS, 0.2];
+    p3.position = [0, BALL_RADIUS, -0.2];
+    p3.velocity = [0, 0, -2.4];
+    p3.faceNormal = [0, 0, 1]; // opposite face!
+    p3.rightAxis = [-1, 0, 0];
+    const hit3 = resolvePutterImpact(p3, b3);
+    expect(hit3).not.toBeNull();
+    expect(b3.velocity[2]).toBeLessThan(-1.5);
   });
 });

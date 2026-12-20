@@ -61,16 +61,16 @@ Make putting feel crisp, physical, and genuinely skill-based across VR, Desktop,
 
 Turn the physics and Lobby foundation into a complete playable multiplayer mini-golf match.
 
-- [ ] Implement `src/game/scorecard.ts` and `src/game/match-controller.ts`:
+- [x] Implement `src/game/scorecard.ts` and `src/game/match-controller.ts`:
   - Solo mode (offline, instant hole progression, personal best tracking in `localStorage`).
   - Multiplayer **Simultaneous** mode (local ball authority + `transient` live ball streaming + `ordered` resting state & score commits).
   - Multiplayer **Turn-Based** mode (honor order — furthest from cup putts next, spectate active player, turn timer / skip option).
   - Optional **Ball-to-Ball Collisions** toggle in room settings (turn-based multi-ball transaction + simultaneous broadcaster collision resolution).
   - Stroke cap (default `par + 5`), hole transition summary, final course podium/scorecard, and "Return to Clubhouse" / "Play Again" flow.
-- [ ] Implement deterministic animated obstacles (`rotating_windmill`, `sliding_gate`, `pendulum_blocker`) driven by `room.now() - match.startTimeMs`.
-- [ ] Implement in-game HUD (`src/ui/dom-ui.ts` & `src/ui/vr-panels.ts`): hole info, par/strokes, live multiplayer scorecard, quick reset-to-ball, aerial hole preview, voice mute/participants bar, VR wrist/pause menu.
-- [ ] Author first complete built-in 9-hole course (`src/course/builtin/courses/coastal-breeze.ts`): showcasing modular straights/bends/ramps, smooth banked spline holes, sculpted sloped greens, sand/water hazards, boost pads, and a windmill hole.
-- [ ] Write Jest tests in `test/game/` and `test/multiplayer/` covering turn order, simultaneous scoring convergence, OOB penalty accounting, and broadcaster failover.
+- [x] Implement deterministic animated obstacles (`rotating_windmill`, `sliding_gate`, `pendulum_blocker`) driven by `room.now() - match.startTimeMs`.
+- [x] Implement in-game HUD (`src/ui/dom-ui.ts` & `src/ui/vr-panels.ts`): hole info, par/strokes, live multiplayer scorecard, quick reset-to-ball, aerial hole preview, voice mute/participants bar, VR wrist/pause menu.
+- [x] Author first complete built-in 9-hole course (`src/course/builtin/courses/coastal-breeze.ts`): showcasing modular straights/bends/ramps, smooth banked spline holes, sculpted sloped greens, sand/water hazards, boost pads, and a windmill hole.
+- [x] Write Jest tests in `test/game/` and `test/multiplayer/` covering turn order, simultaneous scoring convergence, OOB penalty accounting, and broadcaster failover.
 
 **Exit Criteria:** A group of friends across VR, desktop, and mobile can connect in the Clubhouse, configure Turn-Based or Simultaneous rules (with or without ball collisions), play all 9 holes together with spatial voice chat, and view final scores.
 

@@ -31,8 +31,32 @@ export interface RoomMatchState {
   matchId: string;
   startTimeMs: number;
   holeIndex: number;
+  holeStartedAtMs: number;
   turnOrder: string[];
   activeTurnClientId: string | null;
+}
+
+export interface PlayerHoleScores {
+  strokesByHole: Record<number, number>;
+  sunkByHole: Record<number, boolean>;
+}
+
+export interface CommittedBallState {
+  holeIndex: number; // -1 = Clubhouse practice green, 0..N-1 = course hole
+  position: Vec3Tuple;
+  atRest: boolean;
+  sunk: boolean;
+  strokeCount: number;
+  lastStrokeId: string | null;
+}
+
+export interface TransientBallState {
+  t: number; // Sender room.now() timestamp (ms)
+  holeIndex: number; // -1 = Clubhouse practice green, 0..N-1 = course hole
+  pos: Vec3Tuple;
+  vel: Vec3Tuple;
+  moving: boolean;
+  sunk: boolean;
 }
 
 export interface RoomPlayerProfile {
@@ -60,8 +84,11 @@ export interface SyncedRoomSnapshot {
   config: RoomMatchConfig;
   course: RoomSelectedCourse | null;
   match: RoomMatchState;
+  scores: Record<string, PlayerHoleScores>;
+  committedBalls: Record<string, CommittedBallState>;
   players: Record<string, RoomPlayerProfile>;
   poses: Record<string, TransientAvatarPose>;
+  liveBalls: Record<string, TransientBallState>;
   isBroadcaster: boolean;
   localClientId: string;
 }
@@ -79,6 +106,7 @@ export const DEFAULT_MATCH_STATE: RoomMatchState = {
   matchId: '',
   startTimeMs: 0,
   holeIndex: 0,
+  holeStartedAtMs: 0,
   turnOrder: [],
   activeTurnClientId: null,
 };
@@ -86,9 +114,9 @@ export const DEFAULT_MATCH_STATE: RoomMatchState = {
 /**
  * Headless-testable Lobby shared-state synchronization manager.
  * Enforces Lobby's consistency discipline:
- *  - ordered: config, selected course, match flow
+ *  - ordered: config, selected course, match flow, authoritative scores & committed resting balls
  *  - eventual: player roster & customization
- *  - transient: high-frequency 3D avatar head/putter poses
+ *  - transient: high-frequency 3D avatar head/putter poses & rolling liveBalls (~25 Hz)
  */
 export class RoomStateSync {
   private readonly room: LobbyRoomLike;
@@ -98,6 +126,9 @@ export class RoomStateSync {
 
   private lastPoseSentMs = 0;
   private readonly poseIntervalMs = 50; // 20 Hz transient pose streaming
+  private lastBallSentMs = 0;
+  private readonly ballMovingIntervalMs = 40; // 25 Hz while rolling
+  private readonly ballRestIntervalMs = 450; // lightweight heartbeat when resting
 
   constructor(room: LobbyRoomLike) {
     this.room = room;
@@ -107,18 +138,23 @@ export class RoomStateSync {
             config: { ...DEFAULT_ROOM_CONFIG, hostClientId: room.clientId },
             course: null,
             match: { ...DEFAULT_MATCH_STATE },
+            scores: {},
+            committedBalls: {},
             players: {},
             poses: {},
+            liveBalls: {},
           })
         : room.state;
 
     const notify = () => this.emitSnapshot();
-    // Subscribe UI updates to durable state only (never transient 20 Hz poses,
-    // which are read directly inside the 3D render loop!)
+    // Subscribe UI/match updates to durable state only (never 25 Hz transient poses/liveBalls,
+    // which are read directly inside the 3D render loop with zero UI re-renders!)
     this.unsubs.push(
       this.state.at('config').on(notify),
       this.state.at('course').on(notify),
       this.state.at('match').on(notify),
+      this.state.at('scores').on(notify),
+      this.state.at('committedBalls').on(notify),
       this.state.at('players').on(notify)
     );
 
@@ -132,6 +168,10 @@ export class RoomStateSync {
         })
       );
     }
+  }
+
+  getRoomNowMs(): number {
+    return typeof this.room.now === 'function' ? this.room.now() : Date.now();
   }
 
   async waitUntilReady(): Promise<void> {
@@ -156,18 +196,37 @@ export class RoomStateSync {
       {}) as Record<string, TransientAvatarPose>;
   }
 
+  /**
+   * Lightweight live ball read for the 3D animation loop (~60 Hz visual sync).
+   */
+  getLiveBalls(): Record<string, TransientBallState> {
+    return (this.state
+      .at<Record<string, TransientBallState>>('liveBalls')
+      .get() ?? {}) as Record<string, TransientBallState>;
+  }
+
   getSnapshot(): SyncedRoomSnapshot {
     const rawConfig =
-      (this.state.at<Partial<RoomMatchConfig>>('config').get() ?? {}) as Partial<RoomMatchConfig>;
+      (this.state.at<Partial<RoomMatchConfig>>('config').get() ??
+        {}) as Partial<RoomMatchConfig>;
     const rawMatch =
-      (this.state.at<Partial<RoomMatchState>>('match').get() ?? {}) as Partial<RoomMatchState>;
+      (this.state.at<Partial<RoomMatchState>>('match').get() ??
+        {}) as Partial<RoomMatchState>;
     const rawCourse =
-      (this.state.at<RoomSelectedCourse | null>('course').get() ?? null) as RoomSelectedCourse | null;
+      (this.state.at<RoomSelectedCourse | null>('course').get() ??
+        null) as RoomSelectedCourse | null;
+    const rawScores =
+      (this.state.at<Record<string, Partial<PlayerHoleScores>>>('scores').get() ??
+        {}) as Record<string, Partial<PlayerHoleScores>>;
+    const rawCommitted =
+      (this.state
+        .at<Record<string, Partial<CommittedBallState>>>('committedBalls')
+        .get() ?? {}) as Record<string, Partial<CommittedBallState>>;
     const rawPlayers =
-      (this.state.at<Record<string, Partial<RoomPlayerProfile>>>('players').get() ?? {}) as Record<
-        string,
-        Partial<RoomPlayerProfile>
-      >;
+      (this.state
+        .at<Record<string, Partial<RoomPlayerProfile>>>('players')
+        .get() ?? {}) as Record<string, Partial<RoomPlayerProfile>>;
+
     const players: Record<string, RoomPlayerProfile> = {};
     for (const [key, entry] of Object.entries(rawPlayers)) {
       if (!entry || typeof entry !== 'object') continue;
@@ -192,11 +251,48 @@ export class RoomStateSync {
       };
     }
 
+    const scores: Record<string, PlayerHoleScores> = {};
+    for (const [cid, entry] of Object.entries(rawScores)) {
+      if (!entry || typeof entry !== 'object') continue;
+      scores[cid] = {
+        strokesByHole:
+          entry.strokesByHole && typeof entry.strokesByHole === 'object'
+            ? { ...entry.strokesByHole }
+            : {},
+        sunkByHole:
+          entry.sunkByHole && typeof entry.sunkByHole === 'object'
+            ? { ...entry.sunkByHole }
+            : {},
+      };
+    }
+
+    const committedBalls: Record<string, CommittedBallState> = {};
+    for (const [cid, entry] of Object.entries(rawCommitted)) {
+      if (!entry || typeof entry !== 'object' || !Array.isArray(entry.position)) {
+        continue;
+      }
+      committedBalls[cid] = {
+        holeIndex: typeof entry.holeIndex === 'number' ? entry.holeIndex : -1,
+        position: [
+          Number(entry.position[0]) || 0,
+          Number(entry.position[1]) || 0,
+          Number(entry.position[2]) || 0,
+        ],
+        atRest: entry.atRest !== false,
+        sunk: Boolean(entry.sunk),
+        strokeCount:
+          typeof entry.strokeCount === 'number' ? entry.strokeCount : 0,
+        lastStrokeId:
+          typeof entry.lastStrokeId === 'string' ? entry.lastStrokeId : null,
+      };
+    }
+
     const rawPoses =
-      (this.state.at<Record<string, TransientAvatarPose>>('poses').get() ?? {}) as Record<
-        string,
-        TransientAvatarPose
-      >;
+      (this.state.at<Record<string, TransientAvatarPose>>('poses').get() ??
+        {}) as Record<string, TransientAvatarPose>;
+    const rawLiveBalls =
+      (this.state.at<Record<string, TransientBallState>>('liveBalls').get() ??
+        {}) as Record<string, TransientBallState>;
 
     return {
       config: {
@@ -208,8 +304,11 @@ export class RoomStateSync {
         ...DEFAULT_MATCH_STATE,
         ...rawMatch,
       },
+      scores,
+      committedBalls,
       players,
       poses: rawPoses,
+      liveBalls: rawLiveBalls,
       isBroadcaster: this.room.isBroadcaster,
       localClientId: this.room.clientId,
     };
@@ -264,10 +363,15 @@ export class RoomStateSync {
     const next: RoomMatchConfig = { ...current, ...partial };
     await this.state.ordered.at('config').set(next);
     if (this.room.description) {
+      const snap = this.getSnapshot();
       const modeLabel =
         next.mode === 'turn_based' ? 'Turn-Based' : 'Simultaneous';
       const collLabel = next.ballCollisions ? ' • Collisions' : '';
-      void this.room.description.set(`Clubhouse • ${modeLabel}${collLabel}`);
+      const place =
+        snap.match.phase === 'playing' && snap.course
+          ? `${snap.course.courseName} (H${snap.match.holeIndex + 1}/${snap.course.holeCount})`
+          : 'Clubhouse';
+      void this.room.description.set(`${place} • ${modeLabel}${collLabel}`);
     }
   }
 
@@ -279,27 +383,155 @@ export class RoomStateSync {
   }
 
   /**
-   * Ordered tier: transition match phase (e.g., clubhouse -> playing).
+   * Ordered tier: transition match phase (e.g., clubhouse -> playing -> hole_summary -> course_complete).
    */
   async setMatchPhase(
     phase: RoomMatchState['phase'],
-    holeIndex = 0
+    holeIndex = 0,
+    options: { resetScores?: boolean; teePosition?: Vec3Tuple } = {}
   ): Promise<void> {
     const snap = this.getSnapshot();
-    const playerIds = Object.keys(snap.players);
-    const now = typeof this.room.now === 'function' ? this.room.now() : Date.now();
+    const playerIds = Object.keys(snap.players).sort();
+    if (!playerIds.includes(this.room.clientId)) {
+      playerIds.unshift(this.room.clientId);
+    }
+    const now = this.getRoomNowMs();
+    const startingFresh =
+      phase === 'playing' &&
+      (options.resetScores ||
+        snap.match.phase === 'clubhouse' ||
+        snap.match.phase === 'course_complete');
+
     const nextMatch: RoomMatchState = {
       phase,
-      matchId: phase === 'playing' ? `match-${now}` : snap.match.matchId,
-      startTimeMs: phase === 'playing' ? now : snap.match.startTimeMs,
+      matchId: startingFresh ? `match-${now}` : snap.match.matchId || `match-${now}`,
+      startTimeMs: startingFresh ? now : snap.match.startTimeMs || now,
       holeIndex,
+      holeStartedAtMs: phase === 'playing' ? now : snap.match.holeStartedAtMs,
       turnOrder: playerIds,
       activeTurnClientId:
         phase === 'playing' && snap.config.mode === 'turn_based'
           ? (playerIds[0] ?? null)
           : null,
     };
+
+    if (startingFresh) {
+      const emptyScores: Record<string, PlayerHoleScores> = {};
+      for (const cid of playerIds) {
+        emptyScores[cid] = { strokesByHole: {}, sunkByHole: {} };
+      }
+      await this.state.ordered.at('scores').set(emptyScores);
+    }
+
+    if (phase === 'playing') {
+      const tee = options.teePosition ?? [0, 0, 0];
+      const nextCommitted: Record<string, CommittedBallState> = {};
+      for (const cid of playerIds) {
+        nextCommitted[cid] = {
+          holeIndex,
+          position: [tee[0], tee[1], tee[2]],
+          atRest: true,
+          sunk: false,
+          strokeCount: 0,
+          lastStrokeId: null,
+        };
+      }
+      await this.state.ordered.at('committedBalls').set(nextCommitted);
+    }
+
     await this.state.ordered.at('match').set(nextMatch);
+  }
+
+  /**
+   * Ordered tier: commit a player's resting/sunk ball position & hole score,
+   * optionally updating `activeTurnClientId` in Turn-Based mode.
+   */
+  async commitBallAndScore(params: {
+    clientId?: string;
+    holeIndex: number;
+    position: Vec3Tuple;
+    atRest: boolean;
+    sunk: boolean;
+    strokeCount: number;
+    strokeId?: string;
+    recordScore?: boolean;
+    nextTurnClientId?: string | null;
+    disturbedBalls?: Array<{
+      clientId: string;
+      position: Vec3Tuple;
+      sunk: boolean;
+    }>;
+  }): Promise<void> {
+    const cid = params.clientId ?? this.room.clientId;
+    const committed: CommittedBallState = {
+      holeIndex: params.holeIndex,
+      position: [params.position[0], params.position[1], params.position[2]],
+      atRest: params.atRest,
+      sunk: params.sunk,
+      strokeCount: params.strokeCount,
+      lastStrokeId: params.strokeId ?? `${cid}-${params.holeIndex}-${params.strokeCount}`,
+    };
+
+    await this.state.ordered.at('committedBalls').at(cid).set(committed);
+
+    if (params.disturbedBalls && params.disturbedBalls.length > 0) {
+      const snap = this.getSnapshot();
+      for (const other of params.disturbedBalls) {
+        const prev = snap.committedBalls[other.clientId];
+        await this.state.ordered
+          .at('committedBalls')
+          .at(other.clientId)
+          .set({
+            holeIndex: params.holeIndex,
+            position: [other.position[0], other.position[1], other.position[2]],
+            atRest: true,
+            sunk: other.sunk,
+            strokeCount: prev?.strokeCount ?? 0,
+            lastStrokeId: committed.lastStrokeId,
+          });
+      }
+    }
+
+    if (params.recordScore && params.holeIndex >= 0) {
+      const snap = this.getSnapshot();
+      const existing = snap.scores[cid] ?? {
+        strokesByHole: {},
+        sunkByHole: {},
+      };
+      const nextScore: PlayerHoleScores = {
+        strokesByHole: {
+          ...existing.strokesByHole,
+          [params.holeIndex]: params.strokeCount,
+        },
+        sunkByHole: {
+          ...existing.sunkByHole,
+          [params.holeIndex]: params.sunk,
+        },
+      };
+      await this.state.ordered.at('scores').at(cid).set(nextScore);
+    }
+
+    if (params.nextTurnClientId !== undefined) {
+      const snap = this.getSnapshot();
+      if (snap.match.phase === 'playing') {
+        await this.state.ordered.at('match').set({
+          ...snap.match,
+          activeTurnClientId: params.nextTurnClientId,
+        });
+      }
+    }
+  }
+
+  /**
+   * Ordered tier: set active turn player (Turn-Based honor order / skip turn).
+   */
+  async setActiveTurn(clientId: string | null): Promise<void> {
+    const snap = this.getSnapshot();
+    if (snap.match.phase !== 'playing') return;
+    await this.state.ordered.at('match').set({
+      ...snap.match,
+      activeTurnClientId: clientId,
+    });
   }
 
   /**
@@ -317,7 +549,7 @@ export class RoomStateSync {
     this.lastPoseSentMs = nowMs;
 
     const payload: TransientAvatarPose = {
-      t: typeof this.room.now === 'function' ? this.room.now() : nowMs,
+      t: this.getRoomNowMs(),
       headPos: [headPos[0], headPos[1], headPos[2]],
       headQuat: [headQuat[0], headQuat[1], headQuat[2], headQuat[3]],
       puttingActive: putter?.active ?? false,
@@ -336,6 +568,44 @@ export class RoomStateSync {
     return true;
   }
 
+  /**
+   * Transient tier: stream local ball position & velocity over unreliable WebRTC
+   * (~25 Hz while rolling, immediate when `force = true` on putt/bounce/rest/sunk).
+   * Works in BOTH the Clubhouse (`holeIndex = -1`) and active course holes (`0..N-1`)!
+   */
+  publishLiveBall(
+    holeIndex: number,
+    pos: Vec3Tuple,
+    vel: Vec3Tuple,
+    moving: boolean,
+    sunk: boolean,
+    nowMs: number,
+    force = false,
+    targetClientId?: string
+  ): boolean {
+    const minInterval = moving
+      ? this.ballMovingIntervalMs
+      : this.ballRestIntervalMs;
+    if (!force && nowMs - this.lastBallSentMs < minInterval) {
+      return false;
+    }
+    if (!targetClientId || targetClientId === this.room.clientId) {
+      this.lastBallSentMs = nowMs;
+    }
+
+    const cid = targetClientId ?? this.room.clientId;
+    const payload: TransientBallState = {
+      t: this.getRoomNowMs(),
+      holeIndex,
+      pos: [pos[0], pos[1], pos[2]],
+      vel: [vel[0], vel[1], vel[2]],
+      moving,
+      sunk,
+    };
+    void this.state.transient.at('liveBalls').at(cid).set(payload);
+    return true;
+  }
+
   dispose(): void {
     try {
       void this.state.eventual
@@ -343,6 +613,7 @@ export class RoomStateSync {
         .at(this.room.clientId)
         .delete();
       void this.state.transient.at('poses').at(this.room.clientId).delete();
+      void this.state.transient.at('liveBalls').at(this.room.clientId).delete();
     } catch {
       // Room may already be closed
     }

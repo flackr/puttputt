@@ -89,12 +89,21 @@ export function createMaterialLibrary(
   for (const [key, entry] of Object.entries(SURFACE_PALETTE)) {
     const matId = key as SurfaceMaterialId;
     const isFairway = matId === 'fairway';
+    const isFlushOverlay =
+      matId === 'sand' || matId === 'ice' || matId === 'boost';
     surfaces[matId] = new THREE.MeshLambertMaterial({
       // Fairway combines world-space mowed grid texture + strong slope vertex shading
       color: isFairway ? 0xffffff : entry.color,
       ...(isFairway && turfMap ? { map: turfMap } : {}),
       flatShading: !isFairway,
       vertexColors: isFairway,
+      ...(isFlushOverlay
+        ? {
+            polygonOffset: true,
+            polygonOffsetFactor: -1,
+            polygonOffsetUnits: -2,
+          }
+        : {}),
     });
   }
 

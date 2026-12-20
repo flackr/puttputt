@@ -1,0 +1,270 @@
+import type { StorageLike } from '../core/settings.ts';
+import type { GameRoundMode, Vec3Tuple } from '../core/types.ts';
+import type { CourseDefinition } from '../course/schema.ts';
+import type {
+  CommittedBallState,
+  PlayerHoleScores,
+} from '../multiplayer/state-sync.ts';
+import {
+  getStrokeCap,
+  recordPersonalBest,
+  type CoursePersonalBest,
+} from './scorecard.ts';
+
+export type MatchPhase =
+  | 'clubhouse'
+  | 'playing'
+  | 'hole_summary'
+  | 'course_complete';
+
+/**
+ * Checks whether a specific player has finished the given hole (either sunk or
+ * reached the stroke cap `par + maxStrokesOverPar`).
+ */
+export function isPlayerFinishedOnHole(
+  clientId: string,
+  holeIndex: number,
+  par: number,
+  maxStrokesOverPar: number,
+  scores: Readonly<Record<string, PlayerHoleScores>>,
+  committedBalls: Readonly<Record<string, CommittedBallState>>
+): boolean {
+  const cap = getStrokeCap(par, maxStrokesOverPar);
+  const scoreEntry = scores[clientId];
+  if (scoreEntry?.sunkByHole?.[holeIndex]) return true;
+  if ((scoreEntry?.strokesByHole?.[holeIndex] ?? 0) >= cap) return true;
+
+  const ball = committedBalls[clientId];
+  if (ball && ball.holeIndex === holeIndex) {
+    if (ball.sunk || ball.strokeCount >= cap) return true;
+  }
+  return false;
+}
+
+/**
+ * Returns true when EVERY active player in `playerIds` has sunk or hit the stroke cap.
+ */
+export function isHoleComplete(
+  playerIds: readonly string[],
+  holeIndex: number,
+  par: number,
+  maxStrokesOverPar: number,
+  scores: Readonly<Record<string, PlayerHoleScores>>,
+  committedBalls: Readonly<Record<string, CommittedBallState>>
+): boolean {
+  if (playerIds.length === 0) return false;
+  return playerIds.every((cid) =>
+    isPlayerFinishedOnHole(
+      cid,
+      holeIndex,
+      par,
+      maxStrokesOverPar,
+      scores,
+      committedBalls
+    )
+  );
+}
+
+/**
+ * Classic mini-golf honor order for Turn-Based mode:
+ * Picks the unfinished player FURTHEST from the cup. Ties (e.g., all players
+ * on the tee at hole start) follow `turnOrder` deterministically.
+ * Returns `null` when every player has finished the hole.
+ */
+export function pickNextTurnPlayer(
+  turnOrder: readonly string[],
+  holeIndex: number,
+  par: number,
+  maxStrokesOverPar: number,
+  cupPosition: Vec3Tuple,
+  teePosition: Vec3Tuple,
+  scores: Readonly<Record<string, PlayerHoleScores>>,
+  committedBalls: Readonly<Record<string, CommittedBallState>>
+): string | null {
+  let bestClientId: string | null = null;
+  let bestDistSq = -1;
+
+  for (const cid of turnOrder) {
+    if (
+      isPlayerFinishedOnHole(
+        cid,
+        holeIndex,
+        par,
+        maxStrokesOverPar,
+        scores,
+        committedBalls
+      )
+    ) {
+      continue;
+    }
+
+    const ball = committedBalls[cid];
+    const pos =
+      ball && ball.holeIndex === holeIndex ? ball.position : teePosition;
+    const dx = pos[0] - cupPosition[0];
+    const dy = pos[1] - cupPosition[1];
+    const dz = pos[2] - cupPosition[2];
+    const distSq = dx * dx + dy * dy + dz * dz;
+
+    if (distSq > bestDistSq + 1e-4) {
+      bestDistSq = distSq;
+      bestClientId = cid;
+    }
+  }
+
+  return bestClientId;
+}
+
+/**
+ * Picks the next unfinished player in `turnOrder` after `currentClientId`
+ * (used for the host "Skip Turn" action in Turn-Based mode).
+ */
+export function pickSkipTurnPlayer(
+  turnOrder: readonly string[],
+  currentClientId: string | null,
+  holeIndex: number,
+  par: number,
+  maxStrokesOverPar: number,
+  scores: Readonly<Record<string, PlayerHoleScores>>,
+  committedBalls: Readonly<Record<string, CommittedBallState>>
+): string | null {
+  if (turnOrder.length === 0) return null;
+  const startIdx = currentClientId
+    ? Math.max(0, turnOrder.indexOf(currentClientId))
+    : -1;
+  for (let offset = 1; offset <= turnOrder.length; offset++) {
+    const cid = turnOrder[(startIdx + offset) % turnOrder.length];
+    if (
+      !isPlayerFinishedOnHole(
+        cid,
+        holeIndex,
+        par,
+        maxStrokesOverPar,
+        scores,
+        committedBalls
+      )
+    ) {
+      return cid;
+    }
+  }
+  return null;
+}
+
+/**
+ * Determines whether the local player is allowed to strike their ball right now.
+ */
+export function canLocalPlayerPutt(params: {
+  phase: MatchPhase;
+  mode: GameRoundMode;
+  activeTurnClientId: string | null;
+  localClientId: string;
+  localSunk: boolean;
+  localStrokes: number;
+  par: number;
+  maxStrokesOverPar: number;
+}): boolean {
+  if (params.phase === 'clubhouse') return !params.localSunk;
+  if (params.phase !== 'playing') return false;
+  if (params.localSunk) return false;
+  if (params.localStrokes >= getStrokeCap(params.par, params.maxStrokesOverPar)) {
+    return false;
+  }
+  if (params.mode === 'turn_based') {
+    return (
+      params.activeTurnClientId === null ||
+      params.activeTurnClientId === params.localClientId
+    );
+  }
+  return true;
+}
+
+/**
+ * Offline-first Solo round state machine operating over any `CourseDefinition`.
+ */
+export class SoloMatchSession {
+  readonly course: CourseDefinition;
+  readonly playerId: string;
+  readonly maxStrokesOverPar: number;
+  readonly startTimeMs: number;
+
+  phase: MatchPhase = 'playing';
+  holeIndex = 0;
+  readonly scores: PlayerHoleScores = {
+    strokesByHole: {},
+    sunkByHole: {},
+  };
+  lastHoleHitCap = false;
+  isNewPersonalBest = false;
+  personalBest: CoursePersonalBest | null = null;
+
+  constructor(
+    course: CourseDefinition,
+    playerId = 'solo-player',
+    maxStrokesOverPar = 5,
+    startTimeMs = Date.now()
+  ) {
+    this.course = course;
+    this.playerId = playerId;
+    this.maxStrokesOverPar = maxStrokesOverPar;
+    this.startTimeMs = startTimeMs;
+  }
+
+  getCurrentHole() {
+    return this.course.holes[this.holeIndex];
+  }
+
+  getCurrentStrokeCap(): number {
+    return getStrokeCap(this.getCurrentHole().par, this.maxStrokesOverPar);
+  }
+
+  recordLiveStrokes(strokes: number): void {
+    this.scores.strokesByHole[this.holeIndex] = strokes;
+  }
+
+  /**
+   * Marks the current hole finished (sunk or stroke cap) and enters `hole_summary`
+   * (or `course_complete` on the final hole, recording offline personal best).
+   */
+  completeCurrentHole(
+    strokes: number,
+    hitCap = false,
+    storage?: StorageLike | null
+  ): MatchPhase {
+    const cap = this.getCurrentStrokeCap();
+    const finalStrokes = hitCap ? cap : Math.max(1, strokes);
+    this.scores.strokesByHole[this.holeIndex] = finalStrokes;
+    this.scores.sunkByHole[this.holeIndex] = true;
+    this.lastHoleHitCap = hitCap;
+
+    if (this.holeIndex >= this.course.holes.length - 1) {
+      this.phase = 'course_complete';
+      const totalStrokes = this.course.holes.reduce(
+        (sum, _, i) => sum + (this.scores.strokesByHole[i] ?? 0),
+        0
+      );
+      const totalPar = this.course.holes.reduce((sum, h) => sum + h.par, 0);
+      const res = recordPersonalBest(
+        this.course.id,
+        totalStrokes,
+        totalPar,
+        storage
+      );
+      this.isNewPersonalBest = res.isNewBest;
+      this.personalBest = res.best;
+    } else {
+      this.phase = 'hole_summary';
+    }
+    return this.phase;
+  }
+
+  advanceToNextHole(): boolean {
+    if (this.holeIndex + 1 >= this.course.holes.length) {
+      this.phase = 'course_complete';
+      return false;
+    }
+    this.holeIndex++;
+    this.lastHoleHitCap = false;
+    this.phase = 'playing';
+    return true;
+  }
+}

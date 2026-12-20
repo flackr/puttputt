@@ -46,29 +46,37 @@ export class DomUiController {
          </div>`
       : '';
 
+    const m = state.match;
+    const onCourse = m.phase !== 'clubhouse';
+    const modeLabel = onCourse
+      ? `Hole ${m.holeIndex + 1}/${m.holeCount} • ${m.holeName} • Par ${m.par}`
+      : state.mode === 'designer'
+        ? 'Course Designer'
+        : 'Clubhouse';
+
     const topBarHtml = `
       <header class="top-bar">
         <div class="brand-cluster">
           <span class="brand-dot"></span>
           <strong>PuttPutt</strong>
-          <span class="mode-pill">${
-            state.mode === 'clubhouse'
-              ? 'Clubhouse'
-              : state.mode === 'designer'
-                ? 'Course Designer'
-                : 'On Course'
-          }</span>
+          <span class="mode-pill">${escapeHtml(modeLabel)}</span>
         </div>
 
         <div class="top-actions">
-          <div class="preset-group" role="group" aria-label="Clubhouse Camera Views">
+          <div class="preset-group" role="group" aria-label="Camera Views">
             <button class="chip-btn ${state.putting.active ? 'chip-live' : ''}" data-action="cam-putt">⛳ Putt</button>
             <button class="chip-btn ${state.pointerLocked && !state.putting.active ? 'chip-live' : ''}" data-action="cam-walk">Walk</button>
-            <button class="chip-btn" data-action="cam-board">Board</button>
-            <button class="chip-btn" data-action="cam-overview">Island</button>
+            ${onCourse ? '' : '<button class="chip-btn" data-action="cam-board">Board</button>'}
+            <button class="chip-btn" data-action="cam-overview">${onCourse ? 'Hole' : 'Island'}</button>
           </div>
           ${
-            state.putting.active
+            onCourse
+              ? `<button class="chip-btn ${m.scorecardOpen ? 'chip-accent' : ''}" data-action="toggle-scorecard">📋 Score</button>
+                 <button class="chip-btn" data-action="return-clubhouse">🏠 Clubhouse</button>`
+              : ''
+          }
+          ${
+            state.putting.active && !onCourse
               ? `<button class="chip-btn ${state.putting.placingBall ? 'chip-accent' : ''}" data-action="place-ball">📍 Place</button>
                  <button class="chip-btn" data-action="reset-ball">↺ Tee</button>`
               : ''
@@ -117,8 +125,164 @@ export class DomUiController {
       </aside>
     `;
 
-    this.root.innerHTML = `${topBarHtml}${bannerHtml}${panelHtml}`;
+    const matchOverlaysHtml = this.renderMatchOverlays(state);
+    this.root.innerHTML = `${topBarHtml}${bannerHtml}${panelHtml}${matchOverlaysHtml}`;
     this.bindEvents(state);
+  }
+
+  private renderScorecardTable(state: AppUiState): string {
+    const m = state.match;
+    const pars = m.holePars;
+    const totalPar = pars.reduce((s, p) => s + p, 0);
+    const holeHeaders = pars
+      .map(
+        (_, i) =>
+          `<th class="${i === m.holeIndex ? 'sc-active-col' : ''}">${i + 1}</th>`
+      )
+      .join('');
+    const parCells = pars
+      .map(
+        (par, i) =>
+          `<td class="${i === m.holeIndex ? 'sc-active-col' : ''}">${par}</td>`
+      )
+      .join('');
+
+    const playerRows = m.scorecardRows
+      .map((row) => {
+        const cells = row.strokesByHole
+          .map((s, i) => {
+            const cls = [
+              i === m.holeIndex ? 'sc-active-col' : '',
+              s !== null && s < (pars[i] ?? 3) ? 'sc-under' : '',
+              s !== null && s > (pars[i] ?? 3) ? 'sc-over' : '',
+            ]
+              .filter(Boolean)
+              .join(' ');
+            return `<td class="${cls}">${s ?? '—'}</td>`;
+          })
+          .join('');
+        return `
+          <tr class="${row.isLocal ? 'sc-local-row' : ''}">
+            <td class="sc-player-cell">
+              <span class="sc-rank">#${row.rank}</span>
+              <span class="avatar-dot" style="background:${escapeHtml(row.ballColor)}"></span>
+              <span>${escapeHtml(row.alias)}</span>
+            </td>
+            ${cells}
+            <td class="sc-total">${row.totalStrokes || '—'}</td>
+            <td class="sc-rel">${escapeHtml(row.relativeLabel)}</td>
+          </tr>
+        `;
+      })
+      .join('');
+
+    return `
+      <div class="scorecard-scroll">
+        <table class="scorecard-table">
+          <thead>
+            <tr>
+              <th>Player</th>
+              ${holeHeaders}
+              <th>Tot</th>
+              <th>Par</th>
+            </tr>
+          </thead>
+          <tbody>
+            <tr class="sc-par-row">
+              <td>Par</td>
+              ${parCells}
+              <td>${totalPar}</td>
+              <td>E</td>
+            </tr>
+            ${playerRows}
+          </tbody>
+        </table>
+      </div>
+    `;
+  }
+
+  private renderMatchOverlays(state: AppUiState): string {
+    const m = state.match;
+    if (m.phase === 'clubhouse') return '';
+
+    const canAdvance =
+      !m.isMultiplayer || Boolean(state.activeRoom?.isBroadcaster);
+
+    if (m.phase === 'course_complete') {
+      const podium = m.scorecardRows
+        .slice(0, 3)
+        .map(
+          (row) => `
+          <div class="podium-item podium-rank-${row.rank}">
+            <span class="podium-medal">${row.rank === 1 ? '🥇' : row.rank === 2 ? '🥈' : '🥉'}</span>
+            <strong>${escapeHtml(row.alias)}</strong>
+            <span>${row.totalStrokes} (${escapeHtml(row.relativeLabel)})</span>
+          </div>
+        `
+        )
+        .join('');
+
+      return `
+        <div class="match-modal-backdrop">
+          <div class="match-modal">
+            <h2 class="panel-title">🏆 ${escapeHtml(m.courseName)} Complete!</h2>
+            ${
+              m.isNewPersonalBest
+                ? `<div class="pb-badge">✨ New Personal Best: ${m.personalBestStrokes} strokes!</div>`
+                : m.personalBestStrokes !== null
+                  ? `<p class="muted small">Personal Best: ${m.personalBestStrokes} strokes</p>`
+                  : ''
+            }
+            <div class="podium-row">${podium}</div>
+            ${this.renderScorecardTable(state)}
+            <div class="modal-actions">
+              ${canAdvance ? '<button class="primary-btn" data-action="play-again">Play Again</button>' : ''}
+              <button class="secondary-btn" data-action="return-clubhouse">Return to Clubhouse</button>
+            </div>
+          </div>
+        </div>
+      `;
+    }
+
+    if (m.phase === 'hole_summary') {
+      const isLast = m.holeIndex >= m.holeCount - 1;
+      return `
+        <div class="match-modal-backdrop">
+          <div class="match-modal">
+            <h2 class="panel-title">⛳ Hole ${m.holeIndex + 1} Complete — ${escapeHtml(m.holeName)}</h2>
+            ${
+              m.lastHoleCallout
+                ? `<div class="callout-pill">${escapeHtml(m.lastHoleCallout)}</div>`
+                : ''
+            }
+            ${this.renderScorecardTable(state)}
+            <div class="modal-actions">
+              ${
+                canAdvance
+                  ? `<button class="primary-btn" data-action="next-hole">${isLast ? 'View Final Podium' : `Start Hole ${m.holeIndex + 2}`}</button>`
+                  : '<span class="muted small">Waiting for host to advance to next hole…</span>'
+              }
+            </div>
+          </div>
+        </div>
+      `;
+    }
+
+    if (m.scorecardOpen) {
+      return `
+        <div class="match-modal-backdrop">
+          <div class="match-modal">
+            <div class="modal-header-row">
+              <h2 class="panel-subtitle">📋 ${escapeHtml(m.courseName)} Scorecard</h2>
+              <button class="icon-btn" data-action="toggle-scorecard" aria-label="Close">✕</button>
+            </div>
+            ${this.renderScorecardTable(state)}
+          </div>
+        </div>
+      `;
+    }
+
+    return '';
   }
 
   private renderCollapsedHud(state: AppUiState): string {
@@ -136,34 +300,66 @@ export class DomUiController {
     }
 
     const p = state.putting;
+    const m = state.match;
+    const onCourse = m.phase === 'playing';
     const isMobile = state.platform === 'mobile';
     const isMotion = isMobile && state.settings.mobileSwingMode === 'motion';
 
-    const sunkCard = p.sunk
-      ? `
-        <div class="sunk-toast">
-          <strong>⛳ Sunk ${escapeHtml(p.sunkCupLabel ?? 'Cup')}!</strong>
-          <span>${p.strokes} stroke${p.strokes === 1 ? '' : 's'}</span>
-          <button class="primary-btn" data-action="reset-ball">Drop Ball on Tee</button>
-        </div>
-      `
-      : '';
+    const turnBanner =
+      onCourse && m.isMultiplayer && m.mode === 'turn_based'
+        ? `
+          <div class="turn-pill ${m.isLocalTurn ? 'turn-yours' : ''}">
+            <span>${
+              m.isLocalTurn
+                ? '⛳ Your Turn!'
+                : `👀 Watching ${escapeHtml(m.activeTurnAlias ?? 'Player')}…`
+            }</span>
+            ${
+              !m.isLocalTurn && state.activeRoom?.isBroadcaster
+                ? '<button class="chip-btn" data-action="skip-turn">Skip Turn</button>'
+                : ''
+            }
+          </div>
+        `
+        : '';
+
+    const sunkCard =
+      p.sunk && m.phase === 'clubhouse'
+        ? `
+          <div class="sunk-toast">
+            <strong>⛳ Sunk ${escapeHtml(p.sunkCupLabel ?? 'Cup')}!</strong>
+            <span>${p.strokes} stroke${p.strokes === 1 ? '' : 's'}</span>
+            <button class="primary-btn" data-action="reset-ball">Drop Ball on Tee</button>
+          </div>
+        `
+        : p.sunk && onCourse
+          ? `
+            <div class="sunk-toast">
+              <strong>⛳ ${escapeHtml(m.lastHoleCallout ?? 'In the Cup!')}</strong>
+              <span>${p.strokes} stroke${p.strokes === 1 ? '' : 's'} • Waiting for other players…</span>
+            </div>
+          `
+          : '';
 
     const desktopBar = `
       <div class="putt-hud-bar">
-        <span class="stroke-badge">Strokes: <strong>${p.strokes}</strong></span>
+        <span class="stroke-badge">Strokes: <strong>${p.strokes}${onCourse ? `/${m.strokeCap}` : ''}</strong></span>
         <span class="putt-hint">
           ${
-            p.placingBall
-              ? 'Click anywhere on the green to drop your ball (P or Esc to cancel)'
-              : p.ballAtRest
-                ? p.armed
-                  ? 'Pull back & push mouse forward through the ball!'
-                  : 'Hold Left Click & push mouse forward • Right-Drag / A-D aim • P place ball • Tab overview'
-                : 'Ball rolling…'
+            onCourse && !m.canPutt && !p.sunk
+              ? `Waiting for ${escapeHtml(m.activeTurnAlias ?? 'next player')}…`
+              : p.placingBall
+                ? 'Click anywhere on the green to drop your ball (P or Esc to cancel)'
+                : p.ballAtRest
+                  ? p.armed
+                    ? 'Pull back & push mouse forward through the ball!'
+                    : onCourse
+                      ? 'Hold Left Click & push mouse forward • Right-Drag / A-D aim • S scorecard • Tab overview'
+                      : 'Hold Left Click & push mouse forward • Right-Drag / A-D aim • P place ball • Tab overview'
+                  : 'Ball rolling…'
           }
         </span>
-        <button class="chip-btn ${p.placingBall ? 'chip-accent' : ''}" data-action="place-ball">📍 Place (P)</button>
+        ${onCourse ? '' : `<button class="chip-btn ${p.placingBall ? 'chip-accent' : ''}" data-action="place-ball">📍 Place (P)</button>`}
         <button class="chip-btn" data-action="align-cup">Aim Cup (R)</button>
         <button class="chip-btn" data-action="toggle-aerial">Overview (Tab)</button>
       </div>
@@ -213,6 +409,7 @@ export class DomUiController {
     `;
 
     return `
+      ${turnBanner}
       ${sunkCard}
       ${isMobile ? (isMotion ? mobileMotionControls : mobileTouchControls) : desktopBar}
     `;
@@ -475,7 +672,15 @@ export class DomUiController {
 
         <div class="divider"></div>
 
-        <h3 class="section-heading">Room Rules</h3>
+        <h3 class="section-heading">Course & Room Rules</h3>
+        <select id="active-room-course" class="select-input">
+          ${state.courses
+            .map(
+              (c) =>
+                `<option value="${escapeHtml(c.id)}" ${(room.course?.courseId ?? state.courses[0]?.id) === c.id ? 'selected' : ''}>${escapeHtml(c.name)} (${c.holeCount} ${c.holeCount === 1 ? 'hole' : 'holes'})</option>`
+            )
+            .join('')}
+        </select>
         <div class="two-col">
           <select id="active-room-mode" class="select-input">
             <option value="simultaneous" ${room.config.mode === 'simultaneous' ? 'selected' : ''}>Simultaneous</option>
@@ -489,7 +694,7 @@ export class DomUiController {
 
         <div class="divider"></div>
 
-        <h3 class="section-heading">Players in Clubhouse (${room.players.length})</h3>
+        <h3 class="section-heading">Players in Room (${room.players.length})</h3>
         <div class="stack-sm">${playerRows || '<p class="muted small">Syncing players…</p>'}</div>
 
         <div class="divider"></div>
@@ -775,6 +980,12 @@ export class DomUiController {
       void handlers.updateRoomConfig?.({ spatialVoiceMode: next });
     });
 
+    const activeCourseSel =
+      this.root.querySelector<HTMLSelectElement>('#active-room-course');
+    activeCourseSel?.addEventListener('change', () => {
+      void handlers.selectRoomCourse?.(activeCourseSel.value);
+    });
+
     const activeModeSel =
       this.root.querySelector<HTMLSelectElement>('#active-room-mode');
     activeModeSel?.addEventListener('change', () => {
@@ -812,6 +1023,11 @@ export class DomUiController {
       });
 
     onClick('start-room-match', () => void handlers.startRoomMatch?.());
+    onClick('toggle-scorecard', () => handlers.toggleScorecard?.());
+    onClick('return-clubhouse', () => handlers.returnToClubhouse?.());
+    onClick('next-hole', () => void handlers.advanceNextHole?.());
+    onClick('skip-turn', () => void handlers.skipCurrentTurn?.());
+    onClick('play-again', () => void handlers.playAgain?.());
 
     // Settings controls
     this.root

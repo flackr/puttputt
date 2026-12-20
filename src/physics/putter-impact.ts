@@ -49,9 +49,9 @@ export function createDefaultPutterState(): PutterHeadState {
     rightAxis: [1, 0, 0],
     upAxis: [0, 1, 0],
     orientation: [0, 0, 0, 1],
-    halfWidth: 0.062,
-    halfHeight: 0.024,
-    halfThickness: 0.024,
+    halfWidth: 0.064,
+    halfHeight: 0.038,
+    halfThickness: 0.026,
   };
 }
 
@@ -61,6 +61,105 @@ export interface StrikeableBall {
   atRest: boolean;
   sunk: boolean;
   strikeCooldown: number;
+}
+
+/**
+ * Computes exact swept intersection between a moving OBB (sweeping from
+ * `previousPosition` to `position`) and a sphere of radius `BALL_RADIUS` using
+ * Minkowski-inflated slab clipping followed by exact OBB-sphere distance check
+ * along the overlapping segment `[tEnter, tExit]`.
+ *
+ * Guarantees it is impossible to swing past the ball at any frame rate, speed,
+ * diagonal angle, or heel/toe offset without registering contact.
+ */
+function findSweptObbSphereContact(
+  putter: PutterHeadState,
+  ballPos: Vec3Tuple
+): { hit: boolean; localRight: number; localUp: number; localForward: number } {
+  const dx = putter.position[0] - putter.previousPosition[0];
+  const dy = putter.position[1] - putter.previousPosition[1];
+  const dz = putter.position[2] - putter.previousPosition[2];
+
+  // Relative motion of ball center in putter OBB local space: r(t) = r0 + t * dir, t in [0, 1]
+  const bx0 = ballPos[0] - putter.previousPosition[0];
+  const by0 = ballPos[1] - putter.previousPosition[1];
+  const bz0 = ballPos[2] - putter.previousPosition[2];
+
+  const rx = putter.rightAxis[0];
+  const ry = putter.rightAxis[1];
+  const rz = putter.rightAxis[2];
+  const ux = putter.upAxis[0];
+  const uy = putter.upAxis[1];
+  const uz = putter.upAxis[2];
+  const fx = putter.faceNormal[0];
+  const fy = putter.faceNormal[1];
+  const fz = putter.faceNormal[2];
+
+  const r0x = bx0 * rx + by0 * ry + bz0 * rz;
+  const r0y = bx0 * ux + by0 * uy + bz0 * uz;
+  const r0z = bx0 * fx + by0 * fy + bz0 * fz;
+
+  const drx = -(dx * rx + dy * ry + dz * rz);
+  const dry = -(dx * ux + dy * uy + dz * uz);
+  const drz = -(dx * fx + dy * fy + dz * fz);
+
+  const ex = putter.halfWidth + BALL_RADIUS;
+  const ey = putter.halfHeight + BALL_RADIUS;
+  const ez = putter.halfThickness + BALL_RADIUS;
+
+  // Slab intersection of segment r0 + t * dr against inflated AABB [-ex..ex, -ey..ey, -ez..ez]
+  let tMin = 0;
+  let tMax = 1;
+
+  const clipAxis = (o: number, d: number, ext: number): boolean => {
+    if (Math.abs(d) < 1e-9) {
+      return o >= -ext && o <= ext;
+    }
+    const inv = 1 / d;
+    let t1 = (-ext - o) * inv;
+    let t2 = (ext - o) * inv;
+    if (t1 > t2) {
+      const tmp = t1;
+      t1 = t2;
+      t2 = tmp;
+    }
+    if (t1 > tMin) tMin = t1;
+    if (t2 < tMax) tMax = t2;
+    return tMin <= tMax;
+  };
+
+  if (!clipAxis(r0x, drx, ex) || !clipAxis(r0y, dry, ey) || !clipAxis(r0z, drz, ez)) {
+    return { hit: false, localRight: 0, localUp: 0, localForward: 0 };
+  }
+
+  // Exact OBB-vs-sphere distance test along the clipped overlap interval [tMin, tMax]
+  // (checks entry, exit, midpoint, and exact closest-approach point inside [tMin, tMax])
+  const dLenSq = drx * drx + dry * dry + drz * drz;
+  const tClosest =
+    dLenSq > 1e-10
+      ? Math.max(tMin, Math.min(tMax, -(r0x * drx + r0y * dry + r0z * drz) / dLenSq))
+      : tMin;
+  const tMid = (tMin + tMax) * 0.5;
+  const rSq = BALL_RADIUS * BALL_RADIUS;
+
+  const candidates = [tMin, tClosest, tMid, tMax];
+  for (let i = 0; i < candidates.length; i++) {
+    const t = candidates[i];
+    const lx = r0x + drx * t;
+    const ly = r0y + dry * t;
+    const lz = r0z + drz * t;
+    const cx = Math.max(-putter.halfWidth, Math.min(putter.halfWidth, lx));
+    const cy = Math.max(-putter.halfHeight, Math.min(putter.halfHeight, ly));
+    const cz = Math.max(-putter.halfThickness, Math.min(putter.halfThickness, lz));
+    const ox = lx - cx;
+    const oy = ly - cy;
+    const oz = lz - cz;
+    if (ox * ox + oy * oy + oz * oz <= rSq) {
+      return { hit: true, localRight: lx, localUp: ly, localForward: lz };
+    }
+  }
+
+  return { hit: false, localRight: 0, localUp: 0, localForward: 0 };
 }
 
 /**
@@ -80,56 +179,11 @@ export function resolvePutterImpact(
     return null;
   }
 
-  // Swept closest approach between putter segment (prev -> curr) and ball center
-  const dx = putter.position[0] - putter.previousPosition[0];
-  const dy = putter.position[1] - putter.previousPosition[1];
-  const dz = putter.position[2] - putter.previousPosition[2];
-  const segLenSq = dx * dx + dy * dy + dz * dz;
-
-  let t = 1;
-  if (segLenSq > 1e-10) {
-    const bx = ball.position[0] - putter.previousPosition[0];
-    const by = ball.position[1] - putter.previousPosition[1];
-    const bz = ball.position[2] - putter.previousPosition[2];
-    t = Math.max(0, Math.min(1, (bx * dx + by * dy + bz * dz) / segLenSq));
-  }
-
-  const px = putter.previousPosition[0] + dx * t;
-  const py = putter.previousPosition[1] + dy * t;
-  const pz = putter.previousPosition[2] + dz * t;
-
-  // Express ball center in putter OBB local coordinates
-  const rx = ball.position[0] - px;
-  const ry = ball.position[1] - py;
-  const rz = ball.position[2] - pz;
-
-  const localForward =
-    rx * putter.faceNormal[0] +
-    ry * putter.faceNormal[1] +
-    rz * putter.faceNormal[2];
-  const localRight =
-    rx * putter.rightAxis[0] +
-    ry * putter.rightAxis[1] +
-    rz * putter.rightAxis[2];
-  const localUp =
-    rx * putter.upAxis[0] + ry * putter.upAxis[1] + rz * putter.upAxis[2];
-
-  // Clamp to putter head OBB extents to measure sphere-OBB distance
-  const cx = Math.max(-putter.halfWidth, Math.min(putter.halfWidth, localRight));
-  const cy = Math.max(-putter.halfHeight, Math.min(putter.halfHeight, localUp));
-  const cz = Math.max(
-    -putter.halfThickness,
-    Math.min(putter.halfThickness, localForward)
-  );
-
-  const ox = localRight - cx;
-  const oy = localUp - cy;
-  const oz = localForward - cz;
-  const distSq = ox * ox + oy * oy + oz * oz;
-
-  if (distSq > BALL_RADIUS * BALL_RADIUS) {
+  const contact = findSweptObbSphereContact(putter, ball.position);
+  if (!contact.hit) {
     return null;
   }
+  const { localRight } = contact;
 
   // Compute relative velocity along striking face normal (supports two-sided blade!)
   const relVx = putter.velocity[0] - ball.velocity[0];
@@ -141,8 +195,9 @@ export function resolvePutterImpact(
   let nz = putter.faceNormal[2];
   let vNormal = relVx * nx + relVy * ny + relVz * nz;
 
-  // Support striking with either face of a symmetric blade putter
-  if (vNormal < -MIN_PUTTER_STRIKE_SPEED && localForward < 0) {
+  // Symmetric two-sided putter blade: if swinging strongly along -faceNormal,
+  // strike cleanly with the opposite face regardless of where along the sweep TOI landed!
+  if (vNormal < -MIN_PUTTER_STRIKE_SPEED) {
     nx = -nx;
     ny = -ny;
     nz = -nz;

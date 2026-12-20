@@ -571,8 +571,8 @@ export function buildPolygonSurface(
   const hasAnyBumper = edgeEnabled.some(Boolean);
   for (let i = 0; i < poly.vertices.length; i++) {
     const next = (i + 1) % poly.vertices.length;
-    // Skip internal skirts on open doorways of bumpered fairways (where ramps/splines connect flush)
-    if (!hasAnyBumper || edgeEnabled[i]) {
+    // Skip skirts on flush surface overlays (thickness <= 0) and on open fairway doorways
+    if (thickness > 0.001 && (!hasAnyBumper || edgeEnabled[i])) {
       addEdgeSkirt(
         skirtTriangles,
         worldVerts[i],

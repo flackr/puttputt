@@ -368,4 +368,80 @@ describe('Lobby client, room state sync & 3D spatial voice', () => {
 
     spatial.dispose();
   });
+
+  it('streams live balls on transient tier without spamming UI and commits scores & turns on ordered tier', async () => {
+    const { room } = createMockRoom();
+    const sync = new RoomStateSync(room);
+    await sync.waitUntilReady();
+
+    sync.publishLocalPlayer({
+      alias: 'Alice',
+      ballColor: '#ffffff',
+      avatarColor: '#38bdf8',
+      handedness: 'right',
+      platform: 'desktop',
+      ready: true,
+      voiceJoined: false,
+    });
+    await room.state.eventual.at('players').at('client-bob').set({
+      clientId: 'client-bob',
+      userId: 2,
+      alias: 'Bob',
+      ballColor: '#f59e0b',
+      avatarColor: '#f59e0b',
+      handedness: 'right',
+      platform: 'vr',
+      ready: true,
+      voiceJoined: false,
+    });
+
+    await sync.updateConfig({ mode: 'turn_based', ballCollisions: true });
+    await sync.setMatchPhase('playing', 0, {
+      resetScores: true,
+      teePosition: [0, 0, 3],
+    });
+
+    let uiNotifies = 0;
+    const unsub = sync.subscribe(() => {
+      uiNotifies++;
+    });
+    const beforeLive = uiNotifies;
+
+    // 25 Hz transient ball streaming should throttle < 40 ms unless forced, and never trigger UI snapshots
+    expect(
+      sync.publishLiveBall(0, [0, 0.02, 2.5], [0, 0, -2], true, false, 100)
+    ).toBe(true);
+    expect(
+      sync.publishLiveBall(0, [0, 0.02, 2.4], [0, 0, -2], true, false, 115)
+    ).toBe(false);
+    expect(
+      sync.publishLiveBall(0, [0, 0.02, 2.0], [0, 0, -1], true, false, 120, true)
+    ).toBe(true);
+    expect(uiNotifies).toBe(beforeLive);
+    expect(sync.getLiveBalls()['client-alice'].pos).toEqual([0, 0.02, 2.0]);
+
+    // Authoritative ordered commit updates committedBalls, scores, disturbedBalls, and advances active turn
+    await sync.commitBallAndScore({
+      holeIndex: 0,
+      position: [0.2, 0.02, -1.5],
+      atRest: true,
+      sunk: true,
+      strokeCount: 2,
+      recordScore: true,
+      nextTurnClientId: 'client-bob',
+      disturbedBalls: [
+        { clientId: 'client-bob', position: [0.4, 0.02, 1.0], sunk: false },
+      ],
+    });
+
+    const snap = sync.getSnapshot();
+    expect(snap.committedBalls['client-alice'].sunk).toBe(true);
+    expect(snap.committedBalls['client-bob'].position).toEqual([0.4, 0.02, 1.0]);
+    expect(snap.scores['client-alice'].strokesByHole[0]).toBe(2);
+    expect(snap.scores['client-alice'].sunkByHole[0]).toBe(true);
+    expect(snap.match.activeTurnClientId).toBe('client-bob');
+
+    unsub();
+    sync.dispose();
+  });
 });

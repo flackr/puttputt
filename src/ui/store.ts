@@ -27,6 +27,9 @@ import {
   type SyncedRoomSnapshot,
 } from '../multiplayer/state-sync.ts';
 
+import { BUILTIN_COURSES } from '../course/builtin/catalog.ts';
+import type { MatchPhase } from '../game/match-controller.ts';
+import type { ScorecardRow } from '../game/scorecard.ts';
 import type { MotionPermissionState } from '../input/motion-input.ts';
 
 export interface PuttingHudState {
@@ -40,6 +43,31 @@ export interface PuttingHudState {
   motionPermission: MotionPermissionState;
   lastPuttSpeed: number;
 }
+
+export interface MatchHudState {
+  phase: MatchPhase;
+  isMultiplayer: boolean;
+  courseId: string;
+  courseName: string;
+  holeIndex: number; // -1 in Clubhouse, 0..N-1 in match
+  holeCount: number;
+  holeName: string;
+  par: number;
+  strokeCap: number;
+  mode: GameRoundMode;
+  ballCollisions: boolean;
+  activeTurnClientId: string | null;
+  activeTurnAlias: string | null;
+  isLocalTurn: boolean;
+  canPutt: boolean;
+  scorecardOpen: boolean;
+  holePars: number[];
+  scorecardRows: ScorecardRow[];
+  lastHoleCallout: string | null;
+  isNewPersonalBest: boolean;
+  personalBestStrokes: number | null;
+}
+
 export interface CourseCatalogItem {
   id: string;
   name: string;
@@ -80,6 +108,7 @@ export interface AppUiState {
   selectedSoloCourseId: string;
   settings: UserSettings;
   putting: PuttingHudState;
+  match: MatchHudState;
   statusBanner: { kind: 'info' | 'error' | 'success'; text: string } | null;
   pendingInviteCode: string | null;
 }
@@ -122,6 +151,10 @@ export interface UiActionHandlers {
   setMotionArmed(armed: boolean): void;
   flipMotionSide(): void;
   beginTouchPadSwing(touch: Touch): void;
+  toggleScorecard(): void;
+  advanceNextHole(): Promise<void>;
+  skipCurrentTurn(): Promise<void>;
+  playAgain(): Promise<void>;
   updateSettings(partial: Partial<UserSettings>): void;
 }
 
@@ -138,22 +171,39 @@ const DEFAULT_VOICE_SNAPSHOT: SpatialVoiceSnapshot = {
   lastError: null,
 };
 
-export const BUILTIN_COURSE_CATALOG: CourseCatalogItem[] = [
-  {
-    id: 'clubhouse-island',
-    name: 'Clubhouse Practice Green',
-    description: '3 practice cups, curved spline lane, sculpted mound & ramp.',
-    holeCount: 1,
-    source: 'builtin',
-  },
-  {
-    id: 'coastal-breeze-9',
-    name: 'Coastal Breeze (Preview — Phase 3)',
-    description: '9-hole stylized seaside mini-golf course.',
-    holeCount: 9,
-    source: 'builtin',
-  },
-];
+export const BUILTIN_COURSE_CATALOG: CourseCatalogItem[] = BUILTIN_COURSES.map(
+  (c) => ({
+    id: c.id,
+    name: c.name,
+    description: c.description,
+    holeCount: c.holeCount,
+    source: c.source,
+  })
+);
+
+export const DEFAULT_MATCH_HUD: MatchHudState = {
+  phase: 'clubhouse',
+  isMultiplayer: false,
+  courseId: 'clubhouse-island',
+  courseName: 'Coastal Clubhouse',
+  holeIndex: -1,
+  holeCount: 1,
+  holeName: 'Clubhouse Practice Green',
+  par: 2,
+  strokeCap: 99,
+  mode: 'simultaneous',
+  ballCollisions: false,
+  activeTurnClientId: null,
+  activeTurnAlias: null,
+  isLocalTurn: true,
+  canPutt: true,
+  scorecardOpen: false,
+  holePars: [2],
+  scorecardRows: [],
+  lastHoleCallout: null,
+  isNewPersonalBest: false,
+  personalBestStrokes: null,
+};
 
 /**
  * Shared reactive state store consumed by BOTH the 2D Desktop/Mobile DOM UI
@@ -199,6 +249,7 @@ export class AppStore {
         motionPermission: 'unknown',
         lastPuttSpeed: 0,
       },
+      match: { ...DEFAULT_MATCH_HUD },
       statusBanner: null,
       pendingInviteCode: null,
       ...initial,
@@ -341,6 +392,21 @@ export class AppStore {
   updatePutting(partial: Partial<PuttingHudState>): void {
     this.setState({
       putting: { ...this.state.putting, ...partial },
+    });
+  }
+
+  updateMatch(partial: Partial<MatchHudState>): void {
+    this.setState({
+      match: { ...this.state.match, ...partial },
+    });
+  }
+
+  toggleScorecardOpen(): void {
+    this.setState({
+      match: {
+        ...this.state.match,
+        scorecardOpen: !this.state.match.scorecardOpen,
+      },
     });
   }
 

@@ -5,6 +5,7 @@ import type {
   Transform3D,
   Vec3Tuple,
 } from '../core/types.ts';
+import { MovingObstacleController } from '../physics/moving-obstacles.ts';
 import { createMaterialLibrary, type MaterialLibrary } from '../scene/materials.ts';
 import { buildPropObject } from '../scene/props.ts';
 import {
@@ -42,6 +43,7 @@ export interface CompiledHole {
   holeId: string;
   renderGroup: THREE.Group;
   staticTriangles: PhysicsTriangle[];
+  movingObstacles: MovingObstacleController;
   cups: CompiledCup[];
   tee: Transform3D;
   bounds: THREE.Box3;
@@ -189,7 +191,7 @@ function appendObstacleTriangles(
     oz - x * sinY + z * cosY,
   ];
 
-  if (obs.kind === 'bumper_block' || obs.kind === 'boost_pad') {
+  if (obs.kind === 'bumper_block') {
     const [sx, sy, sz] = obs.size ?? [0.6, 0.16, 0.25];
     const hx = sx * 0.5;
     const hz = sz * 0.5;
@@ -208,6 +210,45 @@ function appendObstacleTriangles(
     pushQuad(triangles, b1, t1, t2, b2, mat, false);
     pushQuad(triangles, b2, t2, t3, b3, mat, false);
     pushQuad(triangles, b3, t3, t0, b0, mat, false);
+  } else if (obs.kind === 'boost_pad') {
+    const [sx, , sz] = obs.size ?? [0.7, 0.01, 1.4];
+    const hx = sx * 0.5;
+    const hz = sz * 0.5;
+    const y = 0.004;
+    const p0 = W(-hx, y, hz);
+    const p1 = W(hx, y, hz);
+    const p2 = W(hx, y, -hz);
+    const p3 = W(-hx, y, -hz);
+    const boostDir: Vec3Tuple = [-sinY, 0, -cosY];
+    const startIdx = triangles.length;
+    pushQuad(triangles, p0, p1, p2, p3, 'boost', true);
+    for (let i = startIdx; i < triangles.length; i++) {
+      triangles[i].boostDirection = boostDir;
+    }
+  } else if (obs.kind === 'rotating_windmill') {
+    // Static archway pillars flanking the 48 cm ball tunnel
+    const sideW = 0.42;
+    const sideH = 1.45;
+    const sideD = 0.36;
+    const gapHalf = 0.24;
+    for (const sign of [-1, 1]) {
+      const cx = sign * (gapHalf + sideW * 0.5);
+      const hx = sideW * 0.5;
+      const hz = sideD * 0.5;
+      const b0 = W(cx - hx, 0, -hz);
+      const b1 = W(cx + hx, 0, -hz);
+      const b2 = W(cx + hx, 0, hz);
+      const b3 = W(cx - hx, 0, hz);
+      const t0 = W(cx - hx, sideH, -hz);
+      const t1 = W(cx + hx, sideH, -hz);
+      const t2 = W(cx + hx, sideH, hz);
+      const t3 = W(cx - hx, sideH, hz);
+      pushQuad(triangles, t0, t3, t2, t1, 'stone', false);
+      pushQuad(triangles, b0, t0, t1, b1, 'stone', false);
+      pushQuad(triangles, b1, t1, t2, b2, 'stone', false);
+      pushQuad(triangles, b2, t2, t3, b3, 'stone', false);
+      pushQuad(triangles, b3, t3, t0, b0, 'stone', false);
+    }
   } else if (obs.kind === 'bumper_cylinder') {
     const radius = obs.radius ?? 0.22;
     const height = obs.height ?? 0.25;
@@ -808,12 +849,17 @@ export function compileHole(
     ...propColliderTriangles,
   ];
 
+  // Deterministic animated obstacles (rotating windmills, sliding gates, pendulums)
+  const movingObstacles = new MovingObstacleController(hole.obstacles);
+  renderGroup.add(movingObstacles.group);
+
   const bounds = new THREE.Box3().setFromObject(renderGroup);
 
   return {
     holeId: hole.id,
     renderGroup,
     staticTriangles: allColliderTriangles,
+    movingObstacles,
     cups: compiledCups,
     tee: {
       position: [...hole.tee.position],
@@ -826,6 +872,7 @@ export function compileHole(
       for (const geo of geometriesToDispose) {
         geo.dispose();
       }
+      movingObstacles.dispose();
       materials.dispose();
     },
   };

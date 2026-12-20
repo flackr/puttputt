@@ -296,20 +296,46 @@ export class VrWristMenu {
       },
       {
         id: 'w-board',
-        label: 'Clubhouse',
+        label:
+          state.match.phase === 'hole_summary'
+            ? 'Next Hole'
+            : state.match.phase === 'course_complete'
+              ? 'Play Again'
+              : state.match.phase === 'playing'
+                ? 'Clubhouse'
+                : 'Board',
         x: 264,
         y: 232,
         w: 230,
         h: 68,
-        accent: '#6366f1',
-        onClick: () => this.actions.goToBoard(),
+        accent:
+          state.match.phase === 'hole_summary' ||
+          state.match.phase === 'course_complete'
+            ? '#22c55e'
+            : '#6366f1',
+        onClick: () => {
+          if (state.match.phase === 'hole_summary') {
+            void h.advanceNextHole?.();
+          } else if (state.match.phase === 'course_complete') {
+            void h.playAgain?.();
+          } else if (state.match.phase === 'playing') {
+            h.returnToClubhouse?.();
+          } else {
+            this.actions.goToBoard();
+          }
+        },
       },
     ];
   }
 
   private redraw(state: AppUiState): void {
+    const m = state.match;
     const sig = [
       state.putting.strokes,
+      m.phase,
+      m.holeIndex,
+      m.par,
+      m.isLocalTurn ? '1' : '0',
       state.settings.locomotionMode,
       state.settings.turnMode,
       state.voice.connected ? '1' : '0',
@@ -329,10 +355,16 @@ export class VrWristMenu {
     ctx.strokeRect(4, 4, CANVAS_W - 8, CANVAS_H - 8);
 
     ctx.fillStyle = '#f8fafc';
-    ctx.font = 'bold 24px system-ui, sans-serif';
+    ctx.font = 'bold 22px system-ui, sans-serif';
     ctx.textAlign = 'left';
     ctx.textBaseline = 'top';
-    ctx.fillText(`PUTTPUTT  •  Strokes: ${state.putting.strokes}`, 20, 18);
+    const header =
+      m.phase === 'clubhouse'
+        ? `CLUBHOUSE • Strokes: ${state.putting.strokes}`
+        : `H${m.holeIndex + 1}/${m.holeCount} • Par ${m.par} • Str ${state.putting.strokes}${
+            m.mode === 'turn_based' && !m.isLocalTurn ? ' (Wait)' : ''
+          }`;
+    ctx.fillText(header, 20, 18);
 
     for (const b of this.buttons) {
       const hovered = this.hoveredButtonId === b.id;

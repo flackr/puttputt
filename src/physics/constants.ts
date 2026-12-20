@@ -33,8 +33,8 @@ export interface SurfacePhysicsProps {
 
 export const SURFACE_PHYSICS: Record<SurfaceMaterialId, SurfacePhysicsProps> = {
   fairway: {
-    rollingFriction: 0.125,
-    staticSlopeThreshold: 0.075,
+    rollingFriction: 0.088,
+    staticSlopeThreshold: 0.062,
     restitution: 0.36,
     tangentialDamping: 0.08,
   },

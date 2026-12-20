@@ -110,12 +110,16 @@ export function buildContinuousCurb(
   rawSegOuts: Array<[number, number]>,
   closed: boolean,
   width: number,
-  height: number,
+  height: number | readonly number[],
   material: SurfaceMaterialId
 ): void {
   const n = rawPoints.length;
   const segCount = closed ? n : n - 1;
   if (segCount < 1 || rawSegOuts.length < segCount) return;
+
+  const rawHeights: number[] = Array.isArray(height)
+    ? [...height]
+    : new Array<number>(segCount).fill(height as number);
 
   // Check canonical orientation against first non-degenerate segment:
   // we require dx * outZ - dz * outX >= 0 so inner, top, outer & cap quads face outward.
@@ -134,23 +138,28 @@ export function buildContinuousCurb(
 
   let pts: Vec3Tuple[];
   let outs: Array<[number, number]>;
+  let heights: number[];
   if (flip) {
     if (closed) {
-      // Reverse cyclic vertex order and corresponding segment outward normals
+      // Reverse cyclic vertex order and corresponding segment outward normals & heights
       pts = [rawPoints[0]];
       for (let i = n - 1; i >= 1; i--) pts.push(rawPoints[i]);
       outs = [];
+      heights = [];
       for (let s = 0; s < segCount; s++) {
         const origSeg = (segCount - 1 - s + segCount) % segCount;
         outs.push(rawSegOuts[origSeg]);
+        heights.push(rawHeights[origSeg]);
       }
     } else {
       pts = [...rawPoints].reverse();
       outs = [...rawSegOuts].reverse();
+      heights = [...rawHeights].reverse();
     }
   } else {
     pts = rawPoints;
     outs = rawSegOuts;
+    heights = rawHeights;
   }
 
   // Compute exact mitered outer vertex Q[i] for every inner vertex P[i]
@@ -198,10 +207,12 @@ export function buildContinuousCurb(
     outerPts[i] = [pts[i][0] + ox, pts[i][1], pts[i][2] + oz];
   }
 
-  // Emit one continuous mesh sharing vertices across all adjacent segments
+  // Emit one continuous mesh sharing mitered corners across all adjacent segments
+  // (supporting seamless variable-height walls with crisp vertical step caps!)
   for (let s = 0; s < segCount; s++) {
     const i = s;
     const j = (s + 1) % n;
+    const h = heights[s];
 
     const p0 = pts[i];
     const p1 = pts[j];
@@ -210,13 +221,13 @@ export function buildContinuousCurb(
 
     const i0b: Vec3Tuple = [p0[0], p0[1], p0[2]];
     const i1b: Vec3Tuple = [p1[0], p1[1], p1[2]];
-    const i0t: Vec3Tuple = [p0[0], p0[1] + height, p0[2]];
-    const i1t: Vec3Tuple = [p1[0], p1[1] + height, p1[2]];
+    const i0t: Vec3Tuple = [p0[0], p0[1] + h, p0[2]];
+    const i1t: Vec3Tuple = [p1[0], p1[1] + h, p1[2]];
 
     const o0b: Vec3Tuple = [q0[0], q0[1], q0[2]];
     const o1b: Vec3Tuple = [q1[0], q1[1], q1[2]];
-    const o0t: Vec3Tuple = [q0[0], q0[1] + height, q0[2]];
-    const o1t: Vec3Tuple = [q1[0], q1[1] + height, q1[2]];
+    const o0t: Vec3Tuple = [q0[0], q0[1] + h, q0[2]];
+    const o1t: Vec3Tuple = [q1[0], q1[1] + h, q1[2]];
 
     // Inner vertical face (facing inward toward fairway)
     pushQuad(surfaceTriangles, i0b, i0t, i1t, i1b, material, false);
@@ -226,27 +237,65 @@ export function buildContinuousCurb(
     pushQuad(surfaceTriangles, o0b, o1b, o1t, o0t, material, false);
   }
 
+  // Emit crisp vertical step faces wherever adjacent mitered wall heights differ
+  const jointStart = closed ? 0 : 1;
+  const jointEnd = closed ? n : n - 1;
+  for (let i = jointStart; i < jointEnd; i++) {
+    const hPrev = heights[(i - 1 + segCount) % segCount];
+    const hNext = heights[i % segCount];
+    if (Math.abs(hNext - hPrev) <= 1e-4) continue;
+    const p = pts[i];
+    const q = outerPts[i];
+    const hLo = Math.min(hPrev, hNext);
+    const hHi = Math.max(hPrev, hNext);
+    if (hNext > hPrev) {
+      // Faces backward over the shorter previous segment
+      pushQuad(
+        surfaceTriangles,
+        [q[0], q[1] + hLo, q[2]],
+        [q[0], q[1] + hHi, q[2]],
+        [p[0], p[1] + hHi, p[2]],
+        [p[0], p[1] + hLo, p[2]],
+        material,
+        false
+      );
+    } else {
+      // Faces forward over the shorter next segment
+      pushQuad(
+        surfaceTriangles,
+        [p[0], p[1] + hLo, p[2]],
+        [p[0], p[1] + hHi, p[2]],
+        [q[0], q[1] + hHi, q[2]],
+        [q[0], q[1] + hLo, q[2]],
+        material,
+        false
+      );
+    }
+  }
+
   // Emit end caps ONLY at the two open ends of an open chain
   if (!closed) {
+    const hStart = heights[0];
     const pStart = pts[0];
     const qStart = outerPts[0];
     pushQuad(
       surfaceTriangles,
       [qStart[0], qStart[1], qStart[2]],
-      [qStart[0], qStart[1] + height, qStart[2]],
-      [pStart[0], pStart[1] + height, pStart[2]],
+      [qStart[0], qStart[1] + hStart, qStart[2]],
+      [pStart[0], pStart[1] + hStart, pStart[2]],
       [pStart[0], pStart[1], pStart[2]],
       material,
       false
     );
 
+    const hEnd = heights[segCount - 1];
     const pEnd = pts[n - 1];
     const qEnd = outerPts[n - 1];
     pushQuad(
       surfaceTriangles,
       [pEnd[0], pEnd[1], pEnd[2]],
-      [pEnd[0], pEnd[1] + height, pEnd[2]],
-      [qEnd[0], qEnd[1] + height, qEnd[2]],
+      [pEnd[0], pEnd[1] + hEnd, pEnd[2]],
+      [qEnd[0], qEnd[1] + hEnd, qEnd[2]],
       [qEnd[0], qEnd[1], qEnd[2]],
       material,
       false
@@ -384,7 +433,7 @@ export function buildStitchedCurbs(
 
   const groups = new Map<string, CurbSegment[]>();
   for (const seg of segments) {
-    const key = `${seg.material}|${seg.width.toFixed(4)}|${seg.height.toFixed(4)}`;
+    const key = `${seg.material}|${seg.width.toFixed(4)}`;
     let list = groups.get(key);
     if (!list) {
       list = [];
@@ -397,7 +446,7 @@ export function buildStitchedCurbs(
 
   for (const segs of groups.values()) {
     const m = segs.length;
-    const { width, height, material } = segs[0];
+    const { width, material } = segs[0];
     const nextOf = new Int32Array(m).fill(-1);
     const prevOf = new Int32Array(m).fill(-1);
 
@@ -450,6 +499,7 @@ export function buildStitchedCurbs(
 
       const pts: Vec3Tuple[] = [chain[0].p0];
       const outs: Array<[number, number]> = [chain[0].out];
+      const segHeights: number[] = [chain[0].height];
       for (let k = 1; k < chain.length; k++) {
         const prev = chain[k - 1];
         const curr = chain[k];
@@ -459,6 +509,7 @@ export function buildStitchedCurbs(
           (prev.p1[2] + curr.p0[2]) * 0.5,
         ]);
         outs.push(curr.out);
+        segHeights.push(curr.height);
       }
       pts.push(chain[chain.length - 1].p1);
 
@@ -468,7 +519,7 @@ export function buildStitchedCurbs(
         outs,
         false,
         width,
-        height,
+        segHeights,
         material
       );
     }
@@ -487,6 +538,7 @@ export function buildStitchedCurbs(
       if (isClosed) {
         const pts: Vec3Tuple[] = [];
         const outs: Array<[number, number]> = [];
+        const segHeights: number[] = [];
         for (let k = 0; k < loop.length; k++) {
           const prev = loop[(k - 1 + loop.length) % loop.length];
           const curr = loop[k];
@@ -496,6 +548,7 @@ export function buildStitchedCurbs(
             (prev.p1[2] + curr.p0[2]) * 0.5,
           ]);
           outs.push(curr.out);
+          segHeights.push(curr.height);
         }
         buildContinuousCurb(
           surfaceTriangles,
@@ -503,12 +556,13 @@ export function buildStitchedCurbs(
           outs,
           true,
           width,
-          height,
+          segHeights,
           material
         );
       } else {
         const pts: Vec3Tuple[] = [loop[0].p0];
         const outs: Array<[number, number]> = [loop[0].out];
+        const segHeights: number[] = [loop[0].height];
         for (let k = 1; k < loop.length; k++) {
           const prev = loop[k - 1];
           const curr = loop[k];
@@ -518,6 +572,7 @@ export function buildStitchedCurbs(
             (prev.p1[2] + curr.p0[2]) * 0.5,
           ]);
           outs.push(curr.out);
+          segHeights.push(curr.height);
         }
         pts.push(loop[loop.length - 1].p1);
         buildContinuousCurb(
@@ -526,7 +581,7 @@ export function buildStitchedCurbs(
           outs,
           false,
           width,
-          height,
+          segHeights,
           material
         );
       }

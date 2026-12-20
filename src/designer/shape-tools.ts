@@ -8,18 +8,19 @@ import {
   buildModularPiece,
   type CurbSegment,
 } from '../course/modular-pieces.ts';
-import type {
-  BumperPath,
-  ElevationNode,
-  HoleDefinition,
-  ObstacleInstance,
-  ObstacleKind,
-  PolygonSurface,
-  PropInstance,
-  PropKind,
-  SplineControlPoint,
-  SplineTrack,
-  WallOpening,
+import {
+  resolvePolygonEdgeWallHeight,
+  type BumperPath,
+  type ElevationNode,
+  type HoleDefinition,
+  type ObstacleInstance,
+  type ObstacleKind,
+  type PolygonSurface,
+  type PropInstance,
+  type PropKind,
+  type SplineControlPoint,
+  type SplineTrack,
+  type WallOpening,
 } from '../course/schema.ts';
 
 export type PolygonPresetId =
@@ -437,13 +438,25 @@ export function appendPolygonVertex(
   }
 
   const insertPos = n === 0 ? 0 : edgeIndex + 1;
-  const inheritedBumper =
-    n > 0 ? (poly.vertices[edgeIndex]?.bumperToNext ?? defaultBumper) : defaultBumper;
+  const srcVert = n > 0 ? poly.vertices[edgeIndex] : undefined;
+  const inheritedBumper = srcVert?.bumperToNext ?? defaultBumper;
+  const inheritedWallH = srcVert?.wallHeightToNext;
+  const inheritedSkirtH = srcVert?.skirtHeightToNext;
 
   poly.vertices.splice(insertPos, 0, {
     x: lx,
     z: lz,
     bumperToNext: selfJoined ? false : inheritedBumper,
+    ...(selfJoined
+      ? { wallHeightToNext: 0, skirtHeightToNext: 0 }
+      : {
+          ...(inheritedWallH !== undefined
+            ? { wallHeightToNext: inheritedWallH }
+            : {}),
+          ...(inheritedSkirtH !== undefined
+            ? { skirtHeightToNext: inheritedSkirtH }
+            : {}),
+        }),
   });
   const newIdx = insertPos;
   const newN = poly.vertices.length;
@@ -451,9 +464,13 @@ export function appendPolygonVertex(
   if (selfJoined && joinedEdgeIdx >= 0) {
     const shiftedJoined =
       joinedEdgeIdx >= insertPos ? joinedEdgeIdx + 1 : joinedEdgeIdx;
-    // Open the interior wall on BOTH sides of the self-join seam!
+    // Open the interior wall & skirt on BOTH sides of the self-join seam!
     poly.vertices[shiftedJoined].bumperToNext = false;
+    poly.vertices[shiftedJoined].wallHeightToNext = 0;
+    poly.vertices[shiftedJoined].skirtHeightToNext = 0;
     poly.vertices[newIdx].bumperToNext = false;
+    poly.vertices[newIdx].wallHeightToNext = 0;
+    poly.vertices[newIdx].skirtHeightToNext = 0;
   }
 
   // Optionally curve the incoming edge between the previous anchor vertex and newIdx
@@ -538,6 +555,12 @@ export function roundPolygonCorner(
     z: Number((b.z + (a.z - b.z) * r).toFixed(3)),
     y: b.y,
     bumperToNext: b.bumperToNext,
+    ...(b.wallHeightToNext !== undefined
+      ? { wallHeightToNext: b.wallHeightToNext }
+      : {}),
+    ...(b.skirtHeightToNext !== undefined
+      ? { skirtHeightToNext: b.skirtHeightToNext }
+      : {}),
     curveControl: [b.x, b.z] as [number, number],
   };
   const t2 = {
@@ -545,6 +568,12 @@ export function roundPolygonCorner(
     z: Number((b.z + (c.z - b.z) * r).toFixed(3)),
     y: b.y,
     bumperToNext: b.bumperToNext,
+    ...(b.wallHeightToNext !== undefined
+      ? { wallHeightToNext: b.wallHeightToNext }
+      : {}),
+    ...(b.skirtHeightToNext !== undefined
+      ? { skirtHeightToNext: b.skirtHeightToNext }
+      : {}),
   };
   poly.vertices.splice(index, 1, t1, t2);
   return index;
@@ -578,6 +607,12 @@ export function insertPolygonVertexAfter(
       x: Number(mx.toFixed(3)),
       z: Number(mz.toFixed(3)),
       bumperToNext: a.bumperToNext,
+      ...(a.wallHeightToNext !== undefined
+        ? { wallHeightToNext: a.wallHeightToNext }
+        : {}),
+      ...(a.skirtHeightToNext !== undefined
+        ? { skirtHeightToNext: a.skirtHeightToNext }
+        : {}),
       curveControl: c2,
     };
     poly.vertices.splice(index + 1, 0, mid);
@@ -587,6 +622,12 @@ export function insertPolygonVertexAfter(
     x: Number(mx.toFixed(3)),
     z: Number(mz.toFixed(3)),
     bumperToNext: a.bumperToNext,
+    ...(a.wallHeightToNext !== undefined
+      ? { wallHeightToNext: a.wallHeightToNext }
+      : {}),
+    ...(a.skirtHeightToNext !== undefined
+      ? { skirtHeightToNext: a.skirtHeightToNext }
+      : {}),
   };
   poly.vertices.splice(index + 1, 0, mid);
   return index + 1;
@@ -1139,7 +1180,7 @@ export function restoreWallBetweenPoints(
     const n = poly.vertices.length;
     for (let i = 0; i < n; i++) {
       const v0 = poly.vertices[i];
-      if (v0.bumperToNext) continue;
+      if (resolvePolygonEdgeWallHeight(poly, v0) > 0.001) continue;
       const v1 = poly.vertices[(i + 1) % n];
       const w0x = poly.position[0] + v0.x;
       const w0z = poly.position[2] + v0.z;
@@ -1153,6 +1194,7 @@ export function restoreWallBetweenPoints(
         Math.hypot(pointB[0] - w0x, pointB[2] - w0z) < 0.45;
       if (matchDirect || matchRev) {
         v0.bumperToNext = true;
+        v0.wallHeightToNext = poly.bumperHeight ?? 0.12;
         return { action: 'enabled_polygon_edge', id: poly.id };
       }
     }

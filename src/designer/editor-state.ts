@@ -1402,8 +1402,10 @@ export class CourseDesignerEngine {
         if (poly) {
           const allRails = bool('allRails');
           if (allRails !== undefined) {
+            const defaultWallH = poly.bumperHeight ?? 0.12;
             for (const v of poly.vertices) {
               v.bumperToNext = allRails;
+              v.wallHeightToNext = allRails ? defaultWallH : 0;
             }
           }
           if (sel.kind === 'polygon') {
@@ -1411,11 +1413,17 @@ export class CourseDesignerEngine {
             const y = num('y');
             const z = num('z');
             const thickness = num('thickness');
+            const bumperHeight = num('bumperHeight');
             const surface = str('surface');
             if (x !== undefined) poly.position[0] = x;
             if (y !== undefined) poly.position[1] = y;
             if (z !== undefined) poly.position[2] = z;
-            if (thickness !== undefined) poly.thickness = Math.max(0, thickness);
+            if (thickness !== undefined) {
+              poly.thickness = Math.max(0, Math.min(4.0, thickness));
+            }
+            if (bumperHeight !== undefined) {
+              poly.bumperHeight = Math.max(0, Math.min(1.2, bumperHeight));
+            }
             if (surface !== undefined) {
               poly.surface = surface as typeof poly.surface;
               if (surface === 'sand' || surface === 'ice' || surface === 'boost') {
@@ -1428,6 +1436,8 @@ export class CourseDesignerEngine {
               const cx = num('cx');
               const cz = num('cz');
               const bumperToNext = bool('bumperToNext');
+              const wallHeightToNext = num('wallHeightToNext');
+              const skirtHeightToNext = num('skirtHeightToNext');
               if (cx !== undefined || cz !== undefined) {
                 const cur = v.curveControl ?? [v.x, v.z];
                 v.curveControl = [
@@ -1439,7 +1449,21 @@ export class CourseDesignerEngine {
                     : cur[1],
                 ];
               }
-              if (bumperToNext !== undefined) v.bumperToNext = bumperToNext;
+              if (bumperToNext !== undefined) {
+                v.bumperToNext = bumperToNext;
+                v.wallHeightToNext = bumperToNext
+                  ? (poly.bumperHeight ?? 0.12)
+                  : 0;
+              }
+              if (wallHeightToNext !== undefined) {
+                const clamped = Math.max(0, Math.min(1.2, wallHeightToNext));
+                v.wallHeightToNext = Number(clamped.toFixed(3));
+                v.bumperToNext = clamped > 0.001;
+              }
+              if (skirtHeightToNext !== undefined) {
+                const clamped = Math.max(0, Math.min(4.0, skirtHeightToNext));
+                v.skirtHeightToNext = Number(clamped.toFixed(3));
+              }
             }
           } else if (sel.subIndex !== undefined) {
             const v = poly.vertices[sel.subIndex];
@@ -1447,9 +1471,25 @@ export class CourseDesignerEngine {
               const x = num('x');
               const z = num('z');
               const bumperToNext = bool('bumperToNext');
+              const wallHeightToNext = num('wallHeightToNext');
+              const skirtHeightToNext = num('skirtHeightToNext');
               if (x !== undefined) v.x = Number((x - poly.position[0]).toFixed(3));
               if (z !== undefined) v.z = Number((z - poly.position[2]).toFixed(3));
-              if (bumperToNext !== undefined) v.bumperToNext = bumperToNext;
+              if (bumperToNext !== undefined) {
+                v.bumperToNext = bumperToNext;
+                v.wallHeightToNext = bumperToNext
+                  ? (poly.bumperHeight ?? 0.12)
+                  : 0;
+              }
+              if (wallHeightToNext !== undefined) {
+                const clamped = Math.max(0, Math.min(1.2, wallHeightToNext));
+                v.wallHeightToNext = Number(clamped.toFixed(3));
+                v.bumperToNext = clamped > 0.001;
+              }
+              if (skirtHeightToNext !== undefined) {
+                const clamped = Math.max(0, Math.min(4.0, skirtHeightToNext));
+                v.skirtHeightToNext = Number(clamped.toFixed(3));
+              }
             }
           }
           updated = true;

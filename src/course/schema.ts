@@ -101,8 +101,52 @@ export interface PolygonVertex {
   z: number;
   y?: number;
   bumperToNext?: boolean;
+  /** Optional per-edge bumper wall height to the next vertex in meters (0 = no wall; overrides `bumperToNext`) */
+  wallHeightToNext?: number;
+  /** Optional per-edge underside skirt depth to the next vertex in meters (0 = no skirt; overrides polygon `thickness`) */
+  skirtHeightToNext?: number;
   /** Optional quadratic curve control point [cx, cz] (polygon-local XZ) bending the edge to the next vertex */
   curveControl?: [number, number];
+}
+
+/**
+ * Resolves the effective bumper wall height (meters) for edge `v -> next`.
+ * Returns `0` when the edge has no wall.
+ */
+export function resolvePolygonEdgeWallHeight(
+  poly: Pick<PolygonSurface, 'bumperHeight'>,
+  v: Pick<PolygonVertex, 'bumperToNext' | 'wallHeightToNext'>
+): number {
+  if (typeof v.wallHeightToNext === 'number' && Number.isFinite(v.wallHeightToNext)) {
+    return Math.max(0, v.wallHeightToNext);
+  }
+  return v.bumperToNext ? Math.max(0, poly.bumperHeight ?? 0.12) : 0;
+}
+
+/**
+ * Resolves the effective underside skirt height/depth (meters) for edge `v -> next`.
+ * Returns `0` when the edge has no skirt (e.g. explicit `0`, flush overlay `thickness: 0`,
+ * or an open doorway edge on a walled polygon).
+ */
+export function resolvePolygonEdgeSkirtHeight(
+  poly: Pick<PolygonSurface, 'thickness' | 'bumperHeight' | 'vertices'>,
+  v: Pick<PolygonVertex, 'bumperToNext' | 'wallHeightToNext' | 'skirtHeightToNext'>
+): number {
+  if (
+    typeof v.skirtHeightToNext === 'number' &&
+    Number.isFinite(v.skirtHeightToNext)
+  ) {
+    return Math.max(0, v.skirtHeightToNext);
+  }
+  const baseThickness = Math.max(0, poly.thickness ?? 0.4);
+  if (baseThickness <= 0.001) return 0;
+  const hasAnyWall = poly.vertices.some(
+    (vert) => resolvePolygonEdgeWallHeight(poly, vert) > 0.001
+  );
+  if (hasAnyWall && resolvePolygonEdgeWallHeight(poly, v) <= 0.001) {
+    return 0;
+  }
+  return baseThickness;
 }
 
 export interface ElevationNode {

@@ -1,4 +1,6 @@
 import {
+  resolvePolygonEdgeSkirtHeight,
+  resolvePolygonEdgeWallHeight,
   resolveSlidingGateSpec,
   type CourseThemeId,
   type ObstacleKind,
@@ -502,6 +504,8 @@ function renderSelectionInspector(state: AppUiState): string {
         : null;
     const isCurveHandle = sel.kind === 'polygon_curve' && Boolean(v);
     const hasCurve = Boolean(v?.curveControl);
+    const edgeWallH = v ? resolvePolygonEdgeWallHeight(poly, v) : 0;
+    const edgeSkirtH = v ? resolvePolygonEdgeSkirtHeight(poly, v) : 0;
     return `
       <div class="des-sel-card">
         <div class="des-sel-header">
@@ -520,8 +524,10 @@ function renderSelectionInspector(state: AppUiState): string {
           <div class="des-num-grid">
             ${numField('Curve X', 'cx', poly.position[0] + (v.curveControl?.[0] ?? v.x))}
             ${numField('Curve Z', 'cz', poly.position[2] + (v.curveControl?.[1] ?? v.z))}
+            ${numField('Wall H', 'wallHeightToNext', edgeWallH, 0.02)}
+            ${numField('Skirt H', 'skirtHeightToNext', edgeSkirtH, 0.05)}
           </div>
-          ${checkField('Wall on Curved Edge', 'bumperToNext', Boolean(v.bumperToNext))}
+          <p class="muted small">Edge height to next vertex (0 = none).</p>
           <div class="des-hole-ops">
             <button class="secondary-btn compact-btn" data-action="des-toggle-curve">📏 Straighten Edge</button>
           </div>
@@ -531,8 +537,10 @@ function renderSelectionInspector(state: AppUiState): string {
           <div class="des-num-grid">
             ${numField('X', 'x', poly.position[0] + v.x)}
             ${numField('Z', 'z', poly.position[2] + v.z)}
+            ${numField('Wall H', 'wallHeightToNext', edgeWallH, 0.02)}
+            ${numField('Skirt H', 'skirtHeightToNext', edgeSkirtH, 0.05)}
           </div>
-          ${checkField('Wall to Next Vertex', 'bumperToNext', Boolean(v.bumperToNext))}
+          <p class="muted small">Wall &amp; skirt height to next vertex (0 = none).</p>
           <div class="des-hole-ops">
             <button class="secondary-btn compact-btn" data-action="des-toggle-curve">
               ${hasCurve ? '📏 Straighten Edge' : '〰 Curve Edge'}
@@ -549,7 +557,8 @@ function renderSelectionInspector(state: AppUiState): string {
             ${numField('X', 'x', poly.position[0])}
             ${numField('Y', 'y', poly.position[1])}
             ${numField('Z', 'z', poly.position[2])}
-            ${numField('Thick', 'thickness', poly.thickness ?? 0.25, 0.05)}
+            ${numField('Wall H', 'bumperHeight', poly.bumperHeight ?? 0.12, 0.02)}
+            ${numField('Skirt H', 'thickness', poly.thickness ?? 0.25, 0.05)}
           </div>
           <label class="des-inline-field">
             <span>Surface</span>

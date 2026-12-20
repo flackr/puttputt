@@ -12,12 +12,14 @@ import {
   type CurbBuildOptions,
   type CurbSegment,
 } from './modular-pieces.ts';
-import type {
-  BumperPath,
-  ElevationNode,
-  PolygonSurface,
-  SplineControlPoint,
-  SplineTrack,
+import {
+  resolvePolygonEdgeSkirtHeight,
+  resolvePolygonEdgeWallHeight,
+  type BumperPath,
+  type ElevationNode,
+  type PolygonSurface,
+  type SplineControlPoint,
+  type SplineTrack,
 } from './schema.ts';
 
 export interface GeneratedFreeformGeometry {
@@ -449,6 +451,8 @@ export interface SampledPolygonVertex {
   z: number;
   y: number;
   bumperToNext: boolean;
+  wallHeightToNext: number;
+  skirtHeightToNext: number;
 }
 
 /**
@@ -476,7 +480,9 @@ export function samplePolygonPerimeter(
     const b = raw[(i + 1) % n];
     const ay = a.y ?? 0;
     const by = b.y ?? 0;
-    const hasBumper = Boolean(a.bumperToNext);
+    const wallH = resolvePolygonEdgeWallHeight(poly, a);
+    const skirtH = resolvePolygonEdgeSkirtHeight(poly, a);
+    const hasBumper = wallH > 0.001;
 
     if (a.curveControl) {
       const [cx, cz] = a.curveControl;
@@ -489,6 +495,8 @@ export function samplePolygonPerimeter(
           z: mt * mt * a.z + 2 * mt * t * cz + t * t * b.z,
           y: ay + (by - ay) * t,
           bumperToNext: hasBumper,
+          wallHeightToNext: wallH,
+          skirtHeightToNext: skirtH,
         });
       }
     } else {
@@ -497,6 +505,8 @@ export function samplePolygonPerimeter(
         z: a.z,
         y: ay,
         bumperToNext: hasBumper,
+        wallHeightToNext: wallH,
+        skirtHeightToNext: skirtH,
       });
     }
   }
@@ -597,7 +607,6 @@ export function buildPolygonSurface(
 
   const nodes = poly.elevationNodes ?? [];
   const thickness = poly.thickness ?? 0.4;
-  const bumperH = poly.bumperHeight ?? 0.12;
   const bumperW = poly.bumperWidth ?? 0.08;
   const bumperMat: SurfaceMaterialId = poly.bumperMaterial ?? 'wood_bumper';
   const [ox, oy, oz] = poly.position;
@@ -662,12 +671,13 @@ export function buildPolygonSurface(
     }
   }
 
-  // Perimeter skirts and continuous seamless mitered curb rails
+  // Perimeter skirts and continuous seamless mitered curb rails (per-edge wall & skirt heights!)
   const areaSign = polygonSignedAreaXZ(sampled) >= 0 ? 1 : -1;
   const selfTouching = findSelfTouchingEdgeIndices(sampled);
   const edgeOuts: Array<[number, number]> = [];
   const worldVerts: Vec3Tuple[] = [];
-  const edgeEnabled: boolean[] = [];
+  const edgeWallHeights: number[] = [];
+  const edgeSkirtHeights: number[] = [];
 
   for (let i = 0; i < sampled.length; i++) {
     const a = sampled[i];
@@ -677,11 +687,13 @@ export function buildPolygonSurface(
     const ez = b.z - a.z;
     const len = Math.hypot(ex, ez) || 1;
     edgeOuts.push([(areaSign * ez) / len, (-areaSign * ex) / len]);
-    edgeEnabled.push(Boolean(a.bumperToNext) && !selfTouching.has(i));
+    const suppressed = selfTouching.has(i);
+    edgeWallHeights.push(suppressed ? 0 : a.wallHeightToNext);
+    edgeSkirtHeights.push(suppressed ? 0 : a.skirtHeightToNext);
   }
 
-  const hasAnyBumper = edgeEnabled.some(Boolean);
-  const isIslandRock = poly.surface === 'rough' && thickness >= 1.0;
+  const maxSkirtDepth = edgeSkirtHeights.reduce((acc, h) => Math.max(acc, h), 0);
+  const isIslandRock = poly.surface === 'rough' && maxSkirtDepth >= 1.0;
 
   if (isIslandRock) {
     // Unified island rock: the green rough lawn IS the top surface of the brown
@@ -710,24 +722,29 @@ export function buildPolygonSurface(
         ozDir = next[1];
       }
 
+      const vertDepth = Math.max(
+        edgeSkirtHeights[(i - 1 + n) % n],
+        edgeSkirtHeights[i],
+        thickness
+      );
       const crag = 1 + 0.14 * Math.sin(i * 2.3 + 0.5);
       const wv = worldVerts[i];
       topRing[i] = [wv[0], wv[1] - 0.002, wv[2]];
       midRing[i] = [
         wv[0] + oxDir * 0.55 * crag,
-        wv[1] - thickness * 0.42,
+        wv[1] - vertDepth * 0.42,
         wv[2] + ozDir * 0.55 * crag,
       ];
       botRing[i] = [
         wv[0] + oxDir * 2.15 * crag,
-        wv[1] - thickness,
+        wv[1] - vertDepth,
         wv[2] + ozDir * 2.15 * crag,
       ];
     }
 
     for (let i = 0; i < n; i++) {
       const next = (i + 1) % n;
-      if (!selfTouching.has(i) && (!hasAnyBumper || edgeEnabled[i])) {
+      if (edgeSkirtHeights[i] > 0.001) {
         const p0 = worldVerts[i];
         const p1 = worldVerts[next];
         const dx = p1[0] - p0[0];
@@ -754,7 +771,7 @@ export function buildPolygonSurface(
           false
         );
       }
-      if (edgeEnabled[i]) {
+      if (edgeWallHeights[i] > 0.001) {
         pushCurbSegment(
           curbSegments,
           worldVerts[i],
@@ -762,7 +779,7 @@ export function buildPolygonSurface(
           edgeOuts[i][0],
           edgeOuts[i][1],
           bumperW,
-          bumperH,
+          edgeWallHeights[i],
           bumperMat
         );
       }
@@ -770,21 +787,17 @@ export function buildPolygonSurface(
   } else {
     for (let i = 0; i < sampled.length; i++) {
       const next = (i + 1) % sampled.length;
-      if (
-        thickness > 0.001 &&
-        !selfTouching.has(i) &&
-        (!hasAnyBumper || edgeEnabled[i])
-      ) {
+      if (edgeSkirtHeights[i] > 0.001) {
         addEdgeSkirt(
           skirtTriangles,
           worldVerts[i],
           worldVerts[next],
           edgeOuts[i][0],
           edgeOuts[i][1],
-          thickness
+          edgeSkirtHeights[i]
         );
       }
-      if (edgeEnabled[i]) {
+      if (edgeWallHeights[i] > 0.001) {
         pushCurbSegment(
           curbSegments,
           worldVerts[i],
@@ -792,7 +805,7 @@ export function buildPolygonSurface(
           edgeOuts[i][0],
           edgeOuts[i][1],
           bumperW,
-          bumperH,
+          edgeWallHeights[i],
           bumperMat
         );
       }

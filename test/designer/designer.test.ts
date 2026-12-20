@@ -1003,4 +1003,88 @@ describe('Hybrid 3D Course Designer engine, snapping, craft checks & storage', (
     expect(toWorld(5)).toEqual([6, -1]);
     expect(toWorld(6)).toEqual([5, -2]);
   });
+
+  it('supports per-edge wallHeightToNext and skirtHeightToNext (0 = none) with sculpted skirt height matching', () => {
+    const engine = new CourseDesignerEngine(
+      createNewCustomCourse('Variable Wall And Skirt Heights'),
+      createMemoryStorage()
+    );
+    engine.setPolygonPreset('fairway_green');
+    engine.setPolygonDrawOptions({ mode: 'draw', curved: false });
+    engine.setSelection(null);
+
+    // Draw a 4-corner polygon away from the starter straightaway
+    const polyId = engine.placePolygonAt([2.5, 0, 2]);
+    engine.placePolygonAt([5.5, 0, 2]);
+    engine.placePolygonAt([5.5, 0, -2]);
+    engine.placePolygonAt([2.5, 0, -2]);
+
+    // Edge 0 (z = 2): tall 0.42m wall + deep 0.90m skirt
+    engine.setSelection({ kind: 'polygon_vertex', id: polyId, subIndex: 0 });
+    engine.updateSelected({
+      wallHeightToNext: 0.42,
+      skirtHeightToNext: 0.9,
+    });
+    // Edge 1 (x = 5.5): short 0.05m lip wall + standard skirt
+    engine.setSelection({ kind: 'polygon_vertex', id: polyId, subIndex: 1 });
+    engine.updateSelected({
+      wallHeightToNext: 0.05,
+      skirtHeightToNext: 0.25,
+    });
+    // Edge 2 (z = -2): 0 wall + 0 skirt (completely open & flush!)
+    engine.setSelection({ kind: 'polygon_vertex', id: polyId, subIndex: 2 });
+    engine.updateSelected({
+      wallHeightToNext: 0,
+      skirtHeightToNext: 0,
+    });
+
+    // Sculpt a +0.35m mound right over edge 0 midpoint (4.0, 2.0)
+    engine.setSculptBrush(0.35, 1.4);
+    engine.sculptElevationAt([4.0, 0, 2.0]);
+
+    const compiled = compileHole(
+      engine.getActiveHole(),
+      engine.getCourse().environment.terrainColor
+    );
+    const quality = engine.runQualityCheck(compiled);
+    expect(quality.valid).toBe(true);
+    expect(quality.invertedPlayableTris).toBe(0);
+
+    // Edge 0 (z ~ 2, x in [3.4, 4.6]) wood wall rises to sculpted ground (~0.35) + 0.42 = ~0.77m!
+    const edge0WallVerts = compiled.staticTriangles
+      .filter((t) => t.material === 'wood_bumper')
+      .flatMap((t) => [t.a, t.b, t.c])
+      .filter((v) => v[0] >= 3.3 && v[0] <= 4.7 && Math.abs(v[2] - 2.0) < 0.25);
+    expect(edge0WallVerts.length).toBeGreaterThan(0);
+    expect(Math.max(...edge0WallVerts.map((v) => v[1]))).toBeGreaterThan(0.7);
+
+    // Edge 0 skirt top follows the +0.35m mound while its bottom stays anchored at -0.90m!
+    const edge0SkirtVerts = compiled.staticTriangles
+      .filter((t) => t.material === 'stone')
+      .flatMap((t) => [t.a, t.b, t.c])
+      .filter((v) => v[0] >= 3.3 && v[0] <= 4.7 && Math.abs(v[2] - 2.0) < 0.08);
+    expect(edge0SkirtVerts.length).toBeGreaterThan(0);
+    expect(Math.max(...edge0SkirtVerts.map((v) => v[1]))).toBeGreaterThan(0.28);
+    expect(Math.min(...edge0SkirtVerts.map((v) => v[1]))).toBeLessThan(-0.85);
+
+    // Edge 2 (z ~ -2, x in [3.0, 5.0]) has wallHeightToNext = 0 and skirtHeightToNext = 0 -> NONE!
+    const edge2Walls = compiled.staticTriangles
+      .filter((t) => t.material === 'wood_bumper')
+      .filter((t) => {
+        const cx = (t.a[0] + t.b[0] + t.c[0]) / 3;
+        const cz = (t.a[2] + t.b[2] + t.c[2]) / 3;
+        return cx >= 3.0 && cx <= 5.0 && Math.abs(cz + 2.0) < 0.2;
+      });
+    const edge2Skirts = compiled.staticTriangles
+      .filter((t) => t.material === 'stone')
+      .filter((t) => {
+        const cx = (t.a[0] + t.b[0] + t.c[0]) / 3;
+        const cz = (t.a[2] + t.b[2] + t.c[2]) / 3;
+        return cx >= 3.0 && cx <= 5.0 && Math.abs(cz + 2.0) < 0.08;
+      });
+    expect(edge2Walls).toHaveLength(0);
+    expect(edge2Skirts).toHaveLength(0);
+
+    compiled.dispose();
+  });
 });

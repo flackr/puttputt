@@ -1,0 +1,844 @@
+import type {
+  PhysicsTriangle,
+  SurfaceMaterialId,
+  Vec3Tuple,
+} from '../core/types.ts';
+import {
+  resolveBallCollisions,
+  type BallCollisionPairEvent,
+} from './ball-collision.ts';
+import { closestPointOnTriangle, TriangleBVH } from './bvh.ts';
+import {
+  BALL_RADIUS,
+  CUP_DEPTH,
+  CUP_RADIUS,
+  GRAVITY,
+  MAX_BALL_SPEED,
+  SLEEP_DURATION_SEC,
+  SLEEP_SPEED_THRESHOLD,
+  SLOW_SETTLE_DURATION_SEC,
+  SLOW_SETTLE_SPEED_THRESHOLD,
+  SURFACE_PHYSICS,
+} from './constants.ts';
+import {
+  resolvePutterImpact,
+  type PutterHeadState,
+} from './putter-impact.ts';
+import {
+  sweepSphereAgainstTriangle,
+  type SweptHit,
+} from './swept-collision.ts';
+
+export interface PhysicsCupTarget {
+  id: string;
+  position: Vec3Tuple;
+  normal: Vec3Tuple;
+}
+
+export interface BallState {
+  id: string;
+  position: Vec3Tuple;
+  velocity: Vec3Tuple;
+  lastSafePosition: Vec3Tuple;
+  atRest: boolean;
+  sunk: boolean;
+  sunkCupId: string | null;
+  grounded: boolean;
+  groundNormal: Vec3Tuple;
+  groundMaterial: SurfaceMaterialId;
+  sleepTimer: number;
+  slowSettleTimer: number;
+  cupSettleTimer: number;
+  strikeCooldown: number;
+  strokes: number;
+}
+
+export type PhysicsEvent =
+  | { type: 'putt'; ballId: string; speed: number; sweetSpot: number }
+  | {
+      type: 'bounce';
+      ballId: string;
+      speed: number;
+      material: SurfaceMaterialId;
+    }
+  | { type: 'rim'; ballId: string; cupId: string; speed: number }
+  | { type: 'sunk'; ballId: string; cupId: string; strokes: number }
+  | {
+      type: 'oob';
+      ballId: string;
+      reason: 'fall' | 'water' | 'hazard' | 'off_green';
+    }
+  | { type: 'rest'; ballId: string; position: Vec3Tuple }
+  | { type: 'ball_hit'; pair: BallCollisionPairEvent };
+
+export interface PhysicsWorldConfig {
+  triangles: readonly PhysicsTriangle[];
+  cups: readonly PhysicsCupTarget[];
+  oobMinY: number;
+  waterLevel?: number;
+  ballCollisions?: boolean;
+  /** When true (default), coming to rest off playable green surfaces resets ball onto the green. */
+  resetWhenStoppedOffGreen?: boolean;
+}
+
+function isOffGreenMaterial(material: SurfaceMaterialId): boolean {
+  return material === 'rough' || material === 'oob' || material === 'water';
+}
+
+function isPlayableGreenMaterial(material: SurfaceMaterialId): boolean {
+  return !isOffGreenMaterial(material);
+}
+
+/**
+ * Deterministic 240 Hz 3D mini-golf physics world with continuous swept
+ * sphere-triangle collision detection (TOI along motion ray) so high-speed
+ * balls reflect accurately at the exact impact point and never tunnel through walls.
+ * Runs headlessly in Node/Jest without DOM or WebGL.
+ */
+export class PhysicsWorld {
+  private readonly bvh: TriangleBVH;
+  private readonly cups: readonly PhysicsCupTarget[];
+  private readonly oobMinY: number;
+  private readonly waterLevel: number | undefined;
+  private readonly resetWhenStoppedOffGreen: boolean;
+  ballCollisions: boolean;
+
+  private readonly balls = new Map<string, BallState>();
+  private readonly candidateIndices: number[] = [];
+  private readonly scratchClosest: Vec3Tuple = [0, 0, 0];
+  private readonly scratchHit: SweptHit = {
+    t: 1,
+    triIndex: -1,
+    normalX: 0,
+    normalY: 1,
+    normalZ: 0,
+    contactX: 0,
+    contactY: 0,
+    contactZ: 0,
+  };
+  private readonly scratchCollisionEvents: BallCollisionPairEvent[] = [];
+  private readonly eventListeners = new Set<(ev: PhysicsEvent) => void>();
+  private rimSoundCooldown = 0;
+
+  constructor(config: PhysicsWorldConfig) {
+    this.bvh = new TriangleBVH(config.triangles);
+    this.cups = config.cups;
+    this.oobMinY = config.oobMinY;
+    this.waterLevel = config.waterLevel;
+    this.ballCollisions = Boolean(config.ballCollisions);
+    this.resetWhenStoppedOffGreen = config.resetWhenStoppedOffGreen ?? true;
+  }
+
+  onEvent(listener: (ev: PhysicsEvent) => void): () => void {
+    this.eventListeners.add(listener);
+    return () => {
+      this.eventListeners.delete(listener);
+    };
+  }
+
+  private emit(ev: PhysicsEvent): void {
+    for (const listener of this.eventListeners) {
+      listener(ev);
+    }
+  }
+
+  spawnBall(id: string, teePosition: Vec3Tuple): BallState {
+    const startPos: Vec3Tuple = [
+      teePosition[0],
+      teePosition[1] + BALL_RADIUS + 0.001,
+      teePosition[2],
+    ];
+    const ball: BallState = {
+      id,
+      position: [...startPos],
+      velocity: [0, 0, 0],
+      lastSafePosition: [...startPos],
+      atRest: true,
+      sunk: false,
+      sunkCupId: null,
+      grounded: true,
+      groundNormal: [0, 1, 0],
+      groundMaterial: 'fairway',
+      sleepTimer: 0,
+      slowSettleTimer: 0,
+      cupSettleTimer: 0,
+      strikeCooldown: 0,
+      strokes: 0,
+    };
+    this.balls.set(id, ball);
+    return ball;
+  }
+
+  resetBall(id: string, position: Vec3Tuple, resetStrokes = false): void {
+    const ball = this.balls.get(id);
+    if (!ball) {
+      this.spawnBall(id, position);
+      return;
+    }
+    ball.position[0] = position[0];
+    ball.position[1] = position[1] + BALL_RADIUS + 0.001;
+    ball.position[2] = position[2];
+    ball.lastSafePosition[0] = ball.position[0];
+    ball.lastSafePosition[1] = ball.position[1];
+    ball.lastSafePosition[2] = ball.position[2];
+    ball.velocity[0] = 0;
+    ball.velocity[1] = 0;
+    ball.velocity[2] = 0;
+    ball.atRest = true;
+    ball.sunk = false;
+    ball.sunkCupId = null;
+    ball.grounded = true;
+    ball.groundMaterial = 'fairway';
+    ball.sleepTimer = 0;
+    ball.slowSettleTimer = 0;
+    ball.cupSettleTimer = 0;
+    ball.strikeCooldown = 0.2;
+    if (resetStrokes) {
+      ball.strokes = 0;
+    }
+  }
+
+  /**
+   * Drops a ball freely from a 3D world position (e.g. VR over-the-shoulder drop)
+   * so it falls gently under gravity onto the green below and settles cleanly.
+   */
+  dropBallFromAir(id: string, dropPosition: Vec3Tuple): void {
+    const ball = this.balls.get(id);
+    if (!ball) {
+      this.spawnBall(id, dropPosition);
+      return;
+    }
+    ball.position[0] = dropPosition[0];
+    ball.position[1] = dropPosition[1];
+    ball.position[2] = dropPosition[2];
+    ball.velocity[0] = 0;
+    ball.velocity[1] = -0.15;
+    ball.velocity[2] = 0;
+    ball.atRest = false;
+    ball.sunk = false;
+    ball.sunkCupId = null;
+    ball.grounded = false;
+    ball.groundMaterial = 'fairway';
+    ball.sleepTimer = 0;
+    ball.slowSettleTimer = 0;
+    ball.cupSettleTimer = 0;
+    ball.strikeCooldown = 0.25;
+  }
+
+  getBall(id: string): BallState | undefined {
+    return this.balls.get(id);
+  }
+
+  getAllBalls(): BallState[] {
+    return Array.from(this.balls.values());
+  }
+
+  /**
+   * Directly launches a ball (useful in deterministic tests and scripted strokes).
+   */
+  applyBallImpulse(id: string, velocity: Vec3Tuple, countStroke = true): void {
+    const ball = this.balls.get(id);
+    if (!ball || ball.sunk) return;
+    if (isPlayableGreenMaterial(ball.groundMaterial)) {
+      ball.lastSafePosition[0] = ball.position[0];
+      ball.lastSafePosition[1] = ball.position[1];
+      ball.lastSafePosition[2] = ball.position[2];
+    }
+    ball.velocity[0] = velocity[0];
+    ball.velocity[1] = velocity[1];
+    ball.velocity[2] = velocity[2];
+    ball.atRest = false;
+    ball.sleepTimer = 0;
+    ball.slowSettleTimer = 0;
+    if (countStroke) {
+      ball.strokes++;
+    }
+  }
+
+  /**
+   * Tests a physical putter head sweep against a specific player's ball.
+   */
+  applyPutterStrike(ballId: string, putter: PutterHeadState): boolean {
+    const ball = this.balls.get(ballId);
+    if (!ball) return false;
+
+    const prevSafeX = ball.position[0];
+    const prevSafeY = ball.position[1];
+    const prevSafeZ = ball.position[2];
+    const wasOnGreen = isPlayableGreenMaterial(ball.groundMaterial);
+
+    const result = resolvePutterImpact(putter, ball, false);
+    if (!result || !result.struck) return false;
+
+    if (wasOnGreen) {
+      ball.lastSafePosition[0] = prevSafeX;
+      ball.lastSafePosition[1] = prevSafeY;
+      ball.lastSafePosition[2] = prevSafeZ;
+    }
+    ball.strokes++;
+    ball.sleepTimer = 0;
+    ball.slowSettleTimer = 0;
+
+    this.emit({
+      type: 'putt',
+      ballId: ball.id,
+      speed: result.impactSpeed,
+      sweetSpot: result.sweetSpotFactor,
+    });
+    return true;
+  }
+
+  /**
+   * Steps the entire physics world forward by one fixed substep `dt` (typically 1/240 s).
+   */
+  step(dt: number): void {
+    this.rimSoundCooldown = Math.max(0, this.rimSoundCooldown - dt);
+
+    for (const ball of this.balls.values()) {
+      if (ball.strikeCooldown > 0) {
+        ball.strikeCooldown = Math.max(0, ball.strikeCooldown - dt);
+      }
+      if (ball.sunk || ball.atRest) continue;
+      this.stepSingleBall(ball, dt);
+    }
+
+    if (this.ballCollisions && this.balls.size > 1) {
+      this.scratchCollisionEvents.length = 0;
+      const list = Array.from(this.balls.values());
+      resolveBallCollisions(list, this.scratchCollisionEvents);
+      for (const pair of this.scratchCollisionEvents) {
+        this.emit({ type: 'ball_hit', pair });
+      }
+    }
+  }
+
+  private resetBallOob(
+    ball: BallState,
+    reason: 'fall' | 'water' | 'hazard' | 'off_green'
+  ): void {
+    ball.position[0] = ball.lastSafePosition[0];
+    ball.position[1] = ball.lastSafePosition[1];
+    ball.position[2] = ball.lastSafePosition[2];
+    ball.velocity[0] = 0;
+    ball.velocity[1] = 0;
+    ball.velocity[2] = 0;
+    ball.atRest = true;
+    ball.grounded = true;
+    ball.groundMaterial = 'fairway';
+    ball.sleepTimer = 0;
+    ball.slowSettleTimer = 0;
+    ball.strokes++;
+    this.emit({ type: 'oob', ballId: ball.id, reason });
+  }
+
+  private stepSingleBall(ball: BallState, dt: number): void {
+    // 1. Apply gravity
+    ball.velocity[1] -= GRAVITY * dt;
+
+    // Clamp extreme velocities for numerical stability
+    const spd = Math.hypot(
+      ball.velocity[0],
+      ball.velocity[1],
+      ball.velocity[2]
+    );
+    if (spd > MAX_BALL_SPEED) {
+      const s = MAX_BALL_SPEED / spd;
+      ball.velocity[0] *= s;
+      ball.velocity[1] *= s;
+      ball.velocity[2] *= s;
+    }
+
+    ball.grounded = false;
+    let bestGroundPriority = -1;
+    let bestGroundNy = 0;
+    let maxBounceSpeed = 0;
+    let bounceMaterial: SurfaceMaterialId = 'fairway';
+    let hitHazard = false;
+
+    const recordGroundContact = (
+      nx: number,
+      ny: number,
+      nz: number,
+      material: SurfaceMaterialId
+    ) => {
+      if (ny <= 0.45) return;
+      // Strongly prefer actual turf/playable surfaces over curb/wall bevels so a
+      // ball resting right against a wood bumper on a banked ramp stays ON the green!
+      const priority =
+        material === 'fairway' ||
+        material === 'sand' ||
+        material === 'ice' ||
+        material === 'boost'
+          ? 2
+          : material === 'rough'
+            ? 1
+            : 0;
+      if (
+        !ball.grounded ||
+        priority > bestGroundPriority ||
+        (priority === bestGroundPriority && ny > bestGroundNy)
+      ) {
+        ball.grounded = true;
+        bestGroundPriority = priority;
+        bestGroundNy = ny;
+        ball.groundNormal[0] = nx;
+        ball.groundNormal[1] = ny;
+        ball.groundNormal[2] = nz;
+        ball.groundMaterial = material;
+      }
+    };
+
+    // 2. Continuous Swept Sphere-Triangle TOI Loop:
+    // Traces the exact ray from previous position to next position, resolves
+    // the earliest hit right at P(tHit), reflects velocity, and continues the
+    // remaining fraction of dt (up to 4 reflections per substep -> zero tunneling!).
+    let remainingDt = dt;
+    const SKIN_EPS = 0.00025;
+
+    for (let bounceIter = 0; bounceIter < 4 && remainingDt > 1e-7; bounceIter++) {
+      const dx = ball.velocity[0] * remainingDt;
+      const dy = ball.velocity[1] * remainingDt;
+      const dz = ball.velocity[2] * remainingDt;
+      const dispSq = dx * dx + dy * dy + dz * dz;
+      if (dispSq < 1e-14) break;
+
+      const p0x = ball.position[0];
+      const p0y = ball.position[1];
+      const p0z = ball.position[2];
+      const p1x = p0x + dx;
+      const p1y = p0y + dy;
+      const p1z = p0z + dz;
+
+      const pad = BALL_RADIUS + 0.015;
+      this.candidateIndices.length = 0;
+      this.bvh.queryAABB(
+        Math.min(p0x, p1x) - pad,
+        Math.min(p0y, p1y) - pad,
+        Math.min(p0z, p1z) - pad,
+        Math.max(p0x, p1x) + pad,
+        Math.max(p0y, p1y) + pad,
+        Math.max(p0z, p1z) + pad,
+        this.candidateIndices
+      );
+
+      this.scratchHit.t = 1.0001;
+      this.scratchHit.triIndex = -1;
+
+      for (let i = 0; i < this.candidateIndices.length; i++) {
+        const triIdx = this.candidateIndices[i];
+        const tri = this.bvh.triangles[triIdx];
+        sweepSphereAgainstTriangle(
+          p0x,
+          p0y,
+          p0z,
+          dx,
+          dy,
+          dz,
+          BALL_RADIUS,
+          tri,
+          triIdx,
+          this.scratchHit
+        );
+      }
+
+      if (this.scratchHit.triIndex < 0 || this.scratchHit.t > 1) {
+        // Free path for the rest of this substep!
+        ball.position[0] = p1x;
+        ball.position[1] = p1y;
+        ball.position[2] = p1z;
+        break;
+      }
+
+      // Advance ball right to the exact point of impact on the ray (minus tiny skin margin)
+      const hitT = Math.max(0, this.scratchHit.t);
+      const tri = this.bvh.triangles[this.scratchHit.triIndex];
+      let nx = this.scratchHit.normalX;
+      let ny = this.scratchHit.normalY;
+      let nz = this.scratchHit.normalZ;
+
+      // Smooth-seam suppression when rolling smoothly across coplanar shared edges
+      const alignWithFace =
+        nx * tri.normal[0] + ny * tri.normal[1] + nz * tri.normal[2];
+      if (tri.smoothSeam && tri.normal[1] > 0.5 && alignWithFace > 0.55) {
+        nx = tri.normal[0];
+        ny = tri.normal[1];
+        nz = tri.normal[2];
+      }
+
+      ball.position[0] = p0x + dx * hitT + nx * SKIN_EPS;
+      ball.position[1] = p0y + dy * hitT + ny * SKIN_EPS;
+      ball.position[2] = p0z + dz * hitT + nz * SKIN_EPS;
+
+      const props = SURFACE_PHYSICS[tri.material];
+      if (props.isHazard) {
+        hitHazard = true;
+      }
+
+      // Apply impact bounce / restitution right at the collision point
+      const vn =
+        ball.velocity[0] * nx + ball.velocity[1] * ny + ball.velocity[2] * nz;
+      if (vn < 0) {
+        const impactSpeed = -vn;
+        const restitution = impactSpeed < 0.25 ? 0 : props.restitution;
+
+        ball.velocity[0] -= (1 + restitution) * vn * nx;
+        ball.velocity[1] -= (1 + restitution) * vn * ny;
+        ball.velocity[2] -= (1 + restitution) * vn * nz;
+
+        if (impactSpeed > 0.35 && props.tangentialDamping > 0) {
+          const newVn =
+            ball.velocity[0] * nx +
+            ball.velocity[1] * ny +
+            ball.velocity[2] * nz;
+          const tvx = ball.velocity[0] - newVn * nx;
+          const tvy = ball.velocity[1] - newVn * ny;
+          const tvz = ball.velocity[2] - newVn * nz;
+          const damp = props.tangentialDamping;
+          ball.velocity[0] -= tvx * damp;
+          ball.velocity[1] -= tvy * damp;
+          ball.velocity[2] -= tvz * damp;
+        }
+
+        if (impactSpeed > maxBounceSpeed) {
+          maxBounceSpeed = impactSpeed;
+          bounceMaterial = tri.material;
+        }
+      }
+
+      if (ny > 0.45) {
+        recordGroundContact(nx, ny, nz, tri.material);
+
+        if (props.boostAccel && tri.boostDirection) {
+          ball.velocity[0] += tri.boostDirection[0] * props.boostAccel * dt;
+          ball.velocity[1] += tri.boostDirection[1] * props.boostAccel * dt;
+          ball.velocity[2] += tri.boostDirection[2] * props.boostAccel * dt;
+        }
+      }
+
+      remainingDt *= 1 - hitT;
+    }
+
+    // 3. Resting-contact & multi-corner depenetration pass (keeps grounded balls
+    //    flush on slopes & corners and tracks `grounded` reliably every substep).
+    const queryRadius = BALL_RADIUS + 0.012;
+    this.candidateIndices.length = 0;
+    this.bvh.querySphere(
+      ball.position[0],
+      ball.position[1],
+      ball.position[2],
+      queryRadius,
+      this.candidateIndices
+    );
+
+    for (let iter = 0; iter < 2; iter++) {
+      for (let i = 0; i < this.candidateIndices.length; i++) {
+        const tri = this.bvh.triangles[this.candidateIndices[i]];
+        closestPointOnTriangle(
+          ball.position[0],
+          ball.position[1],
+          ball.position[2],
+          tri.a,
+          tri.b,
+          tri.c,
+          this.scratchClosest
+        );
+
+        const dx = ball.position[0] - this.scratchClosest[0];
+        const dy = ball.position[1] - this.scratchClosest[1];
+        const dz = ball.position[2] - this.scratchClosest[2];
+        const distSq = dx * dx + dy * dy + dz * dz;
+
+        if (distSq >= (BALL_RADIUS + 0.0005) * (BALL_RADIUS + 0.0005)) continue;
+
+        const dist = Math.sqrt(distSq);
+        let nx: number;
+        let ny: number;
+        let nz: number;
+        if (dist > 1e-7) {
+          nx = dx / dist;
+          ny = dy / dist;
+          nz = dz / dist;
+        } else {
+          nx = tri.normal[0];
+          ny = tri.normal[1];
+          nz = tri.normal[2];
+        }
+
+        const alignWithFace =
+          nx * tri.normal[0] + ny * tri.normal[1] + nz * tri.normal[2];
+        if (alignWithFace < -0.15) continue;
+
+        if (tri.smoothSeam && tri.normal[1] > 0.5 && alignWithFace > 0.55) {
+          nx = tri.normal[0];
+          ny = tri.normal[1];
+          nz = tri.normal[2];
+        }
+
+        if (dist < BALL_RADIUS) {
+          const pen = BALL_RADIUS - dist;
+          ball.position[0] += nx * pen;
+          ball.position[1] += ny * pen;
+          ball.position[2] += nz * pen;
+        }
+
+        const props = SURFACE_PHYSICS[tri.material];
+        if (props.isHazard) {
+          hitHazard = true;
+        }
+
+        const vn =
+          ball.velocity[0] * nx + ball.velocity[1] * ny + ball.velocity[2] * nz;
+        if (vn < 0) {
+          const impactSpeed = -vn;
+          const restitution = impactSpeed < 0.25 ? 0 : props.restitution;
+          ball.velocity[0] -= (1 + restitution) * vn * nx;
+          ball.velocity[1] -= (1 + restitution) * vn * ny;
+          ball.velocity[2] -= (1 + restitution) * vn * nz;
+          if (impactSpeed > maxBounceSpeed) {
+            maxBounceSpeed = impactSpeed;
+            bounceMaterial = tri.material;
+          }
+        }
+
+        if (ny > 0.45) {
+          recordGroundContact(nx, ny, nz, tri.material);
+
+          if (props.boostAccel && tri.boostDirection) {
+            ball.velocity[0] += tri.boostDirection[0] * props.boostAccel * dt;
+            ball.velocity[1] += tri.boostDirection[1] * props.boostAccel * dt;
+            ball.velocity[2] += tri.boostDirection[2] * props.boostAccel * dt;
+          }
+        }
+      }
+    }
+
+    if (maxBounceSpeed > 0.28) {
+      this.emit({
+        type: 'bounce',
+        ballId: ball.id,
+        speed: maxBounceSpeed,
+        material: bounceMaterial,
+      });
+    }
+
+    // 4. Analytical recessed 3D cup rim, inner cylinder wall & bottom capture physics
+    const inCup = this.resolveCupPhysics(ball, dt);
+
+    // 5. Rolling friction & sleep detection when grounded
+    if (ball.grounded && !inCup) {
+      const props = SURFACE_PHYSICS[ball.groundMaterial];
+      const nx = ball.groundNormal[0];
+      const ny = ball.groundNormal[1];
+      const nz = ball.groundNormal[2];
+
+      const vn =
+        ball.velocity[0] * nx + ball.velocity[1] * ny + ball.velocity[2] * nz;
+      const tvx = ball.velocity[0] - vn * nx;
+      const tvy = ball.velocity[1] - vn * ny;
+      const tvz = ball.velocity[2] - vn * nz;
+      const tSpeed = Math.hypot(tvx, tvy, tvz);
+
+      if (tSpeed > 1e-6) {
+        const decel = (props.rollingFriction * GRAVITY * ny + 0.16 * tSpeed) * dt;
+        const nextSpeed = Math.max(0, tSpeed - decel);
+        const ratio = nextSpeed / tSpeed;
+        ball.velocity[0] = tvx * ratio + vn * nx;
+        ball.velocity[1] = tvy * ratio + vn * ny;
+        ball.velocity[2] = tvz * ratio + vn * nz;
+      }
+
+      // Two-tier sleep detection:
+      // 1. Quick crisp rest on flat/gentle greens (0.24 s below 0.018 m/s)
+      // 2. Subtle-creep / valley-oscillation settle (1.0 s below 0.055 m/s even on slopes)
+      const slopeSin = Math.hypot(nx, nz);
+      const currSpeed = Math.hypot(
+        ball.velocity[0],
+        ball.velocity[1],
+        ball.velocity[2]
+      );
+      if (
+        currSpeed < SLEEP_SPEED_THRESHOLD &&
+        slopeSin < props.staticSlopeThreshold
+      ) {
+        ball.sleepTimer += dt;
+      } else {
+        ball.sleepTimer = 0;
+      }
+
+      if (currSpeed < SLOW_SETTLE_SPEED_THRESHOLD) {
+        ball.slowSettleTimer += dt;
+      } else {
+        ball.slowSettleTimer = 0;
+      }
+
+      if (
+        ball.sleepTimer >= SLEEP_DURATION_SEC ||
+        ball.slowSettleTimer >= SLOW_SETTLE_DURATION_SEC
+      ) {
+        // If the ball came to rest OFF the playable green (e.g. on rough/lawn/prop),
+        // automatically reset it back onto the green!
+        if (
+          this.resetWhenStoppedOffGreen &&
+          !isPlayableGreenMaterial(ball.groundMaterial)
+        ) {
+          this.resetBallOob(ball, 'off_green');
+          return;
+        }
+
+        ball.velocity[0] = 0;
+        ball.velocity[1] = 0;
+        ball.velocity[2] = 0;
+        ball.atRest = true;
+        ball.sleepTimer = 0;
+        ball.slowSettleTimer = 0;
+        ball.lastSafePosition[0] = ball.position[0];
+        ball.lastSafePosition[1] = ball.position[1];
+        ball.lastSafePosition[2] = ball.position[2];
+        this.emit({
+          type: 'rest',
+          ballId: ball.id,
+          position: [ball.position[0], ball.position[1], ball.position[2]],
+        });
+        return;
+      }
+    } else if (!inCup) {
+      ball.sleepTimer = 0;
+      ball.slowSettleTimer = 0;
+    }
+
+    // 6. Immediate out-of-bounds / water hazard reset (+1 stroke penalty)
+    if (
+      hitHazard ||
+      ball.position[1] < this.oobMinY ||
+      (typeof this.waterLevel === 'number' &&
+        ball.position[1] < this.waterLevel + BALL_RADIUS)
+    ) {
+      const reason: 'fall' | 'water' | 'hazard' = hitHazard
+        ? 'hazard'
+        : typeof this.waterLevel === 'number' &&
+            ball.position[1] < this.waterLevel + BALL_RADIUS
+          ? 'water'
+          : 'fall';
+      this.resetBallOob(ball, reason);
+    }
+  }
+
+  /**
+   * Models the physical recessed 3D golf cup:
+   * - Lip gravity & rim edge deflection
+   * - Recessed inner cylindrical wall (`radius = CUP_RADIUS`)
+   * - Solid cup floor at `cupY - CUP_DEPTH`
+   * - Sunk capture once ball drops below rim and settles inside the cup.
+   */
+  private resolveCupPhysics(ball: BallState, dt: number): boolean {
+    for (const cup of this.cups) {
+      const dx = ball.position[0] - cup.position[0];
+      const dz = ball.position[2] - cup.position[2];
+      const radialDist = Math.hypot(dx, dz);
+
+      if (radialDist > CUP_RADIUS + BALL_RADIUS * 1.4) continue;
+      if (
+        ball.position[1] > cup.position[1] + BALL_RADIUS * 2.5 ||
+        ball.position[1] < cup.position[1] - CUP_DEPTH - 0.15
+      ) {
+        continue;
+      }
+
+      const relY = ball.position[1] - cup.position[1];
+
+      // Subtle inward gravity tipping torque when overhanging the cup rim
+      if (
+        relY >= -BALL_RADIUS * 0.25 &&
+        radialDist > CUP_RADIUS - BALL_RADIUS * 0.5 &&
+        radialDist < CUP_RADIUS + BALL_RADIUS * 0.85
+      ) {
+        const invR = 1 / Math.max(1e-5, radialDist);
+        const rx = dx * invR;
+        const rz = dz * invR;
+        if (radialDist < CUP_RADIUS + BALL_RADIUS * 0.15) {
+          const pull = 3.2 * dt;
+          ball.velocity[0] -= rx * pull;
+          ball.velocity[2] -= rz * pull;
+        }
+      }
+
+      // Inside cylindrical hole opening
+      if (relY < BALL_RADIUS * 0.85 && radialDist < CUP_RADIUS + BALL_RADIUS * 0.2) {
+        const maxInnerR = CUP_RADIUS - BALL_RADIUS * 0.92;
+
+        if (radialDist > maxInnerR && radialDist > 1e-6) {
+          const nx = -dx / radialDist;
+          const nz = -dz / radialDist;
+          const pen = radialDist - maxInnerR;
+          ball.position[0] += nx * pen;
+          ball.position[2] += nz * pen;
+
+          const vn = ball.velocity[0] * nx + ball.velocity[2] * nz;
+          if (vn < 0) {
+            const impactSpd = -vn;
+            const cupWallRestitution = 0.32;
+            ball.velocity[0] -= (1 + cupWallRestitution) * vn * nx;
+            ball.velocity[2] -= (1 + cupWallRestitution) * vn * nz;
+            if (relY > -BALL_RADIUS && impactSpd < 2.2) {
+              ball.velocity[1] -= impactSpd * 0.28;
+            }
+            if (impactSpd > 0.25 && this.rimSoundCooldown <= 0) {
+              this.rimSoundCooldown = 0.14;
+              this.emit({
+                type: 'rim',
+                ballId: ball.id,
+                cupId: cup.id,
+                speed: impactSpd,
+              });
+            }
+          }
+        }
+
+        // Solid recessed cup bottom floor at y = cupY - CUP_DEPTH
+        const floorY = cup.position[1] - CUP_DEPTH + BALL_RADIUS;
+        if (ball.position[1] <= floorY) {
+          ball.position[1] = floorY;
+          if (ball.velocity[1] < 0) {
+            const dropSpd = -ball.velocity[1];
+            ball.velocity[1] = dropSpd > 0.3 ? dropSpd * 0.22 : 0;
+          }
+          const damp = Math.exp(-10 * dt);
+          ball.velocity[0] *= damp;
+          ball.velocity[2] *= damp;
+        }
+
+        // Capture condition: ball center is clearly below the rim inside the hole
+        if (relY < -BALL_RADIUS * 0.45 && radialDist < CUP_RADIUS) {
+          const spd = Math.hypot(
+            ball.velocity[0],
+            ball.velocity[1],
+            ball.velocity[2]
+          );
+          if (spd < 0.35) {
+            ball.cupSettleTimer += dt;
+            if (ball.cupSettleTimer >= 0.18) {
+              ball.position[0] = cup.position[0];
+              ball.position[1] = floorY;
+              ball.position[2] = cup.position[2];
+              ball.velocity[0] = 0;
+              ball.velocity[1] = 0;
+              ball.velocity[2] = 0;
+              ball.atRest = true;
+              ball.sunk = true;
+              ball.sunkCupId = cup.id;
+              this.emit({
+                type: 'sunk',
+                ballId: ball.id,
+                cupId: cup.id,
+                strokes: ball.strokes,
+              });
+            }
+          }
+          return true;
+        }
+      }
+    }
+    ball.cupSettleTimer = 0;
+    return false;
+  }
+}

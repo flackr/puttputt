@@ -1,0 +1,54 @@
+# PuttPutt
+
+A multiplayer 3D mini-golf web game built with TypeScript, Three.js, WebXR, and [Lobby](https://lobby.serializer.ca/).
+
+Play together in VR with hand controllers, on desktop with a real-time mouse swing, or on mobile with touch swipes or physical phone-swing motion controls — complete with spatial voice chat, a 3D Clubhouse main menu with a live practice green, and a built-in hybrid 3D Course Designer.
+
+## Key Features
+
+- **Cross-Platform Physical Putting**
+  - **VR (WebXR):** Hold a 3D putter with your hand controller and swing naturally at 90 fps, with subtle haptics on impact and configurable smooth-walk or teleport locomotion.
+  - **Desktop (Mouse):** Direct mouse-driven swing mechanics where swing speed, path, and clubface control replicate the skill ceiling of VR putting.
+  - **Mobile (Touch & Motion):** Swing with a direct touch swipe *or* hold your phone at arm's length facing up as a "magic window" looking down at the green and your putter, swinging physically using the accelerometer and gyroscope.
+- **Multiplayer & Spatial Voice via Lobby**
+  - Powered by `https://lobby.serializer.ca/` (`p2p_only` / `relayed` WebRTC rooms — no custom game backend required).
+  - **3D Spatial Voice Chat:** Hear friends from their real position and direction in the 3D clubhouse and out on the course via Lobby's `room.voice`.
+  - **Flexible Rules:** Host-configurable **Turn-Based** or **Simultaneous** play, with optional **ball-to-ball collisions**.
+  - **Offline-First Solo Mode:** Practice, play built-in or custom courses, and use the Course Designer without signing in.
+- **3D Clubhouse Main Menu**
+  - Hang out on an interactive low-poly clubhouse & practice putting green with your friends before starting a round.
+  - Crisp 2D overlay menus on desktop/mobile and world-space interactive 3D panels in WebXR.
+- **Hybrid 3D Course Designer**
+  - Combine **snap-together modular course pieces** (straights, bends, ramps, bridges, cup greens) with **freeform curves, arbitrary polygon shapes, and elevation/banking tools**, plus placeable obstacles and props.
+  - Save courses to `localStorage`, import/export JSON files, and **sync custom courses automatically over Lobby room state** so friends can play your creations with zero uploads.
+- **Installable PWA & Static Deployment**
+  - Bundled as static assets and deployed via GitHub Actions to GitHub Pages (mirroring the `voice` project's build pipeline).
+
+## Documentation
+
+| Document | Purpose |
+| :--- | :--- |
+| [AGENTS.md](AGENTS.md) | Engineering rules, conventions, invariants, and workflow for coding agents |
+| [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) | Module layout, Three.js/WebXR rendering pipeline, Clubhouse UI architecture, and build/CI setup |
+| [docs/CONTROLS_AND_PHYSICS.md](docs/CONTROLS_AND_PHYSICS.md) | Deterministic mini-golf physics engine, putter impact model, and VR / Mouse / Touch / Motion controls |
+| [docs/COURSE_FORMAT.md](docs/COURSE_FORMAT.md) | Hybrid course JSON schema, geometry compiler, modular + freeform authoring, and sharing |
+| [docs/MULTIPLAYER.md](docs/MULTIPLAYER.md) | Lobby authentication, room lifecycle, shared state tiers, ball sync, and 3D spatial voice chat |
+| [docs/PLAN.md](docs/PLAN.md) | Phased implementation roadmap, milestones, and acceptance criteria |
+
+## Planned Development Workflow
+
+Requires Node.js >= 22. *(Scaffolded in Phase 0 of [docs/PLAN.md](docs/PLAN.md).)*
+
+```bash
+npm install
+npm run build      # Bundles dist/ via Rollup + copies public/ static & PWA assets
+npm run serve      # Serves dist/ locally (HTTPS option for WebXR & DeviceMotion on phones)
+npm run dev        # Rollup watch mode
+npm test           # Runs Jest unit & simulation tests (headless, no WebGL required)
+npm run lint       # Runs ESLint
+npm run format     # Formats src/ and test/ with Prettier
+```
+
+## License
+
+See [LICENSE](LICENSE).

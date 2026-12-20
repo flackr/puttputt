@@ -1,0 +1,94 @@
+import type { Vec3Tuple } from '../core/types.ts';
+import { BALL_BALL_RESTITUTION, BALL_RADIUS } from './constants.ts';
+
+export interface CollidableBall {
+  id: string;
+  position: Vec3Tuple;
+  velocity: Vec3Tuple;
+  atRest: boolean;
+  sunk: boolean;
+}
+
+export interface BallCollisionPairEvent {
+  ballAId: string;
+  ballBId: string;
+  impactSpeed: number;
+  point: Vec3Tuple;
+}
+
+/**
+ * Resolves pairwise elastic collisions between live golf balls on the same hole.
+ * Wakes resting balls cleanly without incrementing their owner's stroke count.
+ */
+export function resolveBallCollisions(
+  balls: CollidableBall[],
+  outEvents?: BallCollisionPairEvent[]
+): void {
+  const minDist = BALL_RADIUS * 2;
+  const minDistSq = minDist * minDist;
+
+  for (let i = 0; i < balls.length; i++) {
+    const a = balls[i];
+    if (a.sunk) continue;
+
+    for (let j = i + 1; j < balls.length; j++) {
+      const b = balls[j];
+      if (b.sunk) continue;
+      if (a.atRest && b.atRest) continue;
+
+      const dx = b.position[0] - a.position[0];
+      const dy = b.position[1] - a.position[1];
+      const dz = b.position[2] - a.position[2];
+      const distSq = dx * dx + dy * dy + dz * dz;
+
+      if (distSq >= minDistSq || distSq < 1e-12) continue;
+
+      const dist = Math.sqrt(distSq);
+      const nx = dx / dist;
+      const ny = dy / dist;
+      const nz = dz / dist;
+
+      // Positional separation (half each)
+      const pen = (minDist - dist) * 0.5;
+      a.position[0] -= nx * pen;
+      a.position[1] -= ny * pen;
+      a.position[2] -= nz * pen;
+      b.position[0] += nx * pen;
+      b.position[1] += ny * pen;
+      b.position[2] += nz * pen;
+
+      // Relative velocity along collision normal
+      const rvx = b.velocity[0] - a.velocity[0];
+      const rvy = b.velocity[1] - a.velocity[1];
+      const rvz = b.velocity[2] - a.velocity[2];
+      const vn = rvx * nx + rvy * ny + rvz * nz;
+
+      if (vn >= 0) continue; // already separating
+
+      // Equal-mass elastic impulse
+      const jImp = -0.5 * (1 + BALL_BALL_RESTITUTION) * vn;
+      a.velocity[0] -= nx * jImp;
+      a.velocity[1] -= ny * jImp;
+      a.velocity[2] -= nz * jImp;
+      b.velocity[0] += nx * jImp;
+      b.velocity[1] += ny * jImp;
+      b.velocity[2] += nz * jImp;
+
+      a.atRest = false;
+      b.atRest = false;
+
+      if (outEvents) {
+        outEvents.push({
+          ballAId: a.id,
+          ballBId: b.id,
+          impactSpeed: -vn,
+          point: [
+            (a.position[0] + b.position[0]) * 0.5,
+            (a.position[1] + b.position[1]) * 0.5,
+            (a.position[2] + b.position[2]) * 0.5,
+          ],
+        });
+      }
+    }
+  }
+}

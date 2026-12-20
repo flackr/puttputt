@@ -1,0 +1,832 @@
+import * as THREE from 'three';
+import type {
+  PhysicsTriangle,
+  SurfaceMaterialId,
+  Transform3D,
+  Vec3Tuple,
+} from '../core/types.ts';
+import { createMaterialLibrary, type MaterialLibrary } from '../scene/materials.ts';
+import { buildPropObject } from '../scene/props.ts';
+import {
+  buildPolygonSurface,
+  buildSplineTrack,
+} from './freeform-geometry.ts';
+import {
+  buildModularPiece,
+  buildStitchedCurbs,
+  computeNormal,
+  pushQuad,
+  type CurbSegment,
+  type PieceSocket,
+} from './modular-pieces.ts';
+import type {
+  CupDefinition,
+  HoleDefinition,
+  ObstacleInstance,
+  PropKind,
+} from './schema.ts';
+
+export const CUP_RADIUS = 0.054;
+export const CUP_DEPTH = 0.1;
+
+export interface CompiledCup {
+  id: string;
+  position: Vec3Tuple;
+  normal: Vec3Tuple;
+  label?: string;
+  flagGroup: THREE.Group;
+  flagStick: THREE.Group;
+}
+
+export interface CompiledHole {
+  holeId: string;
+  renderGroup: THREE.Group;
+  staticTriangles: PhysicsTriangle[];
+  cups: CompiledCup[];
+  tee: Transform3D;
+  bounds: THREE.Box3;
+  sockets: PieceSocket[];
+  boardMountTransform: {
+    position: THREE.Vector3;
+    quaternion: THREE.Quaternion;
+  } | null;
+  dispose(): void;
+}
+
+function buildBufferGeometryFromTriangles(
+  triangles: PhysicsTriangle[],
+  smoothSlopeShading = false
+): THREE.BufferGeometry {
+  const positions = new Float32Array(triangles.length * 9);
+  const normals = new Float32Array(triangles.length * 9);
+  const uvs = smoothSlopeShading
+    ? new Float32Array(triangles.length * 6)
+    : null;
+
+  // For smooth turf fairways, accumulate shared-vertex normals so mounds & splines
+  // render smoothly without jagged triangle crease lines!
+  const normalAccum = smoothSlopeShading
+    ? new Map<string, [number, number, number]>()
+    : null;
+  const vKey = (v: Vec3Tuple): string =>
+    `${Math.round(v[0] * 500)},${Math.round(v[1] * 500)},${Math.round(v[2] * 500)}`;
+
+  if (normalAccum) {
+    for (let i = 0; i < triangles.length; i++) {
+      const t = triangles[i];
+      for (const v of [t.a, t.b, t.c]) {
+        const k = vKey(v);
+        let acc = normalAccum.get(k);
+        if (!acc) {
+          acc = [0, 0, 0];
+          normalAccum.set(k, acc);
+        }
+        acc[0] += t.normal[0];
+        acc[1] += t.normal[1];
+        acc[2] += t.normal[2];
+      }
+    }
+    for (const acc of normalAccum.values()) {
+      const len = Math.hypot(acc[0], acc[1], acc[2]) || 1;
+      acc[0] /= len;
+      acc[1] /= len;
+      acc[2] /= len;
+    }
+  }
+
+  const colors = smoothSlopeShading
+    ? new Float32Array(triangles.length * 9)
+    : null;
+
+  // Light direction reference for strong directional hill shading (lower sun = stronger relief!)
+  const sunX = 0.68;
+  const sunZ = 0.52;
+
+  for (let i = 0; i < triangles.length; i++) {
+    const t = triangles[i];
+    const base = i * 9;
+    const verts: [Vec3Tuple, Vec3Tuple, Vec3Tuple] = [t.a, t.b, t.c];
+
+    for (let vIdx = 0; vIdx < 3; vIdx++) {
+      const v = verts[vIdx];
+      const off = base + vIdx * 3;
+      positions[off] = v[0];
+      positions[off + 1] = v[1];
+      positions[off + 2] = v[2];
+
+      if (uvs) {
+        const uvOff = i * 6 + vIdx * 2;
+        // 1.0 m world-space tile -> crisp 0.5 m mowed checkerboard grid squares
+        uvs[uvOff] = v[0];
+        uvs[uvOff + 1] = v[2];
+      }
+
+      const n = normalAccum ? (normalAccum.get(vKey(v)) ?? t.normal) : t.normal;
+      normals[off] = n[0];
+      normals[off + 1] = n[1];
+      normals[off + 2] = n[2];
+
+      if (colors) {
+        // Base lush emerald golf green in Three.js LINEAR color space
+        let r = 0.055;
+        let g = 0.44;
+        let b = 0.105;
+
+        // Bold directional hill-shading so sunlit slopes glow warm bright green
+        // and shaded downhill faces deepen clearly into cool forest emerald!
+        const slopeMag = Math.hypot(n[0], n[2]);
+        const slopeSun = n[0] * sunX + n[2] * sunZ;
+
+        // Crest brightening + valley darkening + strong directional sun/shadow relief
+        const elevLift = Math.max(-0.08, Math.min(0.24, v[1] * 0.46));
+        const slopeTint = slopeSun * 1.15;
+        const slopeShade = slopeSun < 0 ? Math.abs(slopeSun) * 0.48 : 0;
+
+        // Subtle smooth elevation contour bands every 6 cm on sloped turf (no noisy arrows)
+        const contourStrength = Math.max(0, Math.min(1, (slopeMag - 0.04) * 8));
+        const contourLine =
+          Math.pow(0.5 + 0.5 * Math.cos((v[1] / 0.06) * Math.PI * 2), 12) *
+          0.075 *
+          contourStrength;
+
+        r += elevLift * 0.72 + slopeTint * 0.65 - slopeShade * 0.14 + contourLine * 0.75;
+        g += elevLift * 0.58 + slopeTint * 0.55 - slopeShade * 0.34 + contourLine;
+        b += -elevLift * 0.08 - slopeTint * 0.1 + slopeShade * 0.18 + contourLine * 0.4;
+
+        colors[off] = Math.max(0.012, Math.min(0.95, r));
+        colors[off + 1] = Math.max(0.06, Math.min(0.96, g));
+        colors[off + 2] = Math.max(0.018, Math.min(0.92, b));
+      }
+    }
+  }
+
+  const geo = new THREE.BufferGeometry();
+  geo.setAttribute('position', new THREE.BufferAttribute(positions, 3));
+  geo.setAttribute('normal', new THREE.BufferAttribute(normals, 3));
+  if (uvs) {
+    geo.setAttribute('uv', new THREE.BufferAttribute(uvs, 2));
+  }
+  if (colors) {
+    geo.setAttribute('color', new THREE.BufferAttribute(colors, 3));
+  }
+  geo.computeBoundingBox();
+  geo.computeBoundingSphere();
+  return geo;
+}
+
+function appendObstacleTriangles(
+  obs: ObstacleInstance,
+  triangles: PhysicsTriangle[]
+): void {
+  const mat: SurfaceMaterialId = obs.material ?? 'wood_bumper';
+  const yawRad = (obs.yawDeg * Math.PI) / 180;
+  const cosY = Math.cos(yawRad);
+  const sinY = Math.sin(yawRad);
+  const [ox, oy, oz] = obs.position;
+  const W = (x: number, y: number, z: number): Vec3Tuple => [
+    ox + x * cosY + z * sinY,
+    oy + y,
+    oz - x * sinY + z * cosY,
+  ];
+
+  if (obs.kind === 'bumper_block' || obs.kind === 'boost_pad') {
+    const [sx, sy, sz] = obs.size ?? [0.6, 0.16, 0.25];
+    const hx = sx * 0.5;
+    const hz = sz * 0.5;
+    const b0 = W(-hx, 0, -hz);
+    const b1 = W(hx, 0, -hz);
+    const b2 = W(hx, 0, hz);
+    const b3 = W(-hx, 0, hz);
+    const t0 = W(-hx, sy, -hz);
+    const t1 = W(hx, sy, -hz);
+    const t2 = W(hx, sy, hz);
+    const t3 = W(-hx, sy, hz);
+
+    // Top (+Y) + 4 outward-facing vertical sides
+    pushQuad(triangles, t0, t3, t2, t1, mat, false);
+    pushQuad(triangles, b0, t0, t1, b1, mat, false);
+    pushQuad(triangles, b1, t1, t2, b2, mat, false);
+    pushQuad(triangles, b2, t2, t3, b3, mat, false);
+    pushQuad(triangles, b3, t3, t0, b0, mat, false);
+  } else if (obs.kind === 'bumper_cylinder') {
+    const radius = obs.radius ?? 0.22;
+    const height = obs.height ?? 0.25;
+    const segs = 10;
+    const topCenter = W(0, height, 0);
+    for (let i = 0; i < segs; i++) {
+      const a0 = (i / segs) * Math.PI * 2;
+      const a1 = ((i + 1) / segs) * Math.PI * 2;
+      const x0 = Math.cos(a0) * radius;
+      const z0 = Math.sin(a0) * radius;
+      const x1 = Math.cos(a1) * radius;
+      const z1 = Math.sin(a1) * radius;
+      const b0 = W(x0, 0, z0);
+      const b1 = W(x1, 0, z1);
+      const t0 = W(x0, height, z0);
+      const t1 = W(x1, height, z1);
+      pushQuad(triangles, b0, t0, t1, b1, mat, false);
+      triangles.push({
+        a: topCenter,
+        b: t1,
+        c: t0,
+        normal: [0, 1, 0],
+        material: mat,
+      });
+    }
+  }
+}
+
+export function samplePlayableSurfaceHeight(
+  x: number,
+  z: number,
+  hintY: number,
+  triangles: readonly PhysicsTriangle[]
+): number {
+  const hit = sampleSurfaceAtXZ(x, z, hintY, triangles);
+  return hit ? hit.y : hintY;
+}
+
+/**
+ * Projects a cup's (x, z) onto the nearest playable static surface triangle
+ * so cups always sit 100% flush on slopes, banked splines, and sculpted mounds.
+ */
+function sampleSurfaceAtXZ(
+  x: number,
+  z: number,
+  hintY: number,
+  triangles: readonly PhysicsTriangle[]
+): { y: number; normal: Vec3Tuple } | null {
+  let bestY = hintY;
+  let bestDistY = Infinity;
+  let bestNormal: Vec3Tuple = [0, 1, 0];
+  let found = false;
+
+  for (const tri of triangles) {
+    if (tri.normal[1] < 0.35) continue;
+    if (
+      tri.material !== 'fairway' &&
+      tri.material !== 'rough' &&
+      tri.material !== 'ice' &&
+      tri.material !== 'sand'
+    ) {
+      continue;
+    }
+
+    const ax = tri.a[0];
+    const az = tri.a[2];
+    const bx = tri.b[0];
+    const bz = tri.b[2];
+    const cx = tri.c[0];
+    const cz = tri.c[2];
+
+    const denom = (bz - cz) * (ax - cx) + (cx - bx) * (az - cz);
+    if (Math.abs(denom) < 1e-8) continue;
+
+    const w1 = ((bz - cz) * (x - cx) + (cx - bx) * (z - cz)) / denom;
+    const w2 = ((cz - az) * (x - cx) + (ax - cx) * (z - cz)) / denom;
+    const w3 = 1 - w1 - w2;
+
+    if (w1 >= -1e-4 && w2 >= -1e-4 && w3 >= -1e-4) {
+      const y = w1 * tri.a[1] + w2 * tri.b[1] + w3 * tri.c[1];
+      const dy = Math.abs(y - hintY);
+      // Prefer fairway over underlying rough lawn if overlapping
+      const priorityBias = tri.material === 'fairway' ? 0 : 0.25;
+      if (dy + priorityBias < bestDistY) {
+        bestDistY = dy + priorityBias;
+        bestY = y;
+        bestNormal = tri.normal;
+        found = true;
+      }
+    }
+  }
+
+  return found ? { y: bestY, normal: bestNormal } : null;
+}
+
+const CUP_CUTOUT_SIDES = 16;
+
+interface ClipVertex {
+  x: number;
+  y: number;
+  z: number;
+}
+
+/**
+ * Splits a convex 2D (XZ) polygon with interpolated Y along the half-plane
+ * defined by `nx*(x - px) + nz*(z - pz) >= 0` (outside) vs `< 0` (inside).
+ */
+function splitPolygonByHalfPlane(
+  poly: ClipVertex[],
+  px: number,
+  pz: number,
+  nx: number,
+  nz: number
+): { outside: ClipVertex[]; inside: ClipVertex[] } {
+  const outside: ClipVertex[] = [];
+  const inside: ClipVertex[] = [];
+  const n = poly.length;
+  if (n < 3) return { outside, inside };
+
+  const dists = poly.map((v) => (v.x - px) * nx + (v.z - pz) * nz);
+
+  for (let i = 0; i < n; i++) {
+    const a = poly[i];
+    const b = poly[(i + 1) % n];
+    const da = dists[i];
+    const db = dists[(i + 1) % n];
+    const aOut = da >= -1e-7;
+    const bOut = db >= -1e-7;
+
+    if (aOut) outside.push(a);
+    else inside.push(a);
+
+    if (aOut !== bOut) {
+      const denom = da - db;
+      const t = Math.abs(denom) > 1e-12 ? da / denom : 0.5;
+      const inter: ClipVertex = {
+        x: a.x + (b.x - a.x) * t,
+        y: a.y + (b.y - a.y) * t,
+        z: a.z + (b.z - a.z) * t,
+      };
+      outside.push(inter);
+      inside.push(inter);
+    }
+  }
+
+  return { outside, inside };
+}
+
+/**
+ * Punches a real 16-sided cylindrical hole cleanly out of every playable surface
+ * triangle overlapping `(cx, cy, cz)` in XZ within `[cy - CUP_DEPTH - 0.06, cy + 0.05]`.
+ * Zero cracks, zero overlapping faces, preserves exact slope/bank Y interpolation.
+ */
+export function cutCupHoleFromTriangles(
+  triangles: PhysicsTriangle[],
+  cx: number,
+  cy: number,
+  cz: number,
+  radius = CUP_RADIUS
+): PhysicsTriangle[] {
+  // Precompute 16 outward half-planes of the regular 16-gon hole
+  const planes: Array<{ px: number; pz: number; nx: number; nz: number }> = [];
+  for (let i = 0; i < CUP_CUTOUT_SIDES; i++) {
+    const a0 = (i / CUP_CUTOUT_SIDES) * Math.PI * 2;
+    const a1 = ((i + 1) / CUP_CUTOUT_SIDES) * Math.PI * 2;
+    const mid = (a0 + a1) * 0.5;
+    const nx = Math.cos(mid);
+    const nz = Math.sin(mid);
+    // Distance to chord midpoint = radius * cos(pi / N)
+    const apothem = radius * Math.cos(Math.PI / CUP_CUTOUT_SIDES);
+    planes.push({
+      px: cx + nx * apothem,
+      pz: cz + nz * apothem,
+      nx,
+      nz,
+    });
+  }
+
+  const out: PhysicsTriangle[] = [];
+  const rPad = radius + 0.002;
+  const minCutY = cy - CUP_DEPTH - 0.06;
+  const maxCutY = cy + 0.05;
+
+  for (const tri of triangles) {
+    // Only cut walkable horizontal/sloped surfaces near the cup elevation
+    if (
+      tri.normal[1] < 0.35 ||
+      (tri.material !== 'fairway' &&
+        tri.material !== 'rough' &&
+        tri.material !== 'ice' &&
+        tri.material !== 'sand')
+    ) {
+      out.push(tri);
+      continue;
+    }
+
+    const minX = Math.min(tri.a[0], tri.b[0], tri.c[0]);
+    const maxX = Math.max(tri.a[0], tri.b[0], tri.c[0]);
+    const minZ = Math.min(tri.a[2], tri.b[2], tri.c[2]);
+    const maxZ = Math.max(tri.a[2], tri.b[2], tri.c[2]);
+    const minY = Math.min(tri.a[1], tri.b[1], tri.c[1]);
+    const maxY = Math.max(tri.a[1], tri.b[1], tri.c[1]);
+
+    if (
+      maxX < cx - rPad ||
+      minX > cx + rPad ||
+      maxZ < cz - rPad ||
+      minZ > cz + rPad ||
+      maxY < minCutY ||
+      minY > maxCutY
+    ) {
+      out.push(tri);
+      continue;
+    }
+
+    // Iteratively carve out the convex 16-gon hole, keeping disjoint exterior shards
+    let remainingInside: ClipVertex[] = [
+      { x: tri.a[0], y: tri.a[1], z: tri.a[2] },
+      { x: tri.b[0], y: tri.b[1], z: tri.b[2] },
+      { x: tri.c[0], y: tri.c[1], z: tri.c[2] },
+    ];
+
+    for (const plane of planes) {
+      if (remainingInside.length < 3) break;
+      const { outside, inside } = splitPolygonByHalfPlane(
+        remainingInside,
+        plane.px,
+        plane.pz,
+        plane.nx,
+        plane.nz
+      );
+      if (outside.length >= 3) {
+        const v0 = outside[0];
+        for (let k = 1; k < outside.length - 1; k++) {
+          const v1 = outside[k];
+          const v2 = outside[k + 1];
+          // Skip degenerate sliver triangles
+          const area2 = Math.abs(
+            (v1.x - v0.x) * (v2.z - v0.z) - (v1.z - v0.z) * (v2.x - v0.x)
+          );
+          if (area2 > 1e-8) {
+            out.push({
+              a: [v0.x, v0.y, v0.z],
+              b: [v1.x, v1.y, v1.z],
+              c: [v2.x, v2.y, v2.z],
+              normal: tri.normal,
+              material: tri.material,
+              smoothSeam: tri.smoothSeam,
+            });
+          }
+        }
+      }
+      remainingInside = inside;
+    }
+    // Discard remainingInside — that's the exact 16-gon cylindrical cutout!
+  }
+
+  return out;
+}
+
+function getPropColliderMaterial(kind: PropKind): SurfaceMaterialId | null {
+  switch (kind) {
+    case 'boulder':
+      return 'stone';
+    case 'pine_tree':
+    case 'palm_tree':
+    case 'lantern':
+    case 'bench':
+    case 'wooden_fence':
+    case 'clubhouse_pavilion':
+    case 'signboard':
+    case 'ball_dispenser':
+      return 'wood_bumper';
+    case 'flower_cluster':
+    case 'island_cliff':
+      return null;
+  }
+}
+
+/**
+ * Extracts world-space physics collision triangles directly from a low-poly
+ * Three.js prop Object3D hierarchy so every tree, boulder, bench, lantern,
+ * fence, pavilion, signboard, and ball dispenser has exact 1:1 collisions!
+ */
+function extractObjectColliderTriangles(
+  root: THREE.Object3D,
+  material: SurfaceMaterialId,
+  outTriangles: PhysicsTriangle[]
+): void {
+  root.updateMatrixWorld(true);
+  const va = new THREE.Vector3();
+  const vb = new THREE.Vector3();
+  const vc = new THREE.Vector3();
+
+  root.traverse((child) => {
+    if (!(child instanceof THREE.Mesh)) return;
+    const geo = child.geometry;
+    const pos = geo.attributes.position as THREE.BufferAttribute | undefined;
+    if (!pos) return;
+
+    const index = geo.index;
+    const triCount = index ? index.count / 3 : pos.count / 3;
+    const matWorld = child.matrixWorld;
+
+    for (let i = 0; i < triCount; i++) {
+      const i0 = index ? index.getX(i * 3) : i * 3;
+      const i1 = index ? index.getX(i * 3 + 1) : i * 3 + 1;
+      const i2 = index ? index.getX(i * 3 + 2) : i * 3 + 2;
+
+      va.fromBufferAttribute(pos, i0).applyMatrix4(matWorld);
+      vb.fromBufferAttribute(pos, i1).applyMatrix4(matWorld);
+      vc.fromBufferAttribute(pos, i2).applyMatrix4(matWorld);
+
+      const a: Vec3Tuple = [va.x, va.y, va.z];
+      const b: Vec3Tuple = [vb.x, vb.y, vb.z];
+      const c: Vec3Tuple = [vc.x, vc.y, vc.z];
+      const normal = computeNormal(a, b, c);
+      outTriangles.push({ a, b, c, normal, material });
+    }
+  });
+}
+
+function buildCupVisual(
+  cup: CupDefinition,
+  pos: Vec3Tuple,
+  normal: Vec3Tuple,
+  materials: MaterialLibrary
+): CompiledCup {
+  const cupGroup = new THREE.Group();
+  cupGroup.position.set(pos[0], pos[1], pos[2]);
+
+  // Align the recessed 3D cup cylinder & rim with the exact local surface slope/bank
+  const surfaceAlign = new THREE.Group();
+  const upVec = new THREE.Vector3(0, 1, 0);
+  const normVec = new THREE.Vector3(normal[0], normal[1], normal[2]).normalize();
+  surfaceAlign.quaternion.setFromUnitVectors(upVec, normVec);
+
+  // Real recessed 3D cup liner wall (visible from inside looking down into the cut hole!)
+  const linerMat = new THREE.MeshLambertMaterial({
+    color: 0xe7ece8,
+    side: THREE.BackSide,
+    flatShading: true,
+  });
+  const innerWall = new THREE.Mesh(
+    new THREE.CylinderGeometry(
+      CUP_RADIUS * 0.99,
+      CUP_RADIUS * 0.99,
+      CUP_DEPTH,
+      CUP_CUTOUT_SIDES,
+      1,
+      true
+    ),
+    linerMat
+  );
+  innerWall.position.y = -CUP_DEPTH * 0.5;
+  innerWall.receiveShadow = true;
+  surfaceAlign.add(innerWall);
+
+  // Dark recessed cup floor at bottom of the 10 cm hole
+  const cupBottom = new THREE.Mesh(
+    new THREE.CircleGeometry(CUP_RADIUS, CUP_CUTOUT_SIDES),
+    materials.cupInner
+  );
+  cupBottom.rotation.x = -Math.PI / 2;
+  cupBottom.position.y = -CUP_DEPTH;
+  surfaceAlign.add(cupBottom);
+
+  // Crisp flush cup lip ring right at the cutout edge
+  const rim = new THREE.Mesh(
+    new THREE.RingGeometry(CUP_RADIUS * 0.96, CUP_RADIUS + 0.011, CUP_CUTOUT_SIDES),
+    materials.cupRim
+  );
+  rim.rotation.x = -Math.PI / 2;
+  rim.position.y = 0.0015;
+  surfaceAlign.add(rim);
+
+  cupGroup.add(surfaceAlign);
+
+  // Flagpole stands vertically upright (gravity-aligned) inside the cup
+  const flagStick = new THREE.Group();
+  if (cup.showFlag ?? true) {
+    const pole = new THREE.Mesh(
+      new THREE.CylinderGeometry(0.01, 0.012, 1.38, 6),
+      materials.cupRim
+    );
+    pole.position.y = 0.69 - CUP_DEPTH;
+    pole.castShadow = true;
+    flagStick.add(pole);
+
+    const pennantGeo = new THREE.BufferGeometry();
+    const pennantVerts = new Float32Array([
+      0, 1.36 - CUP_DEPTH, 0,
+      0.42, 1.23 - CUP_DEPTH, 0,
+      0, 1.1 - CUP_DEPTH, 0,
+      0, 1.36 - CUP_DEPTH, 0,
+      0, 1.1 - CUP_DEPTH, 0,
+      0.42, 1.23 - CUP_DEPTH, 0,
+    ]);
+    pennantGeo.setAttribute(
+      'position',
+      new THREE.BufferAttribute(pennantVerts, 3)
+    );
+    pennantGeo.computeVertexNormals();
+    const pennantMat = new THREE.MeshLambertMaterial({
+      color: cup.flagColor ?? '#ef4444',
+      flatShading: true,
+    });
+    const pennant = new THREE.Mesh(pennantGeo, pennantMat);
+    pennant.castShadow = true;
+    flagStick.add(pennant);
+  }
+
+  cupGroup.add(flagStick);
+
+  return {
+    id: cup.id,
+    position: pos,
+    normal,
+    label: cup.label,
+    flagGroup: cupGroup,
+    flagStick,
+  };
+}
+
+/**
+ * Compiles a HoleDefinition (whether Clubhouse, built-in course, or Course Designer)
+ * into batched Three.js render meshes AND unified deterministic physics triangles.
+ */
+export function compileHole(
+  hole: HoleDefinition,
+  terrainColorHex = '#7c624c'
+): CompiledHole {
+  const materials = createMaterialLibrary(terrainColorHex);
+  const renderGroup = new THREE.Group();
+  renderGroup.name = `hole:${hole.id}`;
+
+  const staticTriangles: PhysicsTriangle[] = [];
+  const skirtTriangles: PhysicsTriangle[] = [];
+  const sockets: PieceSocket[] = [];
+  const allCurbSegments: CurbSegment[] = [];
+
+  for (const piece of hole.pieces) {
+    const built = buildModularPiece(piece, { deferCurbs: true });
+    staticTriangles.push(...built.surfaceTriangles);
+    skirtTriangles.push(...built.skirtTriangles);
+    sockets.push(...built.sockets);
+    allCurbSegments.push(...built.curbSegments);
+  }
+
+  for (const spline of hole.splines) {
+    const built = buildSplineTrack(spline, { deferCurbs: true });
+    staticTriangles.push(...built.surfaceTriangles);
+    skirtTriangles.push(...built.skirtTriangles);
+    allCurbSegments.push(...built.curbSegments);
+  }
+
+  for (const poly of hole.polygons) {
+    const built = buildPolygonSurface(poly, { deferCurbs: true });
+    staticTriangles.push(...built.surfaceTriangles);
+    skirtTriangles.push(...built.skirtTriangles);
+    allCurbSegments.push(...built.curbSegments);
+  }
+
+  // Stitch & miter ALL touching curbs across pieces, splines, and polygons into
+  // continuous watertight rails with zero corner notches or doorway overlaps!
+  buildStitchedCurbs(staticTriangles, allCurbSegments);
+
+  for (const obs of hole.obstacles) {
+    appendObstacleTriangles(obs, staticTriangles);
+  }
+
+  // First sample each cup's exact flush surface position & normal, then cut
+  // real cylindrical 3D holes right out of the playable triangles!
+  const sampledCups = hole.cups.map((cup) => {
+    const sampled = sampleSurfaceAtXZ(
+      cup.position[0],
+      cup.position[2],
+      cup.position[1],
+      staticTriangles
+    );
+    const pos: Vec3Tuple = [
+      cup.position[0],
+      sampled ? sampled.y : cup.position[1],
+      cup.position[2],
+    ];
+    const normal: Vec3Tuple = sampled ? [...sampled.normal] : [0, 1, 0];
+    return { cup, pos, normal };
+  });
+
+  let cutTriangles = staticTriangles;
+  for (const sc of sampledCups) {
+    cutTriangles = cutCupHoleFromTriangles(
+      cutTriangles,
+      sc.pos[0],
+      sc.pos[1],
+      sc.pos[2],
+      CUP_RADIUS
+    );
+  }
+
+  // Batch static course triangles by surface material (keeps VR draw calls low!)
+  const buckets = new Map<SurfaceMaterialId, PhysicsTriangle[]>();
+  for (const tri of cutTriangles) {
+    let list = buckets.get(tri.material);
+    if (!list) {
+      list = [];
+      buckets.set(tri.material, list);
+    }
+    list.push(tri);
+  }
+
+  const geometriesToDispose: THREE.BufferGeometry[] = [];
+
+  for (const [matId, tris] of buckets.entries()) {
+    const geo = buildBufferGeometryFromTriangles(tris, matId === 'fairway');
+    geometriesToDispose.push(geo);
+    const mesh = new THREE.Mesh(geo, materials.surfaces[matId]);
+    mesh.receiveShadow = true;
+    mesh.castShadow = matId === 'wood_bumper' || matId === 'stone';
+    mesh.name = `surface:${matId}`;
+    renderGroup.add(mesh);
+  }
+
+  if (skirtTriangles.length > 0) {
+    const skirtGeo = buildBufferGeometryFromTriangles(skirtTriangles);
+    geometriesToDispose.push(skirtGeo);
+    const skirtMesh = new THREE.Mesh(skirtGeo, materials.skirt);
+    skirtMesh.receiveShadow = true;
+    skirtMesh.castShadow = true;
+    skirtMesh.name = 'surface:skirt';
+    renderGroup.add(skirtMesh);
+  }
+
+  // Tee mat visual marker
+  const teeGeo = new THREE.BoxGeometry(0.9, 0.016, 0.45);
+  geometriesToDispose.push(teeGeo);
+  const teeMesh = new THREE.Mesh(teeGeo, materials.teeMat);
+  teeMesh.position.set(
+    hole.tee.position[0],
+    hole.tee.position[1] + 0.008,
+    hole.tee.position[2]
+  );
+  teeMesh.rotation.y = (hole.tee.yawDeg * Math.PI) / 180;
+  teeMesh.receiveShadow = true;
+  teeMesh.name = 'tee-mat';
+  renderGroup.add(teeMesh);
+
+  // Cups & flags (sitting inside the real cut cylindrical holes!)
+  const compiledCups: CompiledCup[] = [];
+  for (const sc of sampledCups) {
+    const compiled = buildCupVisual(sc.cup, sc.pos, sc.normal, materials);
+    renderGroup.add(compiled.flagGroup);
+    compiledCups.push(compiled);
+  }
+
+  // Decorative props + exact 1:1 low-poly prop colliders + Clubhouse signboard mount
+  let boardMountTransform: {
+    position: THREE.Vector3;
+    quaternion: THREE.Quaternion;
+  } | null = null;
+  const propColliderTriangles: PhysicsTriangle[] = [];
+
+  for (const prop of hole.props) {
+    const obj = buildPropObject(prop);
+    renderGroup.add(obj);
+
+    const colliderMat = getPropColliderMaterial(prop.kind);
+    if (colliderMat) {
+      extractObjectColliderTriangles(obj, colliderMat, propColliderTriangles);
+    }
+
+    if (prop.kind === 'signboard' && !boardMountTransform) {
+      const yawRad = ((prop.yawDeg ?? 0) * Math.PI) / 180;
+      const quat = new THREE.Quaternion().setFromAxisAngle(
+        new THREE.Vector3(0, 1, 0),
+        yawRad
+      );
+      const offset = new THREE.Vector3(0, 1.55, 0.075).applyQuaternion(quat);
+      boardMountTransform = {
+        position: new THREE.Vector3(
+          prop.position[0],
+          prop.position[1],
+          prop.position[2]
+        ).add(offset),
+        quaternion: quat,
+      };
+    }
+  }
+
+  const skirtColliderTriangles: PhysicsTriangle[] = skirtTriangles.map((t) => ({
+    ...t,
+    material: 'stone',
+  }));
+
+  const allColliderTriangles = [
+    ...cutTriangles,
+    ...skirtColliderTriangles,
+    ...propColliderTriangles,
+  ];
+
+  const bounds = new THREE.Box3().setFromObject(renderGroup);
+
+  return {
+    holeId: hole.id,
+    renderGroup,
+    staticTriangles: allColliderTriangles,
+    cups: compiledCups,
+    tee: {
+      position: [...hole.tee.position],
+      yawDeg: hole.tee.yawDeg,
+    },
+    bounds,
+    sockets,
+    boardMountTransform,
+    dispose(): void {
+      for (const geo of geometriesToDispose) {
+        geo.dispose();
+      }
+      materials.dispose();
+    },
+  };
+}

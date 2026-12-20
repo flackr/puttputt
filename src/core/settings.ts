@@ -1,0 +1,157 @@
+import type {
+  Handedness,
+  LocomotionMode,
+  MobileSwingMode,
+  SpatialVoiceMode,
+  TurnMode,
+} from './types.ts';
+
+export type ShadowQuality = 'off' | 'low' | 'high';
+
+export interface UserSettings {
+  handedness: Handedness;
+  locomotionMode: LocomotionMode;
+  turnMode: TurnMode;
+  walkSpeed: number; // m/s for smooth walk (1.5 .. 4.5)
+  snapTurnDeg: number; // 30 or 45
+  comfortVignette: boolean;
+  shadowQuality: ShadowQuality;
+  mobileSwingMode: MobileSwingMode;
+  mouseSensitivity: number; // 0.4 .. 2.5
+  motionArmLength: number; // virtual pendulum length in meters (0.45 .. 0.9)
+  motionSensitivity: number; // 0.5 .. 2.0
+  sfxVolume: number; // 0 .. 1
+  voiceMasterVolume: number; // 0 .. 2
+  spatialVoiceMode: SpatialVoiceMode;
+  ballColor: string;
+  avatarColor: string;
+}
+
+export const DEFAULT_SETTINGS: UserSettings = {
+  handedness: 'right',
+  locomotionMode: 'smooth_walk',
+  turnMode: 'snap',
+  walkSpeed: 2.6,
+  snapTurnDeg: 45,
+  comfortVignette: true,
+  shadowQuality: 'high',
+  mobileSwingMode: 'touch',
+  mouseSensitivity: 1.0,
+  motionArmLength: 0.65,
+  motionSensitivity: 1.0,
+  sfxVolume: 0.8,
+  voiceMasterVolume: 1.0,
+  spatialVoiceMode: 'spatial',
+  ballColor: '#ffffff',
+  avatarColor: '#38bdf8',
+};
+
+const STORAGE_KEY = 'puttputt:settings:v1';
+
+export interface StorageLike {
+  getItem(key: string): string | null;
+  setItem(key: string, value: string): void;
+}
+
+function clamp(v: number, min: number, max: number): number {
+  return Math.max(min, Math.min(max, v));
+}
+
+export function sanitizeSettings(raw: unknown): UserSettings {
+  if (!raw || typeof raw !== 'object') {
+    return { ...DEFAULT_SETTINGS };
+  }
+  const obj = raw as Record<string, unknown>;
+  return {
+    handedness: obj.handedness === 'left' ? 'left' : 'right',
+    locomotionMode:
+      obj.locomotionMode === 'teleport' ? 'teleport' : 'smooth_walk',
+    turnMode: obj.turnMode === 'smooth' ? 'smooth' : 'snap',
+    walkSpeed:
+      typeof obj.walkSpeed === 'number' && Number.isFinite(obj.walkSpeed)
+        ? clamp(obj.walkSpeed, 1.5, 4.5)
+        : DEFAULT_SETTINGS.walkSpeed,
+    snapTurnDeg: obj.snapTurnDeg === 30 ? 30 : 45,
+    comfortVignette:
+      typeof obj.comfortVignette === 'boolean'
+        ? obj.comfortVignette
+        : DEFAULT_SETTINGS.comfortVignette,
+    shadowQuality:
+      obj.shadowQuality === 'off' ||
+      obj.shadowQuality === 'low' ||
+      obj.shadowQuality === 'high'
+        ? obj.shadowQuality
+        : DEFAULT_SETTINGS.shadowQuality,
+    mobileSwingMode: obj.mobileSwingMode === 'motion' ? 'motion' : 'touch',
+    mouseSensitivity:
+      typeof obj.mouseSensitivity === 'number' &&
+      Number.isFinite(obj.mouseSensitivity)
+        ? clamp(obj.mouseSensitivity, 0.4, 2.5)
+        : DEFAULT_SETTINGS.mouseSensitivity,
+    motionArmLength:
+      typeof obj.motionArmLength === 'number' &&
+      Number.isFinite(obj.motionArmLength)
+        ? clamp(obj.motionArmLength, 0.45, 0.9)
+        : DEFAULT_SETTINGS.motionArmLength,
+    motionSensitivity:
+      typeof obj.motionSensitivity === 'number' &&
+      Number.isFinite(obj.motionSensitivity)
+        ? clamp(obj.motionSensitivity, 0.5, 2.0)
+        : DEFAULT_SETTINGS.motionSensitivity,
+    sfxVolume:
+      typeof obj.sfxVolume === 'number' && Number.isFinite(obj.sfxVolume)
+        ? clamp(obj.sfxVolume, 0, 1)
+        : DEFAULT_SETTINGS.sfxVolume,
+    voiceMasterVolume:
+      typeof obj.voiceMasterVolume === 'number' &&
+      Number.isFinite(obj.voiceMasterVolume)
+        ? clamp(obj.voiceMasterVolume, 0, 2)
+        : DEFAULT_SETTINGS.voiceMasterVolume,
+    spatialVoiceMode:
+      obj.spatialVoiceMode === 'global' ? 'global' : 'spatial',
+    ballColor:
+      typeof obj.ballColor === 'string' && /^#[0-9a-fA-F]{6}$/.test(obj.ballColor)
+        ? obj.ballColor
+        : DEFAULT_SETTINGS.ballColor,
+    avatarColor:
+      typeof obj.avatarColor === 'string' &&
+      /^#[0-9a-fA-F]{6}$/.test(obj.avatarColor)
+        ? obj.avatarColor
+        : DEFAULT_SETTINGS.avatarColor,
+  };
+}
+
+export function loadSettings(storage?: StorageLike | null): UserSettings {
+  const store =
+    storage ??
+    (typeof globalThis !== 'undefined' && 'localStorage' in globalThis
+      ? globalThis.localStorage
+      : null);
+  if (!store) {
+    return { ...DEFAULT_SETTINGS };
+  }
+  try {
+    const raw = store.getItem(STORAGE_KEY);
+    if (!raw) return { ...DEFAULT_SETTINGS };
+    return sanitizeSettings(JSON.parse(raw));
+  } catch {
+    return { ...DEFAULT_SETTINGS };
+  }
+}
+
+export function saveSettings(
+  settings: UserSettings,
+  storage?: StorageLike | null
+): void {
+  const store =
+    storage ??
+    (typeof globalThis !== 'undefined' && 'localStorage' in globalThis
+      ? globalThis.localStorage
+      : null);
+  if (!store) return;
+  try {
+    store.setItem(STORAGE_KEY, JSON.stringify(sanitizeSettings(settings)));
+  } catch {
+    // Ignore quota / privacy mode storage errors
+  }
+}

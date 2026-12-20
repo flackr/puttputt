@@ -1,0 +1,151 @@
+import type { SurfaceMaterialId } from '../core/types.ts';
+
+/**
+ * Zero-asset procedural Web Audio SFX engine for mini-golf putting feedback.
+ * Lazily unlocks AudioContext on first user gesture and respects settings.sfxVolume.
+ */
+export class SoundEffects {
+  private ctx: AudioContext | null = null;
+  private volume = 0.8;
+
+  setVolume(vol: number): void {
+    this.volume = Math.max(0, Math.min(1, vol));
+  }
+
+  private ensureContext(): AudioContext | null {
+    if (this.volume <= 0.001 || typeof window === 'undefined') return null;
+    if (!this.ctx) {
+      const AudioCtx =
+        window.AudioContext ||
+        (window as Window & { webkitAudioContext?: typeof AudioContext })
+          .webkitAudioContext;
+      if (!AudioCtx) return null;
+      this.ctx = new AudioCtx();
+    }
+    if (this.ctx.state === 'suspended') {
+      void this.ctx.resume().catch(() => {});
+    }
+    return this.ctx;
+  }
+
+  playPutt(speed: number): void {
+    const ctx = this.ensureContext();
+    if (!ctx) return;
+
+    const now = ctx.currentTime;
+    const gainVal = Math.min(1, 0.15 + speed * 0.16) * this.volume;
+
+    // Crisp percussive click + woody body resonance
+    const osc = ctx.createOscillator();
+    const gain = ctx.createGain();
+    osc.type = 'triangle';
+    const baseFreq = 260 + Math.min(240, speed * 38);
+    osc.frequency.setValueAtTime(baseFreq * 1.8, now);
+    osc.frequency.exponentialRampToValueAtTime(baseFreq * 0.65, now + 0.055);
+
+    gain.gain.setValueAtTime(gainVal, now);
+    gain.gain.exponentialRampToValueAtTime(0.001, now + 0.065);
+
+    osc.connect(gain).connect(ctx.destination);
+    osc.start(now);
+    osc.stop(now + 0.07);
+  }
+
+  playBounce(speed: number, material: SurfaceMaterialId): void {
+    const ctx = this.ensureContext();
+    if (!ctx) return;
+
+    const now = ctx.currentTime;
+    const gainVal = Math.min(0.75, 0.08 + speed * 0.13) * this.volume;
+    const osc = ctx.createOscillator();
+    const gain = ctx.createGain();
+
+    const isWood = material === 'wood_bumper';
+    const isStone = material === 'stone';
+    osc.type = isStone ? 'sine' : 'triangle';
+
+    const freq = isWood ? 195 : isStone ? 520 : 140;
+    osc.frequency.setValueAtTime(freq * 1.25, now);
+    osc.frequency.exponentialRampToValueAtTime(freq * 0.7, now + 0.07);
+
+    gain.gain.setValueAtTime(gainVal, now);
+    gain.gain.exponentialRampToValueAtTime(0.001, now + 0.08);
+
+    osc.connect(gain).connect(ctx.destination);
+    osc.start(now);
+    osc.stop(now + 0.085);
+  }
+
+  playRimRattle(speed: number): void {
+    const ctx = this.ensureContext();
+    if (!ctx) return;
+
+    const now = ctx.currentTime;
+    const gainVal = Math.min(0.65, 0.14 + speed * 0.12) * this.volume;
+    const osc = ctx.createOscillator();
+    const gain = ctx.createGain();
+    osc.type = 'sine';
+    osc.frequency.setValueAtTime(680, now);
+    osc.frequency.exponentialRampToValueAtTime(420, now + 0.06);
+
+    gain.gain.setValueAtTime(gainVal, now);
+    gain.gain.exponentialRampToValueAtTime(0.001, now + 0.065);
+
+    osc.connect(gain).connect(ctx.destination);
+    osc.start(now);
+    osc.stop(now + 0.07);
+  }
+
+  playCupDrop(): void {
+    const ctx = this.ensureContext();
+    if (!ctx) return;
+
+    const now = ctx.currentTime;
+    // Hollow cup plunk + warm major triad celebratory chime
+    const notes = [330, 523.25, 659.25, 783.99];
+    notes.forEach((freq, i) => {
+      const osc = ctx.createOscillator();
+      const gain = ctx.createGain();
+      osc.type = i === 0 ? 'triangle' : 'sine';
+      const t = now + i * 0.065;
+      osc.frequency.setValueAtTime(freq, t);
+      gain.gain.setValueAtTime(0.001, t);
+      gain.gain.linearRampToValueAtTime(
+        (i === 0 ? 0.35 : 0.22) * this.volume,
+        t + 0.015
+      );
+      gain.gain.exponentialRampToValueAtTime(0.001, t + 0.38);
+      osc.connect(gain).connect(ctx.destination);
+      osc.start(t);
+      osc.stop(t + 0.4);
+    });
+  }
+
+  playSplash(): void {
+    const ctx = this.ensureContext();
+    if (!ctx) return;
+
+    const now = ctx.currentTime;
+    const bufferSize = Math.floor(ctx.sampleRate * 0.28);
+    const buffer = ctx.createBuffer(1, bufferSize, ctx.sampleRate);
+    const data = buffer.getChannelData(0);
+    for (let i = 0; i < bufferSize; i++) {
+      data[i] = (Math.random() * 2 - 1) * Math.exp(-i / (bufferSize * 0.35));
+    }
+
+    const src = ctx.createBufferSource();
+    src.buffer = buffer;
+
+    const filter = ctx.createBiquadFilter();
+    filter.type = 'bandpass';
+    filter.frequency.setValueAtTime(900, now);
+    filter.frequency.exponentialRampToValueAtTime(280, now + 0.25);
+
+    const gain = ctx.createGain();
+    gain.gain.setValueAtTime(0.35 * this.volume, now);
+    gain.gain.exponentialRampToValueAtTime(0.001, now + 0.28);
+
+    src.connect(filter).connect(gain).connect(ctx.destination);
+    src.start(now);
+  }
+}

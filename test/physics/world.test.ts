@@ -1,0 +1,555 @@
+import { describe, expect, it } from '@jest/globals';
+import * as THREE from 'three';
+import { DEFAULT_SETTINGS } from '../../src/core/settings.ts';
+import type { PhysicsTriangle } from '../../src/core/types.ts';
+import { createClubhouseCourse } from '../../src/course/builtin/clubhouse.ts';
+import {
+  compileHole,
+  CUP_DEPTH,
+  CUP_RADIUS,
+  cutCupHoleFromTriangles,
+} from '../../src/course/compiler.ts';
+import { pushQuad } from '../../src/course/modular-pieces.ts';
+import { MotionSwingInput } from '../../src/input/motion-input.ts';
+import { computeSwipeStrike } from '../../src/input/touch-input.ts';
+import { updatePutterStateFromLocalSwing } from '../../src/input/swing-math.ts';
+import {
+  BALL_RADIUS,
+  FIXED_PHYSICS_DT,
+} from '../../src/physics/constants.ts';
+import {
+  createDefaultPutterState,
+  resolvePutterImpact,
+} from '../../src/physics/putter-impact.ts';
+import { WalkableCollider } from '../../src/physics/walkable.ts';
+import { PhysicsWorld, type PhysicsEvent } from '../../src/physics/world.ts';
+
+function makeFlatGreen(size = 8): PhysicsTriangle[] {
+  const tris: PhysicsTriangle[] = [];
+  const h = size * 0.5;
+  pushQuad(
+    tris,
+    [-h, 0, h],
+    [h, 0, h],
+    [h, 0, -h],
+    [-h, 0, -h],
+    'fairway',
+    true
+  );
+  return tris;
+}
+
+function stepSeconds(world: PhysicsWorld, seconds: number): void {
+  const steps = Math.round(seconds / FIXED_PHYSICS_DT);
+  for (let i = 0; i < steps; i++) {
+    world.step(FIXED_PHYSICS_DT);
+  }
+}
+
+describe('Deterministic 240 Hz mini-golf physics & cup cutouts', () => {
+  it('cuts a real circular 3D opening cleanly out of playable surface triangles', () => {
+    const flat = makeFlatGreen(4);
+    const cut = cutCupHoleFromTriangles(flat, 0, 0, 0, CUP_RADIUS);
+    expect(cut.length).toBeGreaterThan(10);
+
+    // No triangle centroid or interior point should cover the cup center (0, 0)
+    for (const t of cut) {
+      const cx = (t.a[0] + t.b[0] + t.c[0]) / 3;
+      const cz = (t.a[2] + t.b[2] + t.c[2]) / 3;
+      expect(Math.hypot(cx, cz)).toBeGreaterThan(CUP_RADIUS * 0.85);
+    }
+  });
+
+  it('rolls smoothly on flat fairway and comes to a clean rest', () => {
+    const world = new PhysicsWorld({
+      triangles: makeFlatGreen(12),
+      cups: [],
+      oobMinY: -2,
+    });
+    const ball = world.spawnBall('p1', [0, 0, 3]);
+    const events: PhysicsEvent[] = [];
+    world.onEvent((e) => events.push(e));
+
+    world.applyBallImpulse('p1', [0, 0, -3.0]);
+    stepSeconds(world, 6);
+
+    // Realistic mini-golf carpet roll: ~3 m putt stops cleanly near z ≈ 0
+    expect(ball.atRest).toBe(true);
+    expect(ball.position[2]).toBeLessThan(0.5);
+    expect(ball.position[2]).toBeGreaterThan(-0.8);
+    expect(ball.position[1]).toBeCloseTo(BALL_RADIUS, 3);
+    expect(events.some((e) => e.type === 'rest')).toBe(true);
+  });
+
+  it('never falsely sleeps on a steep ramp and rolls back down under gravity', () => {
+    // 18-degree inclined plane rising toward -Z
+    const tris: PhysicsTriangle[] = [];
+    const slope = Math.tan((18 * Math.PI) / 180);
+    pushQuad(
+      tris,
+      [-2, 0, 2],
+      [2, 0, 2],
+      [2, 4 * slope, -2],
+      [-2, 4 * slope, -2],
+      'fairway',
+      true
+    );
+
+    const world = new PhysicsWorld({
+      triangles: tris,
+      cups: [],
+      oobMinY: -5,
+    });
+    const ball = world.spawnBall('p1', [0, 2 * slope, 0]);
+    world.applyBallImpulse('p1', [0, 0, -0.6]); // Weak uphill putt
+    stepSeconds(world, 1.4);
+
+    // Gravity should have reversed the ball downhill (+Z)
+    expect(ball.velocity[2]).toBeGreaterThan(0.5);
+    expect(ball.position[2]).toBeGreaterThan(0.2);
+  });
+
+  it('rebounds crisply off a wood bumper wall', () => {
+    const tris = makeFlatGreen(8);
+    // Vertical wood bumper wall at z = -1 facing +Z
+    pushQuad(
+      tris,
+      [-2, 0, -1],
+      [2, 0, -1],
+      [2, 0.25, -1],
+      [-2, 0.25, -1],
+      'wood_bumper',
+      false
+    );
+
+    const world = new PhysicsWorld({
+      triangles: tris,
+      cups: [],
+      oobMinY: -2,
+    });
+    const events: PhysicsEvent[] = [];
+    world.onEvent((e) => events.push(e));
+
+    const ball = world.spawnBall('p1', [0, 0, 0]);
+    world.applyBallImpulse('p1', [1.2, 0, -2.2]);
+    stepSeconds(world, 0.7);
+
+    expect(ball.velocity[2]).toBeGreaterThan(0.8); // Bounced back toward +Z
+    expect(ball.velocity[0]).toBeGreaterThan(0.5); // Preserved tangential +X
+    expect(
+      events.some((e) => e.type === 'bounce' && e.material === 'wood_bumper')
+    ).toBe(true);
+  });
+
+  it('drops a well-paced putt into a real cut 3D cup and marks it sunk', () => {
+    const flat = cutCupHoleFromTriangles(makeFlatGreen(8), 0, 0, -1.5, CUP_RADIUS);
+    const world = new PhysicsWorld({
+      triangles: flat,
+      cups: [{ id: 'cup-1', position: [0, 0, -1.5], normal: [0, 1, 0] }],
+      oobMinY: -2,
+    });
+    const events: PhysicsEvent[] = [];
+    world.onEvent((e) => events.push(e));
+
+    const ball = world.spawnBall('p1', [0, 0, 0]);
+    world.applyBallImpulse('p1', [0, 0, -2.3]);
+    stepSeconds(world, 3.0);
+
+    expect(ball.sunk).toBe(true);
+    expect(ball.sunkCupId).toBe('cup-1');
+    expect(ball.position[1]).toBeCloseTo(-CUP_DEPTH + BALL_RADIUS, 3);
+    expect(events.some((e) => e.type === 'sunk')).toBe(true);
+  });
+
+  it('resets out-of-bounds balls to lastSafePosition with a +1 stroke penalty', () => {
+    const world = new PhysicsWorld({
+      triangles: makeFlatGreen(2),
+      cups: [],
+      oobMinY: -1.0,
+    });
+    const events: PhysicsEvent[] = [];
+    world.onEvent((e) => events.push(e));
+
+    const ball = world.spawnBall('p1', [0, 0, 0]);
+    world.applyBallImpulse('p1', [0, 0, -4.0]); // 1st stroke flies off edge
+    stepSeconds(world, 2.0);
+
+    expect(events.some((e) => e.type === 'oob')).toBe(true);
+    expect(ball.atRest).toBe(true);
+    expect(ball.strokes).toBe(2); // 1 stroke + 1 OOB penalty
+    expect(ball.position[2]).toBeCloseTo(0, 3);
+  });
+
+  it('resolves unified physical putter strike, ignores micro-nudges, and handles elastic ball-ball collisions', () => {
+    const world = new PhysicsWorld({
+      triangles: makeFlatGreen(8),
+      cups: [],
+      oobMinY: -2,
+      ballCollisions: true,
+    });
+    const b1 = world.spawnBall('p1', [0, 0, 0.5]);
+    const b2 = world.spawnBall('p2', [0, 0, -0.2]);
+
+    const putter = createDefaultPutterState();
+    putter.active = true;
+    putter.previousPosition = [0, BALL_RADIUS, 0.6];
+    putter.position = [0, BALL_RADIUS, 0.5];
+    putter.faceNormal = [0, 0, -1];
+    putter.rightAxis = [1, 0, 0];
+
+    // Tiny gentle brush below MIN_PUTTER_STRIKE_SPEED should NOT register a stroke
+    putter.velocity = [0, 0, -0.02];
+    expect(resolvePutterImpact(putter, b1)).toBeNull();
+    expect(b1.atRest).toBe(true);
+
+    // Real physical putter swing strikes b1 cleanly into resting b2
+    putter.velocity = [0, 0, -1.6];
+    expect(world.applyPutterStrike('p1', putter)).toBe(true);
+    expect(b1.strokes).toBe(1);
+    expect(b1.velocity[2]).toBeLessThan(-1.5);
+
+    stepSeconds(world, 0.8);
+    // b2 should have woken up and rolled forward after elastic impact!
+    expect(b2.position[2]).toBeLessThan(-0.6);
+    expect(b2.strokes).toBe(0); // Being hit by another ball does not add a stroke
+  });
+
+  it('drives the unified putter state from full-3D Magic Window (look-up + auto-handedness from any stance)', () => {
+    const motion = new MotionSwingInput();
+    motion.setEnabled(true);
+    // Anchor at alpha = 0 (right-handed stance: hole at -Z sits cleanly to screen LEFT)
+    motion.ingestOrientationSample(0, 0, 0);
+
+    const putter = createDefaultPutterState();
+    const ballPos: [number, number, number] = [0, BALL_RADIUS, 0];
+    const pose = {
+      quaternion: [0, 0, 0, 1] as [number, number, number, number],
+      offsetX: 0,
+      offsetZ: 0,
+      lookUpFactor: 0,
+      handedness: 'right' as const,
+    };
+
+    // 1. Looking up at the hole (turn 90° toward hole & tilt phone upright like a camera viewfinder!)
+    motion.ingestOrientationSample(90, 82, 0);
+    motion.getMagicWindowPose(0, pose);
+    expect(pose.lookUpFactor).toBeGreaterThan(0.8);
+    const lookDir = new THREE.Vector3(0, 0, -1).applyQuaternion(
+      new THREE.Quaternion(...pose.quaternion)
+    );
+    expect(lookDir.z).toBeLessThan(-0.95); // Looking straight down the fairway along -Z!
+
+    // 2. Right-handed swing (hole to LEFT at alpha = 0): swing right -> left (+gamma, -accelX)
+    motion.ingestOrientationSample(0, 0, 0);
+    motion.update(putter, ballPos, true, 0, DEFAULT_SETTINGS, 1 / 60);
+    motion.setArmed(true);
+    for (let i = 0; i < 8; i++) {
+      motion.ingestOrientationSample(0, 0, i * 4);
+      motion.ingestMotionSample(0, 180, 0, -5.5, 1 / 60);
+      motion.update(putter, ballPos, true, 0, DEFAULT_SETTINGS, 1 / 60);
+    }
+    expect(putter.active).toBe(true);
+    expect(putter.velocity[2]).toBeLessThan(-0.4); // Forward toward hole (-Z)
+
+    // 3. Automatic left-handed stance (player simply turns 180° to alpha = 180 WITHOUT changing settings!):
+    //    Hole is now to screen RIGHT; swinging left -> right (-gamma, +accelX) STILL putts forward (-Z)!
+    motion.setArmed(false);
+    motion.ingestOrientationSample(180, 0, 0);
+    motion.update(putter, ballPos, true, 0, DEFAULT_SETTINGS, 1 / 60);
+    motion.setArmed(true);
+    for (let i = 0; i < 8; i++) {
+      motion.ingestOrientationSample(180, 0, -i * 4);
+      motion.ingestMotionSample(0, -180, 0, 5.5, 1 / 60);
+      motion.update(putter, ballPos, true, 0, DEFAULT_SETTINGS, 1 / 60);
+    }
+    expect(putter.velocity[2]).toBeLessThan(-0.4); // Forward toward hole (-Z)!
+
+    // 4. Facing-the-hole stance (player turns 90° to alpha = 90): swinging forward (+beta, +accelY) works too!
+    motion.setArmed(false);
+    motion.ingestOrientationSample(90, 0, 0);
+    motion.update(putter, ballPos, true, 0, DEFAULT_SETTINGS, 1 / 60);
+    motion.setArmed(true);
+    for (let i = 0; i < 8; i++) {
+      motion.ingestOrientationSample(90, i * 4, 0);
+      motion.ingestMotionSample(180, 0, 5.5, 0, 1 / 60);
+      motion.update(putter, ballPos, true, 0, DEFAULT_SETTINGS, 1 / 60);
+    }
+    expect(putter.velocity[2]).toBeLessThan(-0.4); // Forward toward hole (-Z)!
+
+    // Also verify local swing helper directly
+    updatePutterStateFromLocalSwing(
+      putter,
+      ballPos,
+      0,
+      {
+        forwardOffset: 0,
+        lateralOffset: 0,
+        faceTwistRad: 0,
+        armed: true,
+        visible: true,
+      },
+      1 / 60
+    );
+    expect(putter.position[2]).toBeCloseTo(0, 5);
+  });
+
+  it('maps mobile touch swipe speed and arc direction directly into putter club velocity & steering', () => {
+    // Gentle straight upward swipe (300 px/s on 800 px viewport)
+    const soft = computeSwipeStrike(
+      [
+        { x: 200, y: 600, t: 0 },
+        { x: 200, y: 576, t: 80 },
+      ],
+      800
+    );
+    expect(soft).not.toBeNull();
+    expect(soft!.clubSpeed).toBeGreaterThan(0.5);
+    expect(soft!.clubSpeed).toBeLessThan(1.4);
+    expect(Math.abs(soft!.arcRad)).toBeLessThan(0.01);
+
+    // Brisk angled swipe up-and-right after a slight downward pull-back
+    const firmRight = computeSwipeStrike(
+      [
+        { x: 200, y: 600, t: 0 },
+        { x: 200, y: 630, t: 30 }, // pull back down (ignored!)
+        { x: 245, y: 490, t: 100 }, // fast swipe up-and-right!
+      ],
+      800
+    );
+    expect(firmRight).not.toBeNull();
+    expect(firmRight!.clubSpeed).toBeGreaterThan(3.0);
+    expect(firmRight!.clubSpeed).toBeLessThanOrEqual(4.8);
+    expect(firmRight!.arcRad).toBeGreaterThan(0.25); // steered right of aim!
+  });
+
+  it('sinks a dead-straight putt down the flat Clubhouse main lane into the real cut 3D Short Putt cup', () => {
+    const clubhouse = createClubhouseCourse();
+    const compiled = compileHole(
+      clubhouse.holes[0],
+      clubhouse.environment.terrainColor
+    );
+    const world = new PhysicsWorld({
+      triangles: compiled.staticTriangles,
+      cups: compiled.cups.map((c) => ({
+        id: c.id,
+        position: c.position,
+        normal: c.normal,
+      })),
+      oobMinY: clubhouse.holes[0].oobMinY,
+      waterLevel: clubhouse.environment.waterLevel,
+    });
+
+    const ball = world.spawnBall('player', compiled.tee.position);
+    // Main tee (0, 0, 4.4) -> Short Putt cup (0, 0, 0.2) is 4.2 m of dead-flat turf
+    world.applyBallImpulse('player', [0, 0, -3.8]);
+    stepSeconds(world, 5.5);
+
+    expect(ball.sunk).toBe(true);
+    expect(ball.sunkCupId).toBe('practice-cup-short');
+    compiled.dispose();
+  });
+
+  it('never tunnels through a thin wall at maximum speed (continuous swept TOI)', () => {
+    const tris = makeFlatGreen(10);
+    // Single paper-thin vertical wood wall at z = -0.5 facing +Z
+    pushQuad(
+      tris,
+      [-2, 0, -0.5],
+      [2, 0, -0.5],
+      [2, 0.3, -0.5],
+      [-2, 0.3, -0.5],
+      'wood_bumper',
+      false
+    );
+
+    const world = new PhysicsWorld({
+      triangles: tris,
+      cups: [],
+      oobMinY: -2,
+    });
+    const ball = world.spawnBall('p1', [0, 0, 0.2]);
+    // 13.5 m/s moves ~0.056 m per 240Hz step (> 2.6x ball radius) — would tunnel without swept TOI!
+    world.applyBallImpulse('p1', [0, 0, -13.5]);
+    stepSeconds(world, 0.25);
+
+    expect(ball.position[2]).toBeGreaterThan(-0.5 + BALL_RADIUS * 0.9);
+    expect(ball.velocity[2]).toBeGreaterThan(2.0);
+  });
+
+  it('collides with Clubhouse props such as the ball dispenser and boulders', () => {
+    const clubhouse = createClubhouseCourse();
+    const compiled = compileHole(
+      clubhouse.holes[0],
+      clubhouse.environment.terrainColor
+    );
+    const world = new PhysicsWorld({
+      triangles: compiled.staticTriangles,
+      cups: [],
+      oobMinY: -3,
+      resetWhenStoppedOffGreen: false,
+    });
+    const events: PhysicsEvent[] = [];
+    world.onEvent((e) => events.push(e));
+
+    // Aim straight at ball-dispenser at [2.95, -0.02, 4.6] from [2.1, 0, 4.6]
+    const ball = world.spawnBall('p1', [2.1, 0, 4.6]);
+    world.applyBallImpulse('p1', [4.5, 0, 0]);
+    stepSeconds(world, 0.6);
+
+    // Ball must bounce back off the dispenser/curb instead of passing past x = 2.95
+    expect(ball.position[0]).toBeLessThan(2.85);
+    expect(events.some((e) => e.type === 'bounce')).toBe(true);
+    compiled.dispose();
+  });
+
+  it('resets the ball back onto the green when it comes to rest on off-green rough', () => {
+    const tris = makeFlatGreen(2); // fairway covers [-1, 1] x [-1, 1]
+    // Surrounding rough apron at y = -0.02
+    pushQuad(
+      tris,
+      [-5, -0.02, 5],
+      [5, -0.02, 5],
+      [5, -0.02, -5],
+      [-5, -0.02, -5],
+      'rough',
+      true
+    );
+
+    const world = new PhysicsWorld({
+      triangles: tris,
+      cups: [],
+      oobMinY: -2,
+      resetWhenStoppedOffGreen: true,
+    });
+    const events: PhysicsEvent[] = [];
+    world.onEvent((e) => events.push(e));
+
+    const ball = world.spawnBall('p1', [0, 0, 0]);
+    world.applyBallImpulse('p1', [0, 0, -2.6]); // rolls off fairway onto rough and stops
+    stepSeconds(world, 5.0);
+
+    expect(
+      events.some((e) => e.type === 'oob' && e.reason === 'off_green')
+    ).toBe(true);
+    expect(ball.atRest).toBe(true);
+    expect(ball.strokes).toBe(2); // 1 stroke + 1 off-green penalty
+    expect(ball.position[2]).toBeCloseTo(0, 3); // back on the fairway green!
+  });
+
+  it('settles a subtly creeping ball on a gentle sloped ramp after 1 second', () => {
+    // 3.3-degree gentle slope (sin ~ 0.057, slightly above staticSlopeThreshold 0.05)
+    // where gravity barely exceeds rolling friction and ball creeps subtly
+    const tris: PhysicsTriangle[] = [];
+    const slope = Math.tan((3.3 * Math.PI) / 180);
+    pushQuad(
+      tris,
+      [-2, 0, 4],
+      [2, 0, 4],
+      [2, 8 * slope, -4],
+      [-2, 8 * slope, -4],
+      'fairway',
+      true
+    );
+
+    const world = new PhysicsWorld({
+      triangles: tris,
+      cups: [],
+      oobMinY: -5,
+    });
+    const ball = world.spawnBall('p1', [0, 4 * slope, 0]);
+    world.applyBallImpulse('p1', [0, 0, 0.02]); // barely creeping downhill
+    stepSeconds(world, 1.4);
+
+    expect(ball.atRest).toBe(true);
+    expect(ball.velocity).toEqual([0, 0, 0]);
+  });
+
+  it('keeps a ball resting against a wood bumper on a banked green IN BOUNDS (no false OOB)', () => {
+    const clubhouse = createClubhouseCourse();
+    const compiled = compileHole(
+      clubhouse.holes[0],
+      clubhouse.environment.terrainColor
+    );
+    const world = new PhysicsWorld({
+      triangles: compiled.staticTriangles,
+      cups: compiled.cups.map((c) => ({
+        id: c.id,
+        position: c.position,
+        normal: c.normal,
+      })),
+      oobMinY: clubhouse.holes[0].oobMinY,
+      waterLevel: clubhouse.environment.waterLevel,
+      resetWhenStoppedOffGreen: true,
+    });
+    const events: PhysicsEvent[] = [];
+    world.onEvent((e) => events.push(e));
+
+    // Drop ball right onto the right-hand curved lane and let it roll gently into the curb wall
+    const ball = world.spawnBall('p1', [4.1, 0.05, 1.55]);
+    world.applyBallImpulse('p1', [0.5, 0, 0.4]);
+    stepSeconds(world, 6.0);
+
+    expect(ball.atRest).toBe(true);
+    expect(events.some((e) => e.type === 'oob')).toBe(false);
+    expect(ball.position[0]).toBeGreaterThan(3.0); // stayed on the banked lane!
+    compiled.dispose();
+  });
+
+  it('follows ground/ramp/obstacle elevation while walking and blocks tall props without roof teleport', () => {
+    const clubhouse = createClubhouseCourse();
+    const compiled = compileHole(
+      clubhouse.holes[0],
+      clubhouse.environment.terrainColor
+    );
+    const walkable = new WalkableCollider(compiled.staticTriangles);
+    const step = { x: 0, y: 0, z: 0, supported: true };
+
+    // 1. Walk up the left 0.45 m ramp onto the upper octagon green
+    let x = -3.9;
+    let y = 0;
+    let z = 1.6;
+    for (let i = 0; i < 42; i++) {
+      walkable.resolveWalkMove(x, y, z, x, z - 0.1, step);
+      x = step.x;
+      y = step.y;
+      z = step.z;
+    }
+    expect(z).toBeLessThan(-2.0);
+    expect(y).toBeCloseTo(0.45, 2);
+
+    // 2. Standing on top of the sculpted dome mound (1.25, 1.5) elevates feet to ~0.24 m
+    const moundY = walkable.sampleGroundHeight(1.25, 1.5, 0);
+    expect(moundY).not.toBeNull();
+    expect(moundY!).toBeGreaterThan(0.2);
+
+    // 3. Stepping onto the low 0.24 m stone pillar elevates feet onto its top
+    const pillarY = walkable.sampleGroundHeight(1.15, 0.2, 0);
+    expect(pillarY).not.toBeNull();
+    expect(pillarY!).toBeCloseTo(0.24, 2);
+
+    // 4. Walking over the cut 3D cup at (0, 0.2) stays flush at y = 0 (does not drop into cup)
+    const cupWalkY = walkable.sampleGroundHeight(0, 0.2, 0);
+    expect(cupWalkY).not.toBeNull();
+    expect(cupWalkY!).toBeCloseTo(0.0, 2);
+
+    // 5. Standing inside the Clubhouse Pavilion under the roof stays on the deck (never snaps to roof!)
+    const deckY = walkable.sampleGroundHeight(0, -6.0, 0.0);
+    expect(deckY).not.toBeNull();
+    expect(deckY!).toBeGreaterThan(0.1);
+    expect(deckY!).toBeLessThan(0.6);
+
+    // 6. Walking straight into the tall Clubhouse signboard at z = -4.15 is blocked horizontally
+    let bx = 0;
+    let by = -0.05;
+    let bz = -3.5;
+    for (let i = 0; i < 15; i++) {
+      walkable.resolveWalkMove(bx, by, bz, bx, bz - 0.08, step);
+      bx = step.x;
+      by = step.y;
+      bz = step.z;
+    }
+    expect(bz).toBeGreaterThan(-4.15);
+
+    compiled.dispose();
+  });
+});

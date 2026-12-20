@@ -1,0 +1,104 @@
+# Implementation Plan
+
+This document tracks PuttPutt's phased build plan, concrete deliverables, and verification criteria. Update checkboxes as milestones are completed.
+
+---
+
+## Phase 0 — Project Scaffold, Tooling & CI/CD
+
+Set up the TypeScript + Three.js + Rollup + Jest + ESLint + Prettier + GitHub Pages pipeline modeled after [voice](https://github.com/flackr/voice).
+
+- [x] Initialize `package.json` (`type: "module"`, `three`, `@types/three`, Rollup + `@rollup/plugin-node-resolve` + `@rollup/plugin-typescript` + `@rollup/plugin-terser` + `rollup-plugin-copy`, Jest + `ts-jest`, ESLint 9 + `typescript-eslint`, Prettier).
+- [x] Configure `tsconfig.json`, `rollup.config.js`, `eslint.config.mjs`, `.prettierrc`, `.gitignore`.
+- [x] Create `public/index.html`, `public/css/style.css`, `public/manifest.json`, `public/sw.js`, and placeholder SVG/PNG PWA icons in `public/icons/`.
+- [x] Create `scripts/serve.mjs` local static server (with optional HTTPS flags/certs for testing WebXR and mobile motion sensors on LAN devices).
+- [x] Create `.github/workflows/deploy.yml` (runs `npm ci`, `npm run lint`, `npm test`, `npm run build`, adds `dist/.nojekyll`, deploys `./dist` to GitHub Pages).
+- [x] Add initial smoke test in `test/` and verify `npm run lint && npm test && npm run build` all pass cleanly.
+
+**Exit Criteria:** Clean green CI pipeline and local `npm run serve` renders an initialized Three.js canvas with WebXR support detection.
+
+---
+
+## Phase 1 — Core Course Pipeline & First Environment: 3D Clubhouse Main Menu
+
+Build the foundational course schema/compiler and deliver the **3D Clubhouse Main Menu** with Lobby room connectivity, player avatars, and spatial voice chat.
+
+- [x] Implement `src/course/schema.ts` (versioned `CourseDefinition`, `HoleDefinition`, modular pieces, splines, polygons, obstacles, props) and validator.
+- [x] Implement initial `src/course/modular-pieces.ts`, `src/course/freeform-geometry.ts`, and `src/course/compiler.ts` (compiles stylized low-poly flat-shaded Three.js meshes + `InstancedMesh` props + static physics triangles).
+- [x] Implement `src/scene/renderer.ts` (WebGLRenderer, WebXR session entry button, sky dome, hemisphere + directional shadows, fog) and `src/scene/props.ts` (low-poly clubhouse pavilion, pine/palm trees, rocks, lanterns, signboard, flags).
+- [x] Author `src/course/builtin/clubhouse.ts`: sunny floating coastal clubhouse island with pavilion, Clubhouse Board, ball dispenser, and a 3-cup practice putting green.
+- [x] Implement `src/ui/store.ts` (shared state store), `src/ui/dom-ui.ts` (crisp collapsible 2D Main Menu overlay: Play Solo, Multiplayer Lobby, Course Designer, Practice Green, Settings), and initial `src/ui/vr-panels.ts` (world-space interactive Clubhouse Board in WebXR).
+- [x] Implement `src/multiplayer/lobby-types.ts`, `src/multiplayer/lobby-client.ts` (PKCE redirect + session restore, create/list/join room by code or `?room=CODE`, graceful offline mode), and `src/multiplayer/state-sync.ts` (player roster, room settings, avatar poses).
+- [x] Implement `src/scene/avatars.ts` (stylized low-poly head/visor, hands, putter, floating nameplate, speaking ring) synced via `state.transient.poses`.
+- [x] Implement `src/multiplayer/spatial-voice.ts` wrapping `room.voice` (opt-in mic + `receiveOnly` fallback, VAD / PTT / Open modes, per-peer mute/volume, 3D listener & peer spatial coordinate updates every tick).
+- [x] Write Jest unit tests for course schema validation, clubhouse compilation, Lobby state reducers, and spatial voice coordinate forwarding.
+
+**Exit Criteria:** Multiple players on desktop, mobile, and VR can open the 3D Clubhouse Main Menu, create/join a Lobby room, see each other's avatars around the clubhouse, talk with directional spatial voice chat, and navigate to Solo, Course Launch, or Course Designer.
+
+---
+
+## Phase 2 — Deterministic Mini-Golf Physics & Cross-Platform Swing Controls
+
+Make putting feel crisp, physical, and genuinely skill-based across VR, Desktop, and Mobile (starting on the Clubhouse practice green!).
+
+- [x] Implement `src/physics/bvh.ts` (static triangle AABB BVH with swept-sphere intersection and coplanar smooth-seam handling).
+- [x] Implement `src/physics/world.ts` (240 Hz fixed-timestep integrator, surface materials `fairway`/`rough`/`sand`/`ice`/`wood_bumper`/`stone`/`boost`/`water`/`oob`, gravity on slopes, accurate sleep detection, analytical cup lip-out & capture physics, OOB reset).
+- [x] Implement `src/physics/putter-impact.ts` (unified `PutterHeadState` OBB sweep, impact impulse, face-normal deflection, sweet-spot factor, strike debounce) and `src/physics/ball-collision.ts` (optional elastic ball-to-ball collisions).
+- [x] Implement `src/scene/ball-visuals.ts` (ball mesh, grounded contact shadow, subtle motion trail, tee marker, cup drop + flag lift animation).
+- [x] Implement `src/audio/sfx.ts` (procedural Web Audio putter tap, wood bumper knock, rim lip-out rattle, cup drop chime, water splash).
+- [x] Implement **Desktop Mouse Swing** (`src/input/mouse-input.ts`) + `src/scene/camera-rig.ts` (orbit/aim/zoom/aerial preview + direct 1:1 mouse swing with lateral path/face twist).
+- [x] Implement **Mobile Touch Swing** (`src/input/touch-input.ts`) (orbit/pinch + direct thumb swipe-through putter pad).
+- [x] Implement **Mobile Physical Phone Swing ("Magic Window")** (`src/input/motion-input.ts`) (arm's-length upward-facing magic-window view of the 3D ground & putter, `DeviceMotionEvent` + `DeviceOrientationEvent` iOS permission flow, non-intrusive hold-to-arm zone, sensor-fused arm-length pendulum swing & face twist, Clubhouse calibration UI).
+- [x] Implement **VR WebXR Controller Swing & Locomotion** (`src/input/xr-input.ts`) (6DOF putter with auto-length shaft, 35 ms velocity smoothing, impact haptics, snap-to-ball, configurable **Smooth Walk** vs. **Teleport Arc** locomotion, snap/smooth turn).
+- [x] Write comprehensive deterministic Jest test suite in `test/physics/` (flat roll distance, slope roll-back, 45° wood bank shots, cup lip-out vs. capture, OOB reset, putter impact math, ball-to-ball elastic collisions).
+- [x] **Quality & Craft Pass:** Unified cross-piece continuous miter-extruded curb stitching (`buildContinuousCurb` / `buildStitchedCurbs`), realistic mini-golf carpet friction tuning (`fairway.rollingFriction = 0.125`), dead-flat putting lanes with bold readable slopes, configurable Shadow Quality setting (`off` / `low` / `high`) with tight green-fitted shadow frustum, and close-up visual QA verification.
+
+**Exit Criteria:** Players can practice putting into all 3 cups on the Clubhouse practice green using VR hand controllers, Desktop mouse swing, Mobile touch swipe, or Mobile physical phone swing with satisfying physics and audio feedback.
+
+---
+
+## Phase 3 — Multiplayer Round Loop & First Built-in 9-Hole Course
+
+Turn the physics and Lobby foundation into a complete playable multiplayer mini-golf match.
+
+- [ ] Implement `src/game/scorecard.ts` and `src/game/match-controller.ts`:
+  - Solo mode (offline, instant hole progression, personal best tracking in `localStorage`).
+  - Multiplayer **Simultaneous** mode (local ball authority + `transient` live ball streaming + `ordered` resting state & score commits).
+  - Multiplayer **Turn-Based** mode (honor order — furthest from cup putts next, spectate active player, turn timer / skip option).
+  - Optional **Ball-to-Ball Collisions** toggle in room settings (turn-based multi-ball transaction + simultaneous broadcaster collision resolution).
+  - Stroke cap (default `par + 5`), hole transition summary, final course podium/scorecard, and "Return to Clubhouse" / "Play Again" flow.
+- [ ] Implement deterministic animated obstacles (`rotating_windmill`, `sliding_gate`, `pendulum_blocker`) driven by `room.now() - match.startTimeMs`.
+- [ ] Implement in-game HUD (`src/ui/dom-ui.ts` & `src/ui/vr-panels.ts`): hole info, par/strokes, live multiplayer scorecard, quick reset-to-ball, aerial hole preview, voice mute/participants bar, VR wrist/pause menu.
+- [ ] Author first complete built-in 9-hole course (`src/course/builtin/courses/coastal-breeze.ts`): showcasing modular straights/bends/ramps, smooth banked spline holes, sculpted sloped greens, sand/water hazards, boost pads, and a windmill hole.
+- [ ] Write Jest tests in `test/game/` and `test/multiplayer/` covering turn order, simultaneous scoring convergence, OOB penalty accounting, and broadcaster failover.
+
+**Exit Criteria:** A group of friends across VR, desktop, and mobile can connect in the Clubhouse, configure Turn-Based or Simultaneous rules (with or without ball collisions), play all 9 holes together with spatial voice chat, and view final scores.
+
+---
+
+## Phase 4 — Hybrid 3D Course Designer & Custom Course Sharing
+
+Build the in-app 3D Course Designer supporting both snap-together modular pieces and arbitrary shapes, curves, and elevation tools.
+
+- [ ] Implement `src/designer/editor-state.ts`: tool modes, selection state, grid/angle snap settings, full **Undo / Redo** command history, hole list management (add/reorder/delete holes, par, course metadata).
+- [ ] Implement `src/designer/piece-palette.ts`: modular piece library with live 3D ghost preview and **automatic socket-to-socket snapping** (matching position, yaw, elevation, width).
+- [ ] Implement `src/designer/shape-tools.ts`:
+  - **Spline Fairway Tool:** click to place/insert control points, 3D gizmos to drag `X/Y/Z`, adjust width & banking angle, toggle left/right bumpers per segment.
+  - **Arbitrary Polygon & Elevation Tool:** sketch arbitrary closed 2D/3D greens/fairways, toggle per-edge bumpers, and sculpt smooth mounds/basins/slopes with elevation brush nodes.
+- [ ] Implement `src/designer/gizmos.ts`: interactive 3D translate/rotate/scale/vertex handles, obstacle placement (bumpers, hazards, boosts, windmills/gates), environment theme/sky/water controls, and decorative prop scattering.
+- [ ] Implement `src/designer/playtest.ts`: instant one-click live putting playtest on the current hole right inside the editor, plus hole validation checklist (tee, cup, OOB plane, JSON size budget).
+- [ ] Implement `src/course/storage.ts`: `localStorage` custom course library + auto-save drafts + `.puttputt.json` file export/import.
+- [ ] Wire custom courses into Lobby room launch (`state.ordered.course.customPayload` + `courseHash` caching) so hosts can immediately play their authored courses with friends in a room with zero external uploads.
+- [ ] Write Jest tests for modular socket math, spline/polygon triangulation & compilation, undo/redo stack, JSON import/export validation, and Lobby custom course sync.
+
+**Exit Criteria:** A player can enter the Course Designer from the Main Menu, build a multi-hole course mixing modular pieces + custom curves/polygons/elevation + obstacles, playtest it immediately, export/save it locally, and host a multiplayer Lobby room where friends automatically receive and play the custom course.
+
+---
+
+## Phase 5 — Polish, PWA Hardening & Additional Content
+
+- [ ] Author a second themed 9-hole built-in course (e.g., *Alpine Peaks* or *Sunset Canyon*) utilizing steep banked splines, bridges, and ice/sand surfaces.
+- [ ] Add player customization in the Clubhouse (ball colors/patterns, avatar visor/hat accents, trail colors, saved in `localStorage` and synced via `state.eventual.players`).
+- [ ] Tune VR comfort & performance pass: verify 90 fps draw-call budgets, shadow frustum tightening, WebXR controller grip ergonomics, and stereo UI legibility.
+- [ ] Harden PWA offline caching (`public/sw.js` precaching + versioned cache busting, install prompt, mobile landscape/portrait safe-area insets, wake-lock during phone motion putting).
+- [ ] End-to-end QA checklist across Desktop (Chrome/Firefox), Mobile (iOS Safari + Android Chrome Touch & Motion), and WebXR (Meta Quest Browser / WebXR Emulator).

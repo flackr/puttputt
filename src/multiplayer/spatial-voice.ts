@@ -1,0 +1,251 @@
+import type { SpatialVoiceMode, Vec3Tuple } from '../core/types.ts';
+import type {
+  LobbyRoomLike,
+  PeerAudioSettings,
+  VoiceChatLike,
+  VoicePeerState,
+  VoiceTransmissionMode,
+} from './lobby-types.ts';
+
+export interface SpatialVoiceSnapshot {
+  connected: boolean;
+  receiveOnly: boolean;
+  muted: boolean;
+  mode: VoiceTransmissionMode;
+  spatialMode: SpatialVoiceMode;
+  speaking: boolean;
+  inputLevel: number;
+  masterVolume: number;
+  participants: VoicePeerState[];
+  lastError: string | null;
+}
+
+/**
+ * Wraps Lobby's `room.voice` with 3D spatial audio configuration, graceful
+ * receive-only fallback when no mic is granted, and per-frame listener/peer
+ * 3D coordinate updates.
+ */
+export class SpatialVoiceController {
+  private readonly voice: VoiceChatLike;
+  private readonly unsubs: Array<() => void> = [];
+  private readonly listeners = new Set<(snap: SpatialVoiceSnapshot) => void>();
+
+  private receiveOnly = false;
+  private spatialMode: SpatialVoiceMode = 'spatial';
+  private inputLevel = 0;
+  private speaking = false;
+  private lastError: string | null = null;
+  private participants: VoicePeerState[] = [];
+  private lastSpatialTickMs = 0;
+  private readonly spatialTickIntervalMs = 33; // ~30 Hz spatial coordinate updates
+
+  constructor(room: LobbyRoomLike, initialSpatialMode: SpatialVoiceMode = 'spatial') {
+    this.voice = room.voice;
+    this.spatialMode = initialSpatialMode;
+
+    this.applySpatialConfig();
+
+    this.unsubs.push(
+      this.voice.on('statechange', () => this.emit()),
+      this.voice.on('participants', (peers) => {
+        this.participants = peers;
+        this.emit();
+      }),
+      this.voice.on('level', (rms, isSpeaking) => {
+        this.inputLevel = rms;
+        // Only notify UI/store subscribers when speaking boolean actually flips —
+        // avoids 60 Hz DOM & VR-board GPU texture re-uploads while mic is live!
+        if (isSpeaking !== this.speaking) {
+          this.speaking = isSpeaking;
+          this.emit();
+        }
+      })
+    );
+  }
+
+  subscribe(listener: (snap: SpatialVoiceSnapshot) => void): () => void {
+    this.listeners.add(listener);
+    listener(this.getSnapshot());
+    return () => {
+      this.listeners.delete(listener);
+    };
+  }
+
+  getSnapshot(): SpatialVoiceSnapshot {
+    return {
+      connected: this.voice.connected,
+      receiveOnly: this.receiveOnly,
+      muted: this.voice.muted,
+      mode: this.voice.mode,
+      spatialMode: this.spatialMode,
+      speaking: this.speaking || this.voice.isSpeaking,
+      inputLevel: this.inputLevel,
+      masterVolume: this.voice.masterVolume,
+      participants: this.participants,
+      lastError: this.lastError,
+    };
+  }
+
+  private emit(): void {
+    const snap = this.getSnapshot();
+    for (const listener of this.listeners) {
+      listener(snap);
+    }
+  }
+
+  private applySpatialConfig(): void {
+    if (typeof this.voice.setSpatialConfig !== 'function') return;
+    if (this.spatialMode === 'global') {
+      this.voice.setSpatialConfig({
+        distanceModel: 'inverse',
+        refDistance: 2.0,
+        maxDistance: 100.0,
+        rolloffFactor: 0,
+      });
+    } else {
+      this.voice.setSpatialConfig({
+        distanceModel: 'inverse',
+        refDistance: 2.0,
+        maxDistance: 45.0,
+        rolloffFactor: 0.85,
+      });
+    }
+  }
+
+  async connect(options: {
+    receiveOnly?: boolean;
+    mode?: VoiceTransmissionMode;
+    masterVolume?: number;
+  } = {}): Promise<void> {
+    this.lastError = null;
+    const wantReceiveOnly = Boolean(options.receiveOnly);
+    try {
+      await this.voice.connect({
+        mode: options.mode ?? 'voice-activity',
+        vadThreshold: 0.02,
+        vadHoldMs: 300,
+        receiveOnly: wantReceiveOnly,
+        masterVolume: options.masterVolume ?? 1.0,
+      });
+      this.receiveOnly = wantReceiveOnly;
+      this.applySpatialConfig();
+      this.emit();
+    } catch (err) {
+      if (!wantReceiveOnly) {
+        // Automatic listen-only fallback if microphone permission is denied/unavailable
+        try {
+          await this.voice.connect({
+            receiveOnly: true,
+            masterVolume: options.masterVolume ?? 1.0,
+          });
+          this.receiveOnly = true;
+          this.lastError =
+            'Microphone unavailable — joined in Listen-Only spatial audio mode.';
+          this.applySpatialConfig();
+          this.emit();
+          return;
+        } catch (fallbackErr) {
+          this.lastError =
+            fallbackErr instanceof Error
+              ? fallbackErr.message
+              : String(fallbackErr);
+          this.emit();
+          throw fallbackErr;
+        }
+      }
+      this.lastError = err instanceof Error ? err.message : String(err);
+      this.emit();
+      throw err;
+    }
+  }
+
+  disconnect(): void {
+    this.voice.disconnect();
+    this.receiveOnly = false;
+    this.speaking = false;
+    this.inputLevel = 0;
+    this.emit();
+  }
+
+  setMuted(muted: boolean): void {
+    this.voice.setMuted(muted);
+    this.emit();
+  }
+
+  setMode(mode: VoiceTransmissionMode): void {
+    this.voice.setMode(mode);
+    this.emit();
+  }
+
+  setPushToTalkActive(active: boolean): void {
+    this.voice.setPushToTalkActive(active);
+  }
+
+  setMasterVolume(volume: number): void {
+    this.voice.setMasterVolume(volume);
+    this.emit();
+  }
+
+  setPeerAudio(clientId: string, settings: PeerAudioSettings): void {
+    this.voice.setPeerAudio(clientId, settings);
+    this.emit();
+  }
+
+  setSpatialMode(mode: SpatialVoiceMode): void {
+    if (this.spatialMode === mode) return;
+    this.spatialMode = mode;
+    this.applySpatialConfig();
+    this.emit();
+  }
+
+  /**
+   * Updates Lobby's 3D spatial audio listener and peer positions (~30 Hz).
+   */
+  updateSpatialPositions(
+    nowMs: number,
+    listenerPos: Vec3Tuple,
+    listenerForward: Vec3Tuple,
+    listenerUp: Vec3Tuple,
+    peerPositions: Record<string, Vec3Tuple>
+  ): boolean {
+    if (!this.voice.connected) return false;
+    if (nowMs - this.lastSpatialTickMs < this.spatialTickIntervalMs) {
+      return false;
+    }
+    this.lastSpatialTickMs = nowMs;
+
+    if (typeof this.voice.setListenerPosition === 'function') {
+      this.voice.setListenerPosition({
+        x: listenerPos[0],
+        y: listenerPos[1],
+        z: listenerPos[2],
+        forwardX: listenerForward[0],
+        forwardY: listenerForward[1],
+        forwardZ: listenerForward[2],
+        upX: listenerUp[0],
+        upY: listenerUp[1],
+        upZ: listenerUp[2],
+      });
+    }
+
+    if (typeof this.voice.setPeerPosition === 'function') {
+      for (const [clientId, pos] of Object.entries(peerPositions)) {
+        this.voice.setPeerPosition(clientId, {
+          x: pos[0],
+          y: pos[1],
+          z: pos[2],
+        });
+      }
+    }
+
+    return true;
+  }
+
+  dispose(): void {
+    for (const unsub of this.unsubs) {
+      unsub();
+    }
+    this.unsubs.length = 0;
+    this.listeners.clear();
+  }
+}

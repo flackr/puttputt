@@ -1,0 +1,371 @@
+import { describe, expect, it, jest } from '@jest/globals';
+import {
+  LobbyAdapter,
+  parseRoomCodeFromSearch,
+} from '../../src/multiplayer/lobby-client.ts';
+import type {
+  ListenerPositionInput,
+  LobbyRoomLike,
+  PeerPositionInput,
+  RoomSharedStateLike,
+  SpatialAudioConfig,
+  StateChangeDescriptor,
+  StateNodeLike,
+  VoiceChatLike,
+  VoicePeerState,
+} from '../../src/multiplayer/lobby-types.ts';
+import { SpatialVoiceController } from '../../src/multiplayer/spatial-voice.ts';
+import { RoomStateSync } from '../../src/multiplayer/state-sync.ts';
+
+function createMockSharedState(): RoomSharedStateLike {
+  const data: Record<string, unknown> = {};
+  const listeners = new Map<
+    string,
+    Set<(node: StateNodeLike, change: StateChangeDescriptor) => void>
+  >();
+
+  const getAtPath = (path: string[]): unknown => {
+    let cur: unknown = data;
+    for (const key of path) {
+      if (!cur || typeof cur !== 'object') return undefined;
+      cur = (cur as Record<string, unknown>)[key];
+    }
+    return cur;
+  };
+
+  const setAtPath = (path: string[], value: unknown): void => {
+    if (path.length === 0) return;
+    let cur: Record<string, unknown> = data;
+    for (let i = 0; i < path.length - 1; i++) {
+      const key = path[i];
+      if (!cur[key] || typeof cur[key] !== 'object') {
+        cur[key] = {};
+      }
+      cur = cur[key] as Record<string, unknown>;
+    }
+    if (value === undefined) {
+      delete cur[path[path.length - 1]];
+    } else {
+      cur[path[path.length - 1]] = value;
+    }
+  };
+
+  const notifyPath = (
+    path: string[],
+    op: string,
+    consistency: 'ordered' | 'eventual' | 'transient'
+  ): void => {
+    for (let len = 0; len <= path.length; len++) {
+      const prefix = path.slice(0, len).join('.');
+      const set = listeners.get(prefix);
+      if (!set) continue;
+      const node = makeNode(path.slice(0, len), consistency);
+      const change: StateChangeDescriptor = {
+        op,
+        path,
+        relativePath: path.slice(len),
+        consistency,
+      };
+      for (const fn of set) {
+        fn(node, change);
+      }
+    }
+  };
+
+  const makeNode = (
+    path: string[],
+    consistency: 'ordered' | 'eventual' | 'transient' = 'eventual'
+  ): StateNodeLike => {
+    const node: StateNodeLike = {
+      get: () => getAtPath(path),
+      set: (value: unknown) => {
+        setAtPath(path, value);
+        notifyPath(path, 'set', consistency);
+        return Promise.resolve();
+      },
+      patch: (partial: Record<string, unknown>) => {
+        const cur = getAtPath(path);
+        const base =
+          cur && typeof cur === 'object'
+            ? { ...(cur as Record<string, unknown>) }
+            : {};
+        setAtPath(path, { ...base, ...partial });
+        notifyPath(path, 'patch', consistency);
+        return Promise.resolve();
+      },
+      delete: () => {
+        setAtPath(path, undefined);
+        notifyPath(path, 'delete', consistency);
+        return Promise.resolve();
+      },
+      at: <V = unknown>(key: string) =>
+        makeNode([...path, key], consistency) as StateNodeLike<V>,
+      on: (listener) => {
+        const key = path.join('.');
+        let set = listeners.get(key);
+        if (!set) {
+          set = new Set();
+          listeners.set(key, set);
+        }
+        set.add(listener);
+        return () => {
+          set?.delete(listener);
+        };
+      },
+    };
+    return node;
+  };
+
+  const root = makeNode([], 'eventual') as RoomSharedStateLike;
+  Object.defineProperties(root, {
+    ready: { value: Promise.resolve() },
+    ordered: { value: makeNode([], 'ordered') },
+    eventual: { value: makeNode([], 'eventual') },
+    transient: { value: makeNode([], 'transient') },
+  });
+  return root;
+}
+
+function createMockVoice(options: { failMic?: boolean } = {}) {
+  let connected = false;
+  let muted = false;
+  let mode: 'open' | 'push-to-talk' | 'voice-activity' = 'voice-activity';
+  let masterVolume = 1.0;
+  let lastSpatialConfig: SpatialAudioConfig | null = null;
+  let lastListenerPos: ListenerPositionInput | null = null;
+  const peerPositions = new Map<string, PeerPositionInput>();
+  const stateListeners = new Set<() => void>();
+  const participantsListeners = new Set<(p: VoicePeerState[]) => void>();
+
+  const voice: VoiceChatLike = {
+    get connected() {
+      return connected;
+    },
+    get mode() {
+      return mode;
+    },
+    get muted() {
+      return muted;
+    },
+    get isSpeaking() {
+      return false;
+    },
+    get pushToTalkActive() {
+      return false;
+    },
+    get inputLevel() {
+      return 0;
+    },
+    get masterVolume() {
+      return masterVolume;
+    },
+    connect: jest.fn(async (opts) => {
+      if (options.failMic && !opts?.receiveOnly) {
+        throw new Error('Permission denied');
+      }
+      connected = true;
+      mode = opts?.mode ?? 'voice-activity';
+      masterVolume = opts?.masterVolume ?? 1.0;
+      for (const fn of stateListeners) fn();
+    }),
+    disconnect: jest.fn(() => {
+      connected = false;
+      for (const fn of stateListeners) fn();
+    }),
+    setMuted: jest.fn((m) => {
+      muted = m;
+    }),
+    setMode: jest.fn((m) => {
+      mode = m;
+    }),
+    setPushToTalkActive: jest.fn(),
+    setMasterVolume: jest.fn((v) => {
+      masterVolume = v;
+    }),
+    setPeerAudio: jest.fn(),
+    setSpatialConfig: jest.fn((cfg) => {
+      lastSpatialConfig = cfg;
+    }),
+    setListenerPosition: jest.fn((pos) => {
+      lastListenerPos = pos;
+    }),
+    setPeerPosition: jest.fn((clientId, pos) => {
+      peerPositions.set(clientId, pos);
+    }),
+    getParticipants: () => [],
+    on: ((event: string, listener: (...args: unknown[]) => void) => {
+      if (event === 'statechange') {
+        stateListeners.add(listener as () => void);
+        return () => stateListeners.delete(listener as () => void);
+      }
+      if (event === 'participants') {
+        participantsListeners.add(listener as (p: VoicePeerState[]) => void);
+        return () =>
+          participantsListeners.delete(
+            listener as (p: VoicePeerState[]) => void
+          );
+      }
+      return () => {};
+    }) as VoiceChatLike['on'],
+  };
+
+  return {
+    voice,
+    getLastSpatialConfig: () => lastSpatialConfig,
+    getLastListenerPos: () => lastListenerPos,
+    getPeerPositions: () => peerPositions,
+  };
+}
+
+function createMockRoom(failMic = false): {
+  room: LobbyRoomLike;
+  mockVoice: ReturnType<typeof createMockVoice>;
+} {
+  const state = createMockSharedState();
+  const mockVoice = createMockVoice({ failMic });
+  const room: LobbyRoomLike = {
+    room: {
+      id: 42,
+      code: 'PUTT99',
+      creator_user_id: 1,
+      url: 'https://example.com',
+      base_url: 'https://example.com',
+      name: 'Test Clubhouse',
+      description: null,
+      visibility: 'public',
+      persistence_mode: 'p2p_only',
+      broadcaster_epoch: 1,
+      created_at: new Date().toISOString(),
+      updated_at: new Date().toISOString(),
+      closed_at: null,
+    },
+    clientId: 'client-alice',
+    userId: 1,
+    isBroadcaster: true,
+    epoch: 1,
+    connectionStatus: 'connected',
+    voice: mockVoice.voice,
+    state,
+    defineState: (defaults) => {
+      for (const [k, v] of Object.entries(defaults)) {
+        void state.at(k).set(v);
+      }
+      return state;
+    },
+    now: () => 10000,
+    leave: async () => {},
+  };
+  return { room, mockVoice };
+}
+
+describe('Lobby client, room state sync & 3D spatial voice', () => {
+  it('parses ?room=CODE invite links cleanly', () => {
+    expect(parseRoomCodeFromSearch('?room=abc123')).toBe('ABC123');
+    expect(parseRoomCodeFromSearch('?foo=bar')).toBeNull();
+    expect(parseRoomCodeFromSearch('')).toBeNull();
+  });
+
+  it('degrades gracefully when Lobby SDK is offline/absent', async () => {
+    const adapter = new LobbyAdapter({ lobbyGlobal: null });
+    expect(adapter.isSdkAvailable()).toBe(false);
+    expect(await adapter.initSession()).toBeNull();
+  });
+
+  it('syncs room config (ordered), player profiles (eventual), and throttled poses (transient)', async () => {
+    const { room } = createMockRoom();
+    const sync = new RoomStateSync(room);
+    await sync.waitUntilReady();
+
+    sync.publishLocalPlayer({
+      alias: 'Alice',
+      ballColor: '#ffffff',
+      avatarColor: '#38bdf8',
+      handedness: 'right',
+      platform: 'vr',
+      ready: true,
+      voiceJoined: false,
+    });
+
+    await sync.updateConfig({ mode: 'turn_based', ballCollisions: true });
+    await sync.setMatchPhase('playing', 0);
+
+    // Pose streaming should throttle calls closer than 50ms
+    const sent1 = sync.publishPose([1, 1.6, 2], [0, 0, 0, 1], 100);
+    const sent2 = sync.publishPose([1.1, 1.6, 2], [0, 0, 0, 1], 120);
+    const sent3 = sync.publishPose([1.2, 1.6, 2], [0, 0, 0, 1], 160);
+    expect(sent1).toBe(true);
+    expect(sent2).toBe(false);
+    expect(sent3).toBe(true);
+
+    const snap = sync.getSnapshot();
+    expect(snap.config.mode).toBe('turn_based');
+    expect(snap.config.ballCollisions).toBe(true);
+    expect(snap.match.phase).toBe('playing');
+    expect(snap.match.activeTurnClientId).toBe('client-alice');
+    expect(snap.players['client-alice'].alias).toBe('Alice');
+    expect(snap.poses['client-alice'].headPos).toEqual([1.2, 1.6, 2]);
+
+    // Partial player patches (e.g. voiceJoined arriving before full profile) must
+    // still produce complete safe defaults and poses must not spam UI subscribers
+    let uiNotifyCount = 0;
+    const unsub = sync.subscribe(() => {
+      uiNotifyCount++;
+    });
+    const countBeforePose = uiNotifyCount;
+    sync.publishPose([1.3, 1.6, 2], [0, 0, 0, 1], 300);
+    expect(uiNotifyCount).toBe(countBeforePose);
+
+    await room.state.eventual.at('players').at('client-bob').set({
+      voiceJoined: true,
+    });
+    const bob = sync.getSnapshot().players['client-bob'];
+    expect(bob.alias).toBe('Player');
+    expect(bob.avatarColor).toBe('#38bdf8');
+    expect(bob.platform).toBe('desktop');
+    expect(bob.voiceJoined).toBe(true);
+
+    unsub();
+    sync.dispose();
+  });
+
+  it('forwards 3D spatial listener & peer positions and falls back to receiveOnly if mic fails', async () => {
+    const { room, mockVoice } = createMockRoom(true);
+    const spatial = new SpatialVoiceController(room, 'spatial');
+
+    await spatial.connect();
+    expect(spatial.getSnapshot().connected).toBe(true);
+    expect(spatial.getSnapshot().receiveOnly).toBe(true);
+    expect(mockVoice.getLastSpatialConfig()?.rolloffFactor).toBeCloseTo(0.85);
+
+    const updated = spatial.updateSpatialPositions(
+      100,
+      [0, 1.6, 4],
+      [0, 0, -1],
+      [0, 1, 0],
+      { 'client-bob': [3.5, 1.5, -2.0] }
+    );
+    expect(updated).toBe(true);
+    expect(mockVoice.getLastListenerPos()).toEqual({
+      x: 0,
+      y: 1.6,
+      z: 4,
+      forwardX: 0,
+      forwardY: 0,
+      forwardZ: -1,
+      upX: 0,
+      upY: 1,
+      upZ: 0,
+    });
+    expect(mockVoice.getPeerPositions().get('client-bob')).toEqual({
+      x: 3.5,
+      y: 1.5,
+      z: -2.0,
+    });
+
+    // Switching to global course radio sets rolloffFactor to 0
+    spatial.setSpatialMode('global');
+    expect(mockVoice.getLastSpatialConfig()?.rolloffFactor).toBe(0);
+
+    spatial.dispose();
+  });
+});

@@ -1,0 +1,925 @@
+import type {
+  PhysicsTriangle,
+  SurfaceMaterialId,
+  Vec3Tuple,
+} from '../core/types.ts';
+import type { ModularPieceInstance } from './schema.ts';
+
+export interface PieceSocket {
+  name: string;
+  position: Vec3Tuple;
+  yawDeg: number;
+  width: number;
+}
+
+export interface CurbSegment {
+  p0: Vec3Tuple;
+  p1: Vec3Tuple;
+  out: [number, number];
+  width: number;
+  height: number;
+  material: SurfaceMaterialId;
+}
+
+export interface CurbBuildOptions {
+  deferCurbs?: boolean;
+}
+
+export interface GeneratedPieceGeometry {
+  surfaceTriangles: PhysicsTriangle[];
+  skirtTriangles: PhysicsTriangle[];
+  sockets: PieceSocket[];
+  curbSegments: CurbSegment[];
+}
+
+export function computeNormal(
+  a: Vec3Tuple,
+  b: Vec3Tuple,
+  c: Vec3Tuple
+): Vec3Tuple {
+  const abx = b[0] - a[0];
+  const aby = b[1] - a[1];
+  const abz = b[2] - a[2];
+  const acx = c[0] - a[0];
+  const acy = c[1] - a[1];
+  const acz = c[2] - a[2];
+  const nx = aby * acz - abz * acy;
+  const ny = abz * acx - abx * acz;
+  const nz = abx * acy - aby * acx;
+  const len = Math.hypot(nx, ny, nz);
+  if (len < 1e-8) return [0, 1, 0];
+  return [nx / len, ny / len, nz / len];
+}
+
+export function pushTri(
+  list: PhysicsTriangle[],
+  a: Vec3Tuple,
+  b: Vec3Tuple,
+  c: Vec3Tuple,
+  material: SurfaceMaterialId,
+  smoothSeam = false
+): void {
+  list.push({
+    a,
+    b,
+    c,
+    normal: computeNormal(a, b, c),
+    material,
+    smoothSeam,
+  });
+}
+
+export function pushQuad(
+  list: PhysicsTriangle[],
+  v0: Vec3Tuple,
+  v1: Vec3Tuple,
+  v2: Vec3Tuple,
+  v3: Vec3Tuple,
+  material: SurfaceMaterialId,
+  smoothSeam = true
+): void {
+  pushTri(list, v0, v1, v2, material, smoothSeam);
+  pushTri(list, v0, v2, v3, material, smoothSeam);
+}
+
+function toWorld(
+  local: Vec3Tuple,
+  origin: Vec3Tuple,
+  cosY: number,
+  sinY: number
+): Vec3Tuple {
+  return [
+    origin[0] + local[0] * cosY + local[2] * sinY,
+    origin[1] + local[1],
+    origin[2] - local[0] * sinY + local[2] * cosY,
+  ];
+}
+
+/**
+ * Extrudes a single seamless, watertight, miter-joined curb/wall rail along
+ * an ordered polyline of inner-edge vertices `rawPoints` (open or closed).
+ *
+ * Uses exact outer-line miter intersections at every joint so convex corners,
+ * concave corners, 90° corners, non-90° angles, and curved splines meet cleanly
+ * with ZERO protruding edges, ZERO clipping, and ZERO segment gaps!
+ */
+export function buildContinuousCurb(
+  surfaceTriangles: PhysicsTriangle[],
+  rawPoints: Vec3Tuple[],
+  rawSegOuts: Array<[number, number]>,
+  closed: boolean,
+  width: number,
+  height: number,
+  material: SurfaceMaterialId
+): void {
+  const n = rawPoints.length;
+  const segCount = closed ? n : n - 1;
+  if (segCount < 1 || rawSegOuts.length < segCount) return;
+
+  // Check canonical orientation against first non-degenerate segment:
+  // we require dx * outZ - dz * outX >= 0 so inner, top, outer & cap quads face outward.
+  let flip = false;
+  for (let s = 0; s < segCount; s++) {
+    const a = rawPoints[s];
+    const b = rawPoints[(s + 1) % n];
+    const dx = b[0] - a[0];
+    const dz = b[2] - a[2];
+    const det = dx * rawSegOuts[s][1] - dz * rawSegOuts[s][0];
+    if (Math.abs(det) > 1e-7) {
+      flip = det < 0;
+      break;
+    }
+  }
+
+  let pts: Vec3Tuple[];
+  let outs: Array<[number, number]>;
+  if (flip) {
+    if (closed) {
+      // Reverse cyclic vertex order and corresponding segment outward normals
+      pts = [rawPoints[0]];
+      for (let i = n - 1; i >= 1; i--) pts.push(rawPoints[i]);
+      outs = [];
+      for (let s = 0; s < segCount; s++) {
+        const origSeg = (segCount - 1 - s + segCount) % segCount;
+        outs.push(rawSegOuts[origSeg]);
+      }
+    } else {
+      pts = [...rawPoints].reverse();
+      outs = [...rawSegOuts].reverse();
+    }
+  } else {
+    pts = rawPoints;
+    outs = rawSegOuts;
+  }
+
+  // Compute exact mitered outer vertex Q[i] for every inner vertex P[i]
+  const outerPts: Vec3Tuple[] = new Array(n);
+  const maxMiter = width * 2.2;
+
+  for (let i = 0; i < n; i++) {
+    let ox: number;
+    let oz: number;
+
+    if (!closed && i === 0) {
+      ox = outs[0][0] * width;
+      oz = outs[0][1] * width;
+    } else if (!closed && i === n - 1) {
+      ox = outs[segCount - 1][0] * width;
+      oz = outs[segCount - 1][1] * width;
+    } else {
+      const prevSeg = (i - 1 + segCount) % segCount;
+      const nextSeg = i % segCount;
+      const nAx = outs[prevSeg][0];
+      const nAz = outs[prevSeg][1];
+      const nBx = outs[nextSeg][0];
+      const nBz = outs[nextSeg][1];
+      const dot = nAx * nBx + nAz * nBz;
+
+      if (dot > 0.9998) {
+        ox = nAx * width;
+        oz = nAz * width;
+      } else {
+        const denom = Math.max(0.25, 1 + dot);
+        const mx = ((nAx + nBx) * width) / denom;
+        const mz = ((nAz + nBz) * width) / denom;
+        const mLen = Math.hypot(mx, mz);
+        if (mLen > maxMiter) {
+          const s = maxMiter / mLen;
+          ox = mx * s;
+          oz = mz * s;
+        } else {
+          ox = mx;
+          oz = mz;
+        }
+      }
+    }
+
+    outerPts[i] = [pts[i][0] + ox, pts[i][1], pts[i][2] + oz];
+  }
+
+  // Emit one continuous mesh sharing vertices across all adjacent segments
+  for (let s = 0; s < segCount; s++) {
+    const i = s;
+    const j = (s + 1) % n;
+
+    const p0 = pts[i];
+    const p1 = pts[j];
+    const q0 = outerPts[i];
+    const q1 = outerPts[j];
+
+    const i0b: Vec3Tuple = [p0[0], p0[1], p0[2]];
+    const i1b: Vec3Tuple = [p1[0], p1[1], p1[2]];
+    const i0t: Vec3Tuple = [p0[0], p0[1] + height, p0[2]];
+    const i1t: Vec3Tuple = [p1[0], p1[1] + height, p1[2]];
+
+    const o0b: Vec3Tuple = [q0[0], q0[1], q0[2]];
+    const o1b: Vec3Tuple = [q1[0], q1[1], q1[2]];
+    const o0t: Vec3Tuple = [q0[0], q0[1] + height, q0[2]];
+    const o1t: Vec3Tuple = [q1[0], q1[1] + height, q1[2]];
+
+    // Inner vertical face (facing inward toward fairway)
+    pushQuad(surfaceTriangles, i0b, i0t, i1t, i1b, material, false);
+    // Top rail face (+Y)
+    pushQuad(surfaceTriangles, i0t, o0t, o1t, i1t, material, false);
+    // Outer vertical face (facing outward)
+    pushQuad(surfaceTriangles, o0b, o1b, o1t, o0t, material, false);
+  }
+
+  // Emit end caps ONLY at the two open ends of an open chain
+  if (!closed) {
+    const pStart = pts[0];
+    const qStart = outerPts[0];
+    pushQuad(
+      surfaceTriangles,
+      [qStart[0], qStart[1], qStart[2]],
+      [qStart[0], qStart[1] + height, qStart[2]],
+      [pStart[0], pStart[1] + height, pStart[2]],
+      [pStart[0], pStart[1], pStart[2]],
+      material,
+      false
+    );
+
+    const pEnd = pts[n - 1];
+    const qEnd = outerPts[n - 1];
+    pushQuad(
+      surfaceTriangles,
+      [pEnd[0], pEnd[1], pEnd[2]],
+      [pEnd[0], pEnd[1] + height, pEnd[2]],
+      [qEnd[0], qEnd[1] + height, qEnd[2]],
+      [qEnd[0], qEnd[1], qEnd[2]],
+      material,
+      false
+    );
+  }
+}
+
+/**
+ * Convenience single-segment wrapper delegating to `buildContinuousCurb`.
+ */
+export function addEdgeBumper(
+  surfaceTriangles: PhysicsTriangle[],
+  rawP0: Vec3Tuple,
+  rawP1: Vec3Tuple,
+  outDirX: number,
+  outDirZ: number,
+  width: number,
+  height: number,
+  material: SurfaceMaterialId
+): void {
+  buildContinuousCurb(
+    surfaceTriangles,
+    [rawP0, rawP1],
+    [[outDirX, outDirZ]],
+    false,
+    width,
+    height,
+    material
+  );
+}
+
+/**
+ * Adds contiguous runs of mitered curbs around a cyclic loop of vertices where
+ * `edgeEnabled[i]` indicates whether edge `i -> (i+1)%N` has a raised curb.
+ * Automatically merges runs that wrap across index `N-1 -> 0`!
+ */
+export function buildCyclicCurbRuns(
+  surfaceTriangles: PhysicsTriangle[],
+  ringVerts: Vec3Tuple[],
+  edgeOuts: Array<[number, number]>,
+  edgeEnabled: boolean[],
+  width: number,
+  height: number,
+  material: SurfaceMaterialId
+): void {
+  const n = ringVerts.length;
+  if (n < 3) return;
+
+  const allOn = edgeEnabled.every(Boolean);
+  if (allOn) {
+    buildContinuousCurb(
+      surfaceTriangles,
+      ringVerts,
+      edgeOuts,
+      true,
+      width,
+      height,
+      material
+    );
+    return;
+  }
+
+  // Find a disabled edge to start scanning from so wrapped runs stay contiguous!
+  const firstGap = edgeEnabled.indexOf(false);
+  if (firstGap < 0) return;
+
+  let i = (firstGap + 1) % n;
+  let visited = 0;
+  while (visited < n) {
+    if (!edgeEnabled[i]) {
+      i = (i + 1) % n;
+      visited++;
+      continue;
+    }
+
+    const runPts: Vec3Tuple[] = [ringVerts[i]];
+    const runOuts: Array<[number, number]> = [];
+    while (visited < n && edgeEnabled[i]) {
+      runOuts.push(edgeOuts[i]);
+      i = (i + 1) % n;
+      runPts.push(ringVerts[i]);
+      visited++;
+    }
+
+    buildContinuousCurb(
+      surfaceTriangles,
+      runPts,
+      runOuts,
+      false,
+      width,
+      height,
+      material
+    );
+  }
+}
+
+/**
+ * Appends a single canonically-oriented curb edge segment (`dx * outZ - dz * outX >= 0`)
+ * to `segments` so touching curb segments from different pieces (polygons, splines,
+ * ramps, green pads) can be stitched into one continuous mitered rail.
+ */
+export function pushCurbSegment(
+  segments: CurbSegment[],
+  rawP0: Vec3Tuple,
+  rawP1: Vec3Tuple,
+  outDirX: number,
+  outDirZ: number,
+  width: number,
+  height: number,
+  material: SurfaceMaterialId
+): void {
+  const dx = rawP1[0] - rawP0[0];
+  const dz = rawP1[2] - rawP0[2];
+  if (Math.hypot(dx, dz) < 1e-6) return;
+  const oLen = Math.hypot(outDirX, outDirZ) || 1;
+  const ox = outDirX / oLen;
+  const oz = outDirZ / oLen;
+  const det = dx * oz - dz * ox;
+  const p0: Vec3Tuple = det < 0 ? [...rawP1] : [...rawP0];
+  const p1: Vec3Tuple = det < 0 ? [...rawP0] : [...rawP1];
+  segments.push({ p0, p1, out: [ox, oz], width, height, material });
+}
+
+/**
+ * Stitches touching curb segments across multiple pieces (modular ramps, green pads,
+ * freeform splines, sculpted polygons) into continuous mitered curb loops/chains with
+ * shared snapped corner vertices and ZERO corner notches or overlapping end-caps!
+ */
+export function buildStitchedCurbs(
+  surfaceTriangles: PhysicsTriangle[],
+  segments: readonly CurbSegment[],
+  snapEps = 0.025
+): void {
+  if (segments.length === 0) return;
+
+  const groups = new Map<string, CurbSegment[]>();
+  for (const seg of segments) {
+    const key = `${seg.material}|${seg.width.toFixed(4)}|${seg.height.toFixed(4)}`;
+    let list = groups.get(key);
+    if (!list) {
+      list = [];
+      groups.set(key, list);
+    }
+    list.push(seg);
+  }
+
+  const snapEpsSq = snapEps * snapEps;
+
+  for (const segs of groups.values()) {
+    const m = segs.length;
+    const { width, height, material } = segs[0];
+    const nextOf = new Int32Array(m).fill(-1);
+    const prevOf = new Int32Array(m).fill(-1);
+
+    // Pair head-to-tail matching endpoints (seg[i].p1 -> seg[j].p0)
+    for (let i = 0; i < m; i++) {
+      const a = segs[i];
+      let bestJ = -1;
+      let bestDistSq = snapEpsSq;
+      let bestAlign = -2;
+
+      for (let j = 0; j < m; j++) {
+        if (i === j || prevOf[j] !== -1) continue;
+        const b = segs[j];
+        const dx = b.p0[0] - a.p1[0];
+        const dy = b.p0[1] - a.p1[1];
+        const dz = b.p0[2] - a.p1[2];
+        const dSq = dx * dx + dy * dy + dz * dz;
+        if (dSq > snapEpsSq) continue;
+        const align = a.out[0] * b.out[0] + a.out[1] * b.out[1];
+        if (align <= -0.95) continue;
+
+        if (
+          dSq < bestDistSq - 1e-9 ||
+          (Math.abs(dSq - bestDistSq) <= 1e-9 && align > bestAlign)
+        ) {
+          bestDistSq = dSq;
+          bestAlign = align;
+          bestJ = j;
+        }
+      }
+
+      if (bestJ !== -1) {
+        nextOf[i] = bestJ;
+        prevOf[bestJ] = i;
+      }
+    }
+
+    const visited = new Uint8Array(m);
+
+    // 1. Emit all open chains first (starting from segments with no predecessor)
+    for (let start = 0; start < m; start++) {
+      if (visited[start] || prevOf[start] !== -1) continue;
+      const chain: CurbSegment[] = [];
+      let cur = start;
+      while (cur !== -1 && !visited[cur]) {
+        visited[cur] = 1;
+        chain.push(segs[cur]);
+        cur = nextOf[cur];
+      }
+
+      const pts: Vec3Tuple[] = [chain[0].p0];
+      const outs: Array<[number, number]> = [chain[0].out];
+      for (let k = 1; k < chain.length; k++) {
+        const prev = chain[k - 1];
+        const curr = chain[k];
+        pts.push([
+          (prev.p1[0] + curr.p0[0]) * 0.5,
+          (prev.p1[1] + curr.p0[1]) * 0.5,
+          (prev.p1[2] + curr.p0[2]) * 0.5,
+        ]);
+        outs.push(curr.out);
+      }
+      pts.push(chain[chain.length - 1].p1);
+
+      buildContinuousCurb(
+        surfaceTriangles,
+        pts,
+        outs,
+        false,
+        width,
+        height,
+        material
+      );
+    }
+
+    // 2. Emit all remaining closed loops (every vertex snapped & mitered seamlessly)
+    for (let start = 0; start < m; start++) {
+      if (visited[start]) continue;
+      const loop: CurbSegment[] = [];
+      let cur = start;
+      while (cur !== -1 && !visited[cur]) {
+        visited[cur] = 1;
+        loop.push(segs[cur]);
+        cur = nextOf[cur];
+      }
+      const isClosed = cur === start && loop.length >= 2;
+      if (isClosed) {
+        const pts: Vec3Tuple[] = [];
+        const outs: Array<[number, number]> = [];
+        for (let k = 0; k < loop.length; k++) {
+          const prev = loop[(k - 1 + loop.length) % loop.length];
+          const curr = loop[k];
+          pts.push([
+            (prev.p1[0] + curr.p0[0]) * 0.5,
+            (prev.p1[1] + curr.p0[1]) * 0.5,
+            (prev.p1[2] + curr.p0[2]) * 0.5,
+          ]);
+          outs.push(curr.out);
+        }
+        buildContinuousCurb(
+          surfaceTriangles,
+          pts,
+          outs,
+          true,
+          width,
+          height,
+          material
+        );
+      } else {
+        const pts: Vec3Tuple[] = [loop[0].p0];
+        const outs: Array<[number, number]> = [loop[0].out];
+        for (let k = 1; k < loop.length; k++) {
+          const prev = loop[k - 1];
+          const curr = loop[k];
+          pts.push([
+            (prev.p1[0] + curr.p0[0]) * 0.5,
+            (prev.p1[1] + curr.p0[1]) * 0.5,
+            (prev.p1[2] + curr.p0[2]) * 0.5,
+          ]);
+          outs.push(curr.out);
+        }
+        pts.push(loop[loop.length - 1].p1);
+        buildContinuousCurb(
+          surfaceTriangles,
+          pts,
+          outs,
+          false,
+          width,
+          height,
+          material
+        );
+      }
+    }
+  }
+}
+
+/**
+ * Adds a downward skirt quad along edge (p0 -> p1), automatically oriented
+ * so its front face points outward along (outDirX, outDirZ).
+ * Top edge is recessed 2 mm below the surface so skirts never bleed a dark
+ * hairline crack across flush piece-to-piece doorways.
+ */
+export function addEdgeSkirt(
+  skirtTriangles: PhysicsTriangle[],
+  rawP0: Vec3Tuple,
+  rawP1: Vec3Tuple,
+  outDirX: number,
+  outDirZ: number,
+  thickness: number
+): void {
+  let p0 = rawP0;
+  let p1 = rawP1;
+  const dx = p1[0] - p0[0];
+  const dz = p1[2] - p0[2];
+  if (dx * outDirZ - dz * outDirX < 0) {
+    p0 = rawP1;
+    p1 = rawP0;
+  }
+  const t0: Vec3Tuple = [p0[0], p0[1] - 0.002, p0[2]];
+  const t1: Vec3Tuple = [p1[0], p1[1] - 0.002, p1[2]];
+  const b0: Vec3Tuple = [p0[0], p0[1] - thickness, p0[2]];
+  const b1: Vec3Tuple = [p1[0], p1[1] - thickness, p1[2]];
+  pushQuad(skirtTriangles, t0, b0, b1, t1, 'oob', false);
+}
+
+/**
+ * Compiles a modular snap-together piece into world-space triangles and sockets.
+ * Local space convention: entry at (0, 0, 0), forward along -Z, +X to the right.
+ */
+export function buildModularPiece(
+  piece: ModularPieceInstance,
+  options?: CurbBuildOptions
+): GeneratedPieceGeometry {
+  const surfaceTriangles: PhysicsTriangle[] = [];
+  const skirtTriangles: PhysicsTriangle[] = [];
+  const sockets: PieceSocket[] = [];
+  const curbSegments: CurbSegment[] = [];
+
+  const surface: SurfaceMaterialId = piece.surface ?? 'fairway';
+  const bumperMat: SurfaceMaterialId = piece.bumperMaterial ?? 'wood_bumper';
+  const bumperH = piece.bumperHeight ?? 0.12;
+  const bumperW = piece.bumperWidth ?? 0.08;
+  const thickness = piece.thickness ?? 0.35;
+
+  const yawRad = (piece.yawDeg * Math.PI) / 180;
+  const cosY = Math.cos(yawRad);
+  const sinY = Math.sin(yawRad);
+  const W = (v: Vec3Tuple) => toWorld(v, piece.position, cosY, sinY);
+  const WDir = (x: number, z: number): [number, number] => [
+    x * cosY + z * sinY,
+    -x * sinY + z * cosY,
+  ];
+
+  if (
+    piece.kind === 'straight' ||
+    piece.kind === 'ramp' ||
+    piece.kind === 'hill' ||
+    piece.kind === 'bridge' ||
+    piece.kind === 'tee_pad'
+  ) {
+    const length = piece.length ?? (piece.kind === 'tee_pad' ? 1.8 : 3.0);
+    const width = piece.width ?? 1.8;
+    const hw = width * 0.5;
+    const segments =
+      piece.kind === 'hill' ? 12 : piece.kind === 'ramp' ? 10 : 2;
+    const deltaY = piece.kind === 'ramp' ? (piece.deltaY ?? 0.45) : 0;
+    const peakHeight = piece.kind === 'hill' ? (piece.peakHeight ?? 0.35) : 0;
+
+    const evalY = (t: number): number => {
+      if (piece.kind === 'ramp') {
+        const s = t * t * (3 - 2 * t);
+        return deltaY * s;
+      }
+      if (piece.kind === 'hill') {
+        return peakHeight * Math.sin(Math.PI * t);
+      }
+      return 0;
+    };
+
+    const leftPts: Vec3Tuple[] = [];
+    const rightPts: Vec3Tuple[] = [];
+    for (let i = 0; i <= segments; i++) {
+      const t = i / segments;
+      const z = -t * length;
+      const y = evalY(t);
+      leftPts.push(W([-hw, y, z]));
+      rightPts.push(W([hw, y, z]));
+    }
+
+    const leftOut = WDir(-1, 0);
+    const rightOut = WDir(1, 0);
+    const backOut = WDir(0, 1);
+    const frontOut = WDir(0, -1);
+
+    for (let i = 0; i < segments; i++) {
+      pushQuad(
+        surfaceTriangles,
+        leftPts[i],
+        rightPts[i],
+        rightPts[i + 1],
+        leftPts[i + 1],
+        surface,
+        true
+      );
+      addEdgeSkirt(
+        skirtTriangles,
+        leftPts[i + 1],
+        leftPts[i],
+        leftOut[0],
+        leftOut[1],
+        thickness
+      );
+      addEdgeSkirt(
+        skirtTriangles,
+        rightPts[i],
+        rightPts[i + 1],
+        rightOut[0],
+        rightOut[1],
+        thickness
+      );
+    }
+
+    // Emit canonical curb segments along active edges so compileHole can stitch
+    // them seamlessly across adjacent polygons, ramps, splines, and green pads!
+    const hasLeft = piece.bumperLeft ?? piece.kind !== 'bridge';
+    const hasRight = piece.bumperRight ?? piece.kind !== 'bridge';
+    const hasBack = Boolean(piece.bumperBack);
+    const hasFront = Boolean(piece.bumperFront);
+
+    if (hasLeft) {
+      for (let i = 0; i < segments; i++) {
+        pushCurbSegment(
+          curbSegments,
+          leftPts[i + 1],
+          leftPts[i],
+          leftOut[0],
+          leftOut[1],
+          bumperW,
+          bumperH,
+          bumperMat
+        );
+      }
+    }
+    if (hasRight) {
+      for (let i = 0; i < segments; i++) {
+        pushCurbSegment(
+          curbSegments,
+          rightPts[i],
+          rightPts[i + 1],
+          rightOut[0],
+          rightOut[1],
+          bumperW,
+          bumperH,
+          bumperMat
+        );
+      }
+    }
+    if (hasBack) {
+      pushCurbSegment(
+        curbSegments,
+        leftPts[0],
+        rightPts[0],
+        backOut[0],
+        backOut[1],
+        bumperW,
+        bumperH,
+        bumperMat
+      );
+      addEdgeSkirt(
+        skirtTriangles,
+        leftPts[0],
+        rightPts[0],
+        backOut[0],
+        backOut[1],
+        thickness
+      );
+    }
+    if (hasFront) {
+      pushCurbSegment(
+        curbSegments,
+        rightPts[segments],
+        leftPts[segments],
+        frontOut[0],
+        frontOut[1],
+        bumperW,
+        bumperH,
+        bumperMat
+      );
+      addEdgeSkirt(
+        skirtTriangles,
+        rightPts[segments],
+        leftPts[segments],
+        frontOut[0],
+        frontOut[1],
+        thickness
+      );
+    }
+
+    sockets.push(
+      { name: 'entry', position: W([0, 0, 0]), yawDeg: piece.yawDeg, width },
+      {
+        name: 'exit',
+        position: W([0, evalY(1), -length]),
+        yawDeg: piece.yawDeg,
+        width,
+      }
+    );
+  } else if (piece.kind === 'curve') {
+    const width = piece.width ?? 1.8;
+    const hw = width * 0.5;
+    const radius = Math.max(hw + 0.35, piece.radius ?? 2.4);
+    const angleDeg = piece.angleDeg ?? 90;
+    const sign = angleDeg >= 0 ? 1 : -1;
+    const absRad = (Math.abs(angleDeg) * Math.PI) / 180;
+    const segments = Math.max(8, Math.ceil(Math.abs(angleDeg) / 7.5));
+    const bankRad = ((piece.bankDeg ?? 0) * Math.PI) / 180;
+
+    const cx = sign * radius;
+    const leftPts: Vec3Tuple[] = [];
+    const rightPts: Vec3Tuple[] = [];
+    const leftSegOuts: Array<[number, number]> = [];
+    const rightSegOuts: Array<[number, number]> = [];
+
+    for (let i = 0; i <= segments; i++) {
+      const t = i / segments;
+      const theta = t * absRad;
+      const rx = -sign * Math.cos(theta);
+      const rz = -Math.sin(theta);
+      const bankLift = Math.sin(Math.PI * t) * Math.sin(bankRad) * hw;
+
+      const innerR = radius - hw;
+      const outerR = radius + hw;
+      const lx = sign > 0 ? cx + rx * outerR : cx + rx * innerR;
+      const lz = sign > 0 ? rz * outerR : rz * innerR;
+      const rxp = sign > 0 ? cx + rx * innerR : cx + rx * outerR;
+      const rzp = sign > 0 ? rz * innerR : rz * outerR;
+
+      const ly = sign > 0 ? bankLift : -bankLift;
+      const ry = sign > 0 ? -bankLift : bankLift;
+
+      leftPts.push(W([lx, ly, lz]));
+      rightPts.push(W([rxp, ry, rzp]));
+    }
+
+    for (let i = 0; i < segments; i++) {
+      pushQuad(
+        surfaceTriangles,
+        leftPts[i],
+        rightPts[i],
+        rightPts[i + 1],
+        leftPts[i + 1],
+        surface,
+        true
+      );
+      const midTheta = ((i + 0.5) / segments) * absRad;
+      const rx = -sign * Math.cos(midTheta);
+      const rz = -Math.sin(midTheta);
+      const lOut = WDir(sign > 0 ? rx : -rx, sign > 0 ? rz : -rz);
+      const rOut = WDir(sign > 0 ? -rx : rx, sign > 0 ? -rz : rz);
+      leftSegOuts.push(lOut);
+      rightSegOuts.push(rOut);
+
+      addEdgeSkirt(
+        skirtTriangles,
+        leftPts[i + 1],
+        leftPts[i],
+        lOut[0],
+        lOut[1],
+        thickness
+      );
+      addEdgeSkirt(
+        skirtTriangles,
+        rightPts[i],
+        rightPts[i + 1],
+        rOut[0],
+        rOut[1],
+        thickness
+      );
+    }
+
+    const hasLeftBumper =
+      sign > 0 ? (piece.bumperOuter ?? true) : (piece.bumperInner ?? true);
+    const hasRightBumper =
+      sign > 0 ? (piece.bumperInner ?? true) : (piece.bumperOuter ?? true);
+
+    if (hasLeftBumper) {
+      for (let i = 0; i < segments; i++) {
+        pushCurbSegment(
+          curbSegments,
+          leftPts[i + 1],
+          leftPts[i],
+          leftSegOuts[i][0],
+          leftSegOuts[i][1],
+          bumperW,
+          bumperH,
+          bumperMat
+        );
+      }
+    }
+    if (hasRightBumper) {
+      for (let i = 0; i < segments; i++) {
+        pushCurbSegment(
+          curbSegments,
+          rightPts[i],
+          rightPts[i + 1],
+          rightSegOuts[i][0],
+          rightSegOuts[i][1],
+          bumperW,
+          bumperH,
+          bumperMat
+        );
+      }
+    }
+
+    const endX = cx - sign * Math.cos(absRad) * radius;
+    const endZ = -Math.sin(absRad) * radius;
+    sockets.push(
+      { name: 'entry', position: W([0, 0, 0]), yawDeg: piece.yawDeg, width },
+      {
+        name: 'exit',
+        position: W([endX, 0, endZ]),
+        yawDeg: piece.yawDeg - angleDeg,
+        width,
+      }
+    );
+  } else if (piece.kind === 'green_pad') {
+    const shape = piece.shape ?? 'octagon';
+    const radius = piece.radius ?? 2.2;
+    const sides = shape === 'circle' ? 24 : shape === 'rect' ? 4 : 8;
+    const center = W([0, 0, 0]);
+    const ring: Vec3Tuple[] = [];
+    const offsetAngle = shape === 'rect' ? Math.PI / 4 : Math.PI / sides;
+
+    for (let i = 0; i < sides; i++) {
+      const a = offsetAngle + (i / sides) * Math.PI * 2;
+      ring.push(W([Math.cos(a) * radius, 0, Math.sin(a) * radius]));
+    }
+
+    const openEdgeSet = new Set(piece.openEdges ?? []);
+
+    for (let i = 0; i < sides; i++) {
+      const next = (i + 1) % sides;
+      pushTri(surfaceTriangles, center, ring[next], ring[i], surface, true);
+
+      const mx = (ring[i][0] + ring[next][0]) * 0.5 - center[0];
+      const mz = (ring[i][2] + ring[next][2]) * 0.5 - center[2];
+      const mlen = Math.hypot(mx, mz) || 1;
+      const out: [number, number] = [mx / mlen, mz / mlen];
+      const isOpen = openEdgeSet.has(i);
+      const hasCurb = (piece.bumperOuter ?? true) && !isOpen;
+      if (hasCurb) {
+        pushCurbSegment(
+          curbSegments,
+          ring[i],
+          ring[next],
+          out[0],
+          out[1],
+          bumperW,
+          bumperH,
+          bumperMat
+        );
+      }
+      if (!isOpen) {
+        addEdgeSkirt(skirtTriangles, ring[i], ring[next], out[0], out[1], thickness);
+      }
+    }
+
+    sockets.push({
+      name: 'center',
+      position: center,
+      yawDeg: piece.yawDeg,
+      width: radius * 2,
+    });
+  }
+
+  if (!options?.deferCurbs) {
+    buildStitchedCurbs(surfaceTriangles, curbSegments);
+  }
+
+  return {
+    surfaceTriangles,
+    skirtTriangles,
+    sockets,
+    curbSegments,
+  };
+}

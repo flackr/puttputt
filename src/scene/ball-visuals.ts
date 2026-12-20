@@ -1,0 +1,193 @@
+import * as THREE from 'three';
+import type { CompiledCup } from '../course/compiler.ts';
+import { BALL_RADIUS } from '../physics/constants.ts';
+import type { BallState } from '../physics/world.ts';
+
+const TRAIL_POINTS = 36;
+
+/**
+ * Renders the local (or remote) golf ball with a grounded contact shadow,
+ * subtle rolling trail, aim direction tick, and proximity flag-lift animation.
+ */
+export class BallVisual {
+  readonly group = new THREE.Group();
+  readonly ballMesh: THREE.Mesh;
+  private readonly ballMat: THREE.MeshPhongMaterial;
+  private readonly shadowMesh: THREE.Mesh;
+  private readonly trailLine: THREE.Line;
+  private readonly trailPositions: Float32Array;
+  private trailCount = 0;
+  private trailSampleTimer = 0;
+
+  // Subtle short aiming chevron on the ground ahead of resting ball
+  private readonly aimGuide: THREE.Line;
+  private readonly aimPositions: Float32Array;
+
+  // Reusable scratch vectors (zero per-frame allocations)
+  private readonly prevPos = new THREE.Vector3();
+  private readonly scratchAxis = new THREE.Vector3();
+  private readonly scratchQuat = new THREE.Quaternion();
+
+  constructor(colorHex = '#ffffff') {
+    this.group.name = 'golf-ball-visual';
+
+    this.ballMat = new THREE.MeshPhongMaterial({
+      color: colorHex,
+      shininess: 48,
+      specular: 0x666666,
+    });
+    this.ballMesh = new THREE.Mesh(
+      new THREE.IcosahedronGeometry(BALL_RADIUS, 2),
+      this.ballMat
+    );
+    this.ballMesh.castShadow = true;
+    this.ballMesh.receiveShadow = true;
+    this.group.add(this.ballMesh);
+
+    // Grounded contact shadow blob for crisp depth perception in VR & flat screens
+    const shadowGeo = new THREE.CircleGeometry(BALL_RADIUS * 1.18, 14);
+    shadowGeo.rotateX(-Math.PI / 2);
+    const shadowMat = new THREE.MeshBasicMaterial({
+      color: 0x06150e,
+      transparent: true,
+      opacity: 0.34,
+      depthWrite: false,
+    });
+    this.shadowMesh = new THREE.Mesh(shadowGeo, shadowMat);
+    this.group.add(this.shadowMesh);
+
+    // Rolling trail
+    this.trailPositions = new Float32Array(TRAIL_POINTS * 3);
+    const trailGeo = new THREE.BufferGeometry();
+    trailGeo.setAttribute(
+      'position',
+      new THREE.BufferAttribute(this.trailPositions, 3)
+    );
+    trailGeo.setDrawRange(0, 0);
+    const trailMat = new THREE.LineBasicMaterial({
+      color: 0xffffff,
+      transparent: true,
+      opacity: 0.45,
+    });
+    this.trailLine = new THREE.Line(trailGeo, trailMat);
+    this.group.add(this.trailLine);
+
+    // Subtle short aiming tick line (only ~0.55 m, not an arcade full-course cheat line!)
+    this.aimPositions = new Float32Array(6);
+    const aimGeo = new THREE.BufferGeometry();
+    aimGeo.setAttribute(
+      'position',
+      new THREE.BufferAttribute(this.aimPositions, 3)
+    );
+    const aimMat = new THREE.LineBasicMaterial({
+      color: 0xfef08a,
+      transparent: true,
+      opacity: 0.6,
+    });
+    this.aimGuide = new THREE.Line(aimGeo, aimMat);
+    this.aimGuide.visible = false;
+    this.group.add(this.aimGuide);
+  }
+
+  setColor(colorHex: string): void {
+    this.ballMat.color.set(colorHex);
+  }
+
+  clearTrail(): void {
+    this.trailCount = 0;
+    this.trailLine.geometry.setDrawRange(0, 0);
+  }
+
+  update(
+    ball: BallState,
+    dt: number,
+    aimYawRad: number | null,
+    cups: readonly CompiledCup[]
+  ): void {
+    const bx = ball.position[0];
+    const by = ball.position[1];
+    const bz = ball.position[2];
+
+    // Visual rolling rotation proportional to displacement
+    const dx = bx - this.prevPos.x;
+    const dz = bz - this.prevPos.z;
+    const moveDist = Math.hypot(dx, dz);
+    if (moveDist > 1e-5 && moveDist < 0.8) {
+      this.scratchAxis.set(dz / moveDist, 0, -dx / moveDist);
+      this.scratchQuat.setFromAxisAngle(
+        this.scratchAxis,
+        moveDist / BALL_RADIUS
+      );
+      this.ballMesh.quaternion.premultiply(this.scratchQuat);
+    }
+    this.prevPos.set(bx, by, bz);
+
+    this.ballMesh.position.set(bx, by, bz);
+
+    // Contact shadow sits right below the ball when on/above turf, hides once sunk inside cup
+    this.shadowMesh.visible = !ball.sunk;
+    this.shadowMesh.position.set(bx, by - BALL_RADIUS + 0.002, bz);
+
+    // Update subtle shot trail while rolling
+    if (!ball.atRest && !ball.sunk) {
+      this.trailSampleTimer += dt;
+      if (this.trailSampleTimer >= 0.025) {
+        this.trailSampleTimer = 0;
+        if (this.trailCount < TRAIL_POINTS) {
+          const idx = this.trailCount * 3;
+          this.trailPositions[idx] = bx;
+          this.trailPositions[idx + 1] = by;
+          this.trailPositions[idx + 2] = bz;
+          this.trailCount++;
+        } else {
+          this.trailPositions.copyWithin(0, 3);
+          const idx = (TRAIL_POINTS - 1) * 3;
+          this.trailPositions[idx] = bx;
+          this.trailPositions[idx + 1] = by;
+          this.trailPositions[idx + 2] = bz;
+        }
+        const attr = this.trailLine.geometry.attributes
+          .position as THREE.BufferAttribute;
+        attr.needsUpdate = true;
+        this.trailLine.geometry.setDrawRange(0, this.trailCount);
+      }
+    }
+
+    // Subtle short stance direction guide when ball is at rest and putting
+    if (ball.atRest && !ball.sunk && aimYawRad !== null) {
+      const fx = -Math.sin(aimYawRad);
+      const fz = -Math.cos(aimYawRad);
+      this.aimPositions[0] = bx + fx * 0.04;
+      this.aimPositions[1] = by - BALL_RADIUS + 0.008;
+      this.aimPositions[2] = bz + fz * 0.04;
+      this.aimPositions[3] = bx + fx * 0.58;
+      this.aimPositions[4] = by - BALL_RADIUS + 0.008;
+      this.aimPositions[5] = bz + fz * 0.58;
+      const attr = this.aimGuide.geometry.attributes
+        .position as THREE.BufferAttribute;
+      attr.needsUpdate = true;
+      this.aimGuide.visible = true;
+    } else {
+      this.aimGuide.visible = false;
+    }
+
+    // Smoothly lift nearby cup flagstick so it never blocks a putt dropping in!
+    for (const cup of cups) {
+      const dist = Math.hypot(bx - cup.position[0], bz - cup.position[2]);
+      const targetLift = dist < 0.9 ? 0.55 : 0;
+      cup.flagStick.position.y +=
+        (targetLift - cup.flagStick.position.y) * Math.min(1, dt * 10);
+    }
+  }
+
+  dispose(): void {
+    this.ballMesh.geometry.dispose();
+    this.ballMat.dispose();
+    this.shadowMesh.geometry.dispose();
+    (this.shadowMesh.material as THREE.Material).dispose();
+    this.trailLine.geometry.dispose();
+    (this.trailLine.material as THREE.Material).dispose();
+    this.aimGuide.geometry.dispose();
+    (this.aimGuide.material as THREE.Material).dispose();
+  }
+}

@@ -1,0 +1,47 @@
+export type Vec2Tuple = [number, number];
+export type Vec3Tuple = [number, number, number];
+export type QuatTuple = [number, number, number, number];
+
+export interface Transform3D {
+  position: Vec3Tuple;
+  yawDeg: number;
+}
+
+export type SurfaceMaterialId =
+  | 'fairway'
+  | 'rough'
+  | 'sand'
+  | 'ice'
+  | 'wood_bumper'
+  | 'stone'
+  | 'boost'
+  | 'oob'
+  | 'water';
+
+export type AppMode = 'clubhouse' | 'playing' | 'designer';
+
+export type MenuTab = 'home' | 'solo' | 'multiplayer' | 'designer' | 'settings';
+
+export type PlatformKind = 'vr' | 'desktop' | 'mobile';
+
+export type Handedness = 'right' | 'left';
+
+export type LocomotionMode = 'teleport' | 'smooth_walk';
+
+export type TurnMode = 'snap' | 'smooth';
+
+export type MobileSwingMode = 'touch' | 'motion';
+
+export type GameRoundMode = 'simultaneous' | 'turn_based';
+
+export type SpatialVoiceMode = 'spatial' | 'global';
+
+export interface PhysicsTriangle {
+  a: Vec3Tuple;
+  b: Vec3Tuple;
+  c: Vec3Tuple;
+  normal: Vec3Tuple;
+  material: SurfaceMaterialId;
+  smoothSeam?: boolean;
+  boostDirection?: Vec3Tuple;
+}

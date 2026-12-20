@@ -1,0 +1,18 @@
+{
+  "name": "PuttPutt 3D Mini-Golf",
+  "short_name": "PuttPutt",
+  "description": "Multiplayer 3D mini-golf with WebXR, mouse, touch & motion controls and spatial voice chat.",
+  "start_url": "./",
+  "scope": "./",
+  "display": "standalone",
+  "background_color": "#143d30",
+  "theme_color": "#1f6f54",
+  "icons": [
+    {
+      "src": "./icons/icon.svg",
+      "sizes": "any",
+      "type": "image/svg+xml",
+      "purpose": "any maskable"
+    }
+  ]
+}

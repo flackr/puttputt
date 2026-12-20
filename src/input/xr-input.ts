@@ -1,0 +1,322 @@
+import * as THREE from 'three';
+import type { UserSettings } from '../core/settings.ts';
+import type { Vec3Tuple } from '../core/types.ts';
+import type { PutterHeadState } from '../physics/putter-impact.ts';
+
+interface PoseSample {
+  timeSec: number;
+  x: number;
+  y: number;
+  z: number;
+}
+
+const VELOCITY_WINDOW_SEC = 0.035; // 35 ms velocity smoothing window
+const RING_SIZE = 12;
+const MIN_SHAFT_LENGTH = 0.35; // meters
+const MAX_SHAFT_LENGTH = 1.35; // meters max extension toward ground level
+const DEFAULT_AIR_SHAFT_LENGTH = 0.95; // meters when pointing level/upward
+
+export type GroundHeightSampler = (
+  x: number,
+  z: number,
+  hintY: number
+) => number;
+
+export interface XrPutterUpdateResult {
+  snapToBall: boolean;
+  /** Non-null on the frame the player releases a grabbed over-the-shoulder ball */
+  dropBallPosition: Vec3Tuple | null;
+}
+
+/**
+ * WebXR 6DOF hand-controller physical putter driver.
+ * - Shaft tilts strictly along the direction the player's hand/controller is
+ *   pointing and extends along that ray down toward ground level up to
+ *   MAX_SHAFT_LENGTH (1.35 m), keeping the grip glued 1:1 in the player's hand!
+ * - Filters clubhead velocity over a 35 ms pose ring buffer to remove tracking jitter.
+ * - Fires subtle controller haptics on ball impact.
+ * - Primary button (A/X) snaps the XR rig cleanly into putting stance beside the ball.
+ * - Over-the-shoulder ball drop: reach off-hand near/behind your shoulder and
+ *   pull trigger to grab a practice ball; release trigger anywhere to drop it!
+ */
+export class XrPutterInput {
+  private readonly renderer: THREE.WebGLRenderer;
+  readonly heldBallMesh: THREE.Mesh;
+  private readonly ring: PoseSample[] = [];
+  private ringHead = 0;
+  private ringCount = 0;
+  private activeGamepad: Gamepad | null = null;
+  private offHandGamepad: Gamepad | null = null;
+  private prevSnapPressed = false;
+  private prevOffTriggerPressed = false;
+  private holdingDropBall = false;
+  private shaftLength = 0.88;
+
+  // Scratch vectors/quaternions (zero per-frame allocations)
+  private readonly ctrlPos = new THREE.Vector3();
+  private readonly ctrlQuat = new THREE.Quaternion();
+  private readonly offCtrlPos = new THREE.Vector3();
+  private readonly headPos = new THREE.Vector3();
+  private readonly headFwd = new THREE.Vector3();
+  private readonly toOffHand = new THREE.Vector3();
+  private readonly shaftDir = new THREE.Vector3();
+  private readonly clubHeadPos = new THREE.Vector3();
+  private readonly faceNormal = new THREE.Vector3();
+  private readonly rightAxis = new THREE.Vector3();
+  private readonly upAxis = new THREE.Vector3(0, 1, 0);
+  private readonly negFace = new THREE.Vector3();
+  private readonly putterQuat = new THREE.Quaternion();
+  private readonly basisMat = new THREE.Matrix4();
+  private readonly dropPosScratch: Vec3Tuple = [0, 0, 0];
+
+  constructor(renderer: THREE.WebGLRenderer) {
+    this.renderer = renderer;
+    for (let i = 0; i < RING_SIZE; i++) {
+      this.ring.push({ timeSec: 0, x: 0, y: 0, z: 0 });
+    }
+    this.heldBallMesh = new THREE.Mesh(
+      new THREE.IcosahedronGeometry(0.024, 1),
+      new THREE.MeshBasicMaterial({
+        color: 0xe0f2fe,
+        transparent: true,
+        opacity: 0.88,
+      })
+    );
+    this.heldBallMesh.visible = false;
+    this.heldBallMesh.name = 'vr-held-drop-ball';
+  }
+
+  /**
+   * Returns current physical shaft length in meters (from putter head up to hand grip).
+   */
+  getShaftLength(): number {
+    return this.shaftLength;
+  }
+
+  private pulseGamepad(gp: Gamepad | null, intensity: number, durationMs: number): void {
+    if (!gp) return;
+    const hapticGp = gp as Gamepad & {
+      hapticActuators?: Array<{ pulse?: (value: number, duration: number) => void }>;
+    };
+    const actuator = hapticGp.hapticActuators?.[0];
+    if (actuator && typeof actuator.pulse === 'function') {
+      actuator.pulse(intensity, durationMs);
+    }
+  }
+
+  triggerImpactHaptic(impactSpeed: number): void {
+    const intensity = Math.max(0.12, Math.min(0.95, impactSpeed * 0.22));
+    const durationMs = Math.round(28 + Math.min(55, impactSpeed * 12));
+    this.pulseGamepad(this.activeGamepad, intensity, durationMs);
+  }
+
+  /**
+   * Updates `putterOut` from the dominant WebXR hand controller and handles
+   * off-hand over-the-shoulder ball grab & drop!
+   */
+  update(
+    putterOut: PutterHeadState,
+    ballPos: Vec3Tuple,
+    settings: UserSettings,
+    elapsedSec: number,
+    camera: THREE.PerspectiveCamera,
+    sampleGroundHeight?: GroundHeightSampler
+  ): XrPutterUpdateResult {
+    const session = this.renderer.xr.getSession();
+    if (!this.renderer.xr.isPresenting || !session) {
+      putterOut.active = false;
+      putterOut.visible = false;
+      this.heldBallMesh.visible = false;
+      this.holdingDropBall = false;
+      this.activeGamepad = null;
+      this.offHandGamepad = null;
+      return { snapToBall: false, dropBallPosition: null };
+    }
+
+    let dominantIndex = -1;
+    let offHandIndex = -1;
+    let snapButtonNow = false;
+    let offTriggerNow = false;
+
+    for (let i = 0; i < session.inputSources.length; i++) {
+      const src = session.inputSources[i];
+      if (src.handedness === settings.handedness) {
+        dominantIndex = i;
+        this.activeGamepad = src.gamepad ?? null;
+      } else if (src.handedness === 'left' || src.handedness === 'right') {
+        offHandIndex = i;
+        this.offHandGamepad = src.gamepad ?? null;
+        if (src.gamepad && src.gamepad.buttons[0]?.pressed) {
+          offTriggerNow = true;
+        }
+      }
+      if (
+        src.gamepad &&
+        src.gamepad.buttons.length > 4 &&
+        src.gamepad.buttons[4].pressed
+      ) {
+        snapButtonNow = true;
+      }
+    }
+
+    const snapTriggered = snapButtonNow && !this.prevSnapPressed;
+    this.prevSnapPressed = snapButtonNow;
+
+    // Over-the-shoulder ball grab & drop using off-hand trigger
+    let dropBallPosition: Vec3Tuple | null = null;
+    if (offHandIndex >= 0) {
+      const offCtrl = this.renderer.xr.getController(offHandIndex);
+      offCtrl.getWorldPosition(this.offCtrlPos);
+      camera.getWorldPosition(this.headPos);
+      camera.getWorldDirection(this.headFwd);
+      this.toOffHand.subVectors(this.offCtrlPos, this.headPos);
+      const distHead = this.toOffHand.length();
+      const forwardDot = this.toOffHand.dot(this.headFwd);
+      const nearShoulder =
+        distHead < 0.58 &&
+        this.offCtrlPos.y > this.headPos.y - 0.35 &&
+        forwardDot < 0.18;
+
+      if (!this.holdingDropBall && offTriggerNow && !this.prevOffTriggerPressed && nearShoulder) {
+        this.holdingDropBall = true;
+        this.pulseGamepad(this.offHandGamepad, 0.35, 35);
+      } else if (this.holdingDropBall && !offTriggerNow) {
+        this.holdingDropBall = false;
+        this.dropPosScratch[0] = this.offCtrlPos.x;
+        this.dropPosScratch[1] = this.offCtrlPos.y;
+        this.dropPosScratch[2] = this.offCtrlPos.z;
+        dropBallPosition = this.dropPosScratch;
+        this.pulseGamepad(this.offHandGamepad, 0.25, 25);
+      }
+
+      this.heldBallMesh.visible = this.holdingDropBall;
+      if (this.holdingDropBall) {
+        this.heldBallMesh.position.copy(this.offCtrlPos);
+      }
+    } else {
+      this.holdingDropBall = false;
+      this.heldBallMesh.visible = false;
+    }
+    this.prevOffTriggerPressed = offTriggerNow;
+
+    if (dominantIndex < 0) {
+      putterOut.active = false;
+      putterOut.visible = false;
+      return { snapToBall: snapTriggered, dropBallPosition };
+    }
+
+    const controller = this.renderer.xr.getController(dominantIndex);
+    controller.getWorldPosition(this.ctrlPos);
+    controller.getWorldQuaternion(this.ctrlQuat);
+
+    // Shaft tilts identically along the controller's pointing direction (-Z)
+    this.shaftDir.set(0, 0, -1).applyQuaternion(this.ctrlQuat).normalize();
+
+    // Extend along the hand's pointing ray toward the ACTUAL 3D course ground
+    // height right underneath the clubhead (up to MAX_SHAFT_LENGTH = 1.35 m).
+    const clubSoleOffset = 0.022;
+    let targetGroundY = ballPos[1];
+    let shaftLen = DEFAULT_AIR_SHAFT_LENGTH;
+    if (this.shaftDir.y < -0.08) {
+      for (let pass = 0; pass < 2; pass++) {
+        const distToFloor = (targetGroundY - this.ctrlPos.y) / this.shaftDir.y;
+        if (distToFloor > 0) {
+          shaftLen = Math.max(
+            MIN_SHAFT_LENGTH,
+            Math.min(MAX_SHAFT_LENGTH, distToFloor)
+          );
+        }
+        if (sampleGroundHeight) {
+          const probeX = this.ctrlPos.x + this.shaftDir.x * shaftLen;
+          const probeZ = this.ctrlPos.z + this.shaftDir.z * shaftLen;
+          const surfaceY = sampleGroundHeight(probeX, probeZ, targetGroundY);
+          targetGroundY = surfaceY + clubSoleOffset;
+        }
+      }
+    }
+    this.shaftLength = shaftLen;
+
+    // Putter head sits at the tip of the shaft; grip sits at ctrlPos!
+    this.clubHeadPos.copy(this.ctrlPos).addScaledVector(this.shaftDir, shaftLen);
+
+    // Up axis of putter visual points strictly back along the shaft into the hand
+    this.upAxis.copy(this.shaftDir).negate();
+
+    // Striking face normal derived from controller grip axis, orthogonalized to shaft
+    const strikeSign = settings.handedness === 'right' ? -1 : 1;
+    this.faceNormal.set(strikeSign, 0, 0).applyQuaternion(this.ctrlQuat);
+    const dotUp = this.faceNormal.dot(this.upAxis);
+    this.faceNormal.addScaledVector(this.upAxis, -dotUp);
+    if (this.faceNormal.lengthSq() < 1e-5) {
+      this.faceNormal.set(0, 0, -1);
+    } else {
+      this.faceNormal.normalize();
+    }
+
+    this.rightAxis.crossVectors(this.faceNormal, this.upAxis).normalize();
+    this.negFace.copy(this.faceNormal).negate();
+    this.basisMat.makeBasis(this.rightAxis, this.upAxis, this.negFace);
+    this.putterQuat.setFromRotationMatrix(this.basisMat);
+
+    // Record sample in 35 ms velocity ring buffer
+    const slot = this.ring[this.ringHead];
+    slot.timeSec = elapsedSec;
+    slot.x = this.clubHeadPos.x;
+    slot.y = this.clubHeadPos.y;
+    slot.z = this.clubHeadPos.z;
+    this.ringHead = (this.ringHead + 1) % RING_SIZE;
+    this.ringCount = Math.min(RING_SIZE, this.ringCount + 1);
+
+    let oldest = slot;
+    for (let i = 0; i < this.ringCount; i++) {
+      const s = this.ring[i];
+      if (
+        elapsedSec - s.timeSec <= VELOCITY_WINDOW_SEC &&
+        s.timeSec < oldest.timeSec
+      ) {
+        oldest = s;
+      }
+    }
+
+    putterOut.previousPosition[0] = putterOut.position[0];
+    putterOut.previousPosition[1] = putterOut.position[1];
+    putterOut.previousPosition[2] = putterOut.position[2];
+
+    putterOut.position[0] = this.clubHeadPos.x;
+    putterOut.position[1] = this.clubHeadPos.y;
+    putterOut.position[2] = this.clubHeadPos.z;
+
+    const span = elapsedSec - oldest.timeSec;
+    if (span > 0.004) {
+      putterOut.velocity[0] = (this.clubHeadPos.x - oldest.x) / span;
+      putterOut.velocity[1] = (this.clubHeadPos.y - oldest.y) / span;
+      putterOut.velocity[2] = (this.clubHeadPos.z - oldest.z) / span;
+    } else {
+      putterOut.velocity[0] = 0;
+      putterOut.velocity[1] = 0;
+      putterOut.velocity[2] = 0;
+    }
+
+    putterOut.faceNormal[0] = this.faceNormal.x;
+    putterOut.faceNormal[1] = this.faceNormal.y;
+    putterOut.faceNormal[2] = this.faceNormal.z;
+
+    putterOut.rightAxis[0] = this.rightAxis.x;
+    putterOut.rightAxis[1] = this.rightAxis.y;
+    putterOut.rightAxis[2] = this.rightAxis.z;
+
+    putterOut.upAxis[0] = this.upAxis.x;
+    putterOut.upAxis[1] = this.upAxis.y;
+    putterOut.upAxis[2] = this.upAxis.z;
+
+    putterOut.orientation[0] = this.putterQuat.x;
+    putterOut.orientation[1] = this.putterQuat.y;
+    putterOut.orientation[2] = this.putterQuat.z;
+    putterOut.orientation[3] = this.putterQuat.w;
+
+    putterOut.active = true;
+    putterOut.visible = true;
+
+    return { snapToBall: snapTriggered, dropBallPosition };
+  }
+}

@@ -1,0 +1,886 @@
+import * as THREE from 'three';
+import type { UserSettings } from '../core/settings.ts';
+import type { Handedness, QuatTuple, Vec3Tuple } from '../core/types.ts';
+import type { MagicWindowPose } from '../input/motion-input.ts';
+import type {
+  WalkableCollider,
+  WalkStepResult,
+} from '../physics/walkable.ts';
+
+export type ClubhouseCameraPreset =
+  | 'clubhouse_board'
+  | 'practice_green'
+  | 'island_overview';
+
+export type DesktopCameraMode = 'orbit' | 'free_walk' | 'putting' | 'magic_window';
+
+interface PresetSpec {
+  target: Vec3Tuple;
+  yaw: number;
+  pitch: number;
+  distance: number;
+}
+
+const PRESETS: Record<ClubhouseCameraPreset, PresetSpec> = {
+  clubhouse_board: {
+    target: [0, 1.35, -4.15],
+    yaw: 0,
+    pitch: 0.14,
+    distance: 4.9,
+  },
+  practice_green: {
+    target: [0, 0.2, 1.8],
+    yaw: 0.18,
+    pitch: 0.42,
+    distance: 6.4,
+  },
+  island_overview: {
+    target: [0, 0.4, -0.8],
+    yaw: 0.55,
+    pitch: 0.52,
+    distance: 14.5,
+  },
+};
+
+export interface WorldPose {
+  position: Vec3Tuple;
+  quaternion: QuatTuple;
+  forward: Vec3Tuple;
+  up: Vec3Tuple;
+}
+
+const EYE_HEIGHT = 1.65;
+
+/**
+ * Manages desktop/mobile orbit camera, desktop first-person mouse-lock free walk
+ * (WASD + mouse look), and WebXR smooth-walk / teleport rig locomotion without
+ * per-frame heap allocations.
+ */
+export class CameraRigController {
+  private readonly camera: THREE.PerspectiveCamera;
+  private readonly xrRig: THREE.Group;
+  private readonly renderer: THREE.WebGLRenderer;
+  private readonly canvas: HTMLCanvasElement;
+
+  private mode: DesktopCameraMode = 'orbit';
+  private pointerLocked = false;
+  private onPointerLockChange?: (locked: boolean) => void;
+
+  // Orbit mode state
+  private target = new THREE.Vector3(0, 0.65, -1.6);
+  private desiredTarget = new THREE.Vector3(0, 0.65, -1.6);
+  private yaw = 0.22;
+  private desiredYaw = 0.22;
+  private pitch = 0.34;
+  private desiredPitch = 0.34;
+  private distance = 9.4;
+  private desiredDistance = 9.4;
+
+  // First-person mouse-lock free-walk state
+  private fpPos = new THREE.Vector3(0, EYE_HEIGHT, 4.6);
+  private fpFootY = 0;
+  private targetFpFootY = 0;
+  private fpYaw = 0; // 0 looks along -Z toward Clubhouse Board & green
+  private fpPitch = -0.08;
+  private readonly fpEuler = new THREE.Euler(0, 0, 0, 'YXZ');
+  private walkable: WalkableCollider | null = null;
+  private targetXrFootY = 0;
+  private readonly scratchWalkStep: WalkStepResult = {
+    x: 0,
+    y: 0,
+    z: 0,
+    supported: true,
+  };
+
+  // Putting stance / follow camera state
+  private puttZoom = 1.65;
+  private puttAerialPreview = false;
+  private readonly desiredCamPos = new THREE.Vector3();
+  private readonly desiredLookAt = new THREE.Vector3();
+  private readonly currentLookAt = new THREE.Vector3(0, 0.05, 0);
+
+  private isPointerDragging = false;
+  private lastPointerX = 0;
+  private lastPointerY = 0;
+  private readonly keysPressed = new Set<string>();
+
+  // WebXR locomotion state
+  private snapTurnCooldown = 0;
+  private teleportArcMesh: THREE.Line;
+  private teleportTargetRing: THREE.Mesh;
+  private teleportActive = false;
+  private teleportDestination = new THREE.Vector3();
+
+  // Reusable scratch objects (zero per-frame allocations)
+  private readonly scratchForward = new THREE.Vector3();
+  private readonly scratchRight = new THREE.Vector3();
+  private readonly scratchUp = new THREE.Vector3(0, 1, 0);
+  private readonly scratchWorldPos = new THREE.Vector3();
+  private readonly scratchWorldQuat = new THREE.Quaternion();
+  private readonly scratchControllerPos = new THREE.Vector3();
+  private readonly scratchControllerDir = new THREE.Vector3();
+  private readonly scratchRayMat = new THREE.Matrix4();
+  private readonly scratchMagicTargetQuat = new THREE.Quaternion();
+  private readonly scratchMagicLookDir = new THREE.Vector3();
+
+  constructor(
+    renderer: THREE.WebGLRenderer,
+    camera: THREE.PerspectiveCamera,
+    xrRig: THREE.Group,
+    scene: THREE.Scene,
+    canvas: HTMLCanvasElement,
+    options: { onPointerLockChange?: (locked: boolean) => void } = {}
+  ) {
+    this.renderer = renderer;
+    this.camera = camera;
+    this.xrRig = xrRig;
+    this.canvas = canvas;
+    this.onPointerLockChange = options.onPointerLockChange;
+
+    // Default XR spawn right in front of the Clubhouse Board overlooking the green
+    this.xrRig.position.set(0, 0, 1.4);
+
+    // Build reusable teleport arc & landing ring for VR Teleport mode
+    const arcPositions = new Float32Array(20 * 3);
+    const arcGeo = new THREE.BufferGeometry();
+    arcGeo.setAttribute('position', new THREE.BufferAttribute(arcPositions, 3));
+    const arcMat = new THREE.LineBasicMaterial({ color: 0x38bdf8 });
+    this.teleportArcMesh = new THREE.Line(arcGeo, arcMat);
+    this.teleportArcMesh.visible = false;
+    scene.add(this.teleportArcMesh);
+
+    const ringGeo = new THREE.RingGeometry(0.24, 0.36, 20);
+    ringGeo.rotateX(-Math.PI / 2);
+    const ringMat = new THREE.MeshBasicMaterial({
+      color: 0x38bdf8,
+      side: THREE.DoubleSide,
+    });
+    this.teleportTargetRing = new THREE.Mesh(ringGeo, ringMat);
+    this.teleportTargetRing.visible = false;
+    scene.add(this.teleportTargetRing);
+
+    this.bindInputListeners();
+    this.applyPreset('practice_green', true);
+  }
+
+  isPointerLocked(): boolean {
+    return this.pointerLocked;
+  }
+
+  getMode(): DesktopCameraMode {
+    return this.mode;
+  }
+
+  /**
+   * Attaches the compiled course walkable surface + obstacle collider so
+   * Desktop Free Walk, VR Smooth Walk, and VR Teleport follow ground/ramp/obstacle
+   * elevation and collide smoothly with tall props.
+   */
+  setWalkableCollider(collider: WalkableCollider | null): void {
+    this.walkable = collider;
+    if (collider) {
+      const fpGround = collider.sampleGroundHeight(
+        this.fpPos.x,
+        this.fpPos.z,
+        this.fpFootY
+      );
+      if (fpGround !== null) {
+        this.fpFootY = fpGround;
+        this.targetFpFootY = fpGround;
+        this.fpPos.y = fpGround + EYE_HEIGHT;
+      }
+      const xrGround = collider.sampleGroundHeight(
+        this.xrRig.position.x,
+        this.xrRig.position.z,
+        this.xrRig.position.y
+      );
+      if (xrGround !== null) {
+        this.xrRig.position.y = xrGround;
+        this.targetXrFootY = xrGround;
+      }
+    }
+  }
+
+  /**
+   * Switches to first-person WASD + mouse-look mode and requests Pointer Lock.
+   */
+  enterFreeWalk(requestLock = true): void {
+    if (this.mode !== 'free_walk') {
+      // Position player on the island near the current camera/target focus
+      this.fpPos.set(
+        this.camera.position.x,
+        EYE_HEIGHT,
+        this.camera.position.z
+      );
+      this.clampToIslandWalkable(this.fpPos);
+      if (this.walkable) {
+        const groundY = this.walkable.sampleGroundHeight(
+          this.fpPos.x,
+          this.fpPos.z,
+          0.5,
+          1.2
+        );
+        if (groundY !== null) {
+          this.fpFootY = groundY;
+          this.targetFpFootY = groundY;
+          this.fpPos.y = groundY + EYE_HEIGHT;
+        }
+      }
+
+      // Face toward the previous orbit target so the transition is seamless
+      const dx = this.target.x - this.fpPos.x;
+      const dy = this.target.y - this.fpPos.y;
+      const dz = this.target.z - this.fpPos.z;
+      const horiz = Math.hypot(dx, dz) || 1;
+      this.fpYaw = Math.atan2(-dx, -dz);
+      this.fpPitch = Math.max(-1.25, Math.min(1.25, Math.atan2(dy, horiz)));
+      this.mode = 'free_walk';
+      this.syncDesktopCamera();
+    }
+
+    if (
+      requestLock &&
+      typeof this.canvas.requestPointerLock === 'function' &&
+      document.pointerLockElement !== this.canvas
+    ) {
+      try {
+        const result = this.canvas.requestPointerLock() as unknown;
+        if (result && typeof (result as Promise<void>).catch === 'function') {
+          void (result as Promise<void>).catch(() => {
+            // Pointer lock may be rejected without a direct user gesture
+          });
+        }
+      } catch {
+        // Ignore if pointer lock is unsupported in this browser
+      }
+    }
+  }
+
+  exitFreeWalk(): void {
+    if (document.pointerLockElement === this.canvas) {
+      document.exitPointerLock?.();
+    }
+    if (this.mode === 'free_walk') {
+      this.mode = 'orbit';
+    }
+  }
+
+  enterPuttingMode(magicWindow = false): void {
+    if (document.pointerLockElement === this.canvas) {
+      document.exitPointerLock?.();
+    }
+    this.mode = magicWindow ? 'magic_window' : 'putting';
+    this.puttAerialPreview = false;
+    this.isPointerDragging = false;
+  }
+
+  toggleAerialPreview(): void {
+    if (this.mode === 'putting') {
+      this.puttAerialPreview = !this.puttAerialPreview;
+    }
+  }
+
+  /**
+   * Snaps the WebXR rig beside the golf ball into a natural putting stance facing the aim line.
+   */
+  snapXrRigToBall(
+    ballPos: Vec3Tuple,
+    aimYawRad: number,
+    handedness: Handedness
+  ): void {
+    const sinY = Math.sin(aimYawRad);
+    const cosY = Math.cos(aimYawRad);
+    const rightX = cosY;
+    const rightZ = -sinY;
+    // Right-handed player stands to the left of the aim line (-right), facing +right
+    const side = handedness === 'right' ? -0.52 : 0.52;
+    const standX = ballPos[0] + rightX * side;
+    const standZ = ballPos[2] + rightZ * side;
+    const sampledY = this.walkable?.sampleGroundHeight(
+      standX,
+      standZ,
+      ballPos[1]
+    );
+    const standY = sampledY ?? Math.max(-0.05, ballPos[1] - 0.02);
+    this.xrRig.position.set(standX, standY, standZ);
+    this.targetXrFootY = standY;
+    this.xrRig.rotation.y =
+      aimYawRad + (handedness === 'right' ? -Math.PI / 2 : Math.PI / 2);
+  }
+
+  /**
+   * Updates camera smoothly behind/over the ball in Putting or Magic Window mode.
+   */
+  updatePuttingCamera(
+    dt: number,
+    ballPos: Vec3Tuple,
+    aimYawRad: number,
+    ballAtRest: boolean,
+    magicWindowPose?: MagicWindowPose
+  ): void {
+    if (this.renderer.xr.isPresenting) return;
+    if (this.mode !== 'putting' && this.mode !== 'magic_window') return;
+
+    this.xrRig.position.set(0, 0, 0);
+    this.xrRig.rotation.set(0, 0, 0);
+
+    const sinY = Math.sin(aimYawRad);
+    const cosY = Math.cos(aimYawRad);
+    const fwdX = -sinY;
+    const fwdZ = -cosY;
+
+    if (this.mode === 'magic_window' && magicWindowPose) {
+      // Full-3D Magic Window:
+      // - Phone flat: hovers straight over ball & putter head (1.42 m height)
+      // - Tilt/lift phone upright toward the hole (or anywhere on the green):
+      //   camera smoothly rises to eye level (1.58 m) & steps slightly behind
+      //   the ball so you can look straight down the fairway at the cup & slopes!
+      this.scratchMagicTargetQuat.set(
+        magicWindowPose.quaternion[0],
+        magicWindowPose.quaternion[1],
+        magicWindowPose.quaternion[2],
+        magicWindowPose.quaternion[3]
+      );
+      this.scratchMagicLookDir
+        .set(0, 0, -1)
+        .applyQuaternion(this.scratchMagicTargetQuat);
+      const horizLen = Math.hypot(
+        this.scratchMagicLookDir.x,
+        this.scratchMagicLookDir.z
+      );
+      const lookUp = magicWindowPose.lookUpFactor;
+      const stepBack = lookUp * 0.42;
+      const backX = horizLen > 1e-4 ? -(this.scratchMagicLookDir.x / horizLen) * stepBack : 0;
+      const backZ = horizLen > 1e-4 ? -(this.scratchMagicLookDir.z / horizLen) * stepBack : 0;
+
+      this.desiredCamPos.set(
+        ballPos[0] + magicWindowPose.offsetX + backX,
+        ballPos[1] + 1.42 + lookUp * 0.16,
+        ballPos[2] + magicWindowPose.offsetZ + backZ
+      );
+
+      const damp = 1 - Math.exp(-14 * dt);
+      this.camera.position.lerp(this.desiredCamPos, damp);
+      this.camera.quaternion.slerp(this.scratchMagicTargetQuat, damp);
+      return;
+    } else if (this.puttAerialPreview) {
+      this.desiredCamPos.set(
+        ballPos[0] - fwdX * 5.2,
+        ballPos[1] + 6.4,
+        ballPos[2] - fwdZ * 5.2
+      );
+      this.desiredLookAt.set(
+        ballPos[0] + fwdX * 2.8,
+        ballPos[1],
+        ballPos[2] + fwdZ * 2.8
+      );
+    } else if (ballAtRest) {
+      // Crisp putting stance view slightly behind & above the ball showing putter + aim line
+      const dist = this.puttZoom;
+      this.desiredCamPos.set(
+        ballPos[0] - fwdX * dist,
+        ballPos[1] + dist * 0.72,
+        ballPos[2] - fwdZ * dist
+      );
+      this.desiredLookAt.set(
+        ballPos[0] + fwdX * 0.65,
+        ballPos[1] + 0.04,
+        ballPos[2] + fwdZ * 0.65
+      );
+    } else {
+      // Follow rolling ball smoothly from a comfortable trailing angle
+      const dist = Math.max(2.1, this.puttZoom * 1.25);
+      this.desiredCamPos.set(
+        ballPos[0] - fwdX * dist,
+        ballPos[1] + dist * 0.68,
+        ballPos[2] - fwdZ * dist
+      );
+      this.desiredLookAt.set(ballPos[0], ballPos[1] + 0.05, ballPos[2]);
+    }
+
+    const damp = 1 - Math.exp(-9.5 * dt);
+    this.camera.position.lerp(this.desiredCamPos, damp);
+    this.currentLookAt.lerp(this.desiredLookAt, damp);
+    this.camera.lookAt(this.currentLookAt);
+  }
+
+  private readonly onPointerLockChangeDom = (): void => {
+    const locked = document.pointerLockElement === this.canvas;
+    this.pointerLocked = locked;
+    if (locked && this.mode !== 'putting' && this.mode !== 'magic_window') {
+      this.mode = 'free_walk';
+      this.isPointerDragging = false;
+    }
+    this.onPointerLockChange?.(locked);
+  };
+
+  private readonly onPointerDown = (e: PointerEvent): void => {
+    if (this.mode === 'putting' || this.mode === 'magic_window') return;
+    if (e.button !== 0 && e.button !== 2) return;
+
+    // In free_walk mode, clicking the canvas locks the mouse immediately for mouse-look
+    if (this.mode === 'free_walk' && !this.pointerLocked && e.button === 0) {
+      this.enterFreeWalk(true);
+      return;
+    }
+
+    if (!this.pointerLocked) {
+      this.isPointerDragging = true;
+      this.lastPointerX = e.clientX;
+      this.lastPointerY = e.clientY;
+    }
+  };
+
+  private readonly onPointerMove = (e: PointerEvent): void => {
+    if (this.mode === 'putting' || this.mode === 'magic_window') return;
+
+    if (this.pointerLocked) {
+      // Mouse-lock first-person look: moving the mouse directly changes look angle
+      const sensitivity = 0.0024;
+      this.fpYaw -= e.movementX * sensitivity;
+      this.fpPitch = Math.max(
+        -1.38,
+        Math.min(1.38, this.fpPitch - e.movementY * sensitivity)
+      );
+      return;
+    }
+
+    if (!this.isPointerDragging) return;
+    const dx = e.clientX - this.lastPointerX;
+    const dy = e.clientY - this.lastPointerY;
+    this.lastPointerX = e.clientX;
+    this.lastPointerY = e.clientY;
+
+    if (this.mode === 'free_walk') {
+      // Fallback drag-look if pointer lock is unavailable
+      this.fpYaw -= dx * 0.0045;
+      this.fpPitch = Math.max(-1.35, Math.min(1.35, this.fpPitch - dy * 0.004));
+      return;
+    }
+
+    this.desiredYaw -= dx * 0.0055;
+    this.desiredPitch = Math.max(
+      0.08,
+      Math.min(1.32, this.desiredPitch + dy * 0.0045)
+    );
+  };
+
+  private readonly onPointerUp = (): void => {
+    this.isPointerDragging = false;
+  };
+
+  private readonly onWheel = (e: WheelEvent): void => {
+    if (this.mode === 'free_walk' || this.mode === 'magic_window') return;
+    e.preventDefault();
+    if (this.mode === 'putting') {
+      this.puttZoom = Math.max(
+        0.95,
+        Math.min(4.2, this.puttZoom + e.deltaY * 0.0025)
+      );
+      return;
+    }
+    this.desiredDistance = Math.max(
+      2.6,
+      Math.min(20, this.desiredDistance + e.deltaY * 0.008)
+    );
+  };
+
+  private readonly onKeyDown = (e: KeyboardEvent): void => {
+    const active = document.activeElement;
+    if (
+      active &&
+      (active.tagName === 'INPUT' ||
+        active.tagName === 'TEXTAREA' ||
+        active.tagName === 'SELECT')
+    ) {
+      return;
+    }
+    this.keysPressed.add(e.code);
+  };
+
+  private readonly onKeyUp = (e: KeyboardEvent): void => {
+    this.keysPressed.delete(e.code);
+  };
+
+  private bindInputListeners(): void {
+    document.addEventListener('pointerlockchange', this.onPointerLockChangeDom);
+    this.canvas.addEventListener('pointerdown', this.onPointerDown);
+    window.addEventListener('pointermove', this.onPointerMove);
+    window.addEventListener('pointerup', this.onPointerUp);
+    this.canvas.addEventListener('wheel', this.onWheel, { passive: false });
+    window.addEventListener('keydown', this.onKeyDown);
+    window.addEventListener('keyup', this.onKeyUp);
+  }
+
+  applyPreset(preset: ClubhouseCameraPreset, immediate = false): void {
+    if (document.pointerLockElement === this.canvas) {
+      document.exitPointerLock?.();
+    }
+    this.mode = 'orbit';
+    const spec = PRESETS[preset];
+    this.desiredTarget.set(spec.target[0], spec.target[1], spec.target[2]);
+    this.desiredYaw = spec.yaw;
+    this.desiredPitch = spec.pitch;
+    this.desiredDistance = spec.distance;
+
+    if (immediate) {
+      this.target.copy(this.desiredTarget);
+      this.yaw = this.desiredYaw;
+      this.pitch = this.desiredPitch;
+      this.distance = this.desiredDistance;
+      this.syncDesktopCamera();
+    }
+  }
+
+  private clampToIslandWalkable(pos: THREE.Vector3): void {
+    const maxR = 8.8;
+    const r = Math.hypot(pos.x, pos.z);
+    if (r > maxR) {
+      const s = maxR / r;
+      pos.x *= s;
+      pos.z *= s;
+    }
+  }
+
+  private syncDesktopCamera(): void {
+    this.xrRig.position.set(0, 0, 0);
+    this.xrRig.rotation.set(0, 0, 0);
+
+    if (this.mode === 'free_walk') {
+      this.camera.position.copy(this.fpPos);
+      this.fpEuler.set(this.fpPitch, this.fpYaw, 0, 'YXZ');
+      this.camera.quaternion.setFromEuler(this.fpEuler);
+      return;
+    }
+
+    const horiz = Math.cos(this.pitch) * this.distance;
+    const vert = Math.sin(this.pitch) * this.distance;
+    this.camera.position.set(
+      this.target.x + Math.sin(this.yaw) * horiz,
+      Math.max(0.45, this.target.y + vert),
+      this.target.z + Math.cos(this.yaw) * horiz
+    );
+    this.camera.lookAt(this.target);
+  }
+
+  private updateXrLocomotion(dt: number, settings: UserSettings): void {
+    const session = this.renderer.xr.getSession();
+    if (!session) return;
+
+    this.snapTurnCooldown = Math.max(0, this.snapTurnCooldown - dt);
+
+    let moveX = 0;
+    let moveZ = 0;
+    let turnAxis = 0;
+    let teleportSourceIndex = -1;
+
+    const sources = session.inputSources;
+    for (let i = 0; i < sources.length; i++) {
+      const src = sources[i];
+      const gp = src.gamepad;
+      if (!gp || gp.axes.length < 2) continue;
+
+      const axX = gp.axes.length >= 4 ? gp.axes[2] : gp.axes[0];
+      const axY = gp.axes.length >= 4 ? gp.axes[3] : gp.axes[1];
+
+      if (src.handedness === 'left') {
+        if (Math.abs(axX) > 0.15) moveX += axX;
+        if (Math.abs(axY) > 0.15) moveZ += axY;
+        if (axY < -0.55) teleportSourceIndex = i;
+      } else if (src.handedness === 'right') {
+        if (Math.abs(axX) > 0.25) turnAxis = axX;
+      }
+    }
+
+    // Turning: snap or smooth based on settings.turnMode
+    if (Math.abs(turnAxis) > 0.25) {
+      if (settings.turnMode === 'smooth') {
+        this.xrRig.rotation.y -= turnAxis * 1.9 * dt;
+      } else if (this.snapTurnCooldown <= 0) {
+        const snapRad = (settings.snapTurnDeg * Math.PI) / 180;
+        this.xrRig.rotation.y += turnAxis > 0 ? -snapRad : snapRad;
+        this.snapTurnCooldown = 0.32;
+      }
+    }
+
+    // Movement: Smooth Walk vs. Teleport Arc based on settings.locomotionMode
+    // Refresh xrRig world matrix right after any snap/smooth turn so forward
+    // movement always matches the player's newly rotated heading!
+    this.xrRig.updateMatrixWorld(true);
+
+    if (settings.locomotionMode === 'smooth_walk') {
+      this.teleportArcMesh.visible = false;
+      this.teleportTargetRing.visible = false;
+      this.teleportActive = false;
+
+      if (Math.abs(moveX) > 0.01 || Math.abs(moveZ) > 0.01) {
+        // `this.camera` is parented to `this.xrRig` and holds local headset rotation,
+        // so `this.camera.getWorldDirection()` includes BOTH xrRig snap/smooth turn
+        // AND physical head rotation without double-rotating!
+        this.camera.getWorldDirection(this.scratchForward);
+        this.scratchForward.y = 0;
+        if (this.scratchForward.lengthSq() > 1e-6) {
+          this.scratchForward.normalize();
+        } else {
+          this.scratchForward.set(0, 0, -1).applyQuaternion(this.xrRig.quaternion);
+          this.scratchForward.y = 0;
+          this.scratchForward.normalize();
+        }
+        this.scratchRight
+          .crossVectors(this.scratchForward, this.scratchUp)
+          .normalize();
+
+        const speed = settings.walkSpeed;
+        const dx =
+          (this.scratchForward.x * -moveZ + this.scratchRight.x * moveX) *
+          speed *
+          dt;
+        const dz =
+          (this.scratchForward.z * -moveZ + this.scratchRight.z * moveX) *
+          speed *
+          dt;
+
+        if (this.walkable) {
+          this.camera.getWorldPosition(this.scratchWorldPos);
+          const step = this.walkable.resolveWalkMove(
+            this.scratchWorldPos.x,
+            this.xrRig.position.y,
+            this.scratchWorldPos.z,
+            this.scratchWorldPos.x + dx,
+            this.scratchWorldPos.z + dz,
+            this.scratchWalkStep
+          );
+          this.xrRig.position.x += step.x - this.scratchWorldPos.x;
+          this.xrRig.position.z += step.z - this.scratchWorldPos.z;
+          this.targetXrFootY = step.y;
+        } else {
+          this.xrRig.position.x += dx;
+          this.xrRig.position.z += dz;
+        }
+        this.clampToIslandWalkable(this.xrRig.position);
+      } else if (this.walkable) {
+        // Also follow ground elevation when physically stepping in roomscale VR!
+        this.camera.getWorldPosition(this.scratchWorldPos);
+        const groundY = this.walkable.sampleGroundHeight(
+          this.scratchWorldPos.x,
+          this.scratchWorldPos.z,
+          this.xrRig.position.y
+        );
+        if (groundY !== null) {
+          this.targetXrFootY = groundY;
+        }
+      }
+
+      if (this.walkable) {
+        const vDamp = 1 - Math.exp(-16 * dt);
+        this.xrRig.position.y +=
+          (this.targetXrFootY - this.xrRig.position.y) * vDamp;
+      }
+    } else {
+      // Teleport arc mode
+      if (teleportSourceIndex >= 0) {
+        const controller = this.renderer.xr.getController(teleportSourceIndex);
+        controller.getWorldPosition(this.scratchControllerPos);
+        this.scratchRayMat.extractRotation(controller.matrixWorld);
+        this.scratchControllerDir
+          .set(0, 0, -1)
+          .applyMatrix4(this.scratchRayMat)
+          .normalize();
+
+        const speed = 7.0;
+        const g = 9.81;
+        const posAttr = this.teleportArcMesh.geometry.attributes
+          .position as THREE.BufferAttribute;
+
+        let landed = false;
+        for (let i = 0; i < 20; i++) {
+          const t = i * 0.08;
+          const x =
+            this.scratchControllerPos.x +
+            this.scratchControllerDir.x * speed * t;
+          const y =
+            this.scratchControllerPos.y +
+            this.scratchControllerDir.y * speed * t -
+            0.5 * g * t * t;
+          const z =
+            this.scratchControllerPos.z +
+            this.scratchControllerDir.z * speed * t;
+
+          if (!landed) {
+            const hitY = this.walkable
+              ? this.walkable.sampleTeleportSurface(x, y, z)
+              : y <= 0.02
+                ? 0
+                : null;
+            if (hitY !== null) {
+              this.teleportDestination.set(x, hitY, z);
+              this.clampToIslandWalkable(this.teleportDestination);
+              landed = true;
+            }
+          }
+          posAttr.setXYZ(
+            i,
+            landed ? this.teleportDestination.x : x,
+            landed ? this.teleportDestination.y + 0.03 : y,
+            landed ? this.teleportDestination.z : z
+          );
+        }
+        posAttr.needsUpdate = true;
+        this.teleportArcMesh.visible = true;
+        this.teleportTargetRing.position.set(
+          this.teleportDestination.x,
+          this.teleportDestination.y + 0.04,
+          this.teleportDestination.z
+        );
+        this.teleportTargetRing.visible = landed;
+        this.teleportActive = landed;
+      } else {
+        if (this.teleportActive) {
+          this.xrRig.position.set(
+            this.teleportDestination.x,
+            this.teleportDestination.y,
+            this.teleportDestination.z
+          );
+          this.targetXrFootY = this.teleportDestination.y;
+          this.teleportActive = false;
+        }
+        this.teleportArcMesh.visible = false;
+        this.teleportTargetRing.visible = false;
+      }
+    }
+  }
+
+  update(dt: number, settings: UserSettings): void {
+    if (this.renderer.xr.isPresenting) {
+      this.updateXrLocomotion(dt, settings);
+      return;
+    }
+
+    if (this.mode === 'putting' || this.mode === 'magic_window') {
+      // Putting camera is updated via updatePuttingCamera() with live ball pose
+      return;
+    }
+
+    // Read WASD / Arrow movement axes
+    let fwd = 0;
+    let strafe = 0;
+    if (this.keysPressed.has('KeyW') || this.keysPressed.has('ArrowUp')) {
+      fwd += 1;
+    }
+    if (this.keysPressed.has('KeyS') || this.keysPressed.has('ArrowDown')) {
+      fwd -= 1;
+    }
+    if (this.keysPressed.has('KeyD') || this.keysPressed.has('ArrowRight')) {
+      strafe += 1;
+    }
+    if (this.keysPressed.has('KeyA') || this.keysPressed.has('ArrowLeft')) {
+      strafe -= 1;
+    }
+
+    if (this.mode === 'free_walk') {
+      if (fwd !== 0 || strafe !== 0) {
+        const len = Math.hypot(fwd, strafe);
+        const nf = fwd / len;
+        const ns = strafe / len;
+        const moveSpeed = settings.walkSpeed;
+        const sinY = Math.sin(this.fpYaw);
+        const cosY = Math.cos(this.fpYaw);
+        const nextX = this.fpPos.x + (-sinY * nf + cosY * ns) * moveSpeed * dt;
+        const nextZ = this.fpPos.z + (-cosY * nf - sinY * ns) * moveSpeed * dt;
+
+        if (this.walkable) {
+          const step = this.walkable.resolveWalkMove(
+            this.fpPos.x,
+            this.fpFootY,
+            this.fpPos.z,
+            nextX,
+            nextZ,
+            this.scratchWalkStep
+          );
+          this.fpPos.x = step.x;
+          this.fpPos.z = step.z;
+          this.targetFpFootY = step.y;
+        } else {
+          this.fpPos.x = nextX;
+          this.fpPos.z = nextZ;
+        }
+        this.clampToIslandWalkable(this.fpPos);
+      }
+
+      if (this.walkable) {
+        const vDamp = 1 - Math.exp(-18 * dt);
+        this.fpFootY += (this.targetFpFootY - this.fpFootY) * vDamp;
+        this.fpPos.y = this.fpFootY + EYE_HEIGHT;
+      } else {
+        this.fpPos.y = EYE_HEIGHT;
+      }
+      this.syncDesktopCamera();
+      return;
+    }
+
+    if (fwd !== 0 || strafe !== 0) {
+      const moveSpeed = settings.walkSpeed * 1.45;
+      const sinY = Math.sin(this.yaw);
+      const cosY = Math.cos(this.yaw);
+      this.desiredTarget.x += (-sinY * fwd + cosY * strafe) * moveSpeed * dt;
+      this.desiredTarget.z += (-cosY * fwd - sinY * strafe) * moveSpeed * dt;
+      this.clampToIslandWalkable(this.desiredTarget);
+    }
+
+    const damp = 1 - Math.exp(-8.5 * dt);
+    this.target.lerp(this.desiredTarget, damp);
+    this.yaw += (this.desiredYaw - this.yaw) * damp;
+    this.pitch += (this.desiredPitch - this.pitch) * damp;
+    this.distance += (this.desiredDistance - this.distance) * damp;
+
+    this.syncDesktopCamera();
+  }
+
+  /**
+   * Returns current local head/camera world pose for spatial voice listener
+   * positioning and Lobby transient avatar broadcasting.
+   */
+  getListenerPose(out: WorldPose): WorldPose {
+    const activeCam = this.renderer.xr.isPresenting
+      ? this.renderer.xr.getCamera()
+      : this.camera;
+
+    activeCam.getWorldPosition(this.scratchWorldPos);
+    activeCam.getWorldQuaternion(this.scratchWorldQuat);
+    activeCam.getWorldDirection(this.scratchForward);
+
+    out.position[0] = this.scratchWorldPos.x;
+    out.position[1] = this.scratchWorldPos.y;
+    out.position[2] = this.scratchWorldPos.z;
+
+    out.quaternion[0] = this.scratchWorldQuat.x;
+    out.quaternion[1] = this.scratchWorldQuat.y;
+    out.quaternion[2] = this.scratchWorldQuat.z;
+    out.quaternion[3] = this.scratchWorldQuat.w;
+
+    out.forward[0] = this.scratchForward.x;
+    out.forward[1] = this.scratchForward.y;
+    out.forward[2] = this.scratchForward.z;
+
+    out.up[0] = 0;
+    out.up[1] = 1;
+    out.up[2] = 0;
+
+    return out;
+  }
+
+  dispose(): void {
+    document.removeEventListener(
+      'pointerlockchange',
+      this.onPointerLockChangeDom
+    );
+    this.canvas.removeEventListener('pointerdown', this.onPointerDown);
+    window.removeEventListener('pointermove', this.onPointerMove);
+    window.removeEventListener('pointerup', this.onPointerUp);
+    this.canvas.removeEventListener('wheel', this.onWheel);
+    window.removeEventListener('keydown', this.onKeyDown);
+    window.removeEventListener('keyup', this.onKeyUp);
+    this.teleportArcMesh.geometry.dispose();
+    this.teleportTargetRing.geometry.dispose();
+  }
+}

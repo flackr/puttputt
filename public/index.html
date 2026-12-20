@@ -1,0 +1,34 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta
+      name="viewport"
+      content="width=device-width, initial-scale=1, viewport-fit=cover, user-scalable=no"
+    />
+    <meta name="theme-color" content="#1f6f54" />
+    <meta
+      name="description"
+      content="Multiplayer 3D mini-golf for VR (WebXR), Desktop, and Mobile with spatial voice chat and a built-in Course Designer."
+    />
+    <title>PuttPutt — 3D Multiplayer Mini-Golf</title>
+    <link rel="manifest" href="./manifest.json" />
+    <link rel="icon" type="image/svg+xml" href="./icons/icon.svg" />
+    <link rel="stylesheet" href="./css/style.css" />
+  </head>
+  <body>
+    <div id="viewport-root">
+      <canvas id="game-canvas" aria-label="PuttPutt 3D Scene"></canvas>
+    </div>
+
+    <div id="ui-root" class="ui-root"></div>
+
+    <!-- Lobby SDK loaded gracefully; Solo & Course Designer remain functional offline -->
+    <script
+      src="https://lobby.serializer.ca/lobby.min.js"
+      defer
+      onerror="window.__lobbyScriptError = true;"
+    ></script>
+    <script src="./app.min.js" defer></script>
+  </body>
+</html>

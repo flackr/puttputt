@@ -1,0 +1,898 @@
+import type { AppStore, AppUiState } from './store.ts';
+import type { RoomVisibility } from '../multiplayer/lobby-types.ts';
+import type { GameRoundMode } from '../core/types.ts';
+
+function escapeHtml(text: unknown): string {
+  return String(text ?? '')
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;');
+}
+
+/**
+ * Crisp 2D HTML/CSS overlay for Desktop & Mobile bound to the shared AppStore.
+ * Automatically hides when WebXR is presenting (VR uses the 3D Clubhouse Board).
+ */
+export class DomUiController {
+  private readonly root: HTMLElement;
+  private readonly store: AppStore;
+  private readonly unsubscribe: () => void;
+
+  // Draft form values preserved across re-renders
+  private roomNameDraft = 'Sunny Green Room';
+  private roomVisibilityDraft: RoomVisibility = 'public';
+  private roomModeDraft: GameRoundMode = 'simultaneous';
+  private roomCollisionsDraft = false;
+  private joinCodeDraft = '';
+
+  constructor(root: HTMLElement, store: AppStore) {
+    this.root = root;
+    this.store = store;
+    this.unsubscribe = this.store.subscribe((state) => this.render(state));
+  }
+
+  private render(state: AppUiState): void {
+    if (state.inXr) {
+      this.root.innerHTML = '';
+      return;
+    }
+
+    const activeRoom = state.activeRoom;
+    const bannerHtml = state.statusBanner
+      ? `<div class="banner banner-${state.statusBanner.kind}">
+           <span>${escapeHtml(state.statusBanner.text)}</span>
+           <button class="icon-btn" data-action="dismiss-banner" aria-label="Dismiss">✕</button>
+         </div>`
+      : '';
+
+    const topBarHtml = `
+      <header class="top-bar">
+        <div class="brand-cluster">
+          <span class="brand-dot"></span>
+          <strong>PuttPutt</strong>
+          <span class="mode-pill">${
+            state.mode === 'clubhouse'
+              ? 'Clubhouse'
+              : state.mode === 'designer'
+                ? 'Course Designer'
+                : 'On Course'
+          }</span>
+        </div>
+
+        <div class="top-actions">
+          <div class="preset-group" role="group" aria-label="Clubhouse Camera Views">
+            <button class="chip-btn ${state.putting.active ? 'chip-live' : ''}" data-action="cam-putt">⛳ Putt</button>
+            <button class="chip-btn ${state.pointerLocked && !state.putting.active ? 'chip-live' : ''}" data-action="cam-walk">Walk</button>
+            <button class="chip-btn" data-action="cam-board">Board</button>
+            <button class="chip-btn" data-action="cam-overview">Island</button>
+          </div>
+          ${
+            state.putting.active
+              ? `<button class="chip-btn ${state.putting.placingBall ? 'chip-accent' : ''}" data-action="place-ball">📍 Place</button>
+                 <button class="chip-btn" data-action="reset-ball">↺ Tee</button>`
+              : ''
+          }
+          ${
+            activeRoom
+              ? `<button class="chip-btn ${state.voice.connected && !state.voice.muted ? 'chip-live' : ''}" data-action="quick-voice">
+                   ${
+                     !state.voice.connected
+                       ? '🎙 Join Voice'
+                       : state.voice.receiveOnly
+                         ? '🎧 Listen-Only'
+                         : state.voice.muted
+                           ? '🔇 Muted'
+                           : '🎙 Live'
+                   }
+                 </button>`
+              : ''
+          }
+          ${
+            state.xrSupported
+              ? `<button class="chip-btn chip-accent" data-action="toggle-xr">🥽 Enter VR</button>`
+              : ''
+          }
+          <button class="chip-btn" data-action="toggle-menu">
+            ${state.menuCollapsed ? 'Open Menu' : 'Hide Menu'}
+          </button>
+        </div>
+      </header>
+    `;
+
+    const panelHtml = state.menuCollapsed
+      ? this.renderCollapsedHud(state)
+      : `
+      <aside class="clubhouse-panel" aria-label="Clubhouse Menu">
+        <nav class="tab-bar" role="tablist">
+          ${this.renderTab('home', 'Clubhouse', state.activeTab)}
+          ${this.renderTab('solo', 'Solo', state.activeTab)}
+          ${this.renderTab('multiplayer', activeRoom ? `Room (${activeRoom.players.length})` : 'Multiplayer', state.activeTab)}
+          ${this.renderTab('designer', 'Designer', state.activeTab)}
+          ${this.renderTab('settings', 'Settings', state.activeTab)}
+        </nav>
+        <div class="tab-body">
+          ${this.renderTabBody(state)}
+        </div>
+      </aside>
+    `;
+
+    this.root.innerHTML = `${topBarHtml}${bannerHtml}${panelHtml}`;
+    this.bindEvents(state);
+  }
+
+  private renderCollapsedHud(state: AppUiState): string {
+    if (!state.putting.active) {
+      return `
+        ${state.pointerLocked ? '<div class="crosshair" aria-hidden="true"></div>' : ''}
+        <div class="roam-hint">
+          ${
+            state.pointerLocked
+              ? 'Move mouse to look • WASD to walk • Esc to unlock cursor'
+              : 'Click scene to mouse-look & walk (WASD) • Or click ⛳ Putt above'
+          }
+        </div>
+      `;
+    }
+
+    const p = state.putting;
+    const isMobile = state.platform === 'mobile';
+    const isMotion = isMobile && state.settings.mobileSwingMode === 'motion';
+
+    const sunkCard = p.sunk
+      ? `
+        <div class="sunk-toast">
+          <strong>⛳ Sunk ${escapeHtml(p.sunkCupLabel ?? 'Cup')}!</strong>
+          <span>${p.strokes} stroke${p.strokes === 1 ? '' : 's'}</span>
+          <button class="primary-btn" data-action="reset-ball">Drop Ball on Tee</button>
+        </div>
+      `
+      : '';
+
+    const desktopBar = `
+      <div class="putt-hud-bar">
+        <span class="stroke-badge">Strokes: <strong>${p.strokes}</strong></span>
+        <span class="putt-hint">
+          ${
+            p.placingBall
+              ? 'Click anywhere on the green to drop your ball (P or Esc to cancel)'
+              : p.ballAtRest
+                ? p.armed
+                  ? 'Pull back & push mouse forward through the ball!'
+                  : 'Hold Left Click & push mouse forward • Right-Drag / A-D aim • P place ball • Tab overview'
+                : 'Ball rolling…'
+          }
+        </span>
+        <button class="chip-btn ${p.placingBall ? 'chip-accent' : ''}" data-action="place-ball">📍 Place (P)</button>
+        <button class="chip-btn" data-action="align-cup">Aim Cup (R)</button>
+        <button class="chip-btn" data-action="toggle-aerial">Overview (Tab)</button>
+      </div>
+    `;
+
+    const mobileTouchControls = `
+      <div class="mobile-putt-hud">
+        <div class="mobile-putt-row">
+          <span class="stroke-badge">Strokes: <strong>${p.strokes}</strong></span>
+          <button class="chip-btn ${p.placingBall ? 'chip-accent' : ''}" data-action="place-ball">📍 Place</button>
+          <button class="chip-btn" data-action="align-cup">Aim</button>
+          <button class="chip-btn" data-action="switch-mobile-swing">Magic Window</button>
+        </div>
+        ${
+          p.placingBall
+            ? `<div class="roam-hint">Tap anywhere on the green to place your ball</div>`
+            : `<div id="touch-putt-pad" class="touch-putt-pad ${p.armed ? 'armed' : ''}">
+                 ${p.ballAtRest ? (p.armed ? 'SWIPE UP & AIM ARC TO PUTT' : 'SWIPE UP FROM HERE TO PUTT') : 'BALL ROLLING…'}
+               </div>`
+        }
+      </div>
+    `;
+
+    const mobileMotionControls = `
+      <div class="magic-window-hud">
+        <div class="magic-top-strip">
+          <span class="stroke-badge">Strokes: <strong>${p.strokes}</strong></span>
+          <button class="chip-btn" data-action="aim-left">◀ Aim</button>
+          <button class="chip-btn" data-action="aim-right">Aim ▶</button>
+          <button class="chip-btn" data-action="flip-motion-side">Flip L/R</button>
+          <button class="chip-btn" data-action="switch-mobile-swing">Touch</button>
+        </div>
+        ${
+          p.motionPermission === 'unknown'
+            ? `<button class="primary-btn magic-perm-btn" data-action="enable-motion">Enable Phone Motion Sensors</button>`
+            : p.motionPermission === 'denied' || p.motionPermission === 'unsupported'
+              ? `<div class="roam-hint">Motion sensors unavailable — switch to Touch Mode above.</div>`
+              : `<button id="motion-arm-btn" class="motion-arm-btn ${p.armed ? 'armed' : ''}">
+                   ${
+                     p.armed
+                       ? 'ARMED — SWING TOWARD HOLE'
+                       : 'HOLD TO ARM • TILT UP TO LOOK AT HOLE'
+                   }
+                 </button>`
+        }
+      </div>
+    `;
+
+    return `
+      ${sunkCard}
+      ${isMobile ? (isMotion ? mobileMotionControls : mobileTouchControls) : desktopBar}
+    `;
+  }
+
+  private renderTab(id: AppUiState['activeTab'], label: string, active: string): string {
+    return `<button class="tab-btn ${id === active ? 'active' : ''}" data-tab="${id}" role="tab" aria-selected="${id === active}">${escapeHtml(label)}</button>`;
+  }
+
+  private renderTabBody(state: AppUiState): string {
+    switch (state.activeTab) {
+      case 'home':
+        return this.renderHomeTab(state);
+      case 'solo':
+        return this.renderSoloTab(state);
+      case 'multiplayer':
+        return this.renderMultiplayerTab(state);
+      case 'designer':
+        return this.renderDesignerTab();
+      case 'settings':
+        return this.renderSettingsTab(state);
+    }
+  }
+
+  private renderHomeTab(state: AppUiState): string {
+    const roomSummary = state.activeRoom
+      ? `Connected to <strong>${escapeHtml(state.activeRoom.name)}</strong> (Code: <code>${escapeHtml(state.activeRoom.code ?? '—')}</code>)`
+      : state.lobbyAvailable
+        ? state.authUser
+          ? `Signed in to Lobby as <strong>${escapeHtml(state.authUser.alias)}</strong>.`
+          : 'Connect to Lobby to play courses with spatial voice chat.'
+        : 'Offline Mode — Solo play & Course Designer ready anytime.';
+
+    return `
+      <div class="section">
+        <h1 class="panel-title">Welcome to the Clubhouse</h1>
+        <p class="muted">${roomSummary}</p>
+        <div class="card-grid">
+          <button class="action-card accent-green" data-action="goto-solo">
+            <strong>Play Solo</strong>
+            <span>Practice green & built-in courses offline</span>
+          </button>
+          <button class="action-card accent-indigo" data-action="goto-multiplayer">
+            <strong>${state.activeRoom ? 'Open Active Room' : 'Multiplayer Lobby'}</strong>
+            <span>Spatial voice chat, Turn-Based or Simultaneous</span>
+          </button>
+          <button class="action-card accent-amber" data-action="enter-designer">
+            <strong>Course Designer</strong>
+            <span>Modular pieces + arbitrary curves & elevation</span>
+          </button>
+          <button class="action-card accent-sky" data-action="start-practice-putt">
+            <strong>Practice Putting</strong>
+            <span>Putt live into all 3 recessed cups right now!</span>
+          </button>
+        </div>
+      </div>
+    `;
+  }
+
+  private renderSoloTab(state: AppUiState): string {
+    const cards = state.courses
+      .map(
+        (c) => `
+      <label class="radio-card ${state.selectedSoloCourseId === c.id ? 'selected' : ''}">
+        <input type="radio" name="solo-course" value="${escapeHtml(c.id)}" ${state.selectedSoloCourseId === c.id ? 'checked' : ''} />
+        <div>
+          <strong>${escapeHtml(c.name)}</strong>
+          <div class="muted small">${escapeHtml(c.description)} • ${c.holeCount} hole${c.holeCount === 1 ? '' : 's'}</div>
+        </div>
+      </label>
+    `
+      )
+      .join('');
+
+    return `
+      <div class="section">
+        <h2 class="panel-subtitle">Solo Play (Offline Ready)</h2>
+        <div class="stack">${cards}</div>
+        <button class="primary-btn" data-action="start-solo">Launch Selected Course</button>
+      </div>
+    `;
+  }
+
+  private renderMultiplayerTab(state: AppUiState): string {
+    if (!state.lobbyAvailable) {
+      return `
+        <div class="section">
+          <h2 class="panel-subtitle">Multiplayer Offline</h2>
+          <p class="muted">
+            Unable to load Lobby SDK from <code>https://lobby.serializer.ca/lobby.min.js</code>.
+            Check your connection and reload to create or join rooms.
+          </p>
+        </div>
+      `;
+    }
+
+    if (!state.authUser) {
+      return `
+        <div class="section">
+          <h2 class="panel-subtitle">Connect with Lobby</h2>
+          <p class="muted">
+            Sign in with Lobby to create or join PuttPutt rooms, sync custom courses with friends,
+            and talk with 3D spatial voice chat.
+          </p>
+          ${
+            state.pendingInviteCode
+              ? `<p class="invite-note">Invite code detected: <code>${escapeHtml(state.pendingInviteCode)}</code> — sign in to join automatically.</p>`
+              : ''
+          }
+          <button class="primary-btn" data-action="lobby-signin" ${state.authLoading ? 'disabled' : ''}>
+            ${state.authLoading ? 'Signing in…' : 'Sign In via Lobby'}
+          </button>
+        </div>
+      `;
+    }
+
+    if (state.activeRoom) {
+      return this.renderActiveRoom(state);
+    }
+
+    const roomRows =
+      state.rooms.length === 0
+        ? `<p class="muted small">${state.roomsLoading ? 'Loading rooms…' : 'No open rooms yet. Create one below!'}</p>`
+        : state.rooms
+            .map(
+              (r) => `
+          <div class="room-row">
+            <div>
+              <strong>${escapeHtml(r.name)}</strong>
+              <div class="muted small">
+                ${escapeHtml(r.description || r.visibility)} • Code: <code>${escapeHtml(r.code ?? '—')}</code>
+              </div>
+            </div>
+            <button class="secondary-btn" data-join-room-id="${r.id}">Join</button>
+          </div>
+        `
+            )
+            .join('');
+
+    return `
+      <div class="section">
+        <div class="row-between">
+          <div>
+            <strong>${escapeHtml(state.authUser.alias)}</strong>
+            <span class="muted small">@${escapeHtml(state.authUser.username)}</span>
+          </div>
+          <button class="text-btn" data-action="lobby-logout">Log Out</button>
+        </div>
+
+        <div class="divider"></div>
+
+        <h3 class="section-heading">Join by Room Code</h3>
+        <div class="inline-form">
+          <input id="join-code-input" class="text-input" placeholder="e.g. ABC123" value="${escapeHtml(this.joinCodeDraft || state.pendingInviteCode || '')}" maxlength="16" />
+          <button class="secondary-btn" data-action="join-by-code">Join</button>
+        </div>
+
+        <div class="divider"></div>
+
+        <h3 class="section-heading">Create Room</h3>
+        <div class="stack-sm">
+          <input id="create-room-name" class="text-input" placeholder="Room name" value="${escapeHtml(this.roomNameDraft)}" maxlength="48" />
+          <div class="two-col">
+            <select id="create-room-vis" class="select-input">
+              <option value="public" ${this.roomVisibilityDraft === 'public' ? 'selected' : ''}>Public</option>
+              <option value="friends" ${this.roomVisibilityDraft === 'friends' ? 'selected' : ''}>Friends Only</option>
+              <option value="private" ${this.roomVisibilityDraft === 'private' ? 'selected' : ''}>Private (Code)</option>
+            </select>
+            <select id="create-room-mode" class="select-input">
+              <option value="simultaneous" ${this.roomModeDraft === 'simultaneous' ? 'selected' : ''}>Simultaneous</option>
+              <option value="turn_based" ${this.roomModeDraft === 'turn_based' ? 'selected' : ''}>Turn-Based</option>
+            </select>
+          </div>
+          <label class="checkbox-row">
+            <input id="create-room-collisions" type="checkbox" ${this.roomCollisionsDraft ? 'checked' : ''} />
+            <span>Enable ball-to-ball collisions</span>
+          </label>
+          <button class="primary-btn" data-action="create-room">Create & Enter Room</button>
+        </div>
+
+        <div class="divider"></div>
+
+        <div class="row-between">
+          <h3 class="section-heading">Open Rooms</h3>
+          <button class="text-btn" data-action="refresh-rooms">Refresh</button>
+        </div>
+        <div class="stack-sm">${roomRows}</div>
+      </div>
+    `;
+  }
+
+  private renderActiveRoom(state: AppUiState): string {
+    const room = state.activeRoom!;
+    const voice = state.voice;
+    const peerVoiceMap = new Map(voice.participants.map((p) => [p.clientId, p]));
+
+    const playerRows = room.players
+      .map((p) => {
+        const vp = peerVoiceMap.get(p.clientId);
+        const isSelf = p.clientId === room.localClientId;
+        const speaking = isSelf ? voice.speaking : Boolean(vp?.speaking);
+        const volPct = Math.round((vp?.volume ?? 1) * 100);
+        return `
+          <div class="player-row ${speaking ? 'speaking' : ''}">
+            <div class="player-info">
+              <span class="swatch" style="background:${escapeHtml(p.avatarColor)}"></span>
+              <div>
+                <strong>${escapeHtml(p.alias)}${isSelf ? ' (You)' : ''}</strong>
+                <div class="muted small">${escapeHtml(p.platform.toUpperCase())}${p.clientId === room.config.hostClientId ? ' • Host' : ''}</div>
+              </div>
+            </div>
+            ${
+              !isSelf && voice.connected && vp
+                ? `<div class="peer-audio-controls">
+                     <input type="range" min="0" max="200" value="${volPct}" data-peer-vol="${escapeHtml(p.clientId)}" aria-label="Volume for ${escapeHtml(p.alias)}" />
+                     <button class="icon-btn" data-peer-mute="${escapeHtml(p.clientId)}" data-muted="${vp.muted ? '1' : '0'}">${vp.muted ? '🔇' : '🔊'}</button>
+                   </div>`
+                : ''
+            }
+          </div>
+        `;
+      })
+      .join('');
+
+    return `
+      <div class="section">
+        <div class="row-between">
+          <div>
+            <h2 class="panel-subtitle">${escapeHtml(room.name)}</h2>
+            <div class="muted small">
+              Code: <code>${escapeHtml(room.code ?? '—')}</code>
+              ${room.code ? `<button class="text-btn" data-action="copy-invite">Copy Invite Link</button>` : ''}
+            </div>
+          </div>
+          <button class="danger-btn" data-action="leave-room">Leave</button>
+        </div>
+
+        <div class="divider"></div>
+
+        <h3 class="section-heading">3D Spatial Voice Chat</h3>
+        <div class="voice-controls">
+          ${
+            !voice.connected
+              ? `
+                <button class="primary-btn" data-action="voice-join">Join Spatial Voice</button>
+                <button class="secondary-btn" data-action="voice-listen">Listen Only</button>
+              `
+              : `
+                <button class="secondary-btn" data-action="voice-mute">
+                  ${voice.receiveOnly ? 'Listen-Only' : voice.muted ? 'Unmute Mic' : 'Mute Mic'}
+                </button>
+                <button class="secondary-btn" data-action="voice-spatial-toggle">
+                  Audio: ${voice.spatialMode === 'spatial' ? '3D Spatial' : 'Global Radio'}
+                </button>
+                <button class="text-btn" data-action="voice-leave">Disconnect</button>
+              `
+          }
+        </div>
+        ${voice.lastError ? `<p class="muted small">${escapeHtml(voice.lastError)}</p>` : ''}
+
+        <div class="divider"></div>
+
+        <h3 class="section-heading">Room Rules</h3>
+        <div class="two-col">
+          <select id="active-room-mode" class="select-input">
+            <option value="simultaneous" ${room.config.mode === 'simultaneous' ? 'selected' : ''}>Simultaneous</option>
+            <option value="turn_based" ${room.config.mode === 'turn_based' ? 'selected' : ''}>Turn-Based</option>
+          </select>
+          <label class="checkbox-row">
+            <input id="active-room-collisions" type="checkbox" ${room.config.ballCollisions ? 'checked' : ''} />
+            <span>Ball Collisions</span>
+          </label>
+        </div>
+
+        <div class="divider"></div>
+
+        <h3 class="section-heading">Players in Clubhouse (${room.players.length})</h3>
+        <div class="stack-sm">${playerRows || '<p class="muted small">Syncing players…</p>'}</div>
+
+        <div class="divider"></div>
+        <button class="primary-btn" data-action="start-room-match">Start Round on Course</button>
+      </div>
+    `;
+  }
+
+  private renderDesignerTab(): string {
+    return `
+      <div class="section">
+        <h2 class="panel-subtitle">Hybrid 3D Course Designer</h2>
+        <p class="muted">
+          Author custom holes by snapping together modular pieces (straights, curves, ramps, pads)
+          alongside arbitrary curved splines, sculpted polygon greens, obstacles, and props.
+        </p>
+        <p class="muted small">
+          The unified geometry compiler is active now (powering this 3D Clubhouse). Interactive
+          Course Designer authoring tools land in Phase 4 of <code>docs/PLAN.md</code>.
+        </p>
+        <button class="primary-btn" data-action="enter-designer">Open Designer Preview</button>
+      </div>
+    `;
+  }
+
+  private renderSettingsTab(state: AppUiState): string {
+    const s = state.settings;
+    return `
+      <div class="section stack-sm">
+        <h2 class="panel-subtitle">Controls & Comfort Settings</h2>
+
+        <label class="field-row">
+          <span>Shadow Quality</span>
+          <select id="setting-shadows" class="select-input">
+            <option value="off" ${s.shadowQuality === 'off' ? 'selected' : ''}>Off (Fastest)</option>
+            <option value="low" ${s.shadowQuality === 'low' ? 'selected' : ''}>Low (1024 — VR/Balanced)</option>
+            <option value="high" ${s.shadowQuality === 'high' ? 'selected' : ''}>High (2048 — Crisp)</option>
+          </select>
+        </label>
+
+        <label class="field-row">
+          <span>Locomotion (VR / Roam)</span>
+          <select id="setting-locomotion" class="select-input">
+            <option value="smooth_walk" ${s.locomotionMode === 'smooth_walk' ? 'selected' : ''}>Smooth Walk</option>
+            <option value="teleport" ${s.locomotionMode === 'teleport' ? 'selected' : ''}>Teleport Arc</option>
+          </select>
+        </label>
+
+        <label class="field-row">
+          <span>VR Turning</span>
+          <select id="setting-turn" class="select-input">
+            <option value="snap" ${s.turnMode === 'snap' ? 'selected' : ''}>Snap Turn (${s.snapTurnDeg}°)</option>
+            <option value="smooth" ${s.turnMode === 'smooth' ? 'selected' : ''}>Smooth Turn</option>
+          </select>
+        </label>
+
+        <label class="field-row">
+          <span>Walk Speed (${s.walkSpeed.toFixed(1)} m/s)</span>
+          <input id="setting-walk-speed" type="range" min="1.5" max="4.5" step="0.1" value="${s.walkSpeed}" />
+        </label>
+
+        <label class="field-row">
+          <span>Putter Handedness</span>
+          <select id="setting-hand" class="select-input">
+            <option value="right" ${s.handedness === 'right' ? 'selected' : ''}>Right-Handed</option>
+            <option value="left" ${s.handedness === 'left' ? 'selected' : ''}>Left-Handed</option>
+          </select>
+        </label>
+
+        <label class="field-row">
+          <span>Mobile Swing Mode</span>
+          <select id="setting-mobile-swing" class="select-input">
+            <option value="touch" ${s.mobileSwingMode === 'touch' ? 'selected' : ''}>Touch Swipe</option>
+            <option value="motion" ${s.mobileSwingMode === 'motion' ? 'selected' : ''}>Phone Swing (Magic Window)</option>
+          </select>
+        </label>
+
+        <label class="field-row">
+          <span>Mouse Swing Sensitivity (${s.mouseSensitivity.toFixed(1)}x)</span>
+          <input id="setting-mouse-sens" type="range" min="0.4" max="2.5" step="0.1" value="${s.mouseSensitivity}" />
+        </label>
+
+        <label class="field-row">
+          <span>Avatar & Ball Color</span>
+          <div class="color-pair">
+            <input id="setting-avatar-color" type="color" value="${escapeHtml(s.avatarColor)}" title="Avatar Color" />
+            <input id="setting-ball-color" type="color" value="${escapeHtml(s.ballColor)}" title="Ball Color" />
+          </div>
+        </label>
+      </div>
+    `;
+  }
+
+  private bindEvents(state: AppUiState): void {
+    const handlers = this.store.getHandlers();
+
+    this.root.querySelectorAll<HTMLButtonElement>('[data-tab]').forEach((el) => {
+      el.addEventListener('click', () => {
+        const tab = el.dataset.tab as AppUiState['activeTab'];
+        this.store.setActiveTab(tab);
+        if (tab === 'multiplayer' && state.authUser && !state.activeRoom) {
+          void handlers.refreshRooms?.();
+        }
+      });
+    });
+
+    const onClick = (action: string, fn: () => void) => {
+      const btn = this.root.querySelector(`[data-action="${action}"]`);
+      if (btn) btn.addEventListener('click', fn);
+    };
+
+    onClick('dismiss-banner', () => this.store.setStatusBanner(null));
+    onClick('toggle-menu', () =>
+      this.store.setMenuCollapsed(!state.menuCollapsed)
+    );
+    onClick('toggle-xr', () => void handlers.toggleXr?.());
+    onClick('cam-board', () => handlers.setCameraPreset?.('clubhouse_board'));
+    onClick('cam-green', () => handlers.setCameraPreset?.('practice_green'));
+    onClick('cam-overview', () =>
+      handlers.setCameraPreset?.('island_overview')
+    );
+    onClick('cam-putt', () => handlers.enterPracticePutting?.());
+    onClick('cam-walk', () => {
+      this.store.setMenuCollapsed(true);
+      handlers.enterFreeWalk?.();
+    });
+    onClick('reset-ball', () => handlers.resetBallToTee?.());
+    onClick('place-ball', () => handlers.togglePlaceBallMode?.());
+    onClick('align-cup', () => handlers.alignAimToCup?.());
+    onClick('toggle-aerial', () => handlers.toggleAerialPreview?.());
+    onClick('aim-left', () => handlers.nudgeAimYaw?.(0.12));
+    onClick('aim-right', () => handlers.nudgeAimYaw?.(-0.12));
+    onClick('enable-motion', () => void handlers.requestMotionSensors?.());
+    onClick('switch-mobile-swing', () => {
+      const next =
+        state.settings.mobileSwingMode === 'motion' ? 'touch' : 'motion';
+      handlers.updateSettings?.({ mobileSwingMode: next });
+      handlers.enterPracticePutting?.();
+    });
+
+    // Touch swipe Putt Pad listener
+    const touchPad = this.root.querySelector<HTMLElement>('#touch-putt-pad');
+    if (touchPad) {
+      touchPad.addEventListener(
+        'touchstart',
+        (e) => {
+          e.preventDefault();
+          const t = e.changedTouches[0];
+          if (t) handlers.beginTouchPadSwing?.(t);
+        },
+        { passive: false }
+      );
+    }
+
+    // Unobtrusive side/corner Hold-to-Arm button for Magic Window phone swing
+    const motionArmBtn =
+      this.root.querySelector<HTMLButtonElement>('#motion-arm-btn');
+    if (motionArmBtn) {
+      motionArmBtn.addEventListener('pointerdown', (e) => {
+        e.preventDefault();
+        handlers.setMotionArmed?.(true);
+      });
+      const disarm = () => handlers.setMotionArmed?.(false);
+      motionArmBtn.addEventListener('pointerup', disarm);
+      motionArmBtn.addEventListener('pointercancel', disarm);
+      motionArmBtn.addEventListener('pointerleave', disarm);
+    }
+    onClick('flip-motion-side', () => handlers.flipMotionSide?.());
+    onClick('quick-voice', () => {
+      if (state.voice.connected) {
+        handlers.toggleVoiceMute?.();
+      } else {
+        void handlers.connectVoice?.(false);
+      }
+    });
+
+    onClick('goto-solo', () => this.store.setActiveTab('solo'));
+    onClick('goto-multiplayer', () => {
+      this.store.setActiveTab('multiplayer');
+      if (state.authUser && !state.activeRoom) {
+        void handlers.refreshRooms?.();
+      }
+    });
+    onClick('enter-designer', () => handlers.enterCourseDesigner?.());
+    onClick('start-practice-putt', () => handlers.enterPracticePutting?.());
+
+    // Solo tab
+    this.root
+      .querySelectorAll<HTMLInputElement>('input[name="solo-course"]')
+      .forEach((radio) => {
+        radio.addEventListener('change', () => {
+          this.store.setSelectedSoloCourse(radio.value);
+        });
+      });
+    onClick('start-solo', () =>
+      handlers.startSoloCourse?.(this.store.getState().selectedSoloCourseId)
+    );
+
+    // Multiplayer auth & lobby actions
+    onClick('lobby-signin', () => void handlers.signIn?.());
+    onClick('lobby-logout', () => void handlers.logout?.());
+    onClick('refresh-rooms', () => void handlers.refreshRooms?.());
+
+    const joinCodeInput =
+      this.root.querySelector<HTMLInputElement>('#join-code-input');
+    if (joinCodeInput) {
+      joinCodeInput.addEventListener('input', () => {
+        this.joinCodeDraft = joinCodeInput.value.toUpperCase();
+      });
+    }
+    onClick('join-by-code', () => {
+      const code = (joinCodeInput?.value || this.joinCodeDraft).trim();
+      if (code) {
+        void handlers.joinRoom?.({ code: code.toUpperCase() });
+      }
+    });
+
+    const nameInput =
+      this.root.querySelector<HTMLInputElement>('#create-room-name');
+    const visSelect =
+      this.root.querySelector<HTMLSelectElement>('#create-room-vis');
+    const modeSelect =
+      this.root.querySelector<HTMLSelectElement>('#create-room-mode');
+    const collCheck = this.root.querySelector<HTMLInputElement>(
+      '#create-room-collisions'
+    );
+
+    nameInput?.addEventListener('input', () => {
+      this.roomNameDraft = nameInput.value;
+    });
+    visSelect?.addEventListener('change', () => {
+      this.roomVisibilityDraft = visSelect.value as RoomVisibility;
+    });
+    modeSelect?.addEventListener('change', () => {
+      this.roomModeDraft = modeSelect.value as GameRoundMode;
+    });
+    collCheck?.addEventListener('change', () => {
+      this.roomCollisionsDraft = collCheck.checked;
+    });
+
+    onClick('create-room', () => {
+      void handlers.createRoom?.({
+        name: nameInput?.value || this.roomNameDraft,
+        visibility:
+          (visSelect?.value as RoomVisibility) || this.roomVisibilityDraft,
+        mode: (modeSelect?.value as GameRoundMode) || this.roomModeDraft,
+        ballCollisions: collCheck?.checked ?? this.roomCollisionsDraft,
+      });
+    });
+
+    this.root
+      .querySelectorAll<HTMLButtonElement>('[data-join-room-id]')
+      .forEach((btn) => {
+        btn.addEventListener('click', () => {
+          const roomId = Number(btn.dataset.joinRoomId);
+          if (Number.isFinite(roomId)) {
+            void handlers.joinRoom?.({ roomId });
+          }
+        });
+      });
+
+    // Active room controls
+    onClick('leave-room', () => void handlers.leaveRoom?.());
+    onClick('copy-invite', () => {
+      const code = state.activeRoom?.code;
+      if (!code || typeof window === 'undefined') return;
+      const url = new URL(window.location.href);
+      url.searchParams.set('room', code);
+      void navigator.clipboard?.writeText(url.toString());
+      this.store.setStatusBanner({
+        kind: 'success',
+        text: `Invite link copied for room ${code}!`,
+      });
+    });
+    onClick('voice-join', () => void handlers.connectVoice?.(false));
+    onClick('voice-listen', () => void handlers.connectVoice?.(true));
+    onClick('voice-mute', () => handlers.toggleVoiceMute?.());
+    onClick('voice-leave', () => handlers.disconnectVoice?.());
+    onClick('voice-spatial-toggle', () => {
+      const next =
+        state.voice.spatialMode === 'spatial' ? 'global' : 'spatial';
+      handlers.updateSettings?.({ spatialVoiceMode: next });
+      void handlers.updateRoomConfig?.({ spatialVoiceMode: next });
+    });
+
+    const activeModeSel =
+      this.root.querySelector<HTMLSelectElement>('#active-room-mode');
+    activeModeSel?.addEventListener('change', () => {
+      void handlers.updateRoomConfig?.({
+        mode: activeModeSel.value as GameRoundMode,
+      });
+    });
+
+    const activeCollCheck = this.root.querySelector<HTMLInputElement>(
+      '#active-room-collisions'
+    );
+    activeCollCheck?.addEventListener('change', () => {
+      void handlers.updateRoomConfig?.({
+        ballCollisions: activeCollCheck.checked,
+      });
+    });
+
+    this.root
+      .querySelectorAll<HTMLInputElement>('[data-peer-vol]')
+      .forEach((slider) => {
+        slider.addEventListener('input', () => {
+          const cid = slider.dataset.peerVol!;
+          handlers.setPeerVolume?.(cid, Number(slider.value) / 100);
+        });
+      });
+
+    this.root
+      .querySelectorAll<HTMLButtonElement>('[data-peer-mute]')
+      .forEach((btn) => {
+        btn.addEventListener('click', () => {
+          const cid = btn.dataset.peerMute!;
+          const currentlyMuted = btn.dataset.muted === '1';
+          handlers.togglePeerMute?.(cid, !currentlyMuted);
+        });
+      });
+
+    onClick('start-room-match', () => void handlers.startRoomMatch?.());
+
+    // Settings controls
+    this.root
+      .querySelector<HTMLSelectElement>('#setting-shadows')
+      ?.addEventListener('change', (e) => {
+        const val = (e.target as HTMLSelectElement).value as
+          | 'off'
+          | 'low'
+          | 'high';
+        handlers.updateSettings?.({ shadowQuality: val });
+      });
+
+    this.root
+      .querySelector<HTMLSelectElement>('#setting-locomotion')
+      ?.addEventListener('change', (e) => {
+        const val = (e.target as HTMLSelectElement).value as
+          | 'smooth_walk'
+          | 'teleport';
+        handlers.updateSettings?.({ locomotionMode: val });
+      });
+
+    this.root
+      .querySelector<HTMLSelectElement>('#setting-turn')
+      ?.addEventListener('change', (e) => {
+        const val = (e.target as HTMLSelectElement).value as 'snap' | 'smooth';
+        handlers.updateSettings?.({ turnMode: val });
+      });
+
+    this.root
+      .querySelector<HTMLInputElement>('#setting-walk-speed')
+      ?.addEventListener('input', (e) => {
+        handlers.updateSettings?.({
+          walkSpeed: Number((e.target as HTMLInputElement).value),
+        });
+      });
+
+    this.root
+      .querySelector<HTMLSelectElement>('#setting-hand')
+      ?.addEventListener('change', (e) => {
+        handlers.updateSettings?.({
+          handedness: (e.target as HTMLSelectElement).value as 'right' | 'left',
+        });
+      });
+
+    this.root
+      .querySelector<HTMLSelectElement>('#setting-mobile-swing')
+      ?.addEventListener('change', (e) => {
+        handlers.updateSettings?.({
+          mobileSwingMode: (e.target as HTMLSelectElement).value as
+            | 'touch'
+            | 'motion',
+        });
+      });
+
+    this.root
+      .querySelector<HTMLInputElement>('#setting-mouse-sens')
+      ?.addEventListener('input', (e) => {
+        handlers.updateSettings?.({
+          mouseSensitivity: Number((e.target as HTMLInputElement).value),
+        });
+      });
+
+    this.root
+      .querySelector<HTMLInputElement>('#setting-avatar-color')
+      ?.addEventListener('change', (e) => {
+        handlers.updateSettings?.({
+          avatarColor: (e.target as HTMLInputElement).value,
+        });
+      });
+
+    this.root
+      .querySelector<HTMLInputElement>('#setting-ball-color')
+      ?.addEventListener('change', (e) => {
+        handlers.updateSettings?.({
+          ballColor: (e.target as HTMLInputElement).value,
+        });
+      });
+  }
+
+  dispose(): void {
+    this.unsubscribe();
+    this.root.innerHTML = '';
+  }
+}

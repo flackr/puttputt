@@ -849,6 +849,11 @@ export class DomUiController {
           </select>
         </label>
 
+        <label class="checkbox-row">
+          <input id="setting-occlusion-fade" type="checkbox" ${s.occlusionFade ? 'checked' : ''} />
+          <span>Fade blocking structures while aiming (Desktop/Touch)</span>
+        </label>
+
         <label class="field-row">
           <span>Locomotion (VR / Roam)</span>
           <select id="setting-locomotion" class="select-input">
@@ -1216,6 +1221,11 @@ export class DomUiController {
             | 'off'
             | 'low'
             | 'high',
+        });
+        return;
+      case 'setting-occlusion-fade':
+        handlers.updateSettings?.({
+          occlusionFade: (el as HTMLInputElement).checked,
         });
         return;
       case 'setting-locomotion':

@@ -6,6 +6,7 @@ import type {
   Vec3Tuple,
 } from '../core/types.ts';
 import { MovingObstacleController } from '../physics/moving-obstacles.ts';
+import { applyCameraOcclusionFade } from '../scene/camera-occlusion.ts';
 import { createMaterialLibrary, type MaterialLibrary } from '../scene/materials.ts';
 import { buildPropObject } from '../scene/props.ts';
 import {
@@ -662,10 +663,12 @@ function buildCupVisual(
       new THREE.BufferAttribute(pennantVerts, 3)
     );
     pennantGeo.computeVertexNormals();
-    const pennantMat = new THREE.MeshLambertMaterial({
-      color: cup.flagColor ?? '#ef4444',
-      flatShading: true,
-    });
+    const pennantMat = applyCameraOcclusionFade(
+      new THREE.MeshLambertMaterial({
+        color: cup.flagColor ?? '#ef4444',
+        flatShading: true,
+      })
+    );
     const pennant = new THREE.Mesh(pennantGeo, pennantMat);
     pennant.castShadow = true;
     flagStick.add(pennant);

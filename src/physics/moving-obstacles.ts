@@ -8,6 +8,7 @@ import {
   resolveSlidingGateSpec,
   type ObstacleInstance,
 } from '../course/schema.ts';
+import { applyCameraOcclusionFade } from '../scene/camera-occlusion.ts';
 
 interface BoxPart {
   // Local half-extents of dynamic collider box
@@ -144,22 +145,30 @@ export class MovingObstacleController {
   constructor(obstacles: readonly ObstacleInstance[]) {
     this.group.name = 'moving-obstacles';
 
-    const woodMat = new THREE.MeshLambertMaterial({
-      color: 0xa16236,
-      flatShading: true,
-    });
-    const creamMat = new THREE.MeshLambertMaterial({
-      color: 0xf4efe4,
-      flatShading: true,
-    });
-    const accentMat = new THREE.MeshLambertMaterial({
-      color: 0xd9483b,
-      flatShading: true,
-    });
-    const metalMat = new THREE.MeshLambertMaterial({
-      color: 0x475569,
-      flatShading: true,
-    });
+    const woodMat = applyCameraOcclusionFade(
+      new THREE.MeshLambertMaterial({
+        color: 0xa16236,
+        flatShading: true,
+      })
+    );
+    const creamMat = applyCameraOcclusionFade(
+      new THREE.MeshLambertMaterial({
+        color: 0xf4efe4,
+        flatShading: true,
+      })
+    );
+    const accentMat = applyCameraOcclusionFade(
+      new THREE.MeshLambertMaterial({
+        color: 0xd9483b,
+        flatShading: true,
+      })
+    );
+    const metalMat = applyCameraOcclusionFade(
+      new THREE.MeshLambertMaterial({
+        color: 0x475569,
+        flatShading: true,
+      })
+    );
     this.disposables.push(woodMat, creamMat, accentMat, metalMat);
 
     for (const obs of obstacles) {

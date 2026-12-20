@@ -64,6 +64,10 @@ import { WalkableCollider } from './physics/walkable.ts';
 import { PhysicsWorld, type BallState } from './physics/world.ts';
 import { AvatarManager, type RemoteAvatarInput } from './scene/avatars.ts';
 import { BallVisual } from './scene/ball-visuals.ts';
+import {
+  resetCameraOcclusion,
+  stepCameraOcclusion,
+} from './scene/camera-occlusion.ts';
 import { CameraRigController, type WorldPose } from './scene/camera-rig.ts';
 import { PutterVisual } from './scene/putter-visual.ts';
 import { RemoteBallManager } from './scene/remote-balls.ts';
@@ -671,6 +675,7 @@ async function boot(): Promise<void> {
       new WalkableCollider(activeHole.staticTriangles)
     );
     ballVisual.clearTrail();
+    resetCameraOcclusion();
     alignAimToNearestCup();
     if (!options.preserveCamera) {
       cameraRig.snapToHoleTee(activeHole.tee.position, aimYawRad);
@@ -880,6 +885,7 @@ async function boot(): Promise<void> {
   const dropBallAtPointAndPutt = (pt: Vec3Tuple, enterPlaytest = false): void => {
     physics.resetBall(LOCAL_BALL_ID, [pt[0], pt[1], pt[2]], false);
     ballVisual.clearTrail();
+    resetCameraOcclusion();
     alignAimToNearestCup();
     if (enterPlaytest && store.getState().mode === 'designer') {
       designerEngine.setPlaytesting(true);
@@ -2353,13 +2359,16 @@ async function boot(): Promise<void> {
         spectateBallScratch
       );
       const cupPos = activeHole.cups[0]?.position ?? activeHole.tee.position;
+      const isOverview = currentState.match.spectateView === 'overview';
       cameraRig.updateSpectateCamera(
         dt,
         targetPos,
         cupPos,
         activeHole.bounds,
-        currentState.match.spectateView === 'overview'
+        isOverview
       );
+      // Fade cleanly back to solid while spectating (no moving-ball distraction)
+      stepCameraOcclusion(dt, false, sceneRenderer.camera.position, targetPos);
     } else if (
       !presenting &&
       currentState.putting.active &&
@@ -2373,8 +2382,30 @@ async function boot(): Promise<void> {
         localBall.atRest,
         useMagic ? motionSwing.getMagicWindowPose(aimYawRad, magicPose) : undefined
       );
+      // Smoothly fade obstructing structures & elevated greens over 500ms ONLY while
+      // aiming at rest in non-free-look putting (Desktop & Mobile Touch Swipe),
+      // and smoothly fade back in over 500ms once the ball starts rolling!
+      if (!currentState.settings.occlusionFade) {
+        resetCameraOcclusion();
+      } else {
+        const wantAimOcclusion =
+          cameraRig.getMode() === 'putting' &&
+          localBall.atRest &&
+          !localBall.sunk;
+        stepCameraOcclusion(
+          dt,
+          wantAimOcclusion,
+          sceneRenderer.camera.position,
+          localBall.position
+        );
+      }
     } else {
       cameraRig.update(dt, currentState.settings);
+      if (presenting || !currentState.settings.occlusionFade) {
+        resetCameraOcclusion();
+      } else {
+        stepCameraOcclusion(dt, false);
+      }
     }
 
     sceneRenderer.updateWater(elapsedSec);

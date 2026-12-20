@@ -1,5 +1,6 @@
 import * as THREE from 'three';
 import type { PropInstance } from '../course/schema.ts';
+import { applyCameraOcclusionFade } from './camera-occlusion.ts';
 
 function normalizeScale(scale?: number | [number, number, number]): [number, number, number] {
   if (typeof scale === 'number') return [scale, scale, scale];
@@ -17,10 +18,12 @@ function flatMat(
   const key = String(color);
   let mat = propMaterialCache.get(key);
   if (!mat) {
-    mat = new THREE.MeshLambertMaterial({
-      color,
-      flatShading: true,
-    });
+    mat = applyCameraOcclusionFade(
+      new THREE.MeshLambertMaterial({
+        color,
+        flatShading: true,
+      })
+    );
     propMaterialCache.set(key, mat);
   }
   return mat;
@@ -123,7 +126,7 @@ function buildLantern(): THREE.Group {
 
   const lamp = new THREE.Mesh(
     new THREE.OctahedronGeometry(0.14, 0),
-    new THREE.MeshBasicMaterial({ color: 0xffe49e })
+    applyCameraOcclusionFade(new THREE.MeshBasicMaterial({ color: 0xffe49e }))
   );
   lamp.position.y = 1.78;
   group.add(lamp);

@@ -16,6 +16,7 @@ export interface UserSettings {
   snapTurnDeg: number; // 30 or 45
   comfortVignette: boolean;
   shadowQuality: ShadowQuality;
+  occlusionFade: boolean;
   mobileSwingMode: MobileSwingMode;
   mouseSensitivity: number; // 0.4 .. 2.5
   motionArmLength: number; // virtual pendulum length in meters (0.45 .. 0.9)
@@ -51,6 +52,7 @@ export const DEFAULT_SETTINGS: UserSettings = {
   snapTurnDeg: 45,
   comfortVignette: true,
   shadowQuality: 'high',
+  occlusionFade: true,
   mobileSwingMode: 'touch',
   mouseSensitivity: 1.0,
   motionArmLength: 0.65,
@@ -98,6 +100,10 @@ export function sanitizeSettings(raw: unknown): UserSettings {
       obj.shadowQuality === 'high'
         ? obj.shadowQuality
         : DEFAULT_SETTINGS.shadowQuality,
+    occlusionFade:
+      typeof obj.occlusionFade === 'boolean'
+        ? obj.occlusionFade
+        : DEFAULT_SETTINGS.occlusionFade,
     mobileSwingMode: obj.mobileSwingMode === 'motion' ? 'motion' : 'touch',
     mouseSensitivity:
       typeof obj.mouseSensitivity === 'number' &&

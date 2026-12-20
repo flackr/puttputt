@@ -1,5 +1,6 @@
 import * as THREE from 'three';
 import type { SurfaceMaterialId } from '../core/types.ts';
+import { applyCameraOcclusionFade } from './camera-occlusion.ts';
 
 export interface SurfacePaletteEntry {
   color: number;
@@ -105,12 +106,21 @@ export function createMaterialLibrary(
           }
         : {}),
     });
+    if (matId === 'wood_bumper' || matId === 'stone') {
+      applyCameraOcclusionFade(surfaces[matId]);
+    } else if (matId !== 'water') {
+      // Playable ground surfaces (fairway, sand, ice, boost, rough, oob) only fade
+      // when an elevated hill/ramp/bridge rises ABOVE the ball and blocks aiming!
+      applyCameraOcclusionFade(surfaces[matId], { aboveBallOnly: true });
+    }
   }
 
-  const skirt = new THREE.MeshLambertMaterial({
-    color: new THREE.Color(terrainColorHex),
-    flatShading: true,
-  });
+  const skirt = applyCameraOcclusionFade(
+    new THREE.MeshLambertMaterial({
+      color: new THREE.Color(terrainColorHex),
+      flatShading: true,
+    })
+  );
 
   const cupInner = new THREE.MeshLambertMaterial({
     color: 0x16221c,

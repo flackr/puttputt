@@ -1,5 +1,9 @@
 import * as THREE from 'three';
-import type { AppStore, AppUiState } from './store.ts';
+import {
+  getRoomCourseSaveStatus,
+  type AppStore,
+  type AppUiState,
+} from './store.ts';
 
 interface PanelButton {
   id: string;
@@ -274,9 +278,34 @@ export class VrScorecardPanel {
       (state.activeRoom?.players.length ?? 0) <= 1;
     const btnY = CANVAS_H - 96;
     const btnH = 64;
+    const saveStatus = getRoomCourseSaveStatus(state);
+    const makeSaveButton = (x: number): PanelButton | null => {
+      if (saveStatus === 'none') return null;
+      return {
+        id: 'save-room-course',
+        label:
+          saveStatus === 'saved'
+            ? '✓ Saved'
+            : saveStatus === 'outdated'
+              ? 'Update Map'
+              : 'Save Course',
+        x,
+        y: btnY,
+        w: 224,
+        h: btnH,
+        accent: saveStatus === 'saved' ? '#64748b' : '#38bdf8',
+        onClick: () => {
+          if (saveStatus !== 'saved') {
+            h.saveActiveRoomCourse?.();
+          }
+        },
+      };
+    };
 
     if (m.phase === 'course_complete') {
       const out: PanelButton[] = [];
+      const saveBtn = makeSaveButton(36);
+      if (saveBtn) out.push(saveBtn);
       if (canAdvance) {
         out.push({
           id: 'play-again',
@@ -306,6 +335,8 @@ export class VrScorecardPanel {
     if (m.phase === 'hole_summary') {
       const isLast = m.holeIndex >= m.holeCount - 1;
       const out: PanelButton[] = [];
+      const saveBtn = makeSaveButton(36);
+      if (saveBtn) out.push(saveBtn);
       if (canAdvance) {
         out.push({
           id: 'next-hole',
@@ -356,6 +387,7 @@ export class VrScorecardPanel {
         onClick: () => h.returnToClubhouse?.(),
       },
     ];
+    let nextLeftX = 270;
     if (
       m.isMultiplayer &&
       m.mode === 'turn_based' &&
@@ -365,14 +397,17 @@ export class VrScorecardPanel {
       out.push({
         id: 'skip-turn',
         label: 'Skip Turn',
-        x: 270,
+        x: nextLeftX,
         y: btnY,
         w: 200,
         h: btnH,
         accent: '#f59e0b',
         onClick: () => void h.skipCurrentTurn?.(),
       });
+      nextLeftX += 220;
     }
+    const saveBtn = makeSaveButton(nextLeftX);
+    if (saveBtn) out.push(saveBtn);
     return out;
   }
 
@@ -396,6 +431,7 @@ export class VrScorecardPanel {
       m.isNewPersonalBest ? '1' : '0',
       m.personalBestStrokes ?? '',
       state.activeRoom?.isBroadcaster ? '1' : '0',
+      getRoomCourseSaveStatus(state),
       this.hoveredButtonId ?? '',
       rowsSig,
     ].join('|');

@@ -1,4 +1,8 @@
-import type { AppStore, AppUiState } from './store.ts';
+import {
+  getRoomCourseSaveStatus,
+  type AppStore,
+  type AppUiState,
+} from './store.ts';
 import type {
   RoomVisibility,
   VoicePeerState,
@@ -257,6 +261,19 @@ export class DomUiController {
     `;
   }
 
+  private renderSaveRoomCourseButton(state: AppUiState): string {
+    const status = getRoomCourseSaveStatus(state);
+    if (status === 'none') return '';
+    if (status === 'saved') {
+      return '<button class="secondary-btn" disabled>✓ Saved to My Courses</button>';
+    }
+    const label =
+      status === 'outdated'
+        ? '💾 Update Saved Course'
+        : '💾 Save to My Courses';
+    return `<button class="secondary-btn" data-action="save-room-course">${label}</button>`;
+  }
+
   private renderMatchOverlays(state: AppUiState): string {
     const m = state.match;
     if (m.phase === 'clubhouse') return '';
@@ -294,6 +311,7 @@ export class DomUiController {
             <div class="podium-row">${podium}</div>
             ${this.renderScorecardTable(state)}
             <div class="modal-actions">
+              ${this.renderSaveRoomCourseButton(state)}
               ${canAdvance ? '<button class="primary-btn" data-action="play-again">Play Again</button>' : ''}
               <button class="secondary-btn" data-action="return-clubhouse">Return to Clubhouse</button>
             </div>
@@ -315,6 +333,7 @@ export class DomUiController {
             }
             ${this.renderScorecardTable(state)}
             <div class="modal-actions">
+              ${this.renderSaveRoomCourseButton(state)}
               ${
                 canAdvance
                   ? `<button class="primary-btn" data-action="next-hole">${isLast ? 'View Final Podium' : `Start Hole ${m.holeIndex + 2}`}</button>`
@@ -328,6 +347,7 @@ export class DomUiController {
     }
 
     if (m.scorecardOpen) {
+      const saveBtn = this.renderSaveRoomCourseButton(state);
       return `
         <div class="match-modal-backdrop" data-key="match-modal-scorecard" data-close-scorecard="1">
           <div class="match-modal">
@@ -336,6 +356,7 @@ export class DomUiController {
               <button class="icon-btn" data-action="toggle-scorecard" aria-label="Close">✕</button>
             </div>
             ${this.renderScorecardTable(state)}
+            ${saveBtn ? `<div class="modal-actions">${saveBtn}</div>` : ''}
           </div>
         </div>
       `;
@@ -796,6 +817,12 @@ export class DomUiController {
 
         <h3 class="section-heading">Course & Room Rules</h3>
         <select id="active-room-course" class="select-input">
+          ${
+            room.course &&
+            !state.courses.some((c) => c.id === room.course!.courseId)
+              ? `<option value="${escapeHtml(room.course.courseId)}" selected>${escapeHtml(room.course.courseName)} (${room.course.holeCount} ${room.course.holeCount === 1 ? 'hole' : 'holes'} • Shared)</option>`
+              : ''
+          }
           ${state.courses
             .map(
               (c) =>
@@ -803,6 +830,7 @@ export class DomUiController {
             )
             .join('')}
         </select>
+        ${this.renderSaveRoomCourseButton(state)}
         <div class="two-col">
           <select id="active-room-mode" class="select-input">
             <option value="simultaneous" ${room.config.mode === 'simultaneous' ? 'selected' : ''}>Simultaneous</option>
@@ -1120,6 +1148,9 @@ export class DomUiController {
       }
       case 'start-room-match':
         void handlers.startRoomMatch?.();
+        return;
+      case 'save-room-course':
+        handlers.saveActiveRoomCourse?.();
         return;
       case 'toggle-scorecard':
         handlers.toggleScorecard?.();

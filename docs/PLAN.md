@@ -97,8 +97,18 @@ Build the in-app 3D Course Designer supporting both snap-together modular pieces
 
 ## Phase 5 — Polish, PWA Hardening & Additional Content
 
+- [x] **Playtest QA & Ergonomics Polish:**
+  - [x] VR world-space Clubhouse Board full parity (solo/room course picker, Start Round, Open Rooms, voice, handedness, Exit VR), left/right handedness swap, VR head/spatial-audio world-pose fix, and floating 3D VR Scorecard & Podium.
+  - [x] Speed-dependent fairway rolling friction (full braking at high speed smoothly easing into true rolling glide at low speed).
+  - [x] Proximity avatar opacity fade (`0.55–1.35 m`) so players never block each other's view.
+  - [x] Live post-finish Spectate camera (Follow Ball & Panoramic Hole View + player switcher + VR wrist `Watch <Player>` snap).
+  - [x] Seamless player-leave continuation (peer departure pruning, broadcaster failover, turn-based auto handoff, non-host exit isolation, and fixed Scorecard close button).
+  - [x] Continuous upward mobile touch-swipe putt model (speed & angle, zero mid-gesture DOM teardown) + keyed incremental DOM morphing (`src/ui/dom-morph.ts`) with delegated events and deduplicated spatial voice UI notifications.
+  - [x] Quick **Ball Color** swatch picker across Clubhouse, Solo, Multiplayer Room, Settings, and 3D VR Clubhouse Board (live-synced to peers & saved in `localStorage`).
+  - [x] Smooth 500 ms aiming-only camera occlusion fade (`src/scene/camera-occlusion.ts`) for blocking structures & elevated greens above the ball, with a toggle in Settings.
+  - [x] One-click **Save to My Courses** button (with hash-based Saved/Update detection) across Active Room, Scorecard, Hole Summary, Podium, and 3D VR Scorecard so friends can save shared custom courses to `localStorage`.
 - [ ] Author a second themed 9-hole built-in course (e.g., *Alpine Peaks* or *Sunset Canyon*) utilizing steep banked splines, bridges, and ice/sand surfaces.
-- [ ] Add player customization in the Clubhouse (ball colors/patterns, avatar visor/hat accents, trail colors, saved in `localStorage` and synced via `state.eventual.players`).
+- [ ] Expand player customization in the Clubhouse (ball patterns/trails, avatar visor/hat accents, saved in `localStorage` and synced via `state.eventual.players`).
 - [ ] Tune VR comfort & performance pass: verify 90 fps draw-call budgets, shadow frustum tightening, WebXR controller grip ergonomics, and stereo UI legibility.
 - [ ] Harden PWA offline caching (`public/sw.js` precaching + versioned cache busting, install prompt, mobile landscape/portrait safe-area insets, wake-lock during phone motion putting).
 - [ ] End-to-end QA checklist across Desktop (Chrome/Firefox), Mobile (iOS Safari + Android Chrome Touch & Motion), and WebXR (Meta Quest Browser / WebXR Emulator).

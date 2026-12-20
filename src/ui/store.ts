@@ -156,6 +156,7 @@ export interface UiActionHandlers {
   leaveRoom(): Promise<void>;
   updateRoomConfig(partial: Partial<RoomMatchConfig>): Promise<void>;
   selectRoomCourse(courseId: string): Promise<void>;
+  saveActiveRoomCourse(): void;
   startSoloCourse(courseId: string): void;
   startRoomMatch(): Promise<void>;
   enterCourseDesigner(courseId?: string): void;
@@ -280,6 +281,33 @@ export const DEFAULT_MATCH_HUD: MatchHudState = {
   spectateView: 'follow',
   unfinishedPlayers: [],
 };
+
+export type RoomCourseSaveStatus = 'none' | 'unsaved' | 'outdated' | 'saved';
+
+/**
+ * Checks whether the active multiplayer room has a synced custom course payload
+ * that the local player can save (or update) in their localStorage library.
+ */
+export function getRoomCourseSaveStatus(
+  state: AppUiState
+): RoomCourseSaveStatus {
+  const roomCourse = state.activeRoom?.course;
+  if (
+    !roomCourse ||
+    roomCourse.source !== 'custom' ||
+    !roomCourse.customPayload
+  ) {
+    return 'none';
+  }
+  const saved = state.designer.savedCourses.find(
+    (c) => c.id === roomCourse.courseId
+  );
+  if (!saved) return 'unsaved';
+  if (saved.courseHash && saved.courseHash === roomCourse.courseHash) {
+    return 'saved';
+  }
+  return 'outdated';
+}
 
 /**
  * Shared reactive state store consumed by BOTH the 2D Desktop/Mobile DOM UI

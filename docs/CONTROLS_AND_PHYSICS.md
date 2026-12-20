@@ -35,9 +35,9 @@ export interface PutterHeadState {
 ## 2. Cross-Platform Input Drivers
 
 ### 2.1 VR — WebXR Hand Controllers (`src/input/xr-input.ts`)
-- **Dominant Hand Putter:** Player chooses right or left hand in settings (or auto-switches by pulling the grip/trigger on the other controller).
-- **Auto-Length Tilted Shaft:** Putter shaft tilts strictly along your hand controller's pointing ray and extends down to the actual 3D green/mound/ramp elevation underneath your clubhead (up to `1.35 m` max), keeping the grip glued 1:1 in your hand.
-- **Off-Hand Wrist Menu (`src/ui/vr-wrist-menu.ts`):** Tilt your off-hand wrist toward your eyes (like checking a watch) or press off-hand `B`/`Y` to toggle a compact 3D menu for Snap-to-Ball, Reset to Tee, Walk/Teleport, Snap/Smooth Turn, Voice Mute, and returning to the Clubhouse Board.
+- **Dominant Hand Putter (Left/Right Switchable):** Players can toggle right-handed or left-handed putter mode directly from Settings, the 3D Clubhouse Board, or the off-hand Wrist Menu — swapping which controller holds the putter and which displays the wrist menu.
+- **Auto-Length Tilted Shaft & Swept Club-Ball Impact:** Putter shaft tilts strictly along your hand controller's pointing ray and extends down to the actual 3D green/mound/ramp elevation underneath your clubhead (up to `1.35 m` max), with continuous swept OBB-vs-sphere impact detection so fast VR swings never tunnel past the ball.
+- **Off-Hand Wrist Menu (`src/ui/vr-wrist-menu.ts`) & Floating 3D Scorecard (`src/ui/vr-scorecard.ts`):** Tilt your off-hand wrist toward your eyes (like checking a watch) or press off-hand `B`/`Y` to toggle Snap-to-Ball (switches to `Watch <Player>` when spectating after finishing a hole), Reset/Scorecard, Putter Hand swap, Walk/Teleport, Snap/Smooth Turn, Voice Mute, Next Hole / Clubhouse, and **Exit VR** (for browser OAuth sign-in or first-time microphone permissions). Floating 3D scorecards appear automatically on hole completion/podium or when toggled, including a one-click **Save Course** button for shared custom courses.
 - **Over-the-Shoulder Ball Drop (Practice):** Reach your off-hand near/behind your shoulder and pull the trigger to grab a practice ball; move over any spot on the green and release the trigger to drop it freely!
 - **Velocity Filtering:** Raw XR controller poses can jitter frame-to-frame. Maintain a 35 ms ring buffer of controller pose samples and compute weighted linear velocity + angular velocity so soft tap-ins are smooth and fast swings stay responsive.
 - **Anti-Accidental-Hit Safety:** Optional setting (on by default on tight slopes) where pulling/holding a light grip or stepping into stance arms the putter, or free-swing anytime with the `MIN_STRIKE_SPEED` threshold.
@@ -63,15 +63,13 @@ Designed so putting on desktop requires the same touch, timing, and straightness
   - **Speed Sensitivity:** Directly proportional to real-time mouse velocity (configurable DPI/sensitivity multiplier in Settings), with a subtle visual putter-head shadow & arc so the player feels the physical weight of the swing.
   - Releasing Left Mouse Button before touching the ball cancels the swing cleanly without taking a stroke.
 
-### 2.3 Mobile — Touch Swipe Swing (`src/input/touch-input.ts`)
+### 2.3 Mobile — Continuous Touch Swipe Swing (`src/input/touch-input.ts`)
 - **Camera & Aiming:**
   - Single-finger drag on the upper/side viewport orbits the camera around the ball to aim.
-  - Two-finger pinch zooms; two-finger drag pans/tilts to inspect the hole.
-- **Putting Zone / Direct Swipe Swing:**
-  - Press and hold on the **Putt Pad** (lower-center region) to grip the putter beside the ball.
-  - Slide your thumb **down** (backswing) and smoothly **up** (follow-through) in one continuous motion.
-  - The virtual putter head tracks your finger velocity and lateral path 1:1 — swipe speed determines impact velocity, and crooked swipes deflect the clubface angle just like desktop and VR.
-  - Lift your finger before reaching the ball line to cancel without taking a stroke.
+- **Putting Pad Continuous Upward Swipe:**
+  - Touch the bottom **Putt Pad** and swipe continuously upward in one fluid motion (optionally pulling down first); the pad stays mounted in-place through release (never interrupted by DOM re-renders).
+  - Stroke **speed** and upward **travel distance** map smoothly into physical clubhead impact speed, while the swipe's **direction angle** steers the putt (`±35°`) through the unified `PutterHeadState` strike model (without artificial rolling side-spin).
+  - Releasing with minimal upward movement cancels cleanly without taking a stroke.
 
 ### 2.4 Mobile — Physical Phone Swing ("Magic Window" Mode) (`src/input/motion-input.ts`)
 Allows players on smartphones to hold their phone **at arm's length facing upward** so the screen acts like a **magic window** looking directly down at the 3D green, the ball, and your putter head as you physically swing at the ball!
@@ -119,7 +117,7 @@ Mini-golf lives or dies on **putting feel**: smooth rolling on gentle slopes, cr
 3. **Surface Materials:**
    | Material | Rolling Friction (`μ_r`) | Bounce Restitution (`e`) | Special Behavior |
    | :--- | :---: | :---: | :--- |
-   | `fairway` | `0.065` | `0.45` | Standard smooth turf |
+   | `fairway` | `0.088` (eases to `0.45x` at slow roll) | `0.45` | Speed-dependent rolling friction: crisp high-speed braking with natural slow-speed glide |
    | `rough` | `0.22` | `0.25` | Slows ball rapidly |
    | `sand` | `0.55` | `0.08` | Heavy drag, damped bounce |
    | `ice` | `0.008` | `0.55` | Very low friction |

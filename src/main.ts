@@ -13,7 +13,10 @@ import {
   samplePlayableSurfaceHeight,
   type CompiledHole,
 } from './course/compiler.ts';
-import type { CourseDefinition } from './course/schema.ts';
+import {
+  validateCourseDefinition,
+  type CourseDefinition,
+} from './course/schema.ts';
 import {
   computeCourseHash,
   createNewCustomCourse,
@@ -1496,6 +1499,33 @@ async function boot(): Promise<void> {
         courseName: item.name,
         courseHash: item.id,
         holeCount: item.holeCount,
+      });
+    },
+
+    saveActiveRoomCourse() {
+      const payload =
+        latestRoomSnapshot?.course?.customPayload ??
+        store.getState().activeRoom?.course?.customPayload;
+      if (!payload) {
+        store.setStatusBanner({
+          kind: 'error',
+          text: 'No custom course available to save in this room.',
+        });
+        return;
+      }
+      const check = validateCourseDefinition(payload);
+      if (!check.valid) {
+        store.setStatusBanner({
+          kind: 'error',
+          text: `Unable to save course: ${check.errors[0] ?? 'invalid course data'}.`,
+        });
+        return;
+      }
+      saveCustomCourse(payload);
+      store.refreshSavedCourses();
+      store.setStatusBanner({
+        kind: 'success',
+        text: `Saved "${payload.name}" (${payload.holes.length} hole${payload.holes.length === 1 ? '' : 's'}) to your courses!`,
       });
     },
 

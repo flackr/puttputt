@@ -104,6 +104,7 @@ export interface SavedCourseSummary {
   description: string;
   holeCount: number;
   updatedAt: number;
+  courseHash?: string;
   source: 'custom';
 }
 
@@ -315,6 +316,7 @@ export function saveCustomCourse(
       stamped.description || `Custom ${stamped.holes.length}-hole course`,
     holeCount: stamped.holes.length,
     updatedAt: stamped.updatedAt,
+    courseHash: computeCourseHash(stamped),
     source: 'custom',
   };
 

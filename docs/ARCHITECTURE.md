@@ -72,50 +72,60 @@ puttputt/
 │   │   └── loop.ts                # Fixed-timestep accumulator + frame delta clamping
 │   ├── scene/
 │   │   ├── renderer.ts            # Three.js WebGLRenderer, WebXR session lifecycle, lighting, fog, sky
-│   │   ├── materials.ts           # Stylized low-poly palette materials (flat shading, vertex colors)
-│   │   ├── props.ts               # Procedural low-poly props (trees, rocks, clubhouse, lanterns) + glTF hook
-│   │   ├── avatars.ts             # Multiplayer player avatars (head, hands, putter, speaking ring, nameplate)
-│   │   ├── ball-visuals.ts        # Ball mesh, shadow blob, trail, aim guide, cup flag animation
-│   │   └── camera-rig.ts          # Orbit/aim/follow/magic-window camera (desktop/mobile) & XR smooth-walk/teleport rig
+│   │   ├── materials.ts           # Stylized low-poly palette materials (flat shading, vertex colors, turf grid)
+│   │   ├── camera-occlusion.ts    # Aiming-only 500ms Bayer-dither cutout for blocking structures & elevated greens
+│   │   ├── props.ts               # Procedural low-poly props (trees, rocks, clubhouse, lanterns)
+│   │   ├── avatars.ts             # Multiplayer player avatars with proximity opacity fade & speaking ring
+│   │   ├── ball-visuals.ts        # Local ball mesh, shadow blob, trail, aim guide, cup flag animation
+│   │   ├── remote-balls.ts        # Interpolated remote peer golf balls in Clubhouse & on-course
+│   │   ├── putter-visual.ts       # Physical 3D putter head/shaft visual synced to PutterHeadState
+│   │   └── camera-rig.ts          # Orbit/aim/follow/spectate/magic-window camera & XR smooth-walk/teleport rig
 │   ├── physics/
-│   │   ├── constants.ts           # Ball radius, gravity, friction, restitution, cup dimensions
+│   │   ├── constants.ts           # Ball radius, gravity, speed-dependent rolling friction, restitution, cup dimensions
 │   │   ├── bvh.ts                 # Static & dynamic triangle-mesh BVH for fast swept-sphere queries
 │   │   ├── world.ts               # Fixed-step rigid ball integrator, surface interaction, cup capture, OOB
-│   │   ├── putter-impact.ts       # Putter head sweep -> impulse + spin/deflection model
-│   │   └── ball-collision.ts      # Optional elastic ball-to-ball collision resolver
+│   │   ├── putter-impact.ts       # Swept putter head OBB -> impulse & sweet-spot deflection model
+│   │   ├── ball-collision.ts      # Optional elastic ball-to-ball collision resolver
+│   │   ├── moving-obstacles.ts    # Deterministic animated windmills, two-point sliding gates, pendulums
+│   │   └── walkable.ts            # Walkable surface & obstacle elevation sampling for Desktop/VR locomotion
 │   ├── input/
-│   │   ├── types.ts               # Unified PutterFrame / InputAction interfaces
-│   │   ├── xr-input.ts            # WebXR hand controllers, 6DOF putter smoothing, haptics, locomotion
+│   │   ├── swing-math.ts          # Shared local-swing putter geometry & aim-yaw helpers
+│   │   ├── xr-input.ts            # WebXR hand controllers (left/right), 6DOF putter smoothing, haptics, locomotion
 │   │   ├── mouse-input.ts         # Desktop 1:1 mouse swing + camera orbit/aim controls
-│   │   ├── touch-input.ts         # Mobile touch-swipe swing + pinch/orbit gestures
-│   │   └── motion-input.ts        # Mobile accelerometer + gyroscope physical phone swing
+│   │   ├── touch-input.ts         # Mobile continuous upward touch-swipe swing + aim drag
+│   │   └── motion-input.ts        # Mobile accelerometer + gyroscope Magic Window physical phone swing
 │   ├── course/
 │   │   ├── schema.ts              # Versioned CourseDefinition / HoleDefinition types + validator
-│   │   ├── modular-pieces.ts      # Parametric modular piece generators (straight, bend, ramp, cup, etc.)
-│   │   ├── freeform-geometry.ts   # Spline-extruded fairways, arbitrary polygons, elevation/banking
+│   │   ├── modular-pieces.ts      # Parametric modular piece generators (straight, bend, ramp, curved ramp, cup)
+│   │   ├── freeform-geometry.ts   # Spline-extruded fairways, arbitrary polygons, auto-joined bumpers, elevation
+│   │   ├── junction-solver.ts     # Clip-first angled & side-wall junction merging + skirt cutouts
 │   │   ├── compiler.ts            # Compiles CourseDefinition -> Three.js meshes + physics triangles
-│   │   ├── storage.ts             # Built-in courses, localStorage persistence, JSON import/export
+│   │   ├── storage.ts             # Built-in courses, localStorage persistence (with courseHash), JSON import/export
 │   │   └── builtin/
+│   │       ├── catalog.ts         # Built-in course catalog registry
 │   │       ├── clubhouse.ts       # First environment: 3D Clubhouse & Practice Putting Green
-│   │       └── courses/           # Built-in playable 9-hole courses
+│   │       └── courses/           # Built-in playable 9-hole courses (Coastal Breeze)
 │   ├── game/
-│   │   ├── match-controller.ts    # Solo & multiplayer match state machine, turn order, scoring
+│   │   ├── match-controller.ts    # Solo & multiplayer match state machine, turn order, player-leave recovery
 │   │   └── scorecard.ts           # Par/stroke tracking, hole summary, leaderboard calculation
 │   ├── multiplayer/
 │   │   ├── lobby-types.ts         # TypeScript declarations for lobby.min.js SDK
 │   │   ├── lobby-client.ts        # Auth, room create/list/join/leave, offline fallback
-│   │   ├── state-sync.ts          # Maps match/avatar/ball/custom-course data onto room.state tiers
-│   │   └── spatial-voice.ts       # Connects room.voice and updates 3D listener/peer positions
+│   │   ├── state-sync.ts          # Maps match/avatar/ball/designer/custom-course data + peer-leave pruning
+│   │   └── spatial-voice.ts       # Connects room.voice, 3D spatial updates, deduplicated UI notifications
 │   ├── designer/
-│   │   ├── editor-state.ts        # Selection, active tool, snap grid, undo/redo command stack
-│   │   ├── gizmos.ts              # 3D move/rotate/scale/spline-node/elevation handles
+│   │   ├── editor-state.ts        # Selection, active tool, snap grid, undo/redo command stack, quality checks
+│   │   ├── gizmos.ts              # 3D move/rotate/spline-node/bumper/gate-endpoint/elevation handles
 │   │   ├── piece-palette.ts       # Modular piece placement & socket auto-snapping
-│   │   ├── shape-tools.ts         # Spline path drawing, arbitrary polygon sketching, elevation sculpt
-│   │   └── playtest.ts            # Instant one-click test putting inside the Course Designer
+│   │   └── shape-tools.ts         # Spline path drawing, arbitrary polygon sketching, bumper & elevation sculpt
 │   ├── ui/
 │   │   ├── store.ts               # Reactive app/UI state store shared by 2D DOM & 3D VR panels
-│   │   ├── dom-ui.ts              # Responsive HTML/CSS views (Main Menu, Room, HUD, Scorecard, Designer)
-│   │   └── vr-panels.ts           # World-space interactive 3D canvas/raycast panels for WebXR
+│   │   ├── dom-morph.ts           # Keyed incremental DOM morpher preserving focus, dropdowns & sliders
+│   │   ├── dom-ui.ts              # Delegated 2D HTML/CSS views (Main Menu, Room, HUD, Spectate, Scorecard)
+│   │   ├── designer-ui.ts         # Delegated 2D Course Designer studio & custom course library UI
+│   │   ├── vr-panels.ts           # Full-parity world-space 3D Clubhouse Board for WebXR
+│   │   ├── vr-wrist-menu.ts       # Off-hand 3D VR Wrist Menu (hand swap, spectate, voice, locomotion, Exit VR)
+│   │   └── vr-scorecard.ts        # Floating 3D VR Scorecard, Hole Summary, Podium & Save Course panel
 │   └── audio/
 │       └── sfx.ts                 # Procedural Web Audio sound effects (putt tap, rim bounce, cup drop, cheer)
 └── test/                          # Headless Jest test suites mirroring src/
@@ -138,7 +148,9 @@ We target a **stylized low-poly, flat-shaded aesthetic** (inspired by *Walkabout
 - **Renderer:** `THREE.WebGLRenderer({ antialias: true, powerPreference: 'high-performance' })`, `renderer.xr.enabled = true`, ACESFilmic tone mapping, sRGB output.
 - **Lighting:** One warm directional sunlight (casting soft PCF shadows fitted tightly to the active hole's bounding box) + hemisphere sky/ground fill light + subtle distance fog matching the sky dome horizon.
 - **Geometry Batching:** Static course surfaces (fairway, rough, bumpers, terrain skirt) are merged by material during hole compilation (`src/course/compiler.ts`). Repeated decorative props (pine trees, boulders, wooden posts, lanterns) use `THREE.InstancedMesh`.
-- **Ball Readability:** Every ball gets a subtle grounded contact-shadow decal directly beneath it (even when airborne over slopes/ramps) so depth perception is crystal clear on flat screens and in VR.
+- **Ball Readability & Clear-Shot Occlusion Fade:** Every ball gets a grounded contact-shadow decal directly beneath it. In third-person aiming mode (Desktop & Mobile Touch Swipe, configurable in Settings), `src/scene/camera-occlusion.ts` uses a shared zero-draw-call 4×4 Bayer screen-door shader to smoothly fade structures (windmills, walls, trees, props) and elevated greens above the ball over 500 ms when they sit between the camera and the ball, then fades them back to solid over 500 ms once the ball starts rolling.
+- **Proximity Avatar Fade:** Remote player avatars (`src/scene/avatars.ts`) smoothly fade down to `opacity: 0` when within `0.55–1.35 m` of the viewer so players standing close on tees or greens never obstruct each other's view.
+- **Incremental DOM Updates:** The 2D overlay (`src/ui/dom-ui.ts` + `src/ui/designer-ui.ts`) uses keyed incremental DOM morphing (`src/ui/dom-morph.ts`) and one-time delegated event listeners rather than wholesale `innerHTML` replacement, keeping dropdowns, focused inputs, checkboxes, sliders, and mobile touch gestures rock-solid during live multiplayer updates.
 
 ---
 

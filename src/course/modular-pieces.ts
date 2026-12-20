@@ -19,6 +19,7 @@ export interface CurbSegment {
   width: number;
   height: number;
   material: SurfaceMaterialId;
+  ownerId?: string;
 }
 
 export interface CurbBuildOptions {
@@ -753,6 +754,7 @@ export function buildModularPiece(
     const absRad = (Math.abs(angleDeg) * Math.PI) / 180;
     const segments = Math.max(8, Math.ceil(Math.abs(angleDeg) / 7.5));
     const bankRad = ((piece.bankDeg ?? 0) * Math.PI) / 180;
+    const deltaY = piece.deltaY ?? 0;
 
     const cx = sign * radius;
     const leftPts: Vec3Tuple[] = [];
@@ -766,6 +768,7 @@ export function buildModularPiece(
       const rx = -sign * Math.cos(theta);
       const rz = -Math.sin(theta);
       const bankLift = Math.sin(Math.PI * t) * Math.sin(bankRad) * hw;
+      const elevY = deltaY * (t * t * (3 - 2 * t));
 
       const innerR = radius - hw;
       const outerR = radius + hw;
@@ -774,8 +777,8 @@ export function buildModularPiece(
       const rxp = sign > 0 ? cx + rx * innerR : cx + rx * outerR;
       const rzp = sign > 0 ? rz * innerR : rz * outerR;
 
-      const ly = sign > 0 ? bankLift : -bankLift;
-      const ry = sign > 0 ? -bankLift : bankLift;
+      const ly = elevY + (sign > 0 ? bankLift : -bankLift);
+      const ry = elevY + (sign > 0 ? -bankLift : bankLift);
 
       leftPts.push(W([lx, ly, lz]));
       rightPts.push(W([rxp, ry, rzp]));
@@ -857,7 +860,7 @@ export function buildModularPiece(
       { name: 'entry', position: W([0, 0, 0]), yawDeg: piece.yawDeg, width },
       {
         name: 'exit',
-        position: W([endX, 0, endZ]),
+        position: W([endX, deltaY, endZ]),
         yawDeg: piece.yawDeg - angleDeg,
         width,
       }

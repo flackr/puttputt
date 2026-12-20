@@ -9,9 +9,19 @@ import { MovingObstacleController } from '../physics/moving-obstacles.ts';
 import { createMaterialLibrary, type MaterialLibrary } from '../scene/materials.ts';
 import { buildPropObject } from '../scene/props.ts';
 import {
+  buildAutoJoinedBumpers,
   buildPolygonSurface,
   buildSplineTrack,
 } from './freeform-geometry.ts';
+import {
+  applyCurbCutouts,
+  applyHeightBlendsToOwner,
+  applySkirtCutouts,
+  clipCurbsByHalfPlaneNear,
+  clipTrianglesByHalfPlaneNear,
+  resolveHoleJunctions,
+  type OpenTrackEnd,
+} from './junction-solver.ts';
 import {
   buildModularPiece,
   buildStitchedCurbs,
@@ -689,32 +699,271 @@ export function compileHole(
   const skirtTriangles: PhysicsTriangle[] = [];
   const sockets: PieceSocket[] = [];
   const allCurbSegments: CurbSegment[] = [];
+  const openEnds: OpenTrackEnd[] = [];
+  const ownerTriangles = new Map<string, PhysicsTriangle[]>();
+  const ownerSkirts = new Map<string, PhysicsTriangle[]>();
+
+  const makeOpenEnd = (
+    ownerId: string,
+    center: Vec3Tuple,
+    outDir: [number, number],
+    width: number,
+    hasLeftWall: boolean,
+    hasRightWall: boolean,
+    surface: SurfaceMaterialId,
+    bumperMaterial: SurfaceMaterialId,
+    thickness: number,
+    isFlat: boolean
+  ): OpenTrackEnd => {
+    const hw = width * 0.5;
+    const lx = outDir[1];
+    const lz = -outDir[0];
+    return {
+      ownerId,
+      center: [...center],
+      outDir,
+      width,
+      leftPt: [center[0] + lx * hw, center[1], center[2] + lz * hw],
+      rightPt: [center[0] - lx * hw, center[1], center[2] - lz * hw],
+      hasLeftWall,
+      hasRightWall,
+      surface,
+      bumperMaterial,
+      bumperWidth: 0.11,
+      bumperHeight: 0.13,
+      thickness,
+      isFlat,
+    };
+  };
 
   for (const piece of hole.pieces) {
     const built = buildModularPiece(piece, { deferCurbs: true });
-    staticTriangles.push(...built.surfaceTriangles);
-    skirtTriangles.push(...built.skirtTriangles);
+    ownerTriangles.set(piece.id, [...built.surfaceTriangles]);
+    ownerSkirts.set(piece.id, [...built.skirtTriangles]);
     sockets.push(...built.sockets);
-    allCurbSegments.push(...built.curbSegments);
+    for (const seg of built.curbSegments) {
+      seg.ownerId = piece.id;
+      allCurbSegments.push(seg);
+    }
+
+    if (piece.kind !== 'green_pad') {
+      const surface = piece.surface ?? 'fairway';
+      const bumperMat = piece.bumperMaterial ?? 'wood_bumper';
+      const thickness = piece.thickness ?? 0.25;
+      const isCurve = piece.kind === 'curve';
+      const isFlat =
+        piece.kind === 'straight' ||
+        piece.kind === 'tee_pad' ||
+        piece.kind === 'bridge' ||
+        (isCurve && Math.abs(piece.deltaY ?? 0) < 1e-4 && Math.abs(piece.bankDeg ?? 0) < 0.1);
+      const sign = (piece.angleDeg ?? 90) >= 0 ? 1 : -1;
+      const hasLeft = isCurve
+        ? sign > 0
+          ? (piece.bumperOuter ?? true)
+          : (piece.bumperInner ?? true)
+        : (piece.bumperLeft ?? piece.kind !== 'bridge');
+      const hasRight = isCurve
+        ? sign > 0
+          ? (piece.bumperInner ?? true)
+          : (piece.bumperOuter ?? true)
+        : (piece.bumperRight ?? piece.kind !== 'bridge');
+
+      for (const s of built.sockets) {
+        const yawRad = (s.yawDeg * Math.PI) / 180;
+        const fwdX = -Math.sin(yawRad);
+        const fwdZ = -Math.cos(yawRad);
+        if (s.name === 'entry' && !piece.bumperBack) {
+          openEnds.push(
+            makeOpenEnd(
+              piece.id,
+              s.position,
+              [-fwdX, -fwdZ],
+              s.width,
+              hasRight,
+              hasLeft,
+              surface,
+              bumperMat,
+              thickness,
+              isFlat
+            )
+          );
+        } else if (s.name === 'exit' && !piece.bumperFront) {
+          openEnds.push(
+            makeOpenEnd(
+              piece.id,
+              s.position,
+              [fwdX, fwdZ],
+              s.width,
+              hasLeft,
+              hasRight,
+              surface,
+              bumperMat,
+              thickness,
+              isFlat
+            )
+          );
+        }
+      }
+    }
   }
 
   for (const spline of hole.splines) {
     const built = buildSplineTrack(spline, { deferCurbs: true });
-    staticTriangles.push(...built.surfaceTriangles);
-    skirtTriangles.push(...built.skirtTriangles);
-    allCurbSegments.push(...built.curbSegments);
+    ownerTriangles.set(spline.id, [...built.surfaceTriangles]);
+    ownerSkirts.set(spline.id, [...built.skirtTriangles]);
+    for (const seg of built.curbSegments) {
+      seg.ownerId = spline.id;
+      allCurbSegments.push(seg);
+    }
+
+    if (!spline.closed && spline.points.length >= 2) {
+      const surface = spline.surface ?? 'fairway';
+      const bumperMat = spline.bumperMaterial ?? 'wood_bumper';
+      const thickness = spline.thickness ?? 0.25;
+      const p0 = spline.points[0];
+      const p1 = spline.points[1];
+      const pPrev = spline.points[spline.points.length - 2];
+      const pLast = spline.points[spline.points.length - 1];
+
+      if (!spline.startCapBumper) {
+        const dx = p1.position[0] - p0.position[0];
+        const dz = p1.position[2] - p0.position[2];
+        const len = Math.hypot(dx, dz) || 1;
+        const startFlat =
+          Math.abs(p1.position[1] - p0.position[1]) < 0.005 &&
+          Math.abs(p0.bankDeg ?? 0) < 0.1;
+        openEnds.push(
+          makeOpenEnd(
+            spline.id,
+            p0.position,
+            [-dx / len, -dz / len],
+            p0.width,
+            p0.rightBumper !== false,
+            p0.leftBumper !== false,
+            surface,
+            bumperMat,
+            thickness,
+            startFlat
+          )
+        );
+      }
+      if (!spline.endCapBumper) {
+        const dx = pLast.position[0] - pPrev.position[0];
+        const dz = pLast.position[2] - pPrev.position[2];
+        const len = Math.hypot(dx, dz) || 1;
+        const endFlat =
+          Math.abs(pLast.position[1] - pPrev.position[1]) < 0.005 &&
+          Math.abs(pLast.bankDeg ?? 0) < 0.1;
+        openEnds.push(
+          makeOpenEnd(
+            spline.id,
+            pLast.position,
+            [dx / len, dz / len],
+            pLast.width,
+            pLast.leftBumper !== false,
+            pLast.rightBumper !== false,
+            surface,
+            bumperMat,
+            thickness,
+            endFlat
+          )
+        );
+      }
+    }
   }
 
   for (const poly of hole.polygons) {
     const built = buildPolygonSurface(poly, { deferCurbs: true });
-    staticTriangles.push(...built.surfaceTriangles);
-    skirtTriangles.push(...built.skirtTriangles);
-    allCurbSegments.push(...built.curbSegments);
+    ownerTriangles.set(poly.id, [...built.surfaceTriangles]);
+    ownerSkirts.set(poly.id, [...built.skirtTriangles]);
+    for (const seg of built.curbSegments) {
+      seg.ownerId = poly.id;
+      allCurbSegments.push(seg);
+    }
   }
+
+  // Automatically resolve angled end-to-end miters & side-wall branch connections!
+  const junctionRes = resolveHoleJunctions(openEnds, allCurbSegments);
+
+  // 1. Clip acute floor overlaps, protruding stone side skirts, AND curved wooden rails along mating planes FIRST
+  //    (so exact boundary vertices are created right ON the mating plane dPlane = 0!).
+  let clippedCurbs: CurbSegment[] = allCurbSegments;
+  for (const clip of junctionRes.groundClips) {
+    const tris = ownerTriangles.get(clip.ownerId);
+    if (tris) {
+      ownerTriangles.set(
+        clip.ownerId,
+        clipTrianglesByHalfPlaneNear(
+          tris,
+          clip.px,
+          clip.pz,
+          clip.nx,
+          clip.nz,
+          clip.center,
+          clip.radius,
+          false
+        )
+      );
+    }
+    const skirts = ownerSkirts.get(clip.ownerId);
+    if (skirts) {
+      ownerSkirts.set(
+        clip.ownerId,
+        clipTrianglesByHalfPlaneNear(
+          skirts,
+          clip.px,
+          clip.pz,
+          clip.nx,
+          clip.nz,
+          clip.center,
+          clip.radius,
+          true
+        )
+      );
+    }
+    clippedCurbs = clipCurbsByHalfPlaneNear(clippedCurbs, clip);
+  }
+
+  // 2. Height-match sloped/raised joining segments AFTER clipping so EVERY clipped boundary
+  //    vertex right at dPlane = 0 sits at EXACT targetY (0.000 mm vertical step in floor & bumper!).
+  for (const blend of junctionRes.heightBlends) {
+    const tris = ownerTriangles.get(blend.ownerId);
+    const skirts = ownerSkirts.get(blend.ownerId);
+    if (tris && skirts) {
+      applyHeightBlendsToOwner(tris, skirts, clippedCurbs, [blend]);
+    }
+  }
+
+  // 3. Remove stone side skirts directly beneath opened doorways & trimmed inner miter walls!
+  for (const [ownerId, skirts] of ownerSkirts.entries()) {
+    ownerSkirts.set(
+      ownerId,
+      applySkirtCutouts(skirts, ownerId, junctionRes.cutouts)
+    );
+  }
+
+  for (const tris of ownerTriangles.values()) {
+    staticTriangles.push(...tris);
+  }
+  for (const skirts of ownerSkirts.values()) {
+    skirtTriangles.push(...skirts);
+  }
+  staticTriangles.push(...junctionRes.addedSurfaceTriangles);
+  skirtTriangles.push(...junctionRes.addedSkirtTriangles);
+
+  const mergedCurbs = [
+    ...applyCurbCutouts(clippedCurbs, junctionRes.cutouts),
+    ...junctionRes.addedCurbs,
+  ];
 
   // Stitch & miter ALL touching curbs across pieces, splines, and polygons into
   // continuous watertight rails with zero corner notches or doorway overlaps!
-  buildStitchedCurbs(staticTriangles, allCurbSegments);
+  buildStitchedCurbs(staticTriangles, mergedCurbs);
+
+  // Compile & auto-join standalone line-segment and curved-spline bumper walls!
+  if (hole.bumpers && hole.bumpers.length > 0) {
+    buildAutoJoinedBumpers(staticTriangles, hole.bumpers);
+  }
 
   for (const obs of hole.obstacles) {
     appendObstacleTriangles(obs, staticTriangles);

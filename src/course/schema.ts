@@ -148,6 +148,76 @@ export interface ObstacleInstance {
   phaseOffset?: number;
   periodSec?: number;
   slideDistance?: number;
+  /** Two-point span anchor A (used by sliding_gate & span obstacles) */
+  pointA?: Vec3Tuple;
+  /** Two-point span anchor B (used by sliding_gate & span obstacles) */
+  pointB?: Vec3Tuple;
+  /** Fraction of span filled by sliding gate blade (0.15..0.85, default 0.42) */
+  gateRatio?: number;
+}
+
+export interface ResolvedSlidingGateSpec {
+  center: Vec3Tuple;
+  yawDeg: number;
+  span: number;
+  bladeWidth: number;
+  bladeHeight: number;
+  bladeDepth: number;
+  amplitude: number;
+  postOffset: number;
+}
+
+/**
+ * Resolves exact center, orientation, blade width, travel amplitude, and anchor post
+ * spacing for a `sliding_gate` obstacle — supporting both two-point `(pointA, pointB, gateRatio)`
+ * authoring and legacy `(position, yawDeg, size, amplitude)` definitions.
+ */
+export function resolveSlidingGateSpec(
+  obs: ObstacleInstance
+): ResolvedSlidingGateSpec {
+  const defaultH = obs.size?.[1] ?? 0.18;
+  const defaultD = obs.size?.[2] ?? 0.16;
+
+  if (obs.pointA && obs.pointB) {
+    const dx = obs.pointB[0] - obs.pointA[0];
+    const dz = obs.pointB[2] - obs.pointA[2];
+    const span = Math.max(0.4, Math.hypot(dx, dz));
+    const center: Vec3Tuple = [
+      (obs.pointA[0] + obs.pointB[0]) * 0.5,
+      (obs.pointA[1] + obs.pointB[1]) * 0.5,
+      (obs.pointA[2] + obs.pointB[2]) * 0.5,
+    ];
+    const yawDeg = (Math.atan2(-dz, dx) * 180) / Math.PI;
+    const ratio = Math.max(0.15, Math.min(0.85, obs.gateRatio ?? 0.42));
+    // Leave tiny 5cm clearance from each anchor post so the blade never z-fights posts
+    const usableSpan = Math.max(0.24, span - 0.1);
+    const bladeWidth = Math.max(0.12, usableSpan * ratio);
+    const amplitude = Math.max(0.02, (usableSpan - bladeWidth) * 0.5);
+    return {
+      center,
+      yawDeg,
+      span,
+      bladeWidth,
+      bladeHeight: defaultH,
+      bladeDepth: defaultD,
+      amplitude,
+      postOffset: span * 0.5,
+    };
+  }
+
+  const sx = obs.size?.[0] ?? 0.72;
+  const amplitude = obs.amplitude ?? 0.52;
+  const span = amplitude * 2 + sx + 0.16;
+  return {
+    center: [...obs.position],
+    yawDeg: obs.yawDeg ?? 0,
+    span,
+    bladeWidth: sx,
+    bladeHeight: defaultH,
+    bladeDepth: defaultD,
+    amplitude,
+    postOffset: amplitude + sx * 0.5 + 0.08,
+  };
 }
 
 export type PropKind =
@@ -174,6 +244,17 @@ export interface PropInstance {
   gltfUrl?: string;
 }
 
+export interface BumperPath {
+  id: string;
+  kind: 'line' | 'spline';
+  material?: SurfaceMaterialId;
+  width?: number;
+  height?: number;
+  closed?: boolean;
+  samplesPerSegment?: number;
+  points: Vec3Tuple[];
+}
+
 export interface HoleDefinition {
   id: string;
   name: string;
@@ -185,6 +266,7 @@ export interface HoleDefinition {
   pieces: ModularPieceInstance[];
   splines: SplineTrack[];
   polygons: PolygonSurface[];
+  bumpers?: BumperPath[];
   obstacles: ObstacleInstance[];
   props: PropInstance[];
 }
@@ -296,6 +378,13 @@ export function validateCourseDefinition(course: unknown): ValidationResult {
             errors.push(
               `${prefix} polygon[${polyIdx}] needs at least 3 vertices`
             );
+          }
+        });
+      }
+      if (Array.isArray(hole.bumpers)) {
+        hole.bumpers.forEach((b, bIdx) => {
+          if (!Array.isArray(b.points) || b.points.length < 2) {
+            errors.push(`${prefix} bumper[${bIdx}] needs at least 2 points`);
           }
         });
       }

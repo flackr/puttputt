@@ -1,5 +1,9 @@
 import { describe, expect, it, jest } from '@jest/globals';
 import {
+  computeCourseHash,
+  createNewCustomCourse,
+} from '../../src/course/storage.ts';
+import {
   LobbyAdapter,
   parseRoomCodeFromSearch,
 } from '../../src/multiplayer/lobby-client.ts';
@@ -442,6 +446,41 @@ describe('Lobby client, room state sync & 3D spatial voice', () => {
     expect(snap.match.activeTurnClientId).toBe('client-bob');
 
     unsub();
+    sync.dispose();
+  });
+
+  it('syncs collaborative Course Designer drafts and launches custom courses over ordered state', async () => {
+    const { room } = createMockRoom();
+    const sync = new RoomStateSync(room);
+    await sync.waitUntilReady();
+
+    const customCourse = createNewCustomCourse('Collab Course', 'Alice');
+    await sync.publishDesignerDraft(customCourse, 0, 4, 'Alice');
+
+    const snapDuringBuild = sync.getSnapshot();
+    expect(snapDuringBuild.designer?.active).toBe(true);
+    expect(snapDuringBuild.designer?.course.name).toBe('Collab Course');
+    expect(snapDuringBuild.designer?.revision).toBe(4);
+    expect(snapDuringBuild.designer?.lastEditorAlias).toBe('Alice');
+
+    await sync.closeDesignerSession();
+    expect(sync.getSnapshot().designer).toBeNull();
+
+    // Launch custom course directly into room ordered state with full payload & deterministic hash
+    const hash = computeCourseHash(customCourse);
+    await sync.selectCourse({
+      source: 'custom',
+      courseId: customCourse.id,
+      courseName: customCourse.name,
+      courseHash: hash,
+      holeCount: customCourse.holes.length,
+      customPayload: customCourse,
+    });
+    const snapAfterSelect = sync.getSnapshot();
+    expect(snapAfterSelect.course?.source).toBe('custom');
+    expect(snapAfterSelect.course?.courseHash).toBe(hash);
+    expect(snapAfterSelect.course?.customPayload?.name).toBe('Collab Course');
+
     sync.dispose();
   });
 });

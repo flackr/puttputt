@@ -1,0 +1,1495 @@
+import type { StorageLike } from '../core/settings.ts';
+import type { Vec3Tuple } from '../core/types.ts';
+import type { CompiledHole } from '../course/compiler.ts';
+import {
+  resolveSlidingGateSpec,
+  validateCourseDefinition,
+  type CourseDefinition,
+  type CourseThemeId,
+  type HoleDefinition,
+  type ObstacleKind,
+  type PropKind,
+} from '../course/schema.ts';
+import {
+  COURSE_THEMES,
+  cloneCourse,
+  createNewCustomCourse,
+  createStarterHole,
+  estimateCoursePayloadBytes,
+  loadDesignerDraft,
+  saveDesignerDraft,
+} from '../course/storage.ts';
+import {
+  createPieceFromPreset,
+  findNearestSocket,
+  findNearestWallTarget,
+  snapPieceToSocket,
+  snapPieceToWall,
+  snapSplinePointToSocket,
+  snapSplinePointToWall,
+  snapSplineStartToSocket,
+  snapSplineStartToWall,
+  type PiecePresetId,
+} from './piece-palette.ts';
+import {
+  addElevationNodeToPolygon,
+  appendBumperPoint,
+  appendSplineControlPoint,
+  createBumperPathAt,
+  createObstacleAt,
+  createPolygonAt,
+  createPropAt,
+  createSplineAt,
+  deleteBumperPoint,
+  deletePolygonVertex,
+  deleteSplineControlPoint,
+  findNearestBumperSnapPoint,
+  insertBumperPointAfter,
+  insertPolygonVertexAfter,
+  insertSplineControlPointAfter,
+  type PolygonPresetId,
+} from './shape-tools.ts';
+
+export type DesignerToolMode =
+  | 'select'
+  | 'place_piece'
+  | 'place_spline'
+  | 'place_polygon'
+  | 'place_bumper'
+  | 'sculpt'
+  | 'place_obstacle'
+  | 'place_prop'
+  | 'move_tee'
+  | 'move_cup'
+  | 'drop_ball';
+
+export interface DesignerSelection {
+  kind:
+    | 'piece'
+    | 'spline'
+    | 'spline_point'
+    | 'polygon'
+    | 'polygon_vertex'
+    | 'bumper'
+    | 'bumper_point'
+    | 'elevation'
+    | 'obstacle'
+    | 'obstacle_point'
+    | 'prop'
+    | 'tee'
+    | 'cup';
+  id: string;
+  subIndex?: number;
+}
+
+export interface HoleQualityReport {
+  valid: boolean;
+  errors: string[];
+  warnings: string[];
+  payloadBytes: number;
+  maxPayloadBytes: number;
+  invertedPlayableTris: number;
+}
+
+export interface DesignerSnapshot {
+  course: CourseDefinition;
+  activeHoleIndex: number;
+  tool: DesignerToolMode;
+  piecePreset: PiecePresetId;
+  polygonPreset: PolygonPresetId;
+  bumperKind: 'line' | 'spline';
+  obstacleKind: ObstacleKind;
+  propKind: PropKind;
+  sculptDeltaY: number;
+  sculptRadius: number;
+  gridSnap: number; // 0 = off, 0.25 or 0.5 m
+  socketSnap: boolean;
+  selection: DesignerSelection | null;
+  playtesting: boolean;
+  canUndo: boolean;
+  canRedo: boolean;
+  revision: number;
+  collaborativeActive: boolean;
+  lastEditorAlias: string | null;
+}
+
+const MAX_HISTORY = 60;
+export const MAX_LOBBY_COURSE_BYTES = 128 * 1024;
+
+/**
+ * Pure, headless-testable Course Designer state manager with:
+ *  - Full Undo / Redo command stack
+ *  - Modular socket snapping + freeform splines + polygons + flush overlays + elevation sculpt
+ *  - Multi-hole CRUD (add, duplicate, reorder, delete)
+ *  - Course quality & Lobby size budget validation
+ *  - Real-time collaborative multiplayer synchronization hook
+ */
+export class CourseDesignerEngine {
+  private course: CourseDefinition;
+  private activeHoleIndex = 0;
+  private tool: DesignerToolMode = 'select';
+  private piecePreset: PiecePresetId = 'straight';
+  private polygonPreset: PolygonPresetId = 'fairway_green';
+  private bumperKind: 'line' | 'spline' = 'line';
+  private obstacleKind: ObstacleKind = 'bumper_block';
+  private propKind: PropKind = 'palm_tree';
+  private sculptDeltaY = 0.24;
+  private sculptRadius = 1.15;
+  private gridSnap = 0.25;
+  private socketSnap = true;
+  private selection: DesignerSelection | null = null;
+  private playtesting = false;
+  private revision = 1;
+  private collaborativeActive = false;
+  private lastEditorAlias: string | null = null;
+
+  private readonly undoStack: CourseDefinition[] = [];
+  private readonly redoStack: CourseDefinition[] = [];
+  private readonly storage?: StorageLike | null;
+  private readonly listeners = new Set<
+    (snap: DesignerSnapshot, courseMutated: boolean, fromRemote: boolean) => void
+  >();
+
+  constructor(
+    initialCourse?: CourseDefinition,
+    storage?: StorageLike | null
+  ) {
+    this.storage = storage;
+    this.course = initialCourse
+      ? cloneCourse(initialCourse)
+      : loadDesignerDraft(storage) ?? createNewCustomCourse();
+    if (this.course.holes.length === 0) {
+      this.course.holes.push(createStarterHole(0));
+    }
+  }
+
+  subscribe(
+    listener: (
+      snap: DesignerSnapshot,
+      courseMutated: boolean,
+      fromRemote: boolean
+    ) => void
+  ): () => void {
+    this.listeners.add(listener);
+    listener(this.getSnapshot(), false, false);
+    return () => {
+      this.listeners.delete(listener);
+    };
+  }
+
+  getSnapshot(): DesignerSnapshot {
+    return {
+      course: this.course,
+      activeHoleIndex: this.activeHoleIndex,
+      tool: this.tool,
+      piecePreset: this.piecePreset,
+      polygonPreset: this.polygonPreset,
+      bumperKind: this.bumperKind,
+      obstacleKind: this.obstacleKind,
+      propKind: this.propKind,
+      sculptDeltaY: this.sculptDeltaY,
+      sculptRadius: this.sculptRadius,
+      gridSnap: this.gridSnap,
+      socketSnap: this.socketSnap,
+      selection: this.selection ? { ...this.selection } : null,
+      playtesting: this.playtesting,
+      canUndo: this.undoStack.length > 0,
+      canRedo: this.redoStack.length > 0,
+      revision: this.revision,
+      collaborativeActive: this.collaborativeActive,
+      lastEditorAlias: this.lastEditorAlias,
+    };
+  }
+
+  getCourse(): CourseDefinition {
+    return this.course;
+  }
+
+  getActiveHole(): HoleDefinition {
+    return this.course.holes[this.activeHoleIndex];
+  }
+
+  private emit(courseMutated: boolean, fromRemote = false): void {
+    if (courseMutated) {
+      saveDesignerDraft(this.course, this.storage);
+    }
+    const snap = this.getSnapshot();
+    for (const listener of this.listeners) {
+      listener(snap, courseMutated, fromRemote);
+    }
+  }
+
+  private pushUndo(): void {
+    this.undoStack.push(cloneCourse(this.course));
+    if (this.undoStack.length > MAX_HISTORY) {
+      this.undoStack.shift();
+    }
+    this.redoStack.length = 0;
+  }
+
+  snapScalar(v: number): number {
+    if (this.gridSnap <= 0) return Number(v.toFixed(3));
+    return Number((Math.round(v / this.gridSnap) * this.gridSnap).toFixed(3));
+  }
+
+  setTool(tool: DesignerToolMode): void {
+    this.tool = tool;
+    this.emit(false);
+  }
+
+  setPiecePreset(preset: PiecePresetId): void {
+    this.piecePreset = preset;
+    this.tool = 'place_piece';
+    this.emit(false);
+  }
+
+  setPolygonPreset(preset: PolygonPresetId): void {
+    this.polygonPreset = preset;
+    this.tool = 'place_polygon';
+    this.emit(false);
+  }
+
+  setBumperKind(kind: 'line' | 'spline'): void {
+    this.bumperKind = kind;
+    this.tool = 'place_bumper';
+    this.emit(false);
+  }
+
+  setObstacleKind(kind: ObstacleKind): void {
+    this.obstacleKind = kind;
+    this.tool = 'place_obstacle';
+    this.emit(false);
+  }
+
+  setPropKind(kind: PropKind): void {
+    this.propKind = kind;
+    this.tool = 'place_prop';
+    this.emit(false);
+  }
+
+  setSculptBrush(deltaY: number, radius: number): void {
+    this.sculptDeltaY = Math.max(-0.5, Math.min(0.8, deltaY));
+    this.sculptRadius = Math.max(0.4, Math.min(3.5, radius));
+    this.emit(false);
+  }
+
+  setSnapOptions(gridSnap: number, socketSnap: boolean): void {
+    this.gridSnap = gridSnap;
+    this.socketSnap = socketSnap;
+    this.emit(false);
+  }
+
+  setSelection(selection: DesignerSelection | null): void {
+    this.selection = selection;
+    this.emit(false);
+  }
+
+  setPlaytesting(playtesting: boolean): void {
+    this.playtesting = playtesting;
+    this.emit(false);
+  }
+
+  setCollaborativeState(active: boolean, lastEditorAlias: string | null = null): void {
+    this.collaborativeActive = active;
+    if (lastEditorAlias !== null) {
+      this.lastEditorAlias = lastEditorAlias;
+    }
+    this.emit(false);
+  }
+
+  loadCourse(course: CourseDefinition, holeIndex = 0): void {
+    this.undoStack.length = 0;
+    this.redoStack.length = 0;
+    this.course = cloneCourse(course);
+    if (this.course.holes.length === 0) {
+      this.course.holes.push(createStarterHole(0));
+    }
+    this.activeHoleIndex = Math.max(
+      0,
+      Math.min(this.course.holes.length - 1, holeIndex)
+    );
+    this.selection = null;
+    this.revision++;
+    this.emit(true);
+  }
+
+  /**
+   * Applies an incoming collaborative edit from a peer in Lobby without echoing.
+   */
+  applyRemoteCourse(
+    course: CourseDefinition,
+    holeIndex: number,
+    revision: number,
+    editorAlias: string
+  ): void {
+    this.course = cloneCourse(course);
+    if (this.course.holes.length === 0) {
+      this.course.holes.push(createStarterHole(0));
+    }
+    this.activeHoleIndex = Math.max(
+      0,
+      Math.min(this.course.holes.length - 1, holeIndex)
+    );
+    this.revision = Math.max(this.revision, revision);
+    this.collaborativeActive = true;
+    this.lastEditorAlias = editorAlias;
+    this.emit(true, true);
+  }
+
+  mutateCourse(
+    mutator: (course: CourseDefinition, hole: HoleDefinition) => void,
+    recordUndo = true
+  ): void {
+    if (recordUndo) {
+      this.pushUndo();
+    }
+    mutator(this.course, this.course.holes[this.activeHoleIndex]);
+    this.course.updatedAt = Date.now();
+    this.revision++;
+    this.emit(true);
+  }
+
+  /**
+   * Records a single undo checkpoint before starting a continuous viewport drag.
+   */
+  beginDragUndo(): void {
+    this.pushUndo();
+  }
+
+  undo(): boolean {
+    const prev = this.undoStack.pop();
+    if (!prev) return false;
+    this.redoStack.push(cloneCourse(this.course));
+    this.course = prev;
+    this.activeHoleIndex = Math.max(
+      0,
+      Math.min(this.course.holes.length - 1, this.activeHoleIndex)
+    );
+    this.selection = null;
+    this.revision++;
+    this.emit(true);
+    return true;
+  }
+
+  redo(): boolean {
+    const next = this.redoStack.pop();
+    if (!next) return false;
+    this.undoStack.push(cloneCourse(this.course));
+    this.course = next;
+    this.activeHoleIndex = Math.max(
+      0,
+      Math.min(this.course.holes.length - 1, this.activeHoleIndex)
+    );
+    this.selection = null;
+    this.revision++;
+    this.emit(true);
+    return true;
+  }
+
+  // --- Course & Hole Metadata / Multi-Hole Management ---
+
+  setCourseMeta(partial: {
+    name?: string;
+    description?: string;
+    theme?: CourseThemeId;
+    waterLevel?: number;
+  }): void {
+    this.mutateCourse((course) => {
+      if (typeof partial.name === 'string' && partial.name.trim()) {
+        course.name = partial.name.trim();
+      }
+      if (typeof partial.description === 'string') {
+        course.description = partial.description;
+      }
+      if (partial.theme && COURSE_THEMES[partial.theme]) {
+        course.theme = partial.theme;
+        course.environment = { ...COURSE_THEMES[partial.theme].env };
+      }
+      if (typeof partial.waterLevel === 'number' && Number.isFinite(partial.waterLevel)) {
+        course.environment.waterLevel = partial.waterLevel;
+      }
+    });
+  }
+
+  setActiveHoleIndex(index: number): void {
+    const clamped = Math.max(0, Math.min(this.course.holes.length - 1, index));
+    if (clamped === this.activeHoleIndex) return;
+    this.activeHoleIndex = clamped;
+    this.selection = null;
+    this.emit(false);
+  }
+
+  setHoleMeta(partial: { name?: string; par?: number; oobMinY?: number }): void {
+    this.mutateCourse((_, hole) => {
+      if (typeof partial.name === 'string' && partial.name.trim()) {
+        hole.name = partial.name.trim();
+      }
+      if (typeof partial.par === 'number' && Number.isFinite(partial.par)) {
+        hole.par = Math.max(1, Math.min(7, Math.round(partial.par)));
+      }
+      if (typeof partial.oobMinY === 'number' && Number.isFinite(partial.oobMinY)) {
+        hole.oobMinY = partial.oobMinY;
+      }
+    });
+  }
+
+  addHole(): void {
+    if (this.course.holes.length >= 18) return;
+    this.mutateCourse((course) => {
+      const next = createStarterHole(course.holes.length);
+      course.holes.push(next);
+      this.activeHoleIndex = course.holes.length - 1;
+      this.selection = null;
+    });
+  }
+
+  duplicateActiveHole(): void {
+    if (this.course.holes.length >= 18) return;
+    this.mutateCourse((course, hole) => {
+      const copy = JSON.parse(JSON.stringify(hole)) as HoleDefinition;
+      copy.id = `h${course.holes.length + 1}-${Math.random().toString(36).slice(2, 6)}`;
+      copy.name = `${hole.name} Copy`;
+      course.holes.splice(this.activeHoleIndex + 1, 0, copy);
+      this.activeHoleIndex = this.activeHoleIndex + 1;
+      this.selection = null;
+    });
+  }
+
+  deleteActiveHole(): boolean {
+    if (this.course.holes.length <= 1) return false;
+    this.mutateCourse((course) => {
+      course.holes.splice(this.activeHoleIndex, 1);
+      this.activeHoleIndex = Math.max(
+        0,
+        Math.min(course.holes.length - 1, this.activeHoleIndex)
+      );
+      this.selection = null;
+    });
+    return true;
+  }
+
+  moveActiveHole(delta: -1 | 1): boolean {
+    const target = this.activeHoleIndex + delta;
+    if (target < 0 || target >= this.course.holes.length) return false;
+    this.mutateCourse((course) => {
+      const [moved] = course.holes.splice(this.activeHoleIndex, 1);
+      course.holes.splice(target, 0, moved);
+      this.activeHoleIndex = target;
+    });
+    return true;
+  }
+
+  // --- Authoring Actions (Modular, Spline, Polygon, Sculpt, Obstacles, Props) ---
+
+  placeModularPieceAt(worldPos: Vec3Tuple, yawDeg = 0): string {
+    let createdId = '';
+    this.mutateCourse((_, hole) => {
+      const sx = this.snapScalar(worldPos[0]);
+      const sz = this.snapScalar(worldPos[2]);
+      const sy = Number(Math.max(0, worldPos[1]).toFixed(3));
+      const piece = createPieceFromPreset(
+        this.piecePreset,
+        [sx, sy, sz],
+        yawDeg
+      );
+
+      if (this.socketSnap) {
+        const match = findNearestSocket(hole, [worldPos[0], worldPos[2]], 1.45);
+        if (match) {
+          snapPieceToSocket(piece, match, hole);
+        } else {
+          const wall = findNearestWallTarget(hole, [worldPos[0], worldPos[2]], 0.95);
+          if (wall) {
+            snapPieceToWall(piece, wall);
+          }
+        }
+      }
+
+      hole.pieces.push(piece);
+      createdId = piece.id;
+      this.selection = { kind: 'piece', id: piece.id };
+    });
+    return createdId;
+  }
+
+  placeOrExtendSplineAt(worldPos: Vec3Tuple): string {
+    let splineId = '';
+    this.mutateCourse((_, hole) => {
+      const pt: Vec3Tuple = [
+        this.snapScalar(worldPos[0]),
+        Number(Math.max(0, worldPos[1]).toFixed(3)),
+        this.snapScalar(worldPos[2]),
+      ];
+      // If a spline is currently selected, append a new control point onto it!
+      if (
+        this.selection &&
+        (this.selection.kind === 'spline' ||
+          this.selection.kind === 'spline_point')
+      ) {
+        const sp = hole.splines.find((s) => s.id === this.selection!.id);
+        if (sp) {
+          const idx = appendSplineControlPoint(sp, pt);
+          if (this.socketSnap) {
+            const match = findNearestSocket(
+              hole,
+              [worldPos[0], worldPos[2]],
+              1.35,
+              sp.id
+            );
+            if (match) {
+              snapSplinePointToSocket(sp, idx, match, hole);
+            } else {
+              const wall = findNearestWallTarget(
+                hole,
+                [worldPos[0], worldPos[2]],
+                0.95,
+                sp.id
+              );
+              if (wall) {
+                snapSplinePointToWall(sp, idx, wall);
+              }
+            }
+          }
+          splineId = sp.id;
+          this.selection = { kind: 'spline_point', id: sp.id, subIndex: idx };
+          return;
+        }
+      }
+
+      const created = createSplineAt(pt);
+      if (this.socketSnap) {
+        const match = findNearestSocket(hole, [worldPos[0], worldPos[2]], 1.45);
+        if (match) {
+          snapSplineStartToSocket(created, match, hole);
+        } else {
+          const wall = findNearestWallTarget(
+            hole,
+            [worldPos[0], worldPos[2]],
+            0.95
+          );
+          if (wall) {
+            snapSplineStartToWall(created, wall);
+          }
+        }
+      }
+      hole.splines.push(created);
+      splineId = created.id;
+      this.selection = {
+        kind: 'spline_point',
+        id: created.id,
+        subIndex: created.points.length - 1,
+      };
+    });
+    return splineId;
+  }
+
+  placeOrExtendBumperAt(worldPos: Vec3Tuple): string {
+    let bumperId = '';
+    this.mutateCourse((_, hole) => {
+      if (!hole.bumpers) {
+        hole.bumpers = [];
+      }
+      let pt: Vec3Tuple = [
+        this.snapScalar(worldPos[0]),
+        Number(Math.max(0, worldPos[1]).toFixed(3)),
+        this.snapScalar(worldPos[2]),
+      ];
+
+      // Auto-join snap onto existing bumper endpoints when socketSnap is enabled
+      const snapMatch = this.socketSnap
+        ? findNearestBumperSnapPoint(hole, [worldPos[0], worldPos[2]], 0.55)
+        : null;
+      if (snapMatch) {
+        pt = [...snapMatch.position];
+      }
+
+      if (
+        this.selection &&
+        (this.selection.kind === 'bumper' ||
+          this.selection.kind === 'bumper_point')
+      ) {
+        const bm = hole.bumpers.find((b) => b.id === this.selection!.id);
+        if (bm) {
+          // Clicking back onto our own start point closes the wall into a seamless loop!
+          if (
+            snapMatch &&
+            snapMatch.bumperId === bm.id &&
+            snapMatch.pointIndex === 0 &&
+            bm.points.length >= 3
+          ) {
+            bm.closed = true;
+            bumperId = bm.id;
+            this.selection = { kind: 'bumper', id: bm.id };
+            return;
+          }
+          const idx = appendBumperPoint(bm, pt);
+          bumperId = bm.id;
+          this.selection = { kind: 'bumper_point', id: bm.id, subIndex: idx };
+          return;
+        }
+      }
+
+      const created = createBumperPathAt(this.bumperKind, pt);
+      hole.bumpers.push(created);
+      bumperId = created.id;
+      this.selection = {
+        kind: 'bumper_point',
+        id: created.id,
+        subIndex: created.points.length - 1,
+      };
+    });
+    return bumperId;
+  }
+
+  placePolygonAt(worldPos: Vec3Tuple): string {
+    let polyId = '';
+    this.mutateCourse((_, hole) => {
+      const pt: Vec3Tuple = [
+        this.snapScalar(worldPos[0]),
+        Number(Math.max(0, worldPos[1]).toFixed(3)),
+        this.snapScalar(worldPos[2]),
+      ];
+      const poly = createPolygonAt(this.polygonPreset, pt);
+      hole.polygons.push(poly);
+      polyId = poly.id;
+      this.selection = { kind: 'polygon', id: poly.id };
+    });
+    return polyId;
+  }
+
+  sculptElevationAt(worldPos: Vec3Tuple): boolean {
+    let sculpted = false;
+    this.mutateCourse((_, hole) => {
+      // Find selected fairway polygon, or nearest fairway polygon
+      let poly =
+        this.selection &&
+        (this.selection.kind === 'polygon' ||
+          this.selection.kind === 'polygon_vertex' ||
+          this.selection.kind === 'elevation')
+          ? hole.polygons.find((p) => p.id === this.selection!.id)
+          : undefined;
+      if (!poly) {
+        poly = hole.polygons.find((p) => p.surface === 'fairway');
+      }
+      if (!poly) {
+        // Auto-create a sculpted fairway green right where the user clicks!
+        poly = createPolygonAt('fairway_green', [
+          this.snapScalar(worldPos[0]),
+          0,
+          this.snapScalar(worldPos[2]),
+        ]);
+        hole.polygons.push(poly);
+      }
+      const lx = worldPos[0] - poly.position[0];
+      const lz = worldPos[2] - poly.position[2];
+      const nodeIdx = addElevationNodeToPolygon(
+        poly,
+        lx,
+        lz,
+        this.sculptDeltaY,
+        this.sculptRadius,
+        'smoothstep'
+      );
+      this.selection = { kind: 'elevation', id: poly.id, subIndex: nodeIdx };
+      sculpted = true;
+    });
+    return sculpted;
+  }
+
+  placeObstacleAt(worldPos: Vec3Tuple, yawDeg = 0): string {
+    let obsId = '';
+    this.mutateCourse((_, hole) => {
+      const obs = createObstacleAt(
+        this.obstacleKind,
+        [
+          this.snapScalar(worldPos[0]),
+          Number(worldPos[1].toFixed(3)),
+          this.snapScalar(worldPos[2]),
+        ],
+        yawDeg
+      );
+      hole.obstacles.push(obs);
+      obsId = obs.id;
+      this.selection = { kind: 'obstacle', id: obs.id };
+    });
+    return obsId;
+  }
+
+  placePropAt(worldPos: Vec3Tuple, yawDeg = 0): string {
+    let propId = '';
+    this.mutateCourse((_, hole) => {
+      const prop = createPropAt(
+        this.propKind,
+        [
+          this.snapScalar(worldPos[0]),
+          Number(Math.min(worldPos[1], -0.06).toFixed(3)),
+          this.snapScalar(worldPos[2]),
+        ],
+        yawDeg
+      );
+      hole.props.push(prop);
+      propId = prop.id;
+      this.selection = { kind: 'prop', id: prop.id };
+    });
+    return propId;
+  }
+
+  moveTeeTo(worldPos: Vec3Tuple): void {
+    this.mutateCourse((_, hole) => {
+      hole.tee.position = [
+        this.snapScalar(worldPos[0]),
+        Number(worldPos[1].toFixed(3)),
+        this.snapScalar(worldPos[2]),
+      ];
+      this.selection = { kind: 'tee', id: 'tee' };
+    });
+  }
+
+  moveCupTo(worldPos: Vec3Tuple): void {
+    this.mutateCourse((_, hole) => {
+      const targetPos: Vec3Tuple = [
+        this.snapScalar(worldPos[0]),
+        Number(worldPos[1].toFixed(3)),
+        this.snapScalar(worldPos[2]),
+      ];
+      if (hole.cups.length === 0) {
+        hole.cups.push({
+          id: `${hole.id}-cup`,
+          position: targetPos,
+          flagColor: '#ef4444',
+        });
+      } else {
+        hole.cups[0].position = targetPos;
+      }
+      this.selection = { kind: 'cup', id: hole.cups[0].id };
+    });
+  }
+
+  moveSelectedTo(worldPos: Vec3Tuple, recordUndo = true): boolean {
+    if (!this.selection) return false;
+    const sel = this.selection;
+    const sx = this.snapScalar(worldPos[0]);
+    const sz = this.snapScalar(worldPos[2]);
+    let moved = false;
+
+    this.mutateCourse((_, hole) => {
+      if (sel.kind === 'tee') {
+        hole.tee.position = [sx, Number(worldPos[1].toFixed(3)), sz];
+        moved = true;
+      } else if (sel.kind === 'cup') {
+        const cup = hole.cups.find((c) => c.id === sel.id) ?? hole.cups[0];
+        if (cup) {
+          cup.position = [sx, Number(worldPos[1].toFixed(3)), sz];
+          moved = true;
+        }
+      } else if (sel.kind === 'piece') {
+        const p = hole.pieces.find((x) => x.id === sel.id);
+        if (p) {
+          p.position[0] = sx;
+          p.position[2] = sz;
+          moved = true;
+        }
+      } else if (sel.kind === 'spline') {
+        const sp = hole.splines.find((x) => x.id === sel.id);
+        if (sp && sp.points.length > 0) {
+          const cx =
+            sp.points.reduce((acc, pt) => acc + pt.position[0], 0) /
+            sp.points.length;
+          const cz =
+            sp.points.reduce((acc, pt) => acc + pt.position[2], 0) /
+            sp.points.length;
+          const dx = sx - cx;
+          const dz = sz - cz;
+          for (const pt of sp.points) {
+            pt.position[0] = Number((pt.position[0] + dx).toFixed(3));
+            pt.position[2] = Number((pt.position[2] + dz).toFixed(3));
+          }
+          moved = true;
+        }
+      } else if (sel.kind === 'spline_point' && sel.subIndex !== undefined) {
+        const sp = hole.splines.find((x) => x.id === sel.id);
+        const pt = sp?.points[sel.subIndex];
+        if (sp && pt) {
+          const isEnd = sel.subIndex === 0 || sel.subIndex === sp.points.length - 1;
+          const sock =
+            isEnd && this.socketSnap
+              ? findNearestSocket(hole, [worldPos[0], worldPos[2]], 0.75, sp.id)
+              : null;
+          if (sock) {
+            snapSplinePointToSocket(sp, sel.subIndex, sock, hole);
+          } else {
+            const wall =
+              isEnd && this.socketSnap
+                ? findNearestWallTarget(
+                    hole,
+                    [worldPos[0], worldPos[2]],
+                    0.55,
+                    sp.id
+                  )
+                : null;
+            if (wall) {
+              snapSplinePointToWall(sp, sel.subIndex, wall);
+            } else {
+              pt.position[0] = sx;
+              pt.position[2] = sz;
+            }
+          }
+          moved = true;
+        }
+      } else if (sel.kind === 'bumper') {
+        const bm = hole.bumpers?.find((x) => x.id === sel.id);
+        if (bm && bm.points.length > 0) {
+          const cx =
+            bm.points.reduce((acc, p) => acc + p[0], 0) / bm.points.length;
+          const cz =
+            bm.points.reduce((acc, p) => acc + p[2], 0) / bm.points.length;
+          const dx = sx - cx;
+          const dz = sz - cz;
+          for (const p of bm.points) {
+            p[0] = Number((p[0] + dx).toFixed(3));
+            p[2] = Number((p[2] + dz).toFixed(3));
+          }
+          moved = true;
+        }
+      } else if (sel.kind === 'bumper_point' && sel.subIndex !== undefined) {
+        const bm = hole.bumpers?.find((x) => x.id === sel.id);
+        const pt = bm?.points[sel.subIndex];
+        if (bm && pt) {
+          const snap = this.socketSnap
+            ? findNearestBumperSnapPoint(
+                hole,
+                [worldPos[0], worldPos[2]],
+                0.45,
+                bm.id,
+                sel.subIndex
+              )
+            : null;
+          if (snap) {
+            pt[0] = snap.position[0];
+            pt[1] = snap.position[1];
+            pt[2] = snap.position[2];
+          } else {
+            pt[0] = sx;
+            pt[2] = sz;
+          }
+          moved = true;
+        }
+      } else if (sel.kind === 'polygon') {
+        const poly = hole.polygons.find((x) => x.id === sel.id);
+        if (poly) {
+          poly.position[0] = sx;
+          poly.position[2] = sz;
+          moved = true;
+        }
+      } else if (sel.kind === 'polygon_vertex' && sel.subIndex !== undefined) {
+        const poly = hole.polygons.find((x) => x.id === sel.id);
+        const v = poly?.vertices[sel.subIndex];
+        if (poly && v) {
+          v.x = Number((sx - poly.position[0]).toFixed(3));
+          v.z = Number((sz - poly.position[2]).toFixed(3));
+          moved = true;
+        }
+      } else if (sel.kind === 'elevation' && sel.subIndex !== undefined) {
+        const poly = hole.polygons.find((x) => x.id === sel.id);
+        const node = poly?.elevationNodes?.[sel.subIndex];
+        if (poly && node) {
+          node.x = Number((sx - poly.position[0]).toFixed(3));
+          node.z = Number((sz - poly.position[2]).toFixed(3));
+          moved = true;
+        }
+      } else if (sel.kind === 'obstacle') {
+        const obs = hole.obstacles.find((x) => x.id === sel.id);
+        if (obs) {
+          const dx = sx - obs.position[0];
+          const dz = sz - obs.position[2];
+          obs.position[0] = sx;
+          obs.position[2] = sz;
+          if (obs.pointA && obs.pointB) {
+            obs.pointA[0] = Number((obs.pointA[0] + dx).toFixed(3));
+            obs.pointA[2] = Number((obs.pointA[2] + dz).toFixed(3));
+            obs.pointB[0] = Number((obs.pointB[0] + dx).toFixed(3));
+            obs.pointB[2] = Number((obs.pointB[2] + dz).toFixed(3));
+          }
+          moved = true;
+        }
+      } else if (sel.kind === 'obstacle_point' && sel.subIndex !== undefined) {
+        const obs = hole.obstacles.find((x) => x.id === sel.id);
+        if (obs && obs.kind === 'sliding_gate') {
+          if (!obs.pointA || !obs.pointB) {
+            const spec = resolveSlidingGateSpec(obs);
+            const rad = (spec.yawDeg * Math.PI) / 180;
+            const rx = Math.cos(rad) * spec.postOffset;
+            const rz = -Math.sin(rad) * spec.postOffset;
+            obs.pointA = [spec.center[0] - rx, spec.center[1], spec.center[2] - rz];
+            obs.pointB = [spec.center[0] + rx, spec.center[1], spec.center[2] + rz];
+          }
+          const wall = this.socketSnap
+            ? findNearestWallTarget(hole, [worldPos[0], worldPos[2]], 0.45)
+            : null;
+          const targetPt: Vec3Tuple = wall
+            ? [...wall.position]
+            : [sx, Number(worldPos[1].toFixed(3)), sz];
+          if (sel.subIndex === 0) {
+            obs.pointA = targetPt;
+          } else {
+            obs.pointB = targetPt;
+          }
+          const spec = resolveSlidingGateSpec(obs);
+          obs.position = [...spec.center];
+          obs.yawDeg = Number(spec.yawDeg.toFixed(2));
+          obs.amplitude = Number(spec.amplitude.toFixed(3));
+          moved = true;
+        }
+      } else if (sel.kind === 'prop') {
+        const prop = hole.props.find((x) => x.id === sel.id);
+        if (prop) {
+          prop.position[0] = sx;
+          prop.position[2] = sz;
+          moved = true;
+        }
+      }
+    }, recordUndo);
+
+    return moved;
+  }
+
+  /**
+   * Inspector mutation helper: updates numeric/boolean/string fields on the active selection.
+   */
+  updateSelected(patch: Record<string, number | boolean | string>): boolean {
+    if (!this.selection) return false;
+    const sel = this.selection;
+    let updated = false;
+
+    const num = (key: string): number | undefined => {
+      const v = patch[key];
+      return typeof v === 'number' && Number.isFinite(v) ? v : undefined;
+    };
+    const bool = (key: string): boolean | undefined => {
+      const v = patch[key];
+      return typeof v === 'boolean' ? v : undefined;
+    };
+    const str = (key: string): string | undefined => {
+      const v = patch[key];
+      return typeof v === 'string' ? v : undefined;
+    };
+
+    this.mutateCourse((_, hole) => {
+      if (sel.kind === 'tee') {
+        const x = num('x');
+        const y = num('y');
+        const z = num('z');
+        const yawDeg = num('yawDeg');
+        if (x !== undefined) hole.tee.position[0] = x;
+        if (y !== undefined) hole.tee.position[1] = y;
+        if (z !== undefined) hole.tee.position[2] = z;
+        if (yawDeg !== undefined) hole.tee.yawDeg = yawDeg;
+        updated = true;
+      } else if (sel.kind === 'cup') {
+        const cup = hole.cups.find((c) => c.id === sel.id) ?? hole.cups[0];
+        if (cup) {
+          const x = num('x');
+          const y = num('y');
+          const z = num('z');
+          const flagColor = str('flagColor');
+          if (x !== undefined) cup.position[0] = x;
+          if (y !== undefined) cup.position[1] = y;
+          if (z !== undefined) cup.position[2] = z;
+          if (flagColor !== undefined) cup.flagColor = flagColor;
+          updated = true;
+        }
+      } else if (sel.kind === 'piece') {
+        const p = hole.pieces.find((item) => item.id === sel.id);
+        if (p) {
+          const x = num('x');
+          const y = num('y');
+          const z = num('z');
+          const yawDeg = num('yawDeg');
+          const length = num('length');
+          const width = num('width');
+          const deltaY = num('deltaY');
+          const peakHeight = num('peakHeight');
+          const radius = num('radius');
+          const angleDeg = num('angleDeg');
+          const surface = str('surface');
+          if (x !== undefined) p.position[0] = x;
+          if (y !== undefined) p.position[1] = y;
+          if (z !== undefined) p.position[2] = z;
+          if (yawDeg !== undefined) p.yawDeg = yawDeg;
+          if (length !== undefined) p.length = Math.max(0.5, length);
+          if (width !== undefined) p.width = Math.max(0.6, width);
+          if (deltaY !== undefined) p.deltaY = deltaY;
+          if (peakHeight !== undefined) p.peakHeight = peakHeight;
+          if (radius !== undefined) p.radius = Math.max(0.8, radius);
+          if (angleDeg !== undefined) p.angleDeg = angleDeg;
+          if (surface !== undefined) {
+            p.surface = surface as typeof p.surface;
+          }
+          for (const flag of [
+            'bumperLeft',
+            'bumperRight',
+            'bumperFront',
+            'bumperBack',
+            'bumperInner',
+            'bumperOuter',
+          ] as const) {
+            const b = bool(flag);
+            if (b !== undefined) p[flag] = b;
+          }
+          const openMode = str('openEdgesMode');
+          if (openMode === 'entry') {
+            p.openEdges = [1];
+            p.bumperOuter = true;
+          } else if (openMode === 'all_closed') {
+            p.openEdges = [];
+            p.bumperOuter = true;
+          } else if (openMode === 'all_open') {
+            p.bumperOuter = false;
+          }
+          updated = true;
+        }
+      } else if (sel.kind === 'spline' || sel.kind === 'spline_point') {
+        const sp = hole.splines.find((item) => item.id === sel.id);
+        if (sp) {
+          const surface = str('surface');
+          const startCap = bool('startCapBumper');
+          const endCap = bool('endCapBumper');
+          const allRails = bool('allRails');
+          if (surface !== undefined) sp.surface = surface as typeof sp.surface;
+          if (startCap !== undefined) sp.startCapBumper = startCap;
+          if (endCap !== undefined) sp.endCapBumper = endCap;
+          if (allRails !== undefined) {
+            for (const p of sp.points) {
+              p.leftBumper = allRails;
+              p.rightBumper = allRails;
+            }
+            if (!allRails) {
+              sp.startCapBumper = false;
+              sp.endCapBumper = false;
+            }
+          }
+          if (sel.kind === 'spline_point' && sel.subIndex !== undefined) {
+            const pt = sp.points[sel.subIndex];
+            if (pt) {
+              const x = num('x');
+              const y = num('y');
+              const z = num('z');
+              const width = num('width');
+              const bankDeg = num('bankDeg');
+              const leftBumper = bool('leftBumper');
+              const rightBumper = bool('rightBumper');
+              if (x !== undefined) pt.position[0] = x;
+              if (y !== undefined) pt.position[1] = y;
+              if (z !== undefined) pt.position[2] = z;
+              if (width !== undefined) pt.width = Math.max(0.6, width);
+              if (bankDeg !== undefined) pt.bankDeg = Math.max(-30, Math.min(30, bankDeg));
+              if (leftBumper !== undefined) pt.leftBumper = leftBumper;
+              if (rightBumper !== undefined) pt.rightBumper = rightBumper;
+            }
+          }
+          updated = true;
+        }
+      } else if (sel.kind === 'polygon' || sel.kind === 'polygon_vertex') {
+        const poly = hole.polygons.find((item) => item.id === sel.id);
+        if (poly) {
+          const allRails = bool('allRails');
+          if (allRails !== undefined) {
+            for (const v of poly.vertices) {
+              v.bumperToNext = allRails;
+            }
+          }
+          if (sel.kind === 'polygon') {
+            const x = num('x');
+            const y = num('y');
+            const z = num('z');
+            const thickness = num('thickness');
+            const surface = str('surface');
+            if (x !== undefined) poly.position[0] = x;
+            if (y !== undefined) poly.position[1] = y;
+            if (z !== undefined) poly.position[2] = z;
+            if (thickness !== undefined) poly.thickness = Math.max(0, thickness);
+            if (surface !== undefined) {
+              poly.surface = surface as typeof poly.surface;
+              if (surface === 'sand' || surface === 'ice' || surface === 'boost') {
+                poly.thickness = 0;
+              }
+            }
+          } else if (sel.subIndex !== undefined) {
+            const v = poly.vertices[sel.subIndex];
+            if (v) {
+              const x = num('x');
+              const z = num('z');
+              const bumperToNext = bool('bumperToNext');
+              if (x !== undefined) v.x = Number((x - poly.position[0]).toFixed(3));
+              if (z !== undefined) v.z = Number((z - poly.position[2]).toFixed(3));
+              if (bumperToNext !== undefined) v.bumperToNext = bumperToNext;
+            }
+          }
+          updated = true;
+        }
+      } else if (sel.kind === 'bumper' || sel.kind === 'bumper_point') {
+        const bm = hole.bumpers?.find((item) => item.id === sel.id);
+        if (bm) {
+          const kind = str('kind');
+          const material = str('material');
+          const width = num('width');
+          const height = num('height');
+          const closed = bool('closed');
+          if (kind === 'line' || kind === 'spline') bm.kind = kind;
+          if (material === 'wood_bumper' || material === 'stone') {
+            bm.material = material;
+          }
+          if (width !== undefined) bm.width = Math.max(0.06, Math.min(0.4, width));
+          if (height !== undefined) bm.height = Math.max(0.06, Math.min(0.5, height));
+          if (closed !== undefined) bm.closed = closed;
+          if (sel.kind === 'bumper_point' && sel.subIndex !== undefined) {
+            const pt = bm.points[sel.subIndex];
+            if (pt) {
+              const x = num('x');
+              const y = num('y');
+              const z = num('z');
+              if (x !== undefined) pt[0] = x;
+              if (y !== undefined) pt[1] = y;
+              if (z !== undefined) pt[2] = z;
+            }
+          }
+          updated = true;
+        }
+      } else if (sel.kind === 'elevation' && sel.subIndex !== undefined) {
+        const poly = hole.polygons.find((item) => item.id === sel.id);
+        const node = poly?.elevationNodes?.[sel.subIndex];
+        if (poly && node) {
+          const x = num('x');
+          const z = num('z');
+          const deltaY = num('deltaY');
+          const radius = num('radius');
+          if (x !== undefined) node.x = Number((x - poly.position[0]).toFixed(3));
+          if (z !== undefined) node.z = Number((z - poly.position[2]).toFixed(3));
+          if (deltaY !== undefined) node.deltaY = Math.max(-0.8, Math.min(1.5, deltaY));
+          if (radius !== undefined) node.radius = Math.max(0.35, Math.min(4.5, radius));
+          updated = true;
+        }
+      } else if (sel.kind === 'obstacle' || sel.kind === 'obstacle_point') {
+        const obs = hole.obstacles.find((item) => item.id === sel.id);
+        if (obs) {
+          const x = num('x');
+          const y = num('y');
+          const z = num('z');
+          const yawDeg = num('yawDeg');
+          const speed = num('speed');
+          const amplitude = num('amplitude');
+          const gateRatio = num('gateRatio');
+          const radius = num('radius');
+          const height = num('height');
+          const sizeX = num('sizeX');
+          const sizeY = num('sizeY');
+          const sizeZ = num('sizeZ');
+
+          if (
+            sel.kind === 'obstacle_point' &&
+            sel.subIndex !== undefined &&
+            obs.pointA &&
+            obs.pointB
+          ) {
+            const target = sel.subIndex === 0 ? obs.pointA : obs.pointB;
+            if (x !== undefined) target[0] = x;
+            if (y !== undefined) target[1] = y;
+            if (z !== undefined) target[2] = z;
+          } else {
+            if (x !== undefined) {
+              const dx = x - obs.position[0];
+              obs.position[0] = x;
+              if (obs.pointA && obs.pointB) {
+                obs.pointA[0] = Number((obs.pointA[0] + dx).toFixed(3));
+                obs.pointB[0] = Number((obs.pointB[0] + dx).toFixed(3));
+              }
+            }
+            if (y !== undefined) {
+              const dy = y - obs.position[1];
+              obs.position[1] = y;
+              if (obs.pointA && obs.pointB) {
+                obs.pointA[1] = Number((obs.pointA[1] + dy).toFixed(3));
+                obs.pointB[1] = Number((obs.pointB[1] + dy).toFixed(3));
+              }
+            }
+            if (z !== undefined) {
+              const dz = z - obs.position[2];
+              obs.position[2] = z;
+              if (obs.pointA && obs.pointB) {
+                obs.pointA[2] = Number((obs.pointA[2] + dz).toFixed(3));
+                obs.pointB[2] = Number((obs.pointB[2] + dz).toFixed(3));
+              }
+            }
+            if (yawDeg !== undefined) obs.yawDeg = yawDeg;
+          }
+
+          if (speed !== undefined) obs.speed = speed;
+          if (amplitude !== undefined) obs.amplitude = Math.max(0.05, amplitude);
+          if (gateRatio !== undefined) {
+            obs.gateRatio = Math.max(0.15, Math.min(0.85, gateRatio));
+          }
+          if (radius !== undefined) obs.radius = Math.max(0.08, radius);
+          if (height !== undefined) obs.height = Math.max(0.05, height);
+          if (sizeX !== undefined || sizeY !== undefined || sizeZ !== undefined) {
+            const cur = obs.size ?? [1.0, 0.16, 0.16];
+            obs.size = [
+              Math.max(0.1, sizeX ?? cur[0]),
+              Math.max(0.01, sizeY ?? cur[1]),
+              Math.max(0.1, sizeZ ?? cur[2]),
+            ];
+          }
+          if (obs.kind === 'sliding_gate' && obs.pointA && obs.pointB) {
+            const spec = resolveSlidingGateSpec(obs);
+            obs.position = [...spec.center];
+            obs.yawDeg = Number(spec.yawDeg.toFixed(2));
+            obs.amplitude = Number(spec.amplitude.toFixed(3));
+          }
+          updated = true;
+        }
+      } else if (sel.kind === 'prop') {
+        const prop = hole.props.find((item) => item.id === sel.id);
+        if (prop) {
+          const x = num('x');
+          const y = num('y');
+          const z = num('z');
+          const yawDeg = num('yawDeg');
+          const scale = num('scale');
+          if (x !== undefined) prop.position[0] = x;
+          if (y !== undefined) prop.position[1] = y;
+          if (z !== undefined) prop.position[2] = z;
+          if (yawDeg !== undefined) prop.yawDeg = yawDeg;
+          if (scale !== undefined) prop.scale = Math.max(0.25, Math.min(3.5, scale));
+          updated = true;
+        }
+      }
+    });
+
+    return updated;
+  }
+
+  deleteSelected(): boolean {
+    if (!this.selection) return false;
+    const sel = this.selection;
+    if (sel.kind === 'tee' || sel.kind === 'cup') return false;
+
+    let deleted = false;
+    this.mutateCourse((_, hole) => {
+      if (sel.kind === 'piece') {
+        const before = hole.pieces.length;
+        hole.pieces = hole.pieces.filter((p) => p.id !== sel.id);
+        deleted = hole.pieces.length < before;
+      } else if (sel.kind === 'spline') {
+        const before = hole.splines.length;
+        hole.splines = hole.splines.filter((s) => s.id !== sel.id);
+        deleted = hole.splines.length < before;
+      } else if (sel.kind === 'spline_point' && sel.subIndex !== undefined) {
+        const sp = hole.splines.find((s) => s.id === sel.id);
+        if (sp) {
+          if (sp.points.length <= 2) {
+            // Removing the last segment deletes the entire spline cleanly
+            hole.splines = hole.splines.filter((s) => s.id !== sel.id);
+            deleted = true;
+          } else {
+            deleted = deleteSplineControlPoint(sp, sel.subIndex);
+            if (deleted) {
+              this.selection = {
+                kind: 'spline_point',
+                id: sp.id,
+                subIndex: Math.min(sel.subIndex, sp.points.length - 1),
+              };
+              return;
+            }
+          }
+        }
+      } else if (sel.kind === 'polygon') {
+        const before = hole.polygons.length;
+        hole.polygons = hole.polygons.filter((p) => p.id !== sel.id);
+        deleted = hole.polygons.length < before;
+      } else if (sel.kind === 'polygon_vertex' && sel.subIndex !== undefined) {
+        const poly = hole.polygons.find((p) => p.id === sel.id);
+        if (poly) {
+          if (poly.vertices.length <= 3) {
+            hole.polygons = hole.polygons.filter((p) => p.id !== sel.id);
+            deleted = true;
+          } else {
+            deleted = deletePolygonVertex(poly, sel.subIndex);
+            if (deleted) {
+              this.selection = {
+                kind: 'polygon_vertex',
+                id: poly.id,
+                subIndex: Math.min(sel.subIndex, poly.vertices.length - 1),
+              };
+              return;
+            }
+          }
+        }
+      } else if (sel.kind === 'bumper') {
+        const before = hole.bumpers?.length ?? 0;
+        hole.bumpers = (hole.bumpers ?? []).filter((b) => b.id !== sel.id);
+        deleted = (hole.bumpers?.length ?? 0) < before;
+      } else if (sel.kind === 'bumper_point' && sel.subIndex !== undefined) {
+        const bm = hole.bumpers?.find((b) => b.id === sel.id);
+        if (bm) {
+          if (bm.points.length <= 2) {
+            hole.bumpers = (hole.bumpers ?? []).filter((b) => b.id !== sel.id);
+            deleted = true;
+          } else {
+            deleted = deleteBumperPoint(bm, sel.subIndex);
+            if (deleted) {
+              this.selection = {
+                kind: 'bumper_point',
+                id: bm.id,
+                subIndex: Math.min(sel.subIndex, bm.points.length - 1),
+              };
+              return;
+            }
+          }
+        }
+      } else if (sel.kind === 'elevation' && sel.subIndex !== undefined) {
+        const poly = hole.polygons.find((p) => p.id === sel.id);
+        if (poly?.elevationNodes && sel.subIndex < poly.elevationNodes.length) {
+          poly.elevationNodes.splice(sel.subIndex, 1);
+          deleted = true;
+        }
+      } else if (sel.kind === 'obstacle' || sel.kind === 'obstacle_point') {
+        const before = hole.obstacles.length;
+        hole.obstacles = hole.obstacles.filter((o) => o.id !== sel.id);
+        deleted = hole.obstacles.length < before;
+      } else if (sel.kind === 'prop') {
+        const before = hole.props.length;
+        hole.props = hole.props.filter((p) => p.id !== sel.id);
+        deleted = hole.props.length < before;
+      }
+      if (deleted) {
+        this.selection = null;
+      }
+    });
+    return deleted;
+  }
+
+  /**
+   * Deletes the entire selected object (e.g. deletes the whole Spline, Polygon,
+   * or Bumper Wall even when one of its sub-points is selected!).
+   */
+  deleteSelectedParent(): boolean {
+    if (!this.selection) return false;
+    const sel = this.selection;
+    if (sel.kind === 'tee' || sel.kind === 'cup') return false;
+
+    let deleted = false;
+    this.mutateCourse((_, hole) => {
+      if (sel.kind === 'spline' || sel.kind === 'spline_point') {
+        const before = hole.splines.length;
+        hole.splines = hole.splines.filter((s) => s.id !== sel.id);
+        deleted = hole.splines.length < before;
+      } else if (
+        sel.kind === 'polygon' ||
+        sel.kind === 'polygon_vertex' ||
+        sel.kind === 'elevation'
+      ) {
+        const before = hole.polygons.length;
+        hole.polygons = hole.polygons.filter((p) => p.id !== sel.id);
+        deleted = hole.polygons.length < before;
+      } else if (sel.kind === 'bumper' || sel.kind === 'bumper_point') {
+        const before = hole.bumpers?.length ?? 0;
+        hole.bumpers = (hole.bumpers ?? []).filter((b) => b.id !== sel.id);
+        deleted = (hole.bumpers?.length ?? 0) < before;
+      } else if (sel.kind === 'piece') {
+        const before = hole.pieces.length;
+        hole.pieces = hole.pieces.filter((p) => p.id !== sel.id);
+        deleted = hole.pieces.length < before;
+      } else if (sel.kind === 'obstacle' || sel.kind === 'obstacle_point') {
+        const before = hole.obstacles.length;
+        hole.obstacles = hole.obstacles.filter((o) => o.id !== sel.id);
+        deleted = hole.obstacles.length < before;
+      } else if (sel.kind === 'prop') {
+        const before = hole.props.length;
+        hole.props = hole.props.filter((p) => p.id !== sel.id);
+        deleted = hole.props.length < before;
+      }
+      if (deleted) {
+        this.selection = null;
+      }
+    });
+    return deleted;
+  }
+
+  insertSubPointOnSelected(): boolean {
+    if (!this.selection) return false;
+    const sel = this.selection;
+    let inserted = false;
+    this.mutateCourse((_, hole) => {
+      if (sel.kind === 'spline' || sel.kind === 'spline_point') {
+        const sp = hole.splines.find((s) => s.id === sel.id);
+        if (sp) {
+          const idx = sel.subIndex ?? Math.max(0, sp.points.length - 2);
+          const nextIdx = insertSplineControlPointAfter(sp, idx);
+          this.selection = { kind: 'spline_point', id: sp.id, subIndex: nextIdx };
+          inserted = true;
+        }
+      } else if (sel.kind === 'polygon' || sel.kind === 'polygon_vertex') {
+        const poly = hole.polygons.find((p) => p.id === sel.id);
+        if (poly) {
+          const idx = sel.subIndex ?? 0;
+          const nextIdx = insertPolygonVertexAfter(poly, idx);
+          this.selection = { kind: 'polygon_vertex', id: poly.id, subIndex: nextIdx };
+          inserted = true;
+        }
+      } else if (sel.kind === 'bumper' || sel.kind === 'bumper_point') {
+        const bm = hole.bumpers?.find((b) => b.id === sel.id);
+        if (bm) {
+          const idx = sel.subIndex ?? Math.max(0, bm.points.length - 2);
+          const nextIdx = insertBumperPointAfter(bm, idx);
+          this.selection = { kind: 'bumper_point', id: bm.id, subIndex: nextIdx };
+          inserted = true;
+        }
+      }
+    });
+    return inserted;
+  }
+
+  /**
+   * Runs full schema + craft quality checks on the current course & compiled hole
+   * (tee, cup, non-pinching upward playable normals, Lobby payload size budget).
+   */
+  runQualityCheck(compiled?: CompiledHole | null): HoleQualityReport {
+    const schemaRes = validateCourseDefinition(this.course);
+    const errors = [...schemaRes.errors];
+    const warnings = [...schemaRes.warnings];
+    const payloadBytes = estimateCoursePayloadBytes(this.course);
+
+    if (payloadBytes > MAX_LOBBY_COURSE_BYTES) {
+      warnings.push(
+        `Course JSON (${(payloadBytes / 1024).toFixed(1)} KB) exceeds 128 KB Lobby sync budget.`
+      );
+    }
+
+    let invertedPlayableTris = 0;
+    if (compiled) {
+      for (const tri of compiled.staticTriangles) {
+        if (
+          (tri.material === 'fairway' ||
+            tri.material === 'rough' ||
+            tri.material === 'sand') &&
+          tri.normal[1] <= 0.2
+        ) {
+          invertedPlayableTris++;
+        }
+      }
+      if (invertedPlayableTris > 0) {
+        warnings.push(
+          `${invertedPlayableTris} pinched/inverted turf triangle(s) detected — widen tight spline turns or adjust polygon vertices.`
+        );
+      }
+    }
+
+    return {
+      valid: errors.length === 0,
+      errors,
+      warnings,
+      payloadBytes,
+      maxPayloadBytes: MAX_LOBBY_COURSE_BYTES,
+      invertedPlayableTris,
+    };
+  }
+}

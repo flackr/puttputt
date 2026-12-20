@@ -76,20 +76,20 @@ Turn the physics and Lobby foundation into a complete playable multiplayer mini-
 
 ---
 
-## Phase 4 — Hybrid 3D Course Designer & Custom Course Sharing
+## Phase 4 — Collaborative Hybrid 3D Course Designer & Custom Course Sharing
 
-Build the in-app 3D Course Designer supporting both snap-together modular pieces and arbitrary shapes, curves, and elevation tools.
+Build the in-app 3D Course Designer supporting both snap-together modular pieces and arbitrary shapes, curves, and elevation tools, with **collaborative multiplayer editing** and **drop-ball-anywhere playtest**.
 
-- [ ] Implement `src/designer/editor-state.ts`: tool modes, selection state, grid/angle snap settings, full **Undo / Redo** command history, hole list management (add/reorder/delete holes, par, course metadata).
-- [ ] Implement `src/designer/piece-palette.ts`: modular piece library with live 3D ghost preview and **automatic socket-to-socket snapping** (matching position, yaw, elevation, width).
-- [ ] Implement `src/designer/shape-tools.ts`:
-  - **Spline Fairway Tool:** click to place/insert control points, 3D gizmos to drag `X/Y/Z`, adjust width & banking angle, toggle left/right bumpers per segment.
-  - **Arbitrary Polygon & Elevation Tool:** sketch arbitrary closed 2D/3D greens/fairways, toggle per-edge bumpers, and sculpt smooth mounds/basins/slopes with elevation brush nodes.
-- [ ] Implement `src/designer/gizmos.ts`: interactive 3D translate/rotate/scale/vertex handles, obstacle placement (bumpers, hazards, boosts, windmills/gates), environment theme/sky/water controls, and decorative prop scattering.
-- [ ] Implement `src/designer/playtest.ts`: instant one-click live putting playtest on the current hole right inside the editor, plus hole validation checklist (tee, cup, OOB plane, JSON size budget).
-- [ ] Implement `src/course/storage.ts`: `localStorage` custom course library + auto-save drafts + `.puttputt.json` file export/import.
-- [ ] Wire custom courses into Lobby room launch (`state.ordered.course.customPayload` + `courseHash` caching) so hosts can immediately play their authored courses with friends in a room with zero external uploads.
-- [ ] Write Jest tests for modular socket math, spline/polygon triangulation & compilation, undo/redo stack, JSON import/export validation, and Lobby custom course sync.
+- [x] Implement `src/designer/editor-state.ts`: tool modes, selection state, grid/angle snap settings, full **Undo / Redo** command history, hole list management (add/duplicate/reorder/delete holes, par, course metadata, environment themes), and live quality/craft validation (tee, cup, upward playable normals, spline pinch check, JSON size budget).
+- [x] Implement `src/designer/piece-palette.ts`: modular piece library with **automatic socket-to-socket magnetic snapping** (matching exact position, yaw, elevation, width — including exact octagon apothems for stitched continuous mitered rails) + live 3D ghost/selection preview.
+- [x] Implement `src/designer/shape-tools.ts`:
+  - **Spline Fairway Tool:** create & edit curved splines, add/insert/delete 3D control points (`X/Y/Z`), adjust width, banking angle, surface material, and per-segment bumpers.
+  - **Arbitrary Polygon, Flush Overlays & Elevation Tool:** create & edit custom polygon fairways/islands, flush `thickness: 0` sand/ice/boost surface patches (zero raised lip!), toggle per-edge bumpers, and sculpt smooth domes/cones/plateaus with elevation nodes.
+- [x] Implement `src/designer/gizmos.ts`: interactive 3D viewport picking, ground-plane dragging, selection highlights, socket markers, obstacle placement (bumpers, pillars, boost pads, live-animated windmills/sliding gates/pendulums), environment themes/water controls, and decorative props.
+- [x] Implement instant one-click live putting playtest right inside the editor (`src/main.ts` + `src/ui/designer-ui.ts`) with **Drop Ball Anywhere** practice placement (click/tap any surface or VR over-the-shoulder drop) so builders can test any ramp, bank shot, or obstacle immediately.
+- [x] Implement `src/course/storage.ts`: `localStorage` custom course library + auto-save draft recovery + `.puttputt.json` file export/import, wired into the Solo & Multiplayer course catalog.
+- [x] Wire **Collaborative Multiplayer Course Designer** (`state.ordered.designer`) and **Custom Course Launch** (`state.ordered.course.customPayload` + `courseHash`) into Lobby room sync so friends can build courses together in real time (with spatial voice & simultaneous live playtesting!) and launch matches on their custom creations with zero external uploads.
+- [x] Write Jest tests for modular socket snapping, spline/polygon/elevation editing, undo/redo stack, quality validation, JSON import/export, and collaborative Lobby designer & custom course sync.
 
 **Exit Criteria:** A player can enter the Course Designer from the Main Menu, build a multi-hole course mixing modular pieces + custom curves/polygons/elevation + obstacles, playtest it immediately, export/save it locally, and host a multiplayer Lobby room where friends automatically receive and play the custom course.
 

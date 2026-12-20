@@ -100,6 +100,7 @@ export class CameraRigController {
   private readonly currentLookAt = new THREE.Vector3(0, 0.05, 0);
 
   private isPointerDragging = false;
+  private designerOrbitMode = false;
   private lastPointerX = 0;
   private lastPointerY = 0;
   private readonly keysPressed = new Set<string>();
@@ -161,6 +162,25 @@ export class CameraRigController {
 
     this.bindInputListeners();
     this.applyPreset('practice_green', true);
+  }
+
+  setDesignerOrbitMode(enabled: boolean): void {
+    this.designerOrbitMode = enabled;
+    if (enabled) {
+      if (document.pointerLockElement === this.canvas) {
+        document.exitPointerLock?.();
+      }
+      this.mode = 'orbit';
+      this.isPointerDragging = false;
+    }
+  }
+
+  focusOrbitOn(target: Vec3Tuple, distance = 12.5, pitch = 0.62, yaw = 0.42): void {
+    this.mode = 'orbit';
+    this.desiredTarget.set(target[0], target[1], target[2]);
+    this.desiredDistance = Math.max(3.5, Math.min(28, distance));
+    this.desiredPitch = pitch;
+    this.desiredYaw = yaw;
   }
 
   isPointerLocked(): boolean {
@@ -474,6 +494,15 @@ export class CameraRigController {
 
   private readonly onPointerDown = (e: PointerEvent): void => {
     if (this.mode === 'putting' || this.mode === 'magic_window') return;
+    if (this.designerOrbitMode) {
+      // In Designer edit mode, left-click edits/selects; right-drag, middle-drag, or Alt+left-drag orbits
+      const allowOrbit = e.button === 2 || e.button === 1 || (e.button === 0 && e.altKey);
+      if (!allowOrbit) return;
+      this.isPointerDragging = true;
+      this.lastPointerX = e.clientX;
+      this.lastPointerY = e.clientY;
+      return;
+    }
     if (e.button !== 0 && e.button !== 2) return;
 
     // In free_walk mode, clicking the canvas locks the mouse immediately for mouse-look
@@ -539,7 +568,7 @@ export class CameraRigController {
     }
     this.desiredDistance = Math.max(
       2.6,
-      Math.min(20, this.desiredDistance + e.deltaY * 0.008)
+      Math.min(this.designerOrbitMode ? 30 : 20, this.desiredDistance + e.deltaY * 0.008)
     );
   };
 

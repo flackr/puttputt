@@ -13,6 +13,7 @@ import {
   type CurbSegment,
 } from './modular-pieces.ts';
 import type {
+  BumperPath,
   ElevationNode,
   PolygonSurface,
   SplineControlPoint,
@@ -601,4 +602,301 @@ export function buildPolygonSurface(
   }
 
   return { surfaceTriangles, skirtTriangles, curbSegments };
+}
+
+/**
+ * Samples a `BumperPath` (`line` or Catmull-Rom `spline`) into consecutive 3D centerline points.
+ */
+export function sampleBumperPathPoints(bumper: BumperPath): Vec3Tuple[] {
+  const raw = bumper.points;
+  if (raw.length < 2) return [];
+
+  if (bumper.kind === 'line' || raw.length === 2) {
+    const out: Vec3Tuple[] = [];
+    for (const p of raw) {
+      const prev = out[out.length - 1];
+      if (
+        !prev ||
+        Math.hypot(p[0] - prev[0], p[1] - prev[1], p[2] - prev[2]) > 1e-4
+      ) {
+        out.push([p[0], p[1], p[2]]);
+      }
+    }
+    return out;
+  }
+
+  const closed = Boolean(bumper.closed) && raw.length >= 3;
+  const steps = Math.max(4, Math.min(28, bumper.samplesPerSegment ?? 12));
+  const n = raw.length;
+  const segCount = closed ? n : n - 1;
+  const out: Vec3Tuple[] = [];
+
+  for (let s = 0; s < segCount; s++) {
+    const i0 = closed ? (s - 1 + n) % n : Math.max(0, s - 1);
+    const i1 = s;
+    const i2 = closed ? (s + 1) % n : Math.min(n - 1, s + 1);
+    const i3 = closed ? (s + 2) % n : Math.min(n - 1, s + 2);
+    const p0 = raw[i0];
+    const p1 = raw[i1];
+    const p2 = raw[i2];
+    const p3 = raw[i3];
+
+    const startStep = s === 0 ? 0 : 1;
+    const endStep = closed && s === segCount - 1 ? steps - 1 : steps;
+    for (let k = startStep; k <= endStep; k++) {
+      const t = k / steps;
+      const pt: Vec3Tuple = [
+        catmullRom(p0[0], p1[0], p2[0], p3[0], t),
+        catmullRom(p0[1], p1[1], p2[1], p3[1], t),
+        catmullRom(p0[2], p1[2], p2[2], p3[2], t),
+      ];
+      const prev = out[out.length - 1];
+      if (
+        !prev ||
+        Math.hypot(pt[0] - prev[0], pt[1] - prev[1], pt[2] - prev[2]) > 1e-4
+      ) {
+        out.push(pt);
+      }
+    }
+  }
+  return out;
+}
+
+function extrudeCenteredMiteredWall(
+  surfaceTriangles: PhysicsTriangle[],
+  pts: Vec3Tuple[],
+  closed: boolean,
+  width: number,
+  height: number,
+  material: SurfaceMaterialId
+): void {
+  const n = pts.length;
+  if (n < 2 || (closed && n < 3)) return;
+  const segCount = closed ? n : n - 1;
+  const halfW = width * 0.5;
+
+  // Compute left-hand XZ unit normal `(dz, -dx) / len` for every segment
+  const segLefts: Array<[number, number]> = [];
+  for (let s = 0; s < segCount; s++) {
+    const a = pts[s];
+    const b = pts[(s + 1) % n];
+    const dx = b[0] - a[0];
+    const dz = b[2] - a[2];
+    const len = Math.hypot(dx, dz) || 1;
+    segLefts.push([dz / len, -dx / len]);
+  }
+
+  const maxMiter = halfW * 2.2;
+  const leftPts: Vec3Tuple[] = new Array(n);
+  const rightPts: Vec3Tuple[] = new Array(n);
+
+  for (let i = 0; i < n; i++) {
+    let lx: number;
+    let lz: number;
+    if (!closed && i === 0) {
+      lx = segLefts[0][0] * halfW;
+      lz = segLefts[0][1] * halfW;
+    } else if (!closed && i === n - 1) {
+      lx = segLefts[segCount - 1][0] * halfW;
+      lz = segLefts[segCount - 1][1] * halfW;
+    } else {
+      const prev = segLefts[(i - 1 + segCount) % segCount];
+      const next = segLefts[i % segCount];
+      const dot = prev[0] * next[0] + prev[1] * next[1];
+      if (dot > 0.9998) {
+        lx = next[0] * halfW;
+        lz = next[1] * halfW;
+      } else {
+        const denom = Math.max(0.28, 1 + dot);
+        const mx = ((prev[0] + next[0]) * halfW) / denom;
+        const mz = ((prev[1] + next[1]) * halfW) / denom;
+        const mLen = Math.hypot(mx, mz);
+        if (mLen > maxMiter) {
+          const sc = maxMiter / mLen;
+          lx = mx * sc;
+          lz = mz * sc;
+        } else {
+          lx = mx;
+          lz = mz;
+        }
+      }
+    }
+    leftPts[i] = [pts[i][0] + lx, pts[i][1], pts[i][2] + lz];
+    rightPts[i] = [pts[i][0] - lx, pts[i][1], pts[i][2] - lz];
+  }
+
+  for (let s = 0; s < segCount; s++) {
+    const i = s;
+    const j = (s + 1) % n;
+    const l0b = leftPts[i];
+    const l1b = leftPts[j];
+    const r0b = rightPts[i];
+    const r1b = rightPts[j];
+
+    const l0t: Vec3Tuple = [l0b[0], l0b[1] + height, l0b[2]];
+    const l1t: Vec3Tuple = [l1b[0], l1b[1] + height, l1b[2]];
+    const r0t: Vec3Tuple = [r0b[0], r0b[1] + height, r0b[2]];
+    const r1t: Vec3Tuple = [r1b[0], r1b[1] + height, r1b[2]];
+
+    // Left wall face
+    pushQuad(surfaceTriangles, l0b, l0t, l1t, l1b, material, false);
+    // Top face (+Y)
+    pushQuad(surfaceTriangles, l0t, r0t, r1t, l1t, material, false);
+    // Right wall face
+    pushQuad(surfaceTriangles, r0b, r1b, r1t, r0t, material, false);
+  }
+
+  if (!closed) {
+    const l0b = leftPts[0];
+    const r0b = rightPts[0];
+    pushQuad(
+      surfaceTriangles,
+      r0b,
+      [r0b[0], r0b[1] + height, r0b[2]],
+      [l0b[0], l0b[1] + height, l0b[2]],
+      l0b,
+      material,
+      false
+    );
+
+    const last = n - 1;
+    const l1b = leftPts[last];
+    const r1b = rightPts[last];
+    pushQuad(
+      surfaceTriangles,
+      l1b,
+      [l1b[0], l1b[1] + height, l1b[2]],
+      [r1b[0], r1b[1] + height, r1b[2]],
+      r1b,
+      material,
+      false
+    );
+  }
+}
+
+/**
+ * Compiles all standalone line-segment and curved-spline bumper walls, automatically
+ * welding & mitering any bumper chains whose endpoints meet within `snapEps` (regardless
+ * of drawing direction!) into seamless, watertight 3D mitered rails.
+ */
+export function buildAutoJoinedBumpers(
+  surfaceTriangles: PhysicsTriangle[],
+  bumpers: readonly BumperPath[],
+  snapEps = 0.06
+): { joinedChainCount: number } {
+  if (bumpers.length === 0) return { joinedChainCount: 0 };
+
+  interface Chain {
+    points: Vec3Tuple[];
+    closed: boolean;
+    width: number;
+    height: number;
+    material: SurfaceMaterialId;
+  }
+
+  const groups = new Map<string, Chain[]>();
+  for (const b of bumpers) {
+    const pts = sampleBumperPathPoints(b);
+    if (pts.length < 2) continue;
+    const material = b.material ?? 'wood_bumper';
+    const width = Math.max(0.06, b.width ?? 0.11);
+    const height = Math.max(0.06, b.height ?? 0.13);
+    const key = `${material}|${width.toFixed(3)}|${height.toFixed(3)}`;
+    let list = groups.get(key);
+    if (!list) {
+      list = [];
+      groups.set(key, list);
+    }
+    list.push({
+      points: pts,
+      closed: Boolean(b.closed) && pts.length >= 3,
+      width,
+      height,
+      material,
+    });
+  }
+
+  const distSq = (a: Vec3Tuple, b: Vec3Tuple): number => {
+    const dx = a[0] - b[0];
+    const dy = a[1] - b[1];
+    const dz = a[2] - b[2];
+    return dx * dx + dy * dy + dz * dz;
+  };
+  const avgPt = (a: Vec3Tuple, b: Vec3Tuple): Vec3Tuple => [
+    (a[0] + b[0]) * 0.5,
+    (a[1] + b[1]) * 0.5,
+    (a[2] + b[2]) * 0.5,
+  ];
+
+  const epsSq = snapEps * snapEps;
+  let joinedChainCount = 0;
+
+  for (const chains of groups.values()) {
+    // Greedily merge any two open chains whose endpoints meet within snapEps
+    let merged = true;
+    while (merged) {
+      merged = false;
+      for (let i = 0; i < chains.length && !merged; i++) {
+        const a = chains[i];
+        if (a.closed) continue;
+        for (let j = i + 1; j < chains.length && !merged; j++) {
+          const b = chains[j];
+          if (b.closed) continue;
+
+          const aStart = a.points[0];
+          const aEnd = a.points[a.points.length - 1];
+          const bStart = b.points[0];
+          const bEnd = b.points[b.points.length - 1];
+
+          if (distSq(aEnd, bStart) <= epsSq) {
+            a.points[a.points.length - 1] = avgPt(aEnd, bStart);
+            a.points.push(...b.points.slice(1));
+            chains.splice(j, 1);
+            merged = true;
+          } else if (distSq(aEnd, bEnd) <= epsSq) {
+            const rev = [...b.points].reverse();
+            a.points[a.points.length - 1] = avgPt(aEnd, rev[0]);
+            a.points.push(...rev.slice(1));
+            chains.splice(j, 1);
+            merged = true;
+          } else if (distSq(aStart, bEnd) <= epsSq) {
+            const mid = avgPt(aStart, bEnd);
+            a.points = [...b.points.slice(0, -1), mid, ...a.points.slice(1)];
+            chains.splice(j, 1);
+            merged = true;
+          } else if (distSq(aStart, bStart) <= epsSq) {
+            const rev = [...b.points].reverse();
+            const mid = avgPt(aStart, rev[rev.length - 1]);
+            a.points = [...rev.slice(0, -1), mid, ...a.points.slice(1)];
+            chains.splice(j, 1);
+            merged = true;
+          }
+        }
+      }
+    }
+
+    for (const ch of chains) {
+      // Auto-close loop if an open chain's endpoints meet
+      if (
+        !ch.closed &&
+        ch.points.length >= 4 &&
+        distSq(ch.points[0], ch.points[ch.points.length - 1]) <= epsSq
+      ) {
+        ch.points[0] = avgPt(ch.points[0], ch.points[ch.points.length - 1]);
+        ch.points.pop();
+        ch.closed = true;
+      }
+      extrudeCenteredMiteredWall(
+        surfaceTriangles,
+        ch.points,
+        ch.closed,
+        ch.width,
+        ch.height,
+        ch.material
+      );
+      joinedChainCount++;
+    }
+  }
+
+  return { joinedChainCount };
 }

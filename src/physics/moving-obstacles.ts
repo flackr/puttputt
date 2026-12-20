@@ -4,7 +4,10 @@ import type {
   SurfaceMaterialId,
   Vec3Tuple,
 } from '../core/types.ts';
-import type { ObstacleInstance } from '../course/schema.ts';
+import {
+  resolveSlidingGateSpec,
+  type ObstacleInstance,
+} from '../course/schema.ts';
 
 interface BoxPart {
   // Local half-extents of dynamic collider box
@@ -170,14 +173,27 @@ export class MovingObstacleController {
 
       const root = new THREE.Group();
       root.name = `moving:${obs.id}`;
-      root.position.set(obs.position[0], obs.position[1], obs.position[2]);
-      root.rotation.y = (obs.yawDeg * Math.PI) / 180;
+      const gateSpec =
+        obs.kind === 'sliding_gate' ? resolveSlidingGateSpec(obs) : null;
+      if (gateSpec) {
+        root.position.set(
+          gateSpec.center[0],
+          gateSpec.center[1],
+          gateSpec.center[2]
+        );
+        root.rotation.y = (gateSpec.yawDeg * Math.PI) / 180;
+      } else {
+        root.position.set(obs.position[0], obs.position[1], obs.position[2]);
+        root.rotation.y = (obs.yawDeg * Math.PI) / 180;
+      }
 
       const movingPivot = new THREE.Group();
       const parts: BoxPart[] = [];
       const speed = obs.speed ?? (obs.kind === 'rotating_windmill' ? 1.15 : 1.6);
       const phaseOffset = obs.phaseOffset ?? 0;
-      const amplitude = obs.amplitude ?? (obs.kind === 'sliding_gate' ? 0.52 : 0.72);
+      const amplitude = gateSpec
+        ? gateSpec.amplitude
+        : (obs.amplitude ?? (obs.kind === 'sliding_gate' ? 0.52 : 0.72));
       const matId: SurfaceMaterialId = obs.material ?? 'wood_bumper';
 
       if (obs.kind === 'rotating_windmill') {
@@ -241,8 +257,10 @@ export class MovingObstacleController {
           createBoxPart(bladeW, fullBladeSpan, bladeD, 0, 0, 0, matId)
         );
         this.disposables.push(lintelGeo, capGeo, hubGeo, armHGeo, armVGeo);
-      } else if (obs.kind === 'sliding_gate') {
-        const [sx, sy, sz] = obs.size ?? [0.72, 0.18, 0.16];
+      } else if (obs.kind === 'sliding_gate' && gateSpec) {
+        const sx = gateSpec.bladeWidth;
+        const sy = gateSpec.bladeHeight;
+        const sz = gateSpec.bladeDepth;
         const gateGeo = new THREE.BoxGeometry(sx, sy, sz);
         const gateMesh = new THREE.Mesh(gateGeo, accentMat);
         gateMesh.position.set(0, sy * 0.5, 0);
@@ -250,12 +268,12 @@ export class MovingObstacleController {
         gateMesh.receiveShadow = true;
         movingPivot.add(gateMesh);
 
-        // Subtle wooden guide rail posts outside amplitude travel
+        // Anchor posts right at the two gate span control points (pointA / pointB)
         const postGeo = new THREE.BoxGeometry(0.1, 0.24, 0.18);
         const postL = new THREE.Mesh(postGeo, woodMat);
-        postL.position.set(-(amplitude + sx * 0.5 + 0.08), 0.12, 0);
+        postL.position.set(-gateSpec.postOffset, 0.12, 0);
         const postR = new THREE.Mesh(postGeo, woodMat);
-        postR.position.set(amplitude + sx * 0.5 + 0.08, 0.12, 0);
+        postR.position.set(gateSpec.postOffset, 0.12, 0);
         root.add(postL, postR);
 
         parts.push(createBoxPart(sx, sy, sz, 0, sy * 0.5, 0, matId));

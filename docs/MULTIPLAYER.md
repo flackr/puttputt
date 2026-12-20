@@ -92,6 +92,15 @@ export interface SharedRoomState {
       lastStrokeId: string | null;
     }
   >;
+  designer: {
+    active: boolean;               // Collaborative Course Designer session active in room
+    course: CourseDefinition;      // Live shared course draft
+    activeHoleIndex: number;       // Currently edited hole index
+    revision: number;              // Monotonic edit counter
+    lastEditorClientId: string;
+    lastEditorAlias: string;
+    updatedAt: number;
+  } | null;
 
   // --- EVENTUAL TIER (reliable P2P broadcast, CRDT/LWW) ---
   players: Record<

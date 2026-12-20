@@ -1,6 +1,11 @@
 import type { AppStore, AppUiState } from './store.ts';
 import type { RoomVisibility } from '../multiplayer/lobby-types.ts';
 import type { GameRoundMode } from '../core/types.ts';
+import {
+  bindDesignerEvents,
+  renderDesignerLibraryTab,
+  renderDesignerStudioHtml,
+} from './designer-ui.ts';
 
 function escapeHtml(text: unknown): string {
   return String(text ?? '')
@@ -46,13 +51,25 @@ export class DomUiController {
          </div>`
       : '';
 
+    if (state.mode === 'designer') {
+      const playtestHud = state.putting.active
+        ? this.renderCollapsedHud(state)
+        : '';
+      this.root.innerHTML = renderDesignerStudioHtml(
+        state,
+        bannerHtml,
+        playtestHud
+      );
+      this.bindEvents(state);
+      bindDesignerEvents(this.root, this.store);
+      return;
+    }
+
     const m = state.match;
     const onCourse = m.phase !== 'clubhouse';
     const modeLabel = onCourse
       ? `Hole ${m.holeIndex + 1}/${m.holeCount} • ${m.holeName} • Par ${m.par}`
-      : state.mode === 'designer'
-        ? 'Course Designer'
-        : 'Clubhouse';
+      : 'Clubhouse';
 
     const topBarHtml = `
       <header class="top-bar">
@@ -128,6 +145,7 @@ export class DomUiController {
     const matchOverlaysHtml = this.renderMatchOverlays(state);
     this.root.innerHTML = `${topBarHtml}${bannerHtml}${panelHtml}${matchOverlaysHtml}`;
     this.bindEvents(state);
+    bindDesignerEvents(this.root, this.store);
   }
 
   private renderScorecardTable(state: AppUiState): string {
@@ -428,7 +446,7 @@ export class DomUiController {
       case 'multiplayer':
         return this.renderMultiplayerTab(state);
       case 'designer':
-        return this.renderDesignerTab();
+        return renderDesignerLibraryTab(state);
       case 'settings':
         return this.renderSettingsTab(state);
     }
@@ -698,24 +716,12 @@ export class DomUiController {
         <div class="stack-sm">${playerRows || '<p class="muted small">Syncing players…</p>'}</div>
 
         <div class="divider"></div>
-        <button class="primary-btn" data-action="start-room-match">Start Round on Course</button>
-      </div>
-    `;
-  }
-
-  private renderDesignerTab(): string {
-    return `
-      <div class="section">
-        <h2 class="panel-subtitle">Hybrid 3D Course Designer</h2>
-        <p class="muted">
-          Author custom holes by snapping together modular pieces (straights, curves, ramps, pads)
-          alongside arbitrary curved splines, sculpted polygon greens, obstacles, and props.
-        </p>
-        <p class="muted small">
-          The unified geometry compiler is active now (powering this 3D Clubhouse). Interactive
-          Course Designer authoring tools land in Phase 4 of <code>docs/PLAN.md</code>.
-        </p>
-        <button class="primary-btn" data-action="enter-designer">Open Designer Preview</button>
+        <div class="two-col">
+          <button class="primary-btn" data-action="start-room-match">Start Round</button>
+          <button class="secondary-btn" data-action="des-join-collab">
+            ${room.designer?.active ? '🤝 Join Build' : '🛠 Build Together'}
+          </button>
+        </div>
       </div>
     `;
   }

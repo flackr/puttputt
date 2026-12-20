@@ -165,27 +165,36 @@ export interface CompiledHole {
 }
 ```
 
-### Key Compilation Rules
-1. **Cup Cutout:** Whenever a cup sits on a modular green pad, polygon surface, or spline segment, the compiler punches a real circular cutout (`R_cup = 0.054 m`) into both the visual mesh and the static collision triangles and inserts a dark recessed cup cylinder wall + bottom + removable flagstick.
-2. **Smooth-Seam Tagging:** Adjacent coplanar triangles from modular pieces, splines, and subdivided polygons are tagged so the physics engine avoids internal-edge ghost bounces.
-3. **Deterministic Compilation:** `compileHole()` is pure and deterministic — given identical `HoleDefinition` JSON, every client builds identical collision triangles and BVH.
+### Key Compilation Rules & Course Craft Lessons Learned
+1. **Cup Cutout:** Whenever a cup sits on a modular green pad, polygon surface, or spline segment, the compiler punches a real 16-gon circular cutout (`R_cup = 0.054 m`, `depth = 0.10 m`) into both the visual mesh and static collision triangles, inserting a recessed white rim, inner cup liner, dark cup floor, and proximity-lifting flagstick.
+2. **Cross-Piece Continuous Mitered Curbs (`buildStitchedCurbs`):** Every modular piece, spline track, and polygon outputs canonically-oriented `CurbSegment`s that `compileHole()` stitches across piece boundaries (`snapEps = 0.025 m`) into single watertight miter-extruded rails. Result: zero protruding 90°/non-90° corners, zero V-notches between pieces, and zero spline segment gaps.
+   - *Socket Matching Rule:* For flush connections from a ramp/straight of width `W` into an octagon `green_pad` (`openEdges: [1]`), set `radius = W / (2 * sin(PI/8))` and offset the octagon center by `apothem = W / (2 * tan(PI/8))`. Open-spline start/end cross-sections align perpendicular to the first/last control chords so they meet polygon doorways to sub-millimeter precision.
+   - *Doorway Skirts:* Skip edge skirts on open fairway doorways and recess all remaining skirt tops by `2 mm` so dark hairline seams never bleed through piece boundaries.
+3. **Flush Surface Overlays (`sand`, `ice`, `boost`):** Overlay patches placed atop a fairway MUST use `thickness: 0` (no downward `stone` skirt lip!) and a subtle `1.5 mm` height (`y = +0.0015 m`) combined with material `polygonOffset` (`factor: -1, units: -2`) and higher ground-contact priority in `PhysicsWorld`. Balls roll smoothly onto sand/ice/boost without ever bouncing up off a lip and without z-fighting.
+4. **Zero Coplanar Faces on Obstacles:** Static pillars and animated parts (e.g., `rotating_windmill` archway lintels, roof caps, and 4 separate radiating sail arms) must never share coplanar faces with compiled static geometry.
+5. **Non-Pinching Splines (`normal.y > 0.2` Invariant):** Keep spline curve bend radii comfortably larger than `width / 2` so inner edges never fold back or invert normals. The Course Designer validates every compiled playable triangle's upward normal live and warns if a curve pinches!
+6. **Readable Slopes & Mobile-Safe Turf Rendering:** Keep flat putting lanes dead-flat (`0°`) and make intentional mounds/hills bold (`deltaY >= 0.20 m`) so slopes read immediately through the world-space mowed checkerboard `DataTexture` (`generateMipmaps = false`, `LinearFilter` for mobile WebGL2 safety) + directional hill vertex shading.
+7. **Smooth-Seam Tagging & Deterministic Compilation:** `compileHole()` is pure and deterministic — given identical `HoleDefinition` JSON, every client builds identical collision triangles, BVH, walkable terrain collider, and deterministic time-driven moving obstacles.
 
 ---
 
-## 4. Course Designer UX (`src/designer/`)
+## 4. Collaborative Hybrid Course Designer UX (`src/designer/`)
 
-The Course Designer runs directly inside the 3D Three.js viewport (primarily Desktop/Tablet, with touch support and future VR viewing/playtesting):
+The Course Designer runs directly inside the 3D Three.js viewport and supports **both offline solo authoring and real-time collaborative multiplayer editing** inside any Lobby room (with spatial voice chat active while you build together!):
 
-- **Camera Modes:** Smooth orbit/pan/zoom architectural camera + top-down orthographic snap + instant **Playtest** toggle (drops a live ball on the tee so you can putt your hole immediately, then press Esc/Edit to return to editing).
-- **Authoring Tools:**
-  1. **Modular Stamp Tool:** Pick a piece from the palette; hover near an existing piece socket to auto-snap flush (auto-matches position, yaw, and elevation) or hold `Shift` for free placement / grid snap.
-  2. **Spline Path Tool:** Click to add control points in 3D, drag gizmos to adjust `X/Y/Z` height, drag width handles, dial banking angle (`-30°..+30°`), and toggle left/right bumpers per segment.
-  3. **Freeform Polygon & Sculpt Tool:** Click perimeter points to draw any arbitrary green or fairway shape, toggle bumper edges per edge, then use the **Elevation Brush** (raise mound, lower bowl, flatten, smooth slope) to sculpt undulations.
-  4. **Tee, Cup & Obstacle Tool:** Place tee mat, cup(s), bumpers, boosts, hazards, and animated windmills/gates (with live animation preview).
-  5. **Environment & Props Tool:** Choose theme presets, adjust sky/sun/water level, and scatter decorative low-poly props.
-- **Safety & Ergonomics:**
-  - Full **Undo / Redo** command stack.
-  - **Hole Validation Checklist:** Warns if a hole is missing a tee, missing a cup, has an invalid par, or exceeds the Lobby custom-course JSON size budget.
+- **Camera & Playtest Modes:**
+  - Smooth orbit/pan/zoom architectural camera + overhead top-down snap.
+  - **Instant Playtest & Drop-Ball-Anywhere Practice:** Toggle Playtest right inside the Designer to drop your ball on the tee OR click **"Drop Ball Here"** to place your ball onto **any spot on the hole** (right before a ramp, bank shot, windmill, or mound) and immediately take practice putts using the real unified physics & putter to dial in the geometry — then switch right back to editing in one click!
+- **Unrestricted Creative Hybrid Tools:**
+  1. **Modular Stamp Tool:** Pick a piece (`straight`, `curve` L/R, `ramp`, `hill`, `bridge`, `green_pad`, `tee_pad`); auto-snaps magnetically to open sockets of existing pieces (matching exact position, yaw, elevation, width — including exact octagon apothems for stitched mitered curbs!) or snap to grid / free-place.
+  2. **Spline Path Tool:** Create sweeping freeform curved fairways, add/insert/delete control points anywhere in 3D (`X / Y / Z`), adjust width, banking angle (`-25°..+25°`), surface (`fairway` / `ice` / `sand` / `boost`), and left/right/cap bumpers.
+  3. **Freeform Polygon & Sculpt Tool:** Create & edit arbitrary polygon fairways, island lawns, or **flush `thickness: 0` sand/ice/boost overlays**; edit vertices & per-edge bumpers, and place/adjust **Elevation Sculpt Nodes** (smooth domes, cones, or flat-top plateaus with adjustable radius & `deltaY`).
+  4. **Tee, Cup, Obstacles & Props:** Place/move Tee & Cup(s) anywhere (cups auto-snap & cut real 3D holes on slopes/splines!), static bumpers/pillars/boost pads, live-animated `rotating_windmill` / `sliding_gate` / `pendulum_blocker`, and decorative low-poly props.
+  5. **Themes & Environment:** Switch environment presets (`coastal`, `alpine`, `sunset_desert`, `midnight_neon`), sky/sun/water level, hole par/name, and multi-hole management (add/duplicate/reorder/delete holes).
+- **Safety, Quality Guardrails & Collaboration:**
+  - Full **Undo / Redo** command stack (`Ctrl+Z` / `Ctrl+Y`).
+  - **Live Hole Quality & Validation Checklist:** Checks tee, cup, upward playable normals (catches pinched splines!), OOB plane, and Lobby JSON size budget (`< 128 KB`).
+  - **Collaborative Room Sync (`state.ordered.designer`):** When inside a Lobby room, peers can open the shared Collaborative Designer together — every edit commits cleanly to `state.ordered.designer` so all collaborators see updates live, can chat via spatial voice, drop practice balls anywhere to test together, and launch a full multiplayer match on their creation with one click!
 
 ---
 

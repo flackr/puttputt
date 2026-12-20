@@ -15,6 +15,17 @@ import {
 } from './course/compiler.ts';
 import type { CourseDefinition } from './course/schema.ts';
 import {
+  computeCourseHash,
+  createNewCustomCourse,
+  deleteSavedCustomCourse,
+  loadSavedCustomCourse,
+  parseCourseJson,
+  saveCustomCourse,
+  serializeCourseJson,
+} from './course/storage.ts';
+import { CourseDesignerEngine } from './designer/editor-state.ts';
+import { DesignerGizmos } from './designer/gizmos.ts';
+import {
   SoloMatchSession,
   canLocalPlayerPutt,
   isHoleComplete,
@@ -147,6 +158,14 @@ async function boot(): Promise<void> {
   const putterVisual = new PutterVisual();
   sceneRenderer.scene.add(putterVisual.group);
 
+  // 3b. Hybrid 3D Course Designer Engine & Viewport Gizmos
+  const designerEngine = new CourseDesignerEngine();
+  const designerGizmos = new DesignerGizmos();
+  sceneRenderer.scene.add(designerGizmos.group);
+  let designerPublishTimer: number | null = null;
+  let designerDragActive = false;
+  let designerDragPlaneY = 0;
+
   // 4. Cross-Platform Unified Physical Putting Inputs
   const mouseSwing = new MouseSwingInput(canvas);
   const touchSwing = new TouchSwingInput(canvas);
@@ -228,19 +247,68 @@ async function boot(): Promise<void> {
       return;
     }
     puttKeys.add(e.code);
-    if (e.code === 'KeyS' && store.getState().match.phase !== 'clubhouse') {
+    const stNow = store.getState();
+
+    // Course Designer keyboard shortcuts (Undo/Redo, Delete, Rotate Q/E, Drop Ball P)
+    if (stNow.mode === 'designer') {
+      if ((e.ctrlKey || e.metaKey) && e.code === 'KeyZ') {
+        e.preventDefault();
+        if (e.shiftKey) {
+          designerEngine.redo();
+        } else {
+          designerEngine.undo();
+        }
+        return;
+      }
+      if ((e.ctrlKey || e.metaKey) && e.code === 'KeyY') {
+        e.preventDefault();
+        designerEngine.redo();
+        return;
+      }
+      if (!stNow.putting.active) {
+        if (e.code === 'Delete' || e.code === 'Backspace') {
+          designerEngine.deleteSelected();
+          return;
+        }
+        if (e.code === 'KeyQ' || e.code === 'KeyE') {
+          const snap = designerEngine.getSnapshot();
+          const hole = designerEngine.getActiveHole();
+          const sel = snap.selection;
+          const delta = e.code === 'KeyQ' ? 15 : -15;
+          if (sel?.kind === 'piece') {
+            const p = hole.pieces.find((x) => x.id === sel.id);
+            if (p) designerEngine.updateSelected({ yawDeg: (p.yawDeg + delta) % 360 });
+          } else if (sel?.kind === 'obstacle') {
+            const o = hole.obstacles.find((x) => x.id === sel.id);
+            if (o) designerEngine.updateSelected({ yawDeg: ((o.yawDeg ?? 0) + delta) % 360 });
+          } else if (sel?.kind === 'prop') {
+            const pr = hole.props.find((x) => x.id === sel.id);
+            if (pr) designerEngine.updateSelected({ yawDeg: ((pr.yawDeg ?? 0) + delta) % 360 });
+          }
+          return;
+        }
+      }
+    }
+
+    if (e.code === 'KeyS' && stNow.match.phase !== 'clubhouse') {
       store.toggleScorecardOpen();
       return;
     }
-    if (!store.getState().putting.active) return;
+    if (!stNow.putting.active) return;
 
     if (e.code === 'KeyR') {
       alignAimToNearestCup();
-    } else if (e.code === 'KeyT' && store.getState().match.phase === 'clubhouse') {
+    } else if (
+      e.code === 'KeyT' &&
+      (stNow.match.phase === 'clubhouse' || stNow.mode === 'designer')
+    ) {
       store.getHandlers().resetBallToTee?.();
-    } else if (e.code === 'KeyP' && store.getState().match.phase === 'clubhouse') {
+    } else if (
+      e.code === 'KeyP' &&
+      (stNow.match.phase === 'clubhouse' || stNow.mode === 'designer')
+    ) {
       store.getHandlers().togglePlaceBallMode?.();
-    } else if (e.code === 'Escape' && store.getState().putting.placingBall) {
+    } else if (e.code === 'Escape' && stNow.putting.placingBall) {
       store.getHandlers().togglePlaceBallMode?.();
     } else if (e.code === 'Tab') {
       e.preventDefault();
@@ -554,7 +622,8 @@ async function boot(): Promise<void> {
   const mountHole = (
     course: CourseDefinition,
     holeIndex: number,
-    isClubhouse: boolean
+    isClubhouse: boolean,
+    options: { preserveCamera?: boolean; customHoleIndexTag?: number } = {}
   ): void => {
     const holeDef = course.holes[Math.max(0, Math.min(course.holes.length - 1, holeIndex))];
 
@@ -563,7 +632,12 @@ async function boot(): Promise<void> {
     remoteBalls.clear();
 
     activeCourse = course;
-    activeHoleIndex = isClubhouse ? -1 : holeIndex;
+    activeHoleIndex =
+      options.customHoleIndexTag !== undefined
+        ? options.customHoleIndexTag
+        : isClubhouse
+          ? -1
+          : holeIndex;
     activeHole = compileHole(holeDef, course.environment.terrainColor);
     sceneRenderer.scene.add(activeHole.renderGroup);
     sceneRenderer.applyEnvironment(course.environment, activeHole.bounds);
@@ -573,7 +647,9 @@ async function boot(): Promise<void> {
     }
 
     const ballCollisions = Boolean(
-      latestRoomSnapshot?.config.ballCollisions && !isClubhouse
+      latestRoomSnapshot?.config.ballCollisions &&
+        !isClubhouse &&
+        options.customHoleIndexTag === undefined
     );
     physics = new PhysicsWorld({
       triangles: activeHole.staticTriangles,
@@ -595,13 +671,15 @@ async function boot(): Promise<void> {
     );
     ballVisual.clearTrail();
     alignAimToNearestCup();
-    cameraRig.snapToHoleTee(activeHole.tee.position, aimYawRad);
-    if (sceneRenderer.isInXr()) {
-      cameraRig.snapXrRigToBall(
-        localBall.position,
-        aimYawRad,
-        store.getState().settings.handedness
-      );
+    if (!options.preserveCamera) {
+      cameraRig.snapToHoleTee(activeHole.tee.position, aimYawRad);
+      if (sceneRenderer.isInXr()) {
+        cameraRig.snapXrRigToBall(
+          localBall.position,
+          aimYawRad,
+          store.getState().settings.handedness
+        );
+      }
     }
     attachPhysicsEvents();
 
@@ -616,6 +694,90 @@ async function boot(): Promise<void> {
 
     broadcastLocalBallNow();
   };
+
+  // --- Course Designer Live Mount, Quality Check & Collaborative Sync ---
+  const publishDesignerDraftSoon = (immediate = false): void => {
+    if (!stateSync || store.getState().mode !== 'designer') return;
+    if (designerPublishTimer !== null) {
+      window.clearTimeout(designerPublishTimer);
+      designerPublishTimer = null;
+    }
+    const doPublish = () => {
+      if (!stateSync || store.getState().mode !== 'designer') return;
+      const snap = designerEngine.getSnapshot();
+      const alias = store.getState().authUser?.alias ?? 'Builder';
+      void stateSync.publishDesignerDraft(
+        snap.course,
+        snap.activeHoleIndex,
+        snap.revision,
+        alias
+      );
+    };
+    if (immediate) {
+      doPublish();
+    } else {
+      designerPublishTimer = window.setTimeout(doPublish, 140);
+    }
+  };
+
+  const syncDesignerHoleView = (
+    recompile: boolean,
+    focusCamera = false
+  ): void => {
+    const snap = designerEngine.getSnapshot();
+    const hole = designerEngine.getActiveHole();
+    if (recompile) {
+      mountHole(snap.course, snap.activeHoleIndex, false, {
+        preserveCamera: true,
+        customHoleIndexTag: -100 - snap.activeHoleIndex,
+      });
+    }
+    if (focusCamera) {
+      const cx = (activeHole.bounds.min.x + activeHole.bounds.max.x) * 0.5;
+      const cz = (activeHole.bounds.min.z + activeHole.bounds.max.z) * 0.5;
+      const span = Math.max(
+        6,
+        Math.hypot(
+          activeHole.bounds.max.x - activeHole.bounds.min.x,
+          activeHole.bounds.max.z - activeHole.bounds.min.z
+        )
+      );
+      cameraRig.focusOrbitOn([cx, 0.25, cz], Math.min(22, span * 0.92 + 3.2));
+    }
+    const quality = designerEngine.runQualityCheck(activeHole);
+    designerGizmos.rebuild(
+      hole,
+      snap.selection,
+      snap.tool,
+      store.getState().mode === 'designer' && !snap.playtesting
+    );
+    store.updateDesigner({ snapshot: snap, quality });
+  };
+
+  let lastDesignerHoleIndex = -1;
+  designerEngine.subscribe((snap, courseMutated, fromRemote) => {
+    if (store.getState().mode !== 'designer') {
+      store.updateDesigner({ snapshot: snap });
+      return;
+    }
+    const holeChanged = snap.activeHoleIndex !== lastDesignerHoleIndex;
+    lastDesignerHoleIndex = snap.activeHoleIndex;
+
+    if (courseMutated || holeChanged) {
+      syncDesignerHoleView(true, holeChanged && !snap.playtesting);
+      if (!fromRemote && stateSync) {
+        publishDesignerDraftSoon(!designerDragActive);
+      }
+    } else {
+      designerGizmos.rebuild(
+        designerEngine.getActiveHole(),
+        snap.selection,
+        snap.tool,
+        !snap.playtesting
+      );
+      store.updateDesigner({ snapshot: snap });
+    }
+  });
 
   // 5. Mount Multiplayer Avatar Manager & World-Space VR Clubhouse Board
   const avatarManager = new AvatarManager();
@@ -656,33 +818,152 @@ async function boot(): Promise<void> {
   vrScorecard.attachXrControllers(sceneRenderer.renderer);
   sceneRenderer.scene.add(vrScorecard.group);
 
-  // Free Practice Ball Placement (click/tap anywhere on green when placingBall=true)
-  const placeRaycaster = new THREE.Raycaster();
-  const placePointerNdc = new THREE.Vector2();
+  // Free Practice Ball Placement & Course Designer 3D Viewport Interaction
+  const getCanvasNdc = (e: PointerEvent): [number, number] => {
+    const rect = canvas.getBoundingClientRect();
+    return [
+      ((e.clientX - rect.left) / Math.max(1, rect.width)) * 2 - 1,
+      -((e.clientY - rect.top) / Math.max(1, rect.height)) * 2 + 1,
+    ];
+  };
+
+  canvas.addEventListener('contextmenu', (e) => {
+    if (store.getState().mode === 'designer') {
+      e.preventDefault();
+    }
+  });
+
+  const dropBallAtPointAndPutt = (pt: Vec3Tuple, enterPlaytest = false): void => {
+    physics.resetBall(LOCAL_BALL_ID, [pt[0], pt[1], pt[2]], false);
+    ballVisual.clearTrail();
+    alignAimToNearestCup();
+    if (enterPlaytest && store.getState().mode === 'designer') {
+      designerEngine.setPlaytesting(true);
+      cameraRig.setDesignerOrbitMode(false);
+    }
+    store.updatePutting({
+      active: true,
+      placingBall: false,
+      ballAtRest: true,
+      sunk: false,
+      sunkCupLabel: null,
+    });
+    syncPuttingDrivers(true);
+    sfx.playPutt(0.3);
+    broadcastLocalBallNow();
+    if (store.getState().mode !== 'designer') {
+      void commitLocalBallToRoom(false, false);
+    }
+  };
+
   canvas.addEventListener('pointerdown', (e) => {
     const st = store.getState();
-    const fairwayMesh = activeHole.renderGroup.getObjectByName('surface:fairway');
-    if (!st.putting.active || !st.putting.placingBall || !fairwayMesh) return;
-    const rect = canvas.getBoundingClientRect();
-    placePointerNdc.x = ((e.clientX - rect.left) / Math.max(1, rect.width)) * 2 - 1;
-    placePointerNdc.y = -((e.clientY - rect.top) / Math.max(1, rect.height)) * 2 + 1;
-    placeRaycaster.setFromCamera(placePointerNdc, sceneRenderer.camera);
-    const hits = placeRaycaster.intersectObject(fairwayMesh, false);
-    if (hits.length > 0) {
-      const pt = hits[0].point;
-      physics.resetBall(LOCAL_BALL_ID, [pt.x, pt.y, pt.z], false);
-      ballVisual.clearTrail();
-      alignAimToNearestCup();
-      store.updatePutting({
-        placingBall: false,
-        ballAtRest: true,
-        sunk: false,
-        sunkCupLabel: null,
-      });
-      syncPuttingDrivers(true);
-      sfx.playPutt(0.3);
-      broadcastLocalBallNow();
-      void commitLocalBallToRoom(false, false);
+
+    // 1. Free Ball Drop / Placement (Clubhouse Practice Green OR Designer Playtest!)
+    if (st.putting.active && st.putting.placingBall && e.button === 0) {
+      const [ndcX, ndcY] = getCanvasNdc(e);
+      const hit = designerGizmos.pickSurfaceOrPlane(
+        ndcX,
+        ndcY,
+        sceneRenderer.camera,
+        activeHole.renderGroup,
+        0
+      );
+      if (hit && hit.hitSurface) {
+        dropBallAtPointAndPutt(hit.position, false);
+      }
+      return;
+    }
+
+    // 2. Course Designer 3D Editing Viewport (Left-click edits, Right-drag orbits!)
+    if (st.mode === 'designer' && !st.putting.active && e.button === 0 && !e.altKey) {
+      const [ndcX, ndcY] = getCanvasNdc(e);
+      const dSnap = designerEngine.getSnapshot();
+
+      if (dSnap.tool === 'drop_ball') {
+        const hit = designerGizmos.pickSurfaceOrPlane(
+          ndcX,
+          ndcY,
+          sceneRenderer.camera,
+          activeHole.renderGroup,
+          0
+        );
+        if (hit) {
+          dropBallAtPointAndPutt(hit.position, true);
+        }
+        return;
+      }
+
+      if (dSnap.tool === 'select') {
+        const picked = designerGizmos.pickHandle(
+          ndcX,
+          ndcY,
+          sceneRenderer.camera
+        );
+        if (picked) {
+          designerEngine.setSelection(picked.selection);
+          designerEngine.beginDragUndo();
+          designerDragActive = true;
+          designerDragPlaneY = picked.anchorY;
+        } else {
+          designerEngine.setSelection(null);
+        }
+        return;
+      }
+
+      const hit = designerGizmos.pickSurfaceOrPlane(
+        ndcX,
+        ndcY,
+        sceneRenderer.camera,
+        activeHole.renderGroup,
+        0
+      );
+      if (!hit) return;
+
+      if (dSnap.tool === 'place_piece') {
+        designerEngine.placeModularPieceAt(hit.position);
+      } else if (dSnap.tool === 'place_spline') {
+        designerEngine.placeOrExtendSplineAt(hit.position);
+      } else if (dSnap.tool === 'place_polygon') {
+        designerEngine.placePolygonAt(hit.position);
+      } else if (dSnap.tool === 'place_bumper') {
+        designerEngine.placeOrExtendBumperAt(hit.position);
+      } else if (dSnap.tool === 'sculpt') {
+        designerEngine.sculptElevationAt(hit.position);
+      } else if (dSnap.tool === 'place_obstacle') {
+        designerEngine.placeObstacleAt(hit.position);
+      } else if (dSnap.tool === 'place_prop') {
+        designerEngine.placePropAt(hit.position);
+      } else if (dSnap.tool === 'move_tee') {
+        designerEngine.moveTeeTo(hit.position);
+      } else if (dSnap.tool === 'move_cup') {
+        designerEngine.moveCupTo(hit.position);
+      }
+    }
+  });
+
+  window.addEventListener('pointermove', (e) => {
+    if (!designerDragActive) return;
+    if (store.getState().mode !== 'designer') {
+      designerDragActive = false;
+      return;
+    }
+    const [ndcX, ndcY] = getCanvasNdc(e);
+    const pos = designerGizmos.pickHorizontalPlane(
+      ndcX,
+      ndcY,
+      sceneRenderer.camera,
+      designerDragPlaneY
+    );
+    if (pos) {
+      designerEngine.moveSelectedTo(pos, false);
+    }
+  });
+
+  window.addEventListener('pointerup', () => {
+    if (designerDragActive) {
+      designerDragActive = false;
+      publishDesignerDraftSoon(true);
     }
   });
 
@@ -696,12 +977,16 @@ async function boot(): Promise<void> {
   let unsubSync: (() => void) | null = null;
   let unsubVoice: (() => void) | null = null;
 
+  const resolveCourseById = (courseId: string): CourseDefinition | null => {
+    return getBuiltinCourseById(courseId) ?? loadSavedCustomCourse(courseId);
+  };
+
   const resolveCourseForRoom = (snap: SyncedRoomSnapshot): CourseDefinition => {
     if (snap.course?.customPayload) {
       return snap.course.customPayload;
     }
     const id = snap.course?.courseId ?? BUILTIN_COURSES[0].id;
-    return getBuiltinCourseById(id) ?? getBuiltinCourseById(BUILTIN_COURSES[0].id)!;
+    return resolveCourseById(id) ?? getBuiltinCourseById(BUILTIN_COURSES[0].id)!;
   };
 
   const applyMultiplayerSnapshot = (snap: SyncedRoomSnapshot): void => {
@@ -712,8 +997,34 @@ async function boot(): Promise<void> {
     }
     physics.ballCollisions = snap.config.ballCollisions;
 
+    // Collaborative Course Designer live sync
+    if (snap.designer?.active) {
+      const localSnap = designerEngine.getSnapshot();
+      const inDesigner = store.getState().mode === 'designer';
+      if (
+        inDesigner &&
+        snap.designer.lastEditorClientId !== snap.localClientId &&
+        snap.designer.revision > localSnap.revision
+      ) {
+        designerEngine.applyRemoteCourse(
+          snap.designer.course,
+          snap.designer.activeHoleIndex,
+          snap.designer.revision,
+          snap.designer.lastEditorAlias
+        );
+      } else if (inDesigner && !localSnap.collaborativeActive) {
+        designerEngine.setCollaborativeState(
+          true,
+          snap.designer.lastEditorAlias
+        );
+      }
+    }
+
     const matchPhase = snap.match.phase;
     if (matchPhase === 'clubhouse') {
+      if (store.getState().mode === 'designer') {
+        return;
+      }
       if (activeHoleIndex >= 0 && !soloSession) {
         mountHole(clubhouseCourse, 0, true);
         store.setMode('clubhouse');
@@ -724,6 +1035,10 @@ async function boot(): Promise<void> {
     }
 
     // Active Multiplayer Match (`playing` | `hole_summary` | `course_complete`)
+    if (store.getState().mode === 'designer') {
+      designerGizmos.rebuild(null, null, 'select', false);
+      cameraRig.setDesignerOrbitMode(false);
+    }
     soloSession = null;
     const course = resolveCourseForRoom(snap);
     const holeIdx = Math.max(
@@ -1015,8 +1330,21 @@ async function boot(): Promise<void> {
     async selectRoomCourse(courseId) {
       const item = store.getState().courses.find((c) => c.id === courseId);
       if (!item) return;
+      if (item.source === 'custom') {
+        const customCourse = loadSavedCustomCourse(item.id);
+        if (!customCourse) return;
+        await stateSync?.selectCourse({
+          source: 'custom',
+          courseId: customCourse.id,
+          courseName: customCourse.name,
+          courseHash: computeCourseHash(customCourse),
+          holeCount: customCourse.holes.length,
+          customPayload: customCourse,
+        });
+        return;
+      }
       await stateSync?.selectCourse({
-        source: item.source,
+        source: 'builtin',
         courseId: item.id,
         courseName: item.name,
         courseHash: item.id,
@@ -1026,11 +1354,11 @@ async function boot(): Promise<void> {
 
     startSoloCourse(courseId) {
       const course =
-        getBuiltinCourseById(courseId) ??
+        resolveCourseById(courseId) ??
         getBuiltinCourseById(BUILTIN_COURSES[0].id)!;
       if (course.id === 'clubhouse-island') {
         soloSession = null;
-        if (activeHoleIndex >= 0) {
+        if (activeHoleIndex !== -1) {
           mountHole(clubhouseCourse, 0, true);
         }
         store.setMode('clubhouse');
@@ -1159,15 +1487,21 @@ async function boot(): Promise<void> {
     },
 
     togglePlaceBallMode() {
-      const next = !store.getState().putting.placingBall;
+      const st = store.getState();
+      const next = !st.putting.placingBall;
       store.updatePutting({ placingBall: next, armed: false });
-      syncPuttingDrivers(store.getState().putting.active);
+      syncPuttingDrivers(st.putting.active);
       if (next) {
-        cameraRig.applyPreset('practice_green');
+        if (st.mode === 'designer') {
+          const cx = (activeHole.bounds.min.x + activeHole.bounds.max.x) * 0.5;
+          const cz = (activeHole.bounds.min.z + activeHole.bounds.max.z) * 0.5;
+          cameraRig.focusOrbitOn([cx, 0.25, cz], 11.5);
+        } else {
+          cameraRig.applyPreset('practice_green');
+        }
       } else {
         cameraRig.enterPuttingMode(
-          store.getState().platform === 'mobile' &&
-            store.getState().settings.mobileSwingMode === 'motion'
+          st.platform === 'mobile' && st.settings.mobileSwingMode === 'motion'
         );
       }
     },
@@ -1203,29 +1537,320 @@ async function boot(): Promise<void> {
       store.updatePutting({ armed: true });
     },
 
-    enterCourseDesigner() {
+    enterCourseDesigner(courseId) {
+      soloSession = null;
+      if (courseId) {
+        const loaded = resolveCourseById(courseId);
+        if (loaded) {
+          designerEngine.loadCourse(loaded, 0);
+        }
+      } else if (latestRoomSnapshot?.designer?.active) {
+        designerEngine.applyRemoteCourse(
+          latestRoomSnapshot.designer.course,
+          latestRoomSnapshot.designer.activeHoleIndex,
+          latestRoomSnapshot.designer.revision,
+          latestRoomSnapshot.designer.lastEditorAlias
+        );
+      }
+      designerEngine.setPlaytesting(false);
+      designerEngine.setCollaborativeState(
+        Boolean(stateSync),
+        latestRoomSnapshot?.designer?.lastEditorAlias ??
+          store.getState().authUser?.alias ??
+          null
+      );
       store.setMode('designer');
       store.setMenuCollapsed(true);
-      store.updatePutting({ active: false });
+      store.updatePutting({ active: false, placingBall: false });
+      store.updateMatch({ ...DEFAULT_MATCH_HUD });
       syncPuttingDrivers(false);
-      cameraRig.applyPreset('island_overview');
+      cameraRig.setDesignerOrbitMode(true);
+      lastDesignerHoleIndex = designerEngine.getSnapshot().activeHoleIndex;
+      syncDesignerHoleView(true, true);
+
+      if (stateSync && !latestRoomSnapshot?.designer?.active) {
+        publishDesignerDraftSoon(true);
+      }
+    },
+
+    designerNewCourse() {
+      const fresh = createNewCustomCourse(
+        'Untitled Course',
+        store.getState().authUser?.alias ?? 'Creator'
+      );
+      designerEngine.loadCourse(fresh, 0);
+      store.getHandlers().enterCourseDesigner?.();
+    },
+
+    designerOpenSaved(courseId) {
+      store.getHandlers().enterCourseDesigner?.(courseId);
+    },
+
+    designerDeleteSaved(courseId) {
+      deleteSavedCustomCourse(courseId);
+      store.refreshSavedCourses();
+      store.setStatusBanner({ kind: 'info', text: 'Deleted saved custom course.' });
+    },
+
+    designerSaveCourse() {
+      const course = designerEngine.getCourse();
+      saveCustomCourse(course);
+      store.refreshSavedCourses();
+      store.setStatusBanner({
+        kind: 'success',
+        text: `Saved "${course.name}" (${course.holes.length} hole${course.holes.length === 1 ? '' : 's'}) to your course library.`,
+      });
+    },
+
+    designerExportJson() {
+      const course = designerEngine.getCourse();
+      const json = serializeCourseJson(course);
+      const blob = new Blob([json], { type: 'application/json' });
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url;
+      const slug = course.name
+        .toLowerCase()
+        .replace(/[^a-z0-9]+/g, '-')
+        .replace(/^-|-$/g, '') || 'course';
+      a.download = `${slug}.puttputt.json`;
+      document.body.appendChild(a);
+      a.click();
+      document.body.removeChild(a);
+      URL.revokeObjectURL(url);
+      store.setStatusBanner({
+        kind: 'success',
+        text: `Exported "${a.download}".`,
+      });
+    },
+
+    designerImportJson(jsonText) {
+      const parsed = parseCourseJson(jsonText);
+      if (!parsed.course) {
+        store.setStatusBanner({
+          kind: 'error',
+          text: parsed.errors[0] ?? 'Invalid .puttputt.json file.',
+        });
+        return;
+      }
+      saveCustomCourse(parsed.course);
+      store.refreshSavedCourses();
+      designerEngine.loadCourse(parsed.course, 0);
+      store.getHandlers().enterCourseDesigner?.();
+      store.setStatusBanner({
+        kind: 'success',
+        text: `Imported "${parsed.course.name}"!`,
+      });
+    },
+
+    designerJoinCollab() {
+      store.getHandlers().enterCourseDesigner?.();
+    },
+
+    designerUndo() {
+      designerEngine.undo();
+    },
+
+    designerRedo() {
+      designerEngine.redo();
+    },
+
+    designerSetTool(tool) {
+      designerEngine.setPlaytesting(false);
+      store.updatePutting({ active: false, placingBall: false });
+      syncPuttingDrivers(false);
+      cameraRig.setDesignerOrbitMode(true);
+      designerEngine.setTool(tool);
+    },
+
+    designerSetPiecePreset(preset) {
+      designerEngine.setPlaytesting(false);
+      store.updatePutting({ active: false, placingBall: false });
+      syncPuttingDrivers(false);
+      cameraRig.setDesignerOrbitMode(true);
+      designerEngine.setPiecePreset(preset);
+    },
+
+    designerSetPolygonPreset(preset) {
+      designerEngine.setPlaytesting(false);
+      store.updatePutting({ active: false, placingBall: false });
+      syncPuttingDrivers(false);
+      cameraRig.setDesignerOrbitMode(true);
+      designerEngine.setPolygonPreset(preset);
+    },
+
+    designerSetBumperKind(kind) {
+      designerEngine.setPlaytesting(false);
+      store.updatePutting({ active: false, placingBall: false });
+      syncPuttingDrivers(false);
+      cameraRig.setDesignerOrbitMode(true);
+      designerEngine.setBumperKind(kind);
+    },
+
+    designerSetObstacleKind(kind) {
+      designerEngine.setPlaytesting(false);
+      store.updatePutting({ active: false, placingBall: false });
+      syncPuttingDrivers(false);
+      cameraRig.setDesignerOrbitMode(true);
+      designerEngine.setObstacleKind(kind);
+    },
+
+    designerSetPropKind(kind) {
+      designerEngine.setPlaytesting(false);
+      store.updatePutting({ active: false, placingBall: false });
+      syncPuttingDrivers(false);
+      cameraRig.setDesignerOrbitMode(true);
+      designerEngine.setPropKind(kind);
+    },
+
+    designerSetSculptBrush(deltaY, radius) {
+      designerEngine.setSculptBrush(deltaY, radius);
+      designerEngine.setTool('sculpt');
+    },
+
+    designerSetSnap(gridSnap, socketSnap) {
+      designerEngine.setSnapOptions(gridSnap, socketSnap);
+    },
+
+    designerSelectHole(holeIndex) {
+      designerEngine.setPlaytesting(false);
+      store.updatePutting({ active: false, placingBall: false });
+      syncPuttingDrivers(false);
+      cameraRig.setDesignerOrbitMode(true);
+      designerEngine.setActiveHoleIndex(holeIndex);
+      if (stateSync) {
+        publishDesignerDraftSoon(true);
+      }
+    },
+
+    designerAddHole() {
+      designerEngine.addHole();
+    },
+
+    designerDuplicateHole() {
+      designerEngine.duplicateActiveHole();
+    },
+
+    designerDeleteHole() {
+      designerEngine.deleteActiveHole();
+    },
+
+    designerMoveHole(delta) {
+      designerEngine.moveActiveHole(delta);
+    },
+
+    designerUpdateCourseMeta(partial) {
+      designerEngine.setCourseMeta(partial);
+    },
+
+    designerUpdateHoleMeta(partial) {
+      designerEngine.setHoleMeta(partial);
+    },
+
+    designerUpdateSelected(patch) {
+      designerEngine.updateSelected(patch);
+    },
+
+    designerInsertSubPoint() {
+      designerEngine.insertSubPointOnSelected();
+    },
+
+    designerDeleteSelected() {
+      designerEngine.deleteSelected();
+    },
+
+    designerDeleteParent() {
+      designerEngine.deleteSelectedParent();
+    },
+
+    designerClearSelection() {
+      designerEngine.setSelection(null);
+    },
+
+    designerTogglePlaytest() {
+      const next = !designerEngine.getSnapshot().playtesting;
+      designerEngine.setPlaytesting(next);
+      if (next) {
+        cameraRig.setDesignerOrbitMode(false);
+        physics.resetBall(LOCAL_BALL_ID, activeHole.tee.position, true);
+        ballVisual.clearTrail();
+        alignAimToNearestCup();
+        store.updatePutting({
+          active: true,
+          strokes: 0,
+          ballAtRest: true,
+          sunk: false,
+          sunkCupLabel: null,
+          placingBall: false,
+        });
+        syncPuttingDrivers(true);
+      } else {
+        store.updatePutting({ active: false, placingBall: false });
+        syncPuttingDrivers(false);
+        cameraRig.setDesignerOrbitMode(true);
+        syncDesignerHoleView(false, true);
+      }
+    },
+
+    designerDropBallTool() {
+      designerEngine.setPlaytesting(false);
+      store.updatePutting({ active: false, placingBall: false });
+      syncPuttingDrivers(false);
+      cameraRig.setDesignerOrbitMode(true);
+      designerEngine.setTool('drop_ball');
       store.setStatusBanner({
         kind: 'info',
-        text: 'Course Designer preview camera active — interactive modular + spline authoring lands in Phase 4.',
+        text: 'Click anywhere on the course to drop your ball and take a practice putt!',
       });
+    },
+
+    async designerLaunchPlay() {
+      const course = designerEngine.getCourse();
+      const report = designerEngine.runQualityCheck(activeHole);
+      if (!report.valid) {
+        store.setStatusBanner({
+          kind: 'error',
+          text: `Fix course errors before playing: ${report.errors[0]}`,
+        });
+        return;
+      }
+      saveCustomCourse(course);
+      store.refreshSavedCourses();
+      designerGizmos.rebuild(null, null, 'select', false);
+      cameraRig.setDesignerOrbitMode(false);
+
+      if (stateSync) {
+        await stateSync.closeDesignerSession();
+        await stateSync.selectCourse({
+          source: 'custom',
+          courseId: course.id,
+          courseName: course.name,
+          courseHash: computeCourseHash(course),
+          holeCount: course.holes.length,
+          customPayload: course,
+        });
+        await stateSync.setMatchPhase('playing', 0, {
+          resetScores: true,
+          teePosition: course.holes[0].tee.position,
+        });
+      } else {
+        store.getHandlers().startSoloCourse?.(course.id);
+      }
     },
 
     returnToClubhouse() {
       soloSession = null;
+      designerGizmos.rebuild(null, null, 'select', false);
+      cameraRig.setDesignerOrbitMode(false);
       if (stateSync && stateSync.getSnapshot().match.phase !== 'clubhouse') {
         void stateSync.setMatchPhase('clubhouse', 0);
       }
-      if (activeHoleIndex >= 0) {
+      if (activeHoleIndex !== -1) {
         mountHole(clubhouseCourse, 0, true);
       }
       store.setMode('clubhouse');
       store.setMenuCollapsed(false);
-      store.updatePutting({ active: false });
+      store.updatePutting({ active: false, placingBall: false });
       store.updateMatch({ ...DEFAULT_MATCH_HUD });
       syncPuttingDrivers(false);
       cameraRig.applyPreset('practice_green');
@@ -1423,7 +2048,11 @@ async function boot(): Promise<void> {
           currentState.settings.handedness
         );
       }
-      if (xrRes.dropBallPosition && currentState.match.phase === 'clubhouse') {
+      if (
+        xrRes.dropBallPosition &&
+        (currentState.match.phase === 'clubhouse' ||
+          currentState.mode === 'designer')
+      ) {
         physics.dropBallFromAir(LOCAL_BALL_ID, xrRes.dropBallPosition);
         ballVisual.clearTrail();
         store.updatePutting({

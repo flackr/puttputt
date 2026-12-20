@@ -80,10 +80,21 @@ export interface TransientAvatarPose {
   puttingActive: boolean;
 }
 
+export interface SharedDesignerState {
+  active: boolean;
+  course: CourseDefinition;
+  activeHoleIndex: number;
+  revision: number;
+  lastEditorClientId: string;
+  lastEditorAlias: string;
+  updatedAt: number;
+}
+
 export interface SyncedRoomSnapshot {
   config: RoomMatchConfig;
   course: RoomSelectedCourse | null;
   match: RoomMatchState;
+  designer: SharedDesignerState | null;
   scores: Record<string, PlayerHoleScores>;
   committedBalls: Record<string, CommittedBallState>;
   players: Record<string, RoomPlayerProfile>;
@@ -138,6 +149,7 @@ export class RoomStateSync {
             config: { ...DEFAULT_ROOM_CONFIG, hostClientId: room.clientId },
             course: null,
             match: { ...DEFAULT_MATCH_STATE },
+            designer: null,
             scores: {},
             committedBalls: {},
             players: {},
@@ -153,6 +165,7 @@ export class RoomStateSync {
       this.state.at('config').on(notify),
       this.state.at('course').on(notify),
       this.state.at('match').on(notify),
+      this.state.at('designer').on(notify),
       this.state.at('scores').on(notify),
       this.state.at('committedBalls').on(notify),
       this.state.at('players').on(notify)
@@ -215,6 +228,9 @@ export class RoomStateSync {
     const rawCourse =
       (this.state.at<RoomSelectedCourse | null>('course').get() ??
         null) as RoomSelectedCourse | null;
+    const rawDesigner =
+      (this.state.at<SharedDesignerState | null>('designer').get() ??
+        null) as SharedDesignerState | null;
     const rawScores =
       (this.state.at<Record<string, Partial<PlayerHoleScores>>>('scores').get() ??
         {}) as Record<string, Partial<PlayerHoleScores>>;
@@ -304,6 +320,7 @@ export class RoomStateSync {
         ...DEFAULT_MATCH_STATE,
         ...rawMatch,
       },
+      designer: rawDesigner,
       scores,
       committedBalls,
       players,
@@ -380,6 +397,35 @@ export class RoomStateSync {
    */
   async selectCourse(course: RoomSelectedCourse): Promise<void> {
     await this.state.ordered.at('course').set(course);
+  }
+
+  /**
+   * Ordered tier: publish a collaborative Course Designer revision so all peers
+   * in the room can build & playtest the course together in real time.
+   */
+  async publishDesignerDraft(
+    course: CourseDefinition,
+    activeHoleIndex: number,
+    revision: number,
+    editorAlias: string
+  ): Promise<void> {
+    const payload: SharedDesignerState = {
+      active: true,
+      course: JSON.parse(JSON.stringify(course)) as CourseDefinition,
+      activeHoleIndex,
+      revision,
+      lastEditorClientId: this.room.clientId,
+      lastEditorAlias: editorAlias || 'Builder',
+      updatedAt: this.getRoomNowMs(),
+    };
+    await this.state.ordered.at('designer').set(payload);
+  }
+
+  /**
+   * Ordered tier: mark the collaborative Course Designer session inactive.
+   */
+  async closeDesignerSession(): Promise<void> {
+    await this.state.ordered.at('designer').set(null);
   }
 
   /**

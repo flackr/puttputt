@@ -24,10 +24,23 @@ import {
   type RoomMatchState,
   type RoomPlayerProfile,
   type RoomSelectedCourse,
+  type SharedDesignerState,
   type SyncedRoomSnapshot,
 } from '../multiplayer/state-sync.ts';
 
 import { BUILTIN_COURSES } from '../course/builtin/catalog.ts';
+import type { CourseThemeId, ObstacleKind, PropKind } from '../course/schema.ts';
+import {
+  listSavedCustomCourses,
+  type SavedCourseSummary,
+} from '../course/storage.ts';
+import type {
+  DesignerSnapshot,
+  DesignerToolMode,
+  HoleQualityReport,
+} from '../designer/editor-state.ts';
+import type { PiecePresetId } from '../designer/piece-palette.ts';
+import type { PolygonPresetId } from '../designer/shape-tools.ts';
 import type { MatchPhase } from '../game/match-controller.ts';
 import type { ScorecardRow } from '../game/scorecard.ts';
 import type { MotionPermissionState } from '../input/motion-input.ts';
@@ -86,7 +99,14 @@ export interface ActiveRoomUiState {
   config: RoomMatchConfig;
   course: RoomSelectedCourse | null;
   match: RoomMatchState;
+  designer: SharedDesignerState | null;
   players: RoomPlayerProfile[];
+}
+
+export interface DesignerUiState {
+  snapshot: DesignerSnapshot | null;
+  quality: HoleQualityReport | null;
+  savedCourses: SavedCourseSummary[];
 }
 
 export interface AppUiState {
@@ -109,6 +129,7 @@ export interface AppUiState {
   settings: UserSettings;
   putting: PuttingHudState;
   match: MatchHudState;
+  designer: DesignerUiState;
   statusBanner: { kind: 'info' | 'error' | 'success'; text: string } | null;
   pendingInviteCode: string | null;
 }
@@ -129,7 +150,48 @@ export interface UiActionHandlers {
   selectRoomCourse(courseId: string): Promise<void>;
   startSoloCourse(courseId: string): void;
   startRoomMatch(): Promise<void>;
-  enterCourseDesigner(): void;
+  enterCourseDesigner(courseId?: string): void;
+  designerNewCourse(): void;
+  designerOpenSaved(courseId: string): void;
+  designerDeleteSaved(courseId: string): void;
+  designerSaveCourse(): void;
+  designerExportJson(): void;
+  designerImportJson(jsonText: string): void;
+  designerJoinCollab(): void;
+  designerUndo(): void;
+  designerRedo(): void;
+  designerSetTool(tool: DesignerToolMode): void;
+  designerSetPiecePreset(preset: PiecePresetId): void;
+  designerSetPolygonPreset(preset: PolygonPresetId): void;
+  designerSetBumperKind(kind: 'line' | 'spline'): void;
+  designerSetObstacleKind(kind: ObstacleKind): void;
+  designerSetPropKind(kind: PropKind): void;
+  designerSetSculptBrush(deltaY: number, radius: number): void;
+  designerSetSnap(gridSnap: number, socketSnap: boolean): void;
+  designerSelectHole(holeIndex: number): void;
+  designerAddHole(): void;
+  designerDuplicateHole(): void;
+  designerDeleteHole(): void;
+  designerMoveHole(delta: -1 | 1): void;
+  designerUpdateCourseMeta(partial: {
+    name?: string;
+    description?: string;
+    theme?: CourseThemeId;
+    waterLevel?: number;
+  }): void;
+  designerUpdateHoleMeta(partial: {
+    name?: string;
+    par?: number;
+    oobMinY?: number;
+  }): void;
+  designerUpdateSelected(patch: Record<string, number | boolean | string>): void;
+  designerInsertSubPoint(): void;
+  designerDeleteSelected(): void;
+  designerDeleteParent(): void;
+  designerClearSelection(): void;
+  designerTogglePlaytest(): void;
+  designerDropBallTool(): void;
+  designerLaunchPlay(): Promise<void>;
   returnToClubhouse(): void;
   connectVoice(receiveOnly?: boolean): Promise<void>;
   disconnectVoice(): void;
@@ -220,6 +282,18 @@ export class AppStore {
     storage?: StorageLike | null
   ) {
     this.storage = storage;
+    const savedCourses = listSavedCustomCourses(storage);
+    const mergedCourses: CourseCatalogItem[] = [
+      ...BUILTIN_COURSE_CATALOG,
+      ...savedCourses.map((c) => ({
+        id: c.id,
+        name: c.name,
+        description: c.description,
+        holeCount: c.holeCount,
+        source: 'custom' as const,
+      })),
+    ];
+
     this.state = {
       mode: 'clubhouse',
       activeTab: 'home',
@@ -235,8 +309,8 @@ export class AppStore {
       roomsLoading: false,
       activeRoom: null,
       voice: { ...DEFAULT_VOICE_SNAPSHOT },
-      courses: [...BUILTIN_COURSE_CATALOG],
-      selectedSoloCourseId: BUILTIN_COURSE_CATALOG[0].id,
+      courses: mergedCourses,
+      selectedSoloCourseId: mergedCourses[0].id,
       settings: { ...DEFAULT_SETTINGS },
       putting: {
         active: false,
@@ -250,6 +324,11 @@ export class AppStore {
         lastPuttSpeed: 0,
       },
       match: { ...DEFAULT_MATCH_HUD },
+      designer: {
+        snapshot: null,
+        quality: null,
+        savedCourses,
+      },
       statusBanner: null,
       pendingInviteCode: null,
       ...initial,
@@ -348,6 +427,7 @@ export class AppStore {
         config: { ...DEFAULT_ROOM_CONFIG, hostClientId: meta.localClientId },
         course: null,
         match: { ...DEFAULT_MATCH_STATE },
+        designer: null,
         players: [],
       },
     });
@@ -366,6 +446,7 @@ export class AppStore {
         config: snapshot.config,
         course: snapshot.course,
         match: snapshot.match,
+        designer: snapshot.designer,
         players,
       },
     });
@@ -408,6 +489,33 @@ export class AppStore {
         scorecardOpen: !this.state.match.scorecardOpen,
       },
     });
+  }
+
+  updateDesigner(
+    partial: Partial<DesignerUiState>
+  ): void {
+    this.setState({
+      designer: { ...this.state.designer, ...partial },
+    });
+  }
+
+  refreshSavedCourses(): SavedCourseSummary[] {
+    const savedCourses = listSavedCustomCourses(this.storage);
+    const mergedCourses: CourseCatalogItem[] = [
+      ...BUILTIN_COURSE_CATALOG,
+      ...savedCourses.map((c) => ({
+        id: c.id,
+        name: c.name,
+        description: c.description,
+        holeCount: c.holeCount,
+        source: 'custom' as const,
+      })),
+    ];
+    this.setState({
+      courses: mergedCourses,
+      designer: { ...this.state.designer, savedCourses },
+    });
+    return savedCourses;
   }
 
   updateSettings(partial: Partial<UserSettings>): UserSettings {

@@ -59,6 +59,7 @@ import { createSceneRenderer } from './scene/renderer.ts';
 import { DomUiController } from './ui/dom-ui.ts';
 import { AppStore, DEFAULT_MATCH_HUD } from './ui/store.ts';
 import { ClubhouseVrBoard } from './ui/vr-panels.ts';
+import { VrScorecardPanel } from './ui/vr-scorecard.ts';
 import { VrWristMenu } from './ui/vr-wrist-menu.ts';
 
 function detectPlatform(): PlatformKind {
@@ -594,6 +595,14 @@ async function boot(): Promise<void> {
     );
     ballVisual.clearTrail();
     alignAimToNearestCup();
+    cameraRig.snapToHoleTee(activeHole.tee.position, aimYawRad);
+    if (sceneRenderer.isInXr()) {
+      cameraRig.snapXrRigToBall(
+        localBall.position,
+        aimYawRad,
+        store.getState().settings.handedness
+      );
+    }
     attachPhysicsEvents();
 
     store.updatePutting({
@@ -641,6 +650,11 @@ async function boot(): Promise<void> {
     },
   });
   sceneRenderer.scene.add(vrWristMenu.group);
+
+  // Floating 3D VR Scorecard, Hole Summary & Course Complete Podium panel
+  const vrScorecard = new VrScorecardPanel(store);
+  vrScorecard.attachXrControllers(sceneRenderer.renderer);
+  sceneRenderer.scene.add(vrScorecard.group);
 
   // Free Practice Ball Placement (click/tap anywhere on green when placingBall=true)
   const placeRaycaster = new THREE.Raycaster();
@@ -1531,6 +1545,7 @@ async function boot(): Promise<void> {
     sceneRenderer.updateWater(elapsedSec);
     vrBoard.updateXrPointer(sceneRenderer.renderer);
     vrWristMenu.update(sceneRenderer.renderer, sceneRenderer.camera);
+    vrScorecard.update(sceneRenderer.renderer, sceneRenderer.camera);
 
     // 4. Broadcast local head, putter & live ball + update remote avatars, remote balls & spatial voice
     cameraRig.getListenerPose(listenerPose);

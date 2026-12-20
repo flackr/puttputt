@@ -281,7 +281,9 @@ export class CameraRigController {
   }
 
   /**
-   * Snaps the WebXR rig beside the golf ball into a natural putting stance facing the aim line.
+   * Snaps the WebXR rig so the player's actual headset XZ lands cleanly beside
+   * the golf ball in a natural putting stance facing the aim line (compensating
+   * for any roomscale physical offset inside the guardian boundary!).
    */
   snapXrRigToBall(
     ballPos: Vec3Tuple,
@@ -302,10 +304,66 @@ export class CameraRigController {
       ballPos[1]
     );
     const standY = sampledY ?? Math.max(-0.05, ballPos[1] - 0.02);
-    this.xrRig.position.set(standX, standY, standZ);
-    this.targetXrFootY = standY;
-    this.xrRig.rotation.y =
+
+    const rigYaw =
       aimYawRad + (handedness === 'right' ? -Math.PI / 2 : Math.PI / 2);
+    this.xrRig.rotation.y = rigYaw;
+
+    // Compensate for roomscale headset XZ offset inside xrRig
+    const localX = this.renderer.xr.isPresenting ? this.camera.position.x : 0;
+    const localZ = this.renderer.xr.isPresenting ? this.camera.position.z : 0;
+    const cosR = Math.cos(rigYaw);
+    const sinR = Math.sin(rigYaw);
+    const worldOffX = localX * cosR + localZ * sinR;
+    const worldOffZ = -localX * sinR + localZ * cosR;
+
+    this.xrRig.position.set(standX - worldOffX, standY, standZ - worldOffZ);
+    this.targetXrFootY = standY;
+    this.xrRig.updateMatrixWorld(true);
+  }
+
+  /**
+   * Snaps Desktop/Mobile camera, Free Walk feet, and Orbit focus cleanly to a
+   * newly mounted hole's tee so advancing to the next hole starts right at the tee.
+   */
+  snapToHoleTee(teePos: Vec3Tuple, aimYawRad: number): void {
+    const sinY = Math.sin(aimYawRad);
+    const cosY = Math.cos(aimYawRad);
+    const fwdX = -sinY;
+    const fwdZ = -cosY;
+
+    const standX = teePos[0] - fwdX * 1.55;
+    const standZ = teePos[2] - fwdZ * 1.55;
+    const groundY =
+      this.walkable?.sampleGroundHeight(standX, standZ, teePos[1]) ?? teePos[1];
+
+    this.fpFootY = groundY;
+    this.targetFpFootY = groundY;
+    this.fpPos.set(standX, groundY + EYE_HEIGHT, standZ);
+    this.fpYaw = aimYawRad;
+    this.fpPitch = -0.18;
+
+    this.desiredTarget.set(
+      teePos[0] + fwdX * 1.2,
+      teePos[1] + 0.15,
+      teePos[2] + fwdZ * 1.2
+    );
+    this.target.copy(this.desiredTarget);
+
+    if (!this.renderer.xr.isPresenting) {
+      const dist = this.puttZoom;
+      this.camera.position.set(
+        teePos[0] - fwdX * dist,
+        teePos[1] + dist * 0.72,
+        teePos[2] - fwdZ * dist
+      );
+      this.currentLookAt.set(
+        teePos[0] + fwdX * 0.65,
+        teePos[1] + 0.04,
+        teePos[2] + fwdZ * 0.65
+      );
+      this.camera.lookAt(this.currentLookAt);
+    }
   }
 
   /**

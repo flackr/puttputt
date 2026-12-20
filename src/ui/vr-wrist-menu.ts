@@ -233,13 +233,24 @@ export class VrWristMenu {
       },
       {
         id: 'w-tee',
-        label: 'Reset to Tee',
+        label:
+          state.match.phase === 'clubhouse'
+            ? 'Reset to Tee'
+            : state.match.scorecardOpen
+              ? 'Hide Score'
+              : 'Scorecard',
         x: 264,
         y: 64,
         w: 230,
         h: 72,
         accent: '#38bdf8',
-        onClick: () => h.resetBallToTee?.(),
+        onClick: () => {
+          if (state.match.phase === 'clubhouse') {
+            h.resetBallToTee?.();
+          } else {
+            h.toggleScorecard?.();
+          }
+        },
       },
       {
         id: 'w-move',
@@ -335,6 +346,7 @@ export class VrWristMenu {
       m.phase,
       m.holeIndex,
       m.par,
+      m.scorecardOpen ? '1' : '0',
       m.isLocalTurn ? '1' : '0',
       state.settings.locomotionMode,
       state.settings.turnMode,

@@ -1013,13 +1013,13 @@ async function boot(): Promise<void> {
 
   // 6. Mount 2D Desktop/Mobile UI bound to the same shared AppStore
   const domUi = new DomUiController(uiRoot, store);
-  void domUi;
 
   // 7. Lobby Multiplayer & Spatial Voice Lifecycle
   const lobby = new LobbyAdapter();
   let spatialVoice: SpatialVoiceController | null = null;
   let unsubSync: (() => void) | null = null;
   let unsubVoice: (() => void) | null = null;
+  let unsubVoiceSpeaking: (() => void) | null = null;
 
   const resolveCourseById = (courseId: string): CourseDefinition | null => {
     return getBuiltinCourseById(courseId) ?? loadSavedCustomCourse(courseId);
@@ -1263,6 +1263,8 @@ async function boot(): Promise<void> {
     unsubSync = null;
     unsubVoice?.();
     unsubVoice = null;
+    unsubVoiceSpeaking?.();
+    unsubVoiceSpeaking = null;
     spatialVoice?.dispose();
     spatialVoice = null;
     stateSync?.dispose();
@@ -1318,6 +1320,9 @@ async function boot(): Promise<void> {
         lastVoiceJoined = voiceSnap.connected;
         stateSync?.patchLocalPlayer({ voiceJoined: voiceSnap.connected });
       }
+    });
+    unsubVoiceSpeaking = spatialVoice.onSpeakingChange((localSpeaking, peers) => {
+      domUi.updateSpeakingIndicators(room.clientId, localSpeaking, peers);
     });
   };
 
@@ -2459,7 +2464,8 @@ async function boot(): Promise<void> {
         lastPeerSyncMs = timeMs;
         const activeRoom = currentState.activeRoom;
         const poses = stateSync.getPoses();
-        const voiceParticipants = currentState.voice.participants;
+        const voiceParticipants =
+          spatialVoice?.getParticipants() ?? currentState.voice.participants;
 
         remoteAvatarInputs.length = 0;
         for (const key of Object.keys(peerSpatialPositions)) {

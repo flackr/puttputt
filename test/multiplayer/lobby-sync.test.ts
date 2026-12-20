@@ -218,6 +218,9 @@ function createMockVoice(options: { failMic?: boolean } = {}) {
     getLastSpatialConfig: () => lastSpatialConfig,
     getLastListenerPos: () => lastListenerPos,
     getPeerPositions: () => peerPositions,
+    emitParticipants: (peers: VoicePeerState[]) => {
+      for (const fn of participantsListeners) fn(peers);
+    },
   };
 }
 
@@ -482,5 +485,67 @@ describe('Lobby client, room state sync & 3D spatial voice', () => {
     expect(snapAfterSelect.course?.customPayload?.name).toBe('Collab Course');
 
     sync.dispose();
+  });
+
+  it('suppresses spurious UI re-renders during high-frequency spatial voice participant updates', async () => {
+    const { room, mockVoice } = createMockRoom();
+    const voice = new SpatialVoiceController(room, 'spatial');
+    await voice.connect();
+
+    let uiRenderCount = 0;
+    let speakingUpdates = 0;
+    const unsubUi = voice.subscribe(() => {
+      uiRenderCount++;
+    });
+    const unsubSpeak = voice.onSpeakingChange(() => {
+      speakingUpdates++;
+    });
+
+    const basePeer: VoicePeerState = {
+      clientId: 'client-bob',
+      voiceJoined: true,
+      sending: true,
+      connected: true,
+      connectionState: 'connected',
+      speaking: false,
+      remoteMuted: false,
+      remoteMode: 'voice-activity',
+      volume: 1,
+      muted: false,
+      pan: 0,
+      distance: 4.0,
+      attenuation: 0.8,
+      effectiveGain: 0.8,
+      effectivePan: 0,
+    };
+
+    // First participant join triggers 1 structural UI update
+    const beforeJoin = uiRenderCount;
+    mockVoice.emitParticipants([basePeer]);
+    expect(uiRenderCount).toBe(beforeJoin + 1);
+
+    // 25 spatial coordinate ticks changing distance/pan/attenuation/speaking must NOT trigger UI re-renders!
+    const afterJoin = uiRenderCount;
+    for (let i = 0; i < 25; i++) {
+      mockVoice.emitParticipants([
+        {
+          ...basePeer,
+          distance: 4.0 + i * 0.1,
+          pan: Math.sin(i * 0.2),
+          attenuation: 0.8 - i * 0.01,
+          speaking: i % 2 === 1,
+        },
+      ]);
+    }
+    expect(uiRenderCount).toBe(afterJoin);
+    expect(speakingUpdates).toBeGreaterThan(0);
+
+    // Structural change (peer muted) DOES trigger a UI update
+    mockVoice.emitParticipants([{ ...basePeer, muted: true }]);
+    expect(uiRenderCount).toBe(afterJoin + 1);
+
+    unsubUi();
+    unsubSpeak();
+    voice.dispose();
   });
 });

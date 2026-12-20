@@ -29,6 +29,9 @@ export class SpatialVoiceController {
   private readonly voice: VoiceChatLike;
   private readonly unsubs: Array<() => void> = [];
   private readonly listeners = new Set<(snap: SpatialVoiceSnapshot) => void>();
+  private readonly speakingListeners = new Set<
+    (localSpeaking: boolean, peers: VoicePeerState[]) => void
+  >();
 
   private receiveOnly = false;
   private spatialMode: SpatialVoiceMode = 'spatial';
@@ -36,6 +39,8 @@ export class SpatialVoiceController {
   private speaking = false;
   private lastError: string | null = null;
   private participants: VoicePeerState[] = [];
+  private lastUiSignature = '';
+  private lastSpeakingSignature = '';
   private lastSpatialTickMs = 0;
   private readonly spatialTickIntervalMs = 33; // ~30 Hz spatial coordinate updates
 
@@ -46,18 +51,21 @@ export class SpatialVoiceController {
     this.applySpatialConfig();
 
     this.unsubs.push(
-      this.voice.on('statechange', () => this.emit()),
+      this.voice.on('statechange', () => this.emitIfChanged()),
       this.voice.on('participants', (peers) => {
         this.participants = peers;
-        this.emit();
+        // Lobby fires `participants` on every setListenerPosition / setPeerPosition
+        // call (~20-60 Hz) when distance/pan/attenuation change! Only trigger full
+        // UI/store updates when structural voice state changes; route speaking
+        // boolean flips through the lightweight in-place speaking listener.
+        this.emitSpeakingIfChanged();
+        this.emitIfChanged();
       }),
       this.voice.on('level', (rms, isSpeaking) => {
         this.inputLevel = rms;
-        // Only notify UI/store subscribers when speaking boolean actually flips —
-        // avoids 60 Hz DOM & VR-board GPU texture re-uploads while mic is live!
         if (isSpeaking !== this.speaking) {
           this.speaking = isSpeaking;
-          this.emit();
+          this.emitSpeakingIfChanged();
         }
       })
     );
@@ -69,6 +77,27 @@ export class SpatialVoiceController {
     return () => {
       this.listeners.delete(listener);
     };
+  }
+
+  /**
+   * Lightweight speaking-state callback for in-place CSS class toggles without
+   * rebuilding DOM or uploading VR textures.
+   */
+  onSpeakingChange(
+    listener: (localSpeaking: boolean, peers: VoicePeerState[]) => void
+  ): () => void {
+    this.speakingListeners.add(listener);
+    return () => {
+      this.speakingListeners.delete(listener);
+    };
+  }
+
+  getParticipants(): VoicePeerState[] {
+    return this.participants;
+  }
+
+  getLocalSpeaking(): boolean {
+    return this.speaking || this.voice.isSpeaking;
   }
 
   getSnapshot(): SpatialVoiceSnapshot {
@@ -86,11 +115,59 @@ export class SpatialVoiceController {
     };
   }
 
-  private emit(): void {
+  private computeUiSignature(): string {
+    const peerSig = this.participants
+      .map(
+        (p) =>
+          `${p.clientId}:${p.voiceJoined ? 1 : 0}:${p.connected ? 1 : 0}:${p.muted ? 1 : 0}:${Math.round(p.volume * 100)}`
+      )
+      .sort()
+      .join(',');
+    return [
+      this.voice.connected ? 1 : 0,
+      this.receiveOnly ? 1 : 0,
+      this.voice.muted ? 1 : 0,
+      this.voice.mode,
+      this.spatialMode,
+      Math.round(this.voice.masterVolume * 100),
+      this.lastError ?? '',
+      peerSig,
+    ].join('|');
+  }
+
+  private computeSpeakingSignature(): string {
+    const local = this.speaking || this.voice.isSpeaking ? 1 : 0;
+    const peerSpeak = this.participants
+      .map((p) => `${p.clientId}:${p.speaking ? 1 : 0}`)
+      .sort()
+      .join(',');
+    return `${local}|${peerSpeak}`;
+  }
+
+  private emitSpeakingIfChanged(): void {
+    const sig = this.computeSpeakingSignature();
+    if (sig === this.lastSpeakingSignature) return;
+    this.lastSpeakingSignature = sig;
+    const localSpeaking = this.speaking || this.voice.isSpeaking;
+    for (const listener of this.speakingListeners) {
+      listener(localSpeaking, this.participants);
+    }
+  }
+
+  private emitIfChanged(force = false): void {
+    const sig = this.computeUiSignature();
+    if (!force && sig === this.lastUiSignature) {
+      return;
+    }
+    this.lastUiSignature = sig;
     const snap = this.getSnapshot();
     for (const listener of this.listeners) {
       listener(snap);
     }
+  }
+
+  private emit(): void {
+    this.emitIfChanged(true);
   }
 
   private applySpatialConfig(): void {
@@ -247,5 +324,6 @@ export class SpatialVoiceController {
     }
     this.unsubs.length = 0;
     this.listeners.clear();
+    this.speakingListeners.clear();
   }
 }

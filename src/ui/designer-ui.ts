@@ -666,7 +666,7 @@ export function renderDesignerStudioHtml(
     .join('');
 
   const topBar = `
-    <header class="top-bar des-top-bar">
+    <header class="top-bar des-top-bar" data-key="des-top-bar">
       <div class="brand-cluster">
         <span class="brand-dot"></span>
         <input id="des-course-name" class="des-title-input" value="${esc(course.name)}" maxlength="40" aria-label="Course Name" />
@@ -740,12 +740,12 @@ export function renderDesignerStudioHtml(
   return `
     ${topBar}
     ${bannerHtml}
-    <aside class="des-left-rail" aria-label="Course Designer Tools">
+    <aside class="des-left-rail" data-key="des-left-rail" aria-label="Course Designer Tools">
       <div class="des-tool-grid">${toolButtons}</div>
       ${renderSubPalette(state)}
     </aside>
 
-    <aside class="des-right-inspector" aria-label="Inspector">
+    <aside class="des-right-inspector" data-key="des-right-inspector" aria-label="Inspector">
       <div class="des-sub-title">Inspector</div>
       ${renderSelectionInspector(state)}
 
@@ -779,212 +779,282 @@ export function renderDesignerStudioHtml(
       ${qualityBadge}
     </aside>
 
-    <div class="roam-hint des-hint">
+    <div class="roam-hint des-hint" data-key="des-hint">
       Left-click: Place / Select & Drag • Right-drag: Orbit • Scroll: Zoom • WASD: Pan • Q/E: Rotate • 📍 Drop Ball to Playtest
     </div>
   `;
 }
 
-export function bindDesignerEvents(root: HTMLElement, store: AppStore): void {
-  const handlers = store.getHandlers();
+/**
+ * Attaches all Course Designer event listeners ONCE via delegation on `root`
+ * so incremental DOM morphing never detaches or duplicates handlers.
+ */
+export function attachDesignerEvents(
+  root: HTMLElement,
+  store: AppStore
+): () => void {
+  const onClick = (e: MouseEvent): void => {
+    const target = e.target as HTMLElement | null;
+    if (!target) return;
+    const handlers = store.getHandlers();
 
-  const onClick = (action: string, fn: () => void) => {
-    const el = root.querySelector(`[data-action="${action}"]`);
-    if (el) el.addEventListener('click', fn);
-  };
-
-  // Library tab buttons
-  onClick('des-new-course', () => handlers.designerNewCourse?.());
-  onClick('des-join-collab', () => handlers.designerJoinCollab?.());
-  root.querySelectorAll<HTMLButtonElement>('[data-des-open]').forEach((btn) => {
-    btn.addEventListener('click', () => {
-      handlers.designerOpenSaved?.(btn.dataset.desOpen!);
-    });
-  });
-  root.querySelectorAll<HTMLButtonElement>('[data-des-play]').forEach((btn) => {
-    btn.addEventListener('click', () => {
-      handlers.startSoloCourse?.(btn.dataset.desPlay!);
-    });
-  });
-  root.querySelectorAll<HTMLButtonElement>('[data-des-del]').forEach((btn) => {
-    btn.addEventListener('click', () => {
-      handlers.designerDeleteSaved?.(btn.dataset.desDel!);
-    });
-  });
-
-  const fileInput = root.querySelector<HTMLInputElement>('#des-import-file');
-  fileInput?.addEventListener('change', () => {
-    const file = fileInput.files?.[0];
-    if (!file) return;
-    void file.text().then((txt) => handlers.designerImportJson?.(txt));
-  });
-
-  // Studio Top Bar
-  const nameEl = root.querySelector<HTMLInputElement>('#des-course-name');
-  nameEl?.addEventListener('change', () => {
-    if (nameEl.value.trim()) {
-      handlers.designerUpdateCourseMeta?.({ name: nameEl.value.trim() });
+    const actionEl = target.closest<HTMLElement>('[data-action]');
+    if (actionEl) {
+      switch (actionEl.dataset.action) {
+        case 'des-new-course':
+          handlers.designerNewCourse?.();
+          return;
+        case 'des-join-collab':
+          handlers.designerJoinCollab?.();
+          return;
+        case 'des-add-hole':
+          handlers.designerAddHole?.();
+          return;
+        case 'des-dup-hole':
+          handlers.designerDuplicateHole?.();
+          return;
+        case 'des-del-hole':
+          handlers.designerDeleteHole?.();
+          return;
+        case 'des-move-left':
+          handlers.designerMoveHole?.(-1);
+          return;
+        case 'des-move-right':
+          handlers.designerMoveHole?.(1);
+          return;
+        case 'des-undo':
+          handlers.designerUndo?.();
+          return;
+        case 'des-redo':
+          handlers.designerRedo?.();
+          return;
+        case 'des-playtest':
+          handlers.designerTogglePlaytest?.();
+          return;
+        case 'des-drop-ball': {
+          const st = store.getState();
+          if (st.putting.active) {
+            handlers.togglePlaceBallMode?.();
+          } else {
+            handlers.designerDropBallTool?.();
+          }
+          return;
+        }
+        case 'des-save':
+          handlers.designerSaveCourse?.();
+          return;
+        case 'des-export':
+          handlers.designerExportJson?.();
+          return;
+        case 'des-launch-play':
+          void handlers.designerLaunchPlay?.();
+          return;
+        case 'des-clear-sel':
+          handlers.designerClearSelection?.();
+          return;
+        case 'des-delete-sel':
+          handlers.designerDeleteSelected?.();
+          return;
+        case 'des-delete-parent':
+          handlers.designerDeleteParent?.();
+          return;
+        case 'des-insert-sub':
+          handlers.designerInsertSubPoint?.();
+          return;
+      }
     }
-  });
 
-  root.querySelectorAll<HTMLButtonElement>('[data-des-hole]').forEach((btn) => {
-    btn.addEventListener('click', () => {
-      handlers.designerSelectHole?.(Number(btn.dataset.desHole));
-    });
-  });
-  onClick('des-add-hole', () => handlers.designerAddHole?.());
-  onClick('des-dup-hole', () => handlers.designerDuplicateHole?.());
-  onClick('des-del-hole', () => handlers.designerDeleteHole?.());
-  onClick('des-move-left', () => handlers.designerMoveHole?.(-1));
-  onClick('des-move-right', () => handlers.designerMoveHole?.(1));
-  onClick('des-undo', () => handlers.designerUndo?.());
-  onClick('des-redo', () => handlers.designerRedo?.());
-  onClick('des-playtest', () => handlers.designerTogglePlaytest?.());
-  onClick('des-drop-ball', () => {
-    const st = store.getState();
-    if (st.putting.active) {
-      handlers.togglePlaceBallMode?.();
-    } else {
-      handlers.designerDropBallTool?.();
+    const openBtn = target.closest<HTMLElement>('[data-des-open]');
+    if (openBtn?.dataset.desOpen) {
+      handlers.designerOpenSaved?.(openBtn.dataset.desOpen);
+      return;
     }
-  });
-  onClick('des-save', () => handlers.designerSaveCourse?.());
-  onClick('des-export', () => handlers.designerExportJson?.());
-  onClick('des-launch-play', () => void handlers.designerLaunchPlay?.());
 
-  // Left Tool Rail
-  root.querySelectorAll<HTMLButtonElement>('[data-des-tool]').forEach((btn) => {
-    btn.addEventListener('click', () => {
-      handlers.designerSetTool?.(btn.dataset.desTool as DesignerToolMode);
-    });
-  });
-  root.querySelectorAll<HTMLButtonElement>('[data-des-piece]').forEach((btn) => {
-    btn.addEventListener('click', () => {
-      handlers.designerSetPiecePreset?.(btn.dataset.desPiece as PiecePresetId);
-    });
-  });
-  root.querySelectorAll<HTMLButtonElement>('[data-des-poly]').forEach((btn) => {
-    btn.addEventListener('click', () => {
-      handlers.designerSetPolygonPreset?.(btn.dataset.desPoly as PolygonPresetId);
-    });
-  });
-  root.querySelectorAll<HTMLButtonElement>('[data-des-bumper]').forEach((btn) => {
-    btn.addEventListener('click', () => {
-      handlers.designerSetBumperKind?.(
-        btn.dataset.desBumper as 'line' | 'spline'
+    const playBtn = target.closest<HTMLElement>('[data-des-play]');
+    if (playBtn?.dataset.desPlay) {
+      handlers.startSoloCourse?.(playBtn.dataset.desPlay);
+      return;
+    }
+
+    const delBtn = target.closest<HTMLElement>('[data-des-del]');
+    if (delBtn?.dataset.desDel) {
+      handlers.designerDeleteSaved?.(delBtn.dataset.desDel);
+      return;
+    }
+
+    const holeBtn = target.closest<HTMLElement>('[data-des-hole]');
+    if (holeBtn?.dataset.desHole !== undefined) {
+      handlers.designerSelectHole?.(Number(holeBtn.dataset.desHole));
+      return;
+    }
+
+    const toolBtn = target.closest<HTMLElement>('[data-des-tool]');
+    if (toolBtn?.dataset.desTool) {
+      handlers.designerSetTool?.(toolBtn.dataset.desTool as DesignerToolMode);
+      return;
+    }
+
+    const pieceBtn = target.closest<HTMLElement>('[data-des-piece]');
+    if (pieceBtn?.dataset.desPiece) {
+      handlers.designerSetPiecePreset?.(
+        pieceBtn.dataset.desPiece as PiecePresetId
       );
-    });
-  });
-  onClick('des-clear-sel', () => handlers.designerClearSelection?.());
-  root.querySelectorAll<HTMLButtonElement>('[data-des-obs]').forEach((btn) => {
-    btn.addEventListener('click', () => {
-      handlers.designerSetObstacleKind?.(btn.dataset.desObs as ObstacleKind);
-    });
-  });
-  root.querySelectorAll<HTMLButtonElement>('[data-des-prop]').forEach((btn) => {
-    btn.addEventListener('click', () => {
-      handlers.designerSetPropKind?.(btn.dataset.desProp as PropKind);
-    });
-  });
+      return;
+    }
 
-  const sockSnap = root.querySelector<HTMLInputElement>('#des-socket-snap');
-  const gridSnap = root.querySelector<HTMLSelectElement>('#des-grid-snap');
-  const syncSnap = () => {
-    const cur = store.getState().designer.snapshot;
-    handlers.designerSetSnap?.(
-      Number(gridSnap?.value ?? cur?.gridSnap ?? 0.25),
-      sockSnap?.checked ?? cur?.socketSnap ?? true
-    );
+    const polyBtn = target.closest<HTMLElement>('[data-des-poly]');
+    if (polyBtn?.dataset.desPoly) {
+      handlers.designerSetPolygonPreset?.(
+        polyBtn.dataset.desPoly as PolygonPresetId
+      );
+      return;
+    }
+
+    const bumperBtn = target.closest<HTMLElement>('[data-des-bumper]');
+    if (bumperBtn?.dataset.desBumper) {
+      handlers.designerSetBumperKind?.(
+        bumperBtn.dataset.desBumper as 'line' | 'spline'
+      );
+      return;
+    }
+
+    const obsBtn = target.closest<HTMLElement>('[data-des-obs]');
+    if (obsBtn?.dataset.desObs) {
+      handlers.designerSetObstacleKind?.(obsBtn.dataset.desObs as ObstacleKind);
+      return;
+    }
+
+    const propBtn = target.closest<HTMLElement>('[data-des-prop]');
+    if (propBtn?.dataset.desProp) {
+      handlers.designerSetPropKind?.(propBtn.dataset.desProp as PropKind);
+      return;
+    }
+
+    const sculptDirBtn = target.closest<HTMLElement>('[data-des-sculpt-dir]');
+    if (sculptDirBtn?.dataset.desSculptDir) {
+      const cur = store.getState().designer.snapshot;
+      const mag = Math.max(0.15, Math.abs(cur?.sculptDeltaY ?? 0.24));
+      const nextDy = sculptDirBtn.dataset.desSculptDir === 'lower' ? -mag : mag;
+      handlers.designerSetSculptBrush?.(nextDy, cur?.sculptRadius ?? 1.15);
+      return;
+    }
+
+    const quickBoolBtn = target.closest<HTMLElement>('[data-sel-quick-bool]');
+    if (quickBoolBtn?.dataset.selQuickBool) {
+      const [k, raw] = quickBoolBtn.dataset.selQuickBool.split(':');
+      if (k) {
+        handlers.designerUpdateSelected?.({ [k]: raw === 'true' });
+      }
+      return;
+    }
+
+    const quickStrBtn = target.closest<HTMLElement>('[data-sel-quick-str]');
+    if (quickStrBtn?.dataset.selQuickStr) {
+      const [k, raw] = quickStrBtn.dataset.selQuickStr.split(':');
+      if (k && raw !== undefined) {
+        handlers.designerUpdateSelected?.({ [k]: raw });
+      }
+    }
   };
-  sockSnap?.addEventListener('change', syncSnap);
-  gridSnap?.addEventListener('change', syncSnap);
 
-  const sculptDy = root.querySelector<HTMLInputElement>('#des-sculpt-dy');
-  const sculptRad = root.querySelector<HTMLInputElement>('#des-sculpt-rad');
-  const syncSculpt = () => {
-    const cur = store.getState().designer.snapshot;
-    handlers.designerSetSculptBrush?.(
-      Number(sculptDy?.value ?? cur?.sculptDeltaY ?? 0.24),
-      Number(sculptRad?.value ?? cur?.sculptRadius ?? 1.15)
-    );
-  };
-  sculptDy?.addEventListener('change', syncSculpt);
-  sculptRad?.addEventListener('change', syncSculpt);
-  root
-    .querySelectorAll<HTMLButtonElement>('[data-des-sculpt-dir]')
-    .forEach((btn) => {
-      btn.addEventListener('click', () => {
-        const cur = store.getState().designer.snapshot;
-        const mag = Math.max(0.15, Math.abs(cur?.sculptDeltaY ?? 0.24));
-        const nextDy = btn.dataset.desSculptDir === 'lower' ? -mag : mag;
-        handlers.designerSetSculptBrush?.(nextDy, cur?.sculptRadius ?? 1.15);
-      });
-    });
+  const onChange = (e: Event): void => {
+    const el = e.target as HTMLElement | null;
+    if (!el) return;
+    const handlers = store.getHandlers();
 
-  // Right Inspector: selection fields
-  root.querySelectorAll<HTMLInputElement>('[data-sel-num]').forEach((input) => {
-    input.addEventListener('change', () => {
+    if (el.id === 'des-import-file') {
+      const input = el as HTMLInputElement;
+      const file = input.files?.[0];
+      if (file) {
+        void file.text().then((txt) => handlers.designerImportJson?.(txt));
+      }
+      return;
+    }
+
+    if (el.id === 'des-course-name') {
+      const input = el as HTMLInputElement;
+      if (input.value.trim()) {
+        handlers.designerUpdateCourseMeta?.({ name: input.value.trim() });
+      }
+      return;
+    }
+
+    if (el.id === 'des-socket-snap' || el.id === 'des-grid-snap') {
+      const sockSnap = root.querySelector<HTMLInputElement>('#des-socket-snap');
+      const gridSnap = root.querySelector<HTMLSelectElement>('#des-grid-snap');
+      const cur = store.getState().designer.snapshot;
+      handlers.designerSetSnap?.(
+        Number(gridSnap?.value ?? cur?.gridSnap ?? 0.25),
+        sockSnap?.checked ?? cur?.socketSnap ?? true
+      );
+      return;
+    }
+
+    if (el.id === 'des-sculpt-dy' || el.id === 'des-sculpt-rad') {
+      const sculptDy = root.querySelector<HTMLInputElement>('#des-sculpt-dy');
+      const sculptRad = root.querySelector<HTMLInputElement>('#des-sculpt-rad');
+      const cur = store.getState().designer.snapshot;
+      handlers.designerSetSculptBrush?.(
+        Number(sculptDy?.value ?? cur?.sculptDeltaY ?? 0.24),
+        Number(sculptRad?.value ?? cur?.sculptRadius ?? 1.15)
+      );
+      return;
+    }
+
+    if (el.dataset.selNum) {
+      const input = el as HTMLInputElement;
       const val = Number(input.value);
       if (Number.isFinite(val)) {
-        handlers.designerUpdateSelected?.({ [input.dataset.selNum!]: val });
+        handlers.designerUpdateSelected?.({ [el.dataset.selNum]: val });
       }
-    });
-  });
-  root.querySelectorAll<HTMLInputElement>('[data-sel-bool]').forEach((input) => {
-    input.addEventListener('change', () => {
-      handlers.designerUpdateSelected?.({
-        [input.dataset.selBool!]: input.checked,
-      });
-    });
-  });
-  root.querySelectorAll<HTMLSelectElement>('[data-sel-str]').forEach((sel) => {
-    sel.addEventListener('change', () => {
-      handlers.designerUpdateSelected?.({ [sel.dataset.selStr!]: sel.value });
-    });
-  });
-  root
-    .querySelectorAll<HTMLButtonElement>('[data-sel-quick-bool]')
-    .forEach((btn) => {
-      btn.addEventListener('click', () => {
-        const [k, raw] = (btn.dataset.selQuickBool ?? '').split(':');
-        if (k) {
-          handlers.designerUpdateSelected?.({ [k]: raw === 'true' });
-        }
-      });
-    });
-  root
-    .querySelectorAll<HTMLButtonElement>('[data-sel-quick-str]')
-    .forEach((btn) => {
-      btn.addEventListener('click', () => {
-        const [k, raw] = (btn.dataset.selQuickStr ?? '').split(':');
-        if (k && raw !== undefined) {
-          handlers.designerUpdateSelected?.({ [k]: raw });
-        }
-      });
-    });
-  onClick('des-delete-sel', () => handlers.designerDeleteSelected?.());
-  onClick('des-delete-parent', () => handlers.designerDeleteParent?.());
-  onClick('des-insert-sub', () => handlers.designerInsertSubPoint?.());
-
-  // Hole & Theme metadata
-  const holeName = root.querySelector<HTMLInputElement>('#des-hole-name');
-  holeName?.addEventListener('change', () => {
-    if (holeName.value.trim()) {
-      handlers.designerUpdateHoleMeta?.({ name: holeName.value.trim() });
+      return;
     }
-  });
-  const holePar = root.querySelector<HTMLInputElement>('#des-hole-par');
-  holePar?.addEventListener('change', () => {
-    handlers.designerUpdateHoleMeta?.({ par: Number(holePar.value) });
-  });
-  const waterLvl = root.querySelector<HTMLInputElement>('#des-water-level');
-  waterLvl?.addEventListener('change', () => {
-    handlers.designerUpdateCourseMeta?.({ waterLevel: Number(waterLvl.value) });
-  });
-  const themeSel = root.querySelector<HTMLSelectElement>('#des-theme');
-  themeSel?.addEventListener('change', () => {
-    handlers.designerUpdateCourseMeta?.({
-      theme: themeSel.value as CourseThemeId,
-    });
-  });
+
+    if (el.dataset.selBool) {
+      const input = el as HTMLInputElement;
+      handlers.designerUpdateSelected?.({ [el.dataset.selBool]: input.checked });
+      return;
+    }
+
+    if (el.dataset.selStr) {
+      const sel = el as HTMLSelectElement;
+      handlers.designerUpdateSelected?.({ [el.dataset.selStr]: sel.value });
+      return;
+    }
+
+    if (el.id === 'des-hole-name') {
+      const input = el as HTMLInputElement;
+      if (input.value.trim()) {
+        handlers.designerUpdateHoleMeta?.({ name: input.value.trim() });
+      }
+      return;
+    }
+
+    if (el.id === 'des-hole-par') {
+      const input = el as HTMLInputElement;
+      handlers.designerUpdateHoleMeta?.({ par: Number(input.value) });
+      return;
+    }
+
+    if (el.id === 'des-water-level') {
+      const input = el as HTMLInputElement;
+      handlers.designerUpdateCourseMeta?.({ waterLevel: Number(input.value) });
+      return;
+    }
+
+    if (el.id === 'des-theme') {
+      const sel = el as HTMLSelectElement;
+      handlers.designerUpdateCourseMeta?.({
+        theme: sel.value as CourseThemeId,
+      });
+    }
+  };
+
+  root.addEventListener('click', onClick);
+  root.addEventListener('change', onChange);
+
+  return () => {
+    root.removeEventListener('click', onClick);
+    root.removeEventListener('change', onChange);
+  };
 }

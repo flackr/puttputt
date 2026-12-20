@@ -123,7 +123,8 @@ describe('Hybrid 3D Course Designer engine, snapping, craft checks & storage', (
     expect(sand).toBeDefined();
     expect(sand!.surface).toBe('sand');
     expect(sand!.thickness).toBe(0);
-    expect(sand!.position[1]).toBeCloseTo(0.0015, 4);
+    // Flush overlays sit at exact 0.000m (imprinted directly into the fairway mesh!)
+    expect(sand!.position[1]).toBeCloseTo(0, 4);
 
     // 3. Place a fairway polygon & sculpt an elevation mound cleanly via hole-wide sculpt
     engine.setPolygonPreset('fairway_green');
@@ -1084,6 +1085,66 @@ describe('Hybrid 3D Course Designer engine, snapping, craft checks & storage', (
       });
     expect(edge2Walls).toHaveLength(0);
     expect(edge2Skirts).toHaveLength(0);
+
+    compiled.dispose();
+  });
+
+  it('subdivides and imprints flush sand/ice overlays directly into sculpted fairways with zero overlap', () => {
+    const engine = new CourseDesignerEngine(
+      createNewCustomCourse('Imprinted Overlays'),
+      createMemoryStorage()
+    );
+    engine.setPolygonDrawOptions({ mode: 'preset' });
+
+    // Stamp a sand overlay on z = 1.2 and an ice overlay on z = -1.2 of the starter straightaway
+    engine.setPolygonPreset('sand_overlay');
+    engine.placePolygonAt([0, 0, 1.2]);
+    engine.setPolygonPreset('ice_overlay');
+    engine.placePolygonAt([0, 0, -1.2]);
+
+    // Sculpt a bold +0.35m mound right through the sand patch and a -0.35m bowl through the ice patch!
+    engine.setSculptBrush(0.35, 1.3);
+    engine.sculptElevationAt([0, 0, 1.2]);
+    engine.setSculptBrush(-0.35, 1.3);
+    engine.sculptElevationAt([0, 0, -1.2]);
+
+    const compiled = compileHole(
+      engine.getActiveHole(),
+      engine.getCourse().environment.terrainColor
+    );
+    const quality = engine.runQualityCheck(compiled);
+    expect(quality.valid).toBe(true);
+    expect(quality.invertedPlayableTris).toBe(0);
+
+    const fairwayTris = compiled.staticTriangles.filter(
+      (t) => t.material === 'fairway'
+    );
+    const sandTris = compiled.staticTriangles.filter(
+      (t) => t.material === 'sand'
+    );
+    const iceTris = compiled.staticTriangles.filter(
+      (t) => t.material === 'ice'
+    );
+
+    // 1. ZERO fairway triangles remain underneath the sand/ice patches (no overlap, impossible to clip!)
+    expect(samplePlayableSurfaceHeight(0, 1.2, -99, fairwayTris)).toBe(-99);
+    expect(samplePlayableSurfaceHeight(0, -1.2, -99, fairwayTris)).toBe(-99);
+
+    // 2. Imprinted sand hugs the +0.35m sculpted mound and imprinted ice hugs the -0.35m bowl!
+    const sandY = samplePlayableSurfaceHeight(0, 1.2, 0.3, sandTris);
+    const iceY = samplePlayableSurfaceHeight(0, -1.2, -0.3, iceTris);
+    expect(sandY).toBeGreaterThan(0.28);
+    expect(iceY).toBeLessThan(-0.28);
+
+    // 3. Sand stays trimmed cleanly inside the x = ±1.0 fairway walls (never bleeds outside!)
+    const maxSandAbsX = Math.max(
+      ...sandTris.flatMap((t) => [
+        Math.abs(t.a[0]),
+        Math.abs(t.b[0]),
+        Math.abs(t.c[0]),
+      ])
+    );
+    expect(maxSandAbsX).toBeLessThanOrEqual(1.01);
 
     compiled.dispose();
   });

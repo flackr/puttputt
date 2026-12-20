@@ -14,6 +14,9 @@ import {
   buildAutoJoinedBumpers,
   buildPolygonSurface,
   buildSplineTrack,
+  evalElevation,
+  samplePolygonPerimeter,
+  triangulatePolygonXZ,
 } from './freeform-geometry.ts';
 import {
   applyCurbCutouts,
@@ -34,11 +37,14 @@ import {
   type CurbSegment,
   type PieceSocket,
 } from './modular-pieces.ts';
-import type {
-  CupDefinition,
-  HoleDefinition,
-  ObstacleInstance,
-  PropKind,
+import {
+  resolvePolygonEdgeWallHeight,
+  type CupDefinition,
+  type ElevationNode,
+  type HoleDefinition,
+  type ObstacleInstance,
+  type PolygonSurface,
+  type PropKind,
 } from './schema.ts';
 
 export const CUP_RADIUS = 0.054;
@@ -225,20 +231,8 @@ function appendObstacleTriangles(
     pushQuad(triangles, b2, t2, t3, b3, mat, false);
     pushQuad(triangles, b3, t3, t0, b0, mat, false);
   } else if (obs.kind === 'boost_pad') {
-    const [sx, , sz] = obs.size ?? [0.7, 0.01, 1.4];
-    const hx = sx * 0.5;
-    const hz = sz * 0.5;
-    const y = 0.004;
-    const p0 = W(-hx, y, hz);
-    const p1 = W(hx, y, hz);
-    const p2 = W(hx, y, -hz);
-    const p3 = W(-hx, y, -hz);
-    const boostDir: Vec3Tuple = [-sinY, 0, -cosY];
-    const startIdx = triangles.length;
-    pushQuad(triangles, p0, p1, p2, p3, 'boost', true);
-    for (let i = startIdx; i < triangles.length; i++) {
-      triangles[i].boostDirection = boostDir;
-    }
+    // Boost pads are imprinted directly into the playable fairway surface in compileHole()
+    // (fallback quad is emitted there only if no playable surface lies beneath it).
   } else if (obs.kind === 'rotating_windmill') {
     // Static archway pillars flanking the 48 cm ball tunnel
     const sideW = 0.42;
@@ -450,7 +444,8 @@ function sampleSurfaceAtXZ(
       tri.material !== 'fairway' &&
       tri.material !== 'rough' &&
       tri.material !== 'ice' &&
-      tri.material !== 'sand'
+      tri.material !== 'sand' &&
+      tri.material !== 'boost'
     ) {
       continue;
     }
@@ -472,8 +467,13 @@ function sampleSurfaceAtXZ(
     if (w1 >= -1e-4 && w2 >= -1e-4 && w3 >= -1e-4) {
       const y = w1 * tri.a[1] + w2 * tri.b[1] + w3 * tri.c[1];
       const dy = Math.abs(y - hintY);
-      // Prefer fairway over underlying rough lawn if overlapping
-      const priorityBias = tri.material === 'fairway' ? 0 : 0.25;
+      // Prefer playable course surfaces over underlying rough lawn if overlapping
+      const isPlayable =
+        tri.material === 'fairway' ||
+        tri.material === 'sand' ||
+        tri.material === 'ice' ||
+        tri.material === 'boost';
+      const priorityBias = isPlayable ? 0 : 0.25;
       if (dy + priorityBias < bestDistY) {
         bestDistY = dy + priorityBias;
         bestY = y;
@@ -539,6 +539,265 @@ function splitPolygonByHalfPlane(
   return { outside, inside };
 }
 
+interface HalfPlane2D {
+  px: number;
+  pz: number;
+  nx: number;
+  nz: number;
+}
+
+interface ConvexRegion2D {
+  planes: HalfPlane2D[];
+  minX: number;
+  maxX: number;
+  minZ: number;
+  maxZ: number;
+}
+
+function buildConvexRegion2D(
+  verts: ReadonlyArray<[number, number]>
+): ConvexRegion2D | null {
+  const n = verts.length;
+  if (n < 3) return null;
+  let cx = 0;
+  let cz = 0;
+  let minX = Infinity;
+  let maxX = -Infinity;
+  let minZ = Infinity;
+  let maxZ = -Infinity;
+  for (const [x, z] of verts) {
+    cx += x;
+    cz += z;
+    if (x < minX) minX = x;
+    if (x > maxX) maxX = x;
+    if (z < minZ) minZ = z;
+    if (z > maxZ) maxZ = z;
+  }
+  cx /= n;
+  cz /= n;
+
+  const planes: HalfPlane2D[] = [];
+  for (let i = 0; i < n; i++) {
+    const [ax, az] = verts[i];
+    const [bx, bz] = verts[(i + 1) % n];
+    const dx = bx - ax;
+    const dz = bz - az;
+    const len = Math.hypot(dx, dz);
+    if (len < 1e-6) continue;
+    let nx = -dz / len;
+    let nz = dx / len;
+    // Guarantee outward-pointing normal: centroid MUST lie strictly inside (dot <= 0)
+    if ((cx - ax) * nx + (cz - az) * nz > 0) {
+      nx = -nx;
+      nz = -nz;
+    }
+    planes.push({ px: ax, pz: az, nx, nz });
+  }
+  if (planes.length < 3) return null;
+  return { planes, minX, maxX, minZ, maxZ };
+}
+
+function emitClipPolyTriangles(
+  out: PhysicsTriangle[],
+  poly: ClipVertex[],
+  normal: Vec3Tuple,
+  material: SurfaceMaterialId,
+  smoothSeam: boolean | undefined,
+  boostDirection: Vec3Tuple | undefined
+): number {
+  if (poly.length < 3) return 0;
+  let added = 0;
+  const v0 = poly[0];
+  for (let k = 1; k < poly.length - 1; k++) {
+    const v1 = poly[k];
+    const v2 = poly[k + 1];
+    const area2 = Math.abs(
+      (v1.x - v0.x) * (v2.z - v0.z) - (v1.z - v0.z) * (v2.x - v0.x)
+    );
+    if (area2 > 1e-8) {
+      const tri: PhysicsTriangle = {
+        a: [v0.x, v0.y, v0.z],
+        b: [v1.x, v1.y, v1.z],
+        c: [v2.x, v2.y, v2.z],
+        normal,
+        material,
+        smoothSeam,
+      };
+      if (boostDirection) {
+        tri.boostDirection = boostDirection;
+      }
+      out.push(tri);
+      added++;
+    }
+  }
+  return added;
+}
+
+function isFlushSurfaceOverlay(poly: PolygonSurface): boolean {
+  if (
+    poly.surface !== 'sand' &&
+    poly.surface !== 'ice' &&
+    poly.surface !== 'boost'
+  ) {
+    return false;
+  }
+  if ((poly.thickness ?? 0) > 0.001) return false;
+  if (poly.elevationNodes && poly.elevationNodes.length > 0) return false;
+  const hasAnyWallOrSkirt = poly.vertices.some(
+    (v) =>
+      resolvePolygonEdgeWallHeight(poly, v) > 0.001 ||
+      (typeof v.skirtHeightToNext === 'number' && v.skirtHeightToNext > 0.001)
+  );
+  return !hasAnyWallOrSkirt;
+}
+
+/**
+ * Subdivides and imprints flush surface regions (sand bunkers, ice patches, boost
+ * pads — convex, concave, or curved!) directly INTO the underlying playable fairway
+ * triangles at exact 0.000 mm vertical offset. Eliminates fairway clipping through
+ * sculpted mounds/bowls, eliminates z-fighting, and trims cleanly at fairway walls!
+ */
+export function imprintConvexRegionsIntoTriangles(
+  triangles: PhysicsTriangle[],
+  regions: readonly ConvexRegion2D[],
+  targetMaterial: SurfaceMaterialId,
+  baseY: number,
+  elevationNodes: readonly ElevationNode[] = [],
+  boostDirection?: Vec3Tuple
+): { triangles: PhysicsTriangle[]; imprintedCount: number } {
+  if (regions.length === 0) {
+    return { triangles, imprintedCount: 0 };
+  }
+
+  let uMinX = Infinity;
+  let uMaxX = -Infinity;
+  let uMinZ = Infinity;
+  let uMaxZ = -Infinity;
+  for (const r of regions) {
+    if (r.minX < uMinX) uMinX = r.minX;
+    if (r.maxX > uMaxX) uMaxX = r.maxX;
+    if (r.minZ < uMinZ) uMinZ = r.minZ;
+    if (r.maxZ > uMaxZ) uMaxZ = r.maxZ;
+  }
+
+  const out: PhysicsTriangle[] = [];
+  let imprintedCount = 0;
+
+  for (const tri of triangles) {
+    if (
+      tri.normal[1] < 0.35 ||
+      (tri.material !== 'fairway' &&
+        tri.material !== 'sand' &&
+        tri.material !== 'ice' &&
+        tri.material !== 'boost')
+    ) {
+      out.push(tri);
+      continue;
+    }
+
+    const tMinX = Math.min(tri.a[0], tri.b[0], tri.c[0]);
+    const tMaxX = Math.max(tri.a[0], tri.b[0], tri.c[0]);
+    const tMinZ = Math.min(tri.a[2], tri.b[2], tri.c[2]);
+    const tMaxZ = Math.max(tri.a[2], tri.b[2], tri.c[2]);
+    if (tMaxX < uMinX || tMinX > uMaxX || tMaxZ < uMinZ || tMinZ > uMaxZ) {
+      out.push(tri);
+      continue;
+    }
+
+    const midX = (tri.a[0] + tri.b[0] + tri.c[0]) / 3;
+    const midY = (tri.a[1] + tri.b[1] + tri.c[1]) / 3;
+    const midZ = (tri.a[2] + tri.b[2] + tri.c[2]) / 3;
+    const expectedY =
+      baseY +
+      (elevationNodes.length > 0
+        ? evalElevation(midX, midZ, elevationNodes)
+        : 0);
+    if (Math.abs(midY - expectedY) > 0.85) {
+      out.push(tri);
+      continue;
+    }
+
+    let pendingExterior: PhysicsTriangle[] = [tri];
+    const imprintedForTri: PhysicsTriangle[] = [];
+
+    for (const region of regions) {
+      const nextExterior: PhysicsTriangle[] = [];
+      for (const cand of pendingExterior) {
+        const cMinX = Math.min(cand.a[0], cand.b[0], cand.c[0]);
+        const cMaxX = Math.max(cand.a[0], cand.b[0], cand.c[0]);
+        const cMinZ = Math.min(cand.a[2], cand.b[2], cand.c[2]);
+        const cMaxZ = Math.max(cand.a[2], cand.b[2], cand.c[2]);
+        if (
+          cMaxX < region.minX ||
+          cMinX > region.maxX ||
+          cMaxZ < region.minZ ||
+          cMinZ > region.maxZ
+        ) {
+          nextExterior.push(cand);
+          continue;
+        }
+
+        let remainingInside: ClipVertex[] = [
+          { x: cand.a[0], y: cand.a[1], z: cand.a[2] },
+          { x: cand.b[0], y: cand.b[1], z: cand.b[2] },
+          { x: cand.c[0], y: cand.c[1], z: cand.c[2] },
+        ];
+        const splitExterior: PhysicsTriangle[] = [];
+
+        for (const plane of region.planes) {
+          if (remainingInside.length < 3) break;
+          const { outside, inside } = splitPolygonByHalfPlane(
+            remainingInside,
+            plane.px,
+            plane.pz,
+            plane.nx,
+            plane.nz
+          );
+          if (outside.length >= 3) {
+            emitClipPolyTriangles(
+              splitExterior,
+              outside,
+              cand.normal,
+              cand.material,
+              cand.smoothSeam,
+              cand.boostDirection
+            );
+          }
+          remainingInside = inside;
+        }
+
+        if (remainingInside.length >= 3) {
+          const added = emitClipPolyTriangles(
+            imprintedForTri,
+            remainingInside,
+            cand.normal,
+            targetMaterial,
+            true,
+            boostDirection
+          );
+          if (added > 0) {
+            nextExterior.push(...splitExterior);
+          } else {
+            nextExterior.push(cand);
+          }
+        } else {
+          nextExterior.push(cand);
+        }
+      }
+      pendingExterior = nextExterior;
+    }
+
+    if (imprintedForTri.length > 0) {
+      out.push(...pendingExterior, ...imprintedForTri);
+      imprintedCount += imprintedForTri.length;
+    } else {
+      out.push(tri);
+    }
+  }
+
+  return { triangles: out, imprintedCount };
+}
+
 /**
  * Punches a real 16-sided cylindrical hole cleanly out of every playable surface
  * triangle overlapping `(cx, cy, cz)` in XZ within `[cy - CUP_DEPTH - 0.06, cy + 0.05]`.
@@ -581,7 +840,8 @@ export function cutCupHoleFromTriangles(
       (tri.material !== 'fairway' &&
         tri.material !== 'rough' &&
         tri.material !== 'ice' &&
-        tri.material !== 'sand')
+        tri.material !== 'sand' &&
+        tri.material !== 'boost')
     ) {
       out.push(tri);
       continue;
@@ -1006,7 +1266,12 @@ export function compileHole(
     }
   }
 
+  const flushOverlays: PolygonSurface[] = [];
   for (const poly of hole.polygons) {
+    if (isFlushSurfaceOverlay(poly)) {
+      flushOverlays.push(poly);
+      continue;
+    }
     const built = buildPolygonSurface(poly, { deferCurbs: true });
     ownerTriangles.set(poly.id, [...built.surfaceTriangles]);
     ownerSkirts.set(poly.id, [...built.skirtTriangles]);
@@ -1115,8 +1380,105 @@ export function compileHole(
     buildAutoJoinedBumpers(staticTriangles, hole.bumpers);
   }
 
+  let workTriangles = staticTriangles;
+  const holeElevNodes = hole.elevationNodes ?? [];
+
+  // 5. Subdivide & imprint flush surface overlays (sand, ice, boost) directly into
+  //    the sculpted fairway mesh at exact 0.000 mm height (zero clipping, zero z-fighting!)
+  for (const overlay of flushOverlays) {
+    const sampled = samplePolygonPerimeter(overlay);
+    if (sampled.length < 3) continue;
+    const baseTris = triangulatePolygonXZ(sampled);
+    const [ox, oy, oz] = overlay.position;
+    const regions: ConvexRegion2D[] = [];
+    for (const [ia, ib, ic] of baseTris) {
+      const a = sampled[ia];
+      const b = sampled[ib];
+      const c = sampled[ic];
+      const reg = buildConvexRegion2D([
+        [ox + a.x, oz + a.z],
+        [ox + b.x, oz + b.z],
+        [ox + c.x, oz + c.z],
+      ]);
+      if (reg) regions.push(reg);
+    }
+    const imprinted = imprintConvexRegionsIntoTriangles(
+      workTriangles,
+      regions,
+      overlay.surface,
+      oy,
+      holeElevNodes
+    );
+    workTriangles = imprinted.triangles;
+    if (imprinted.imprintedCount === 0) {
+      // Fallback: if placed completely off the fairway (e.g. standalone pad in open space),
+      // render the polygon itself so it never silently vanishes.
+      const fallback = buildPolygonSurface(overlay, { deferCurbs: true });
+      if (holeElevNodes.length > 0) {
+        const tmpMap = new Map<string, PhysicsTriangle[]>([
+          [overlay.id, fallback.surfaceTriangles],
+        ]);
+        applyHoleElevationSculpt(tmpMap, new Map(), [], holeElevNodes);
+        workTriangles.push(...(tmpMap.get(overlay.id) ?? []));
+      } else {
+        workTriangles.push(...fallback.surfaceTriangles);
+      }
+    }
+  }
+
   for (const obs of hole.obstacles) {
-    appendObstacleTriangles(obs, staticTriangles);
+    if (obs.kind === 'boost_pad') {
+      const yawRad = ((obs.yawDeg ?? 0) * Math.PI) / 180;
+      const cosY = Math.cos(yawRad);
+      const sinY = Math.sin(yawRad);
+      const [ox, oy, oz] = obs.position;
+      const [sx, , sz] = obs.size ?? [0.7, 0.01, 1.4];
+      const hx = sx * 0.5;
+      const hz = sz * 0.5;
+      const toXZ = (lx: number, lz: number): [number, number] => [
+        ox + lx * cosY + lz * sinY,
+        oz - lx * sinY + lz * cosY,
+      ];
+      const p0 = toXZ(-hx, hz);
+      const p1 = toXZ(hx, hz);
+      const p2 = toXZ(hx, -hz);
+      const p3 = toXZ(-hx, -hz);
+      const boostDir: Vec3Tuple = [-sinY, 0, -cosY];
+      const reg = buildConvexRegion2D([p0, p1, p2, p3]);
+      const imprinted = reg
+        ? imprintConvexRegionsIntoTriangles(
+            workTriangles,
+            [reg],
+            'boost',
+            oy,
+            holeElevNodes,
+            boostDir
+          )
+        : { triangles: workTriangles, imprintedCount: 0 };
+      workTriangles = imprinted.triangles;
+      if (imprinted.imprintedCount === 0) {
+        const startIdx = workTriangles.length;
+        const y =
+          oy +
+          (holeElevNodes.length > 0
+            ? evalElevation(ox, oz, holeElevNodes)
+            : 0);
+        pushQuad(
+          workTriangles,
+          [p0[0], y, p0[1]],
+          [p1[0], y, p1[1]],
+          [p2[0], y, p2[1]],
+          [p3[0], y, p3[1]],
+          'boost',
+          true
+        );
+        for (let i = startIdx; i < workTriangles.length; i++) {
+          workTriangles[i].boostDirection = boostDir;
+        }
+      }
+      continue;
+    }
+    appendObstacleTriangles(obs, workTriangles);
   }
 
   // First sample each cup's exact flush surface position & normal, then cut
@@ -1126,7 +1488,7 @@ export function compileHole(
       cup.position[0],
       cup.position[2],
       cup.position[1],
-      staticTriangles
+      workTriangles
     );
     const pos: Vec3Tuple = [
       cup.position[0],
@@ -1137,7 +1499,7 @@ export function compileHole(
     return { cup, pos, normal };
   });
 
-  let cutTriangles = staticTriangles;
+  let cutTriangles = workTriangles;
   for (const sc of sampledCups) {
     cutTriangles = cutCupHoleFromTriangles(
       cutTriangles,
@@ -1187,7 +1549,7 @@ export function compileHole(
     hole.tee.position[0],
     hole.tee.position[2],
     hole.tee.position[1],
-    staticTriangles
+    workTriangles
   );
   const teePos: Vec3Tuple = [
     hole.tee.position[0],

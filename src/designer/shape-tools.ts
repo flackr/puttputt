@@ -118,7 +118,7 @@ export function deleteSplineControlPoint(
  * Creates a freeform polygon surface.
  * Enforces our course-craft rules automatically:
  *  - Flush surface overlays (`sand_overlay`, `ice_overlay`, `boost_overlay`)
- *    use `y = baseY + 0.0015` and `thickness = 0` so there is ZERO raised stone lip!
+ *    use `thickness = 0` so the compiler imprints them directly into the fairway mesh!
  */
 export function createPolygonAt(
   preset: PolygonPresetId,
@@ -140,7 +140,7 @@ export function createPolygonAt(
           : 'boost';
     return {
       id,
-      position: [x, Number((y + 0.0015).toFixed(4)), z],
+      position: [x, y, z],
       surface,
       thickness: 0,
       vertices: [
@@ -213,15 +213,7 @@ export function createDrawnPolygonStart(
 
   return {
     id,
-    position: [
-      x,
-      isOverlay
-        ? Number((y + 0.0015).toFixed(4))
-        : preset === 'island_lawn'
-          ? -0.06
-          : y,
-      z,
-    ],
+    position: [x, preset === 'island_lawn' ? -0.06 : y, z],
     surface,
     thickness: isOverlay ? 0 : preset === 'island_lawn' ? 2.75 : 0.28,
     subdivisionSpacing: surface === 'fairway' ? 0.45 : undefined,

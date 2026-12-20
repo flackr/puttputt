@@ -580,10 +580,10 @@ function buildHole8(): HoleDefinition {
           { x: -1.7, z: -0.6, radius: 1.25, deltaY: 0.2, falloff: 'smoothstep' },
         ],
       },
-      // Flush sandy bunker right in the middle of the fairway (zero raised lip, high-friction sand!)
+      // Flush sandy bunker imprinted directly into the fairway (zero raised lip, high-friction sand!)
       {
         id: 'h8-sand-bunker',
-        position: [0, 0.0015, 0],
+        position: [0, 0, 0],
         surface: 'sand',
         thickness: 0,
         vertices: [

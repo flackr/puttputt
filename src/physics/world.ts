@@ -398,16 +398,18 @@ export class PhysicsWorld {
       material: SurfaceMaterialId
     ) => {
       if (ny <= 0.45) return;
-      // Strongly prefer actual turf/playable surfaces over curb/wall bevels so a
+      // Strongly prefer actual playable ground surfaces over curb/wall bevels so a
       // ball resting right against a wood bumper on a banked ramp stays ON the green!
+      // (Sand/ice/boost are imprinted directly into the fairway mesh so they never overlap.)
       const priority =
-        material === 'sand' || material === 'ice' || material === 'boost'
-          ? 3
-          : material === 'fairway'
-            ? 2
-            : material === 'rough'
-              ? 1
-              : 0;
+        material === 'fairway' ||
+        material === 'sand' ||
+        material === 'ice' ||
+        material === 'boost'
+          ? 2
+          : material === 'rough'
+            ? 1
+            : 0;
       if (
         !ball.grounded ||
         priority > bestGroundPriority ||

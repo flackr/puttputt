@@ -242,7 +242,7 @@ function renderSubPalette(state: AppUiState): string {
             <input id="des-socket-snap" type="checkbox" ${snap.socketSnap ? 'checked' : ''} />
             <span>🧲 Snap & Auto-Open Self-Join</span>
           </label>
-          <button class="secondary-btn compact-btn" data-action="des-clear-sel">+ Start New Shape</button>
+          <button class="secondary-btn compact-btn" data-action="des-clear-sel">${snap.polygonInsertAnchor ? '↺ Pick Edge / New Shape' : '+ Start New Shape'}</button>
         `
             : ''
         }
@@ -251,7 +251,9 @@ function renderSubPalette(state: AppUiState): string {
         <p class="muted small">
           ${
             isDraw
-              ? 'Click to add points/curves directly onto the selected shape (or start a new one). Click near an earlier edge to join the shape with itself & remove the dividing wall!'
+              ? snap.polygonInsertAnchor
+                ? '<strong>Start side marked</strong> — click to insert new points along the highlighted wall side! Click <em>Pick Edge / New Shape</em> to switch walls or start fresh.'
+                : 'Click a wall near a vertex on an existing shape to choose which side to insert on, or click open space to draw a new shape!'
               : 'Click anywhere to stamp a preset shape. Switch to Draw Points or Select a vertex to curve any edge or corner!'
           }
         </p>

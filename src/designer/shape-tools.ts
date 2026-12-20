@@ -235,8 +235,129 @@ export function createDrawnPolygonStart(
   };
 }
 
+export interface PolygonInsertAnchor {
+  polyId: string;
+  /** Index of the polygon edge `vertices[edgeIndex] -> vertices[(edgeIndex+1)%n]` being extended */
+  edgeIndex: number;
+  /**
+   * 'forward': anchored at `vertices[edgeIndex]`, adding points toward `vertices[(edgeIndex+1)%n]`
+   * 'backward': anchored at `vertices[(edgeIndex+1)%n]`, adding points toward `vertices[edgeIndex]`
+   */
+  direction: 'forward' | 'backward';
+}
+
+export interface PolygonEdgeAnchorHit extends PolygonInsertAnchor {
+  anchorVertexIndex: number;
+  pointOnEdge: Vec3Tuple;
+  dist: number;
+}
+
 /**
- * Appends a new vertex onto an existing polygon in world space.
+ * Finds the nearest polygon edge to a clicked world position and determines
+ * WHICH vertex and WHICH side/wall of that vertex the user indicated!
+ * Clicking the first half of edge `i` (`t <= 0.5`) anchors at `v[i]` going forward
+ * along edge `i`; clicking the second half (`t > 0.5`) anchors at `v[i+1]` going
+ * backward along edge `i`!
+ */
+export function findNearestPolygonEdgeAnchor(
+  hole: HoleDefinition,
+  worldPos: Vec3Tuple,
+  options: {
+    preferredPolyId?: string;
+    includeRough?: boolean;
+    maxDist?: number;
+  } = {}
+): PolygonEdgeAnchorHit | null {
+  const maxDist = options.maxDist ?? 0.78;
+  let best: PolygonEdgeAnchorHit | null = null;
+  let bestScore = maxDist;
+
+  for (const poly of hole.polygons) {
+    const isRough = poly.surface === 'rough' || poly.surface === 'oob';
+    if (
+      isRough &&
+      !options.includeRough &&
+      poly.id !== options.preferredPolyId
+    ) {
+      continue;
+    }
+    const n = poly.vertices.length;
+    if (n < 2) continue;
+
+    const lx = worldPos[0] - poly.position[0];
+    const lz = worldPos[2] - poly.position[2];
+    const edgeCount = n >= 3 ? n : 1;
+
+    for (let i = 0; i < edgeCount; i++) {
+      const a = poly.vertices[i];
+      const b = poly.vertices[(i + 1) % n];
+
+      // Sample curved edges finely so clicking on a curved wall picks the exact side too!
+      const ctrl = a.curveControl;
+      const samples = ctrl ? 12 : 1;
+      for (let s = 0; s < samples; s++) {
+        const u0 = s / samples;
+        const u1 = (s + 1) / samples;
+        const evalEdge = (u: number): [number, number] => {
+          if (!ctrl) {
+            return [a.x + (b.x - a.x) * u, a.z + (b.z - a.z) * u];
+          }
+          const inv = 1 - u;
+          return [
+            inv * inv * a.x + 2 * inv * u * ctrl[0] + u * u * b.x,
+            inv * inv * a.z + 2 * inv * u * ctrl[1] + u * u * b.z,
+          ];
+        };
+        const [p0x, p0z] = evalEdge(u0);
+        const [p1x, p1z] = evalEdge(u1);
+        const dx = p1x - p0x;
+        const dz = p1z - p0z;
+        const lenSq = dx * dx + dz * dz;
+        const localT =
+          lenSq > 1e-8
+            ? Math.max(
+                0,
+                Math.min(1, ((lx - p0x) * dx + (lz - p0z) * dz) / lenSq)
+              )
+            : 0;
+        const cx = p0x + dx * localT;
+        const cz = p0z + dz * localT;
+        const dist = Math.hypot(lx - cx, lz - cz);
+        if (dist > maxDist) continue;
+
+        const score =
+          dist + (options.preferredPolyId === poly.id ? -0.2 : 0);
+        if (score < bestScore) {
+          bestScore = score;
+          const tEdge = u0 + (u1 - u0) * localT;
+          const direction: 'forward' | 'backward' =
+            tEdge <= 0.5 ? 'forward' : 'backward';
+          const anchorVertexIndex =
+            direction === 'forward' ? i : (i + 1) % n;
+          best = {
+            polyId: poly.id,
+            edgeIndex: i,
+            direction,
+            anchorVertexIndex,
+            pointOnEdge: [
+              Number((poly.position[0] + cx).toFixed(3)),
+              poly.position[1],
+              Number((poly.position[2] + cz).toFixed(3)),
+            ],
+            dist,
+          };
+        }
+      }
+    }
+  }
+
+  return best;
+}
+
+/**
+ * Inserts a new vertex onto an existing polygon in world space starting right
+ * after the indicated `anchor` (edge + direction), or appends to the end if no
+ * anchor is provided.
  * - Optionally adds a smooth curve handle on the new incoming edge (`curved = true`).
  * - If placed near a non-adjacent existing edge/vertex of the SAME polygon
  *   (self-joining a loop/ring), snaps cleanly onto the seam and opens the walls
@@ -245,23 +366,46 @@ export function createDrawnPolygonStart(
 export function appendPolygonVertex(
   poly: PolygonSurface,
   worldPos: Vec3Tuple,
-  options: { curved?: boolean; selfSnapRadius?: number } = {}
-): { index: number; selfJoined: boolean } {
+  options: {
+    curved?: boolean;
+    selfSnapRadius?: number;
+    anchor?: Pick<PolygonInsertAnchor, 'edgeIndex' | 'direction'>;
+  } = {}
+): {
+  index: number;
+  selfJoined: boolean;
+  nextAnchor: PolygonInsertAnchor;
+} {
   let lx = Number((worldPos[0] - poly.position[0]).toFixed(3));
   let lz = Number((worldPos[2] - poly.position[2]).toFixed(3));
   const defaultBumper = poly.surface === 'fairway';
   let selfJoined = false;
   let joinedEdgeIdx = -1;
 
+  const n = poly.vertices.length;
+  const edgeIndex = options.anchor
+    ? Math.max(0, Math.min(n - 1, options.anchor.edgeIndex))
+    : Math.max(0, n - 1);
+  const direction: 'forward' | 'backward' =
+    options.anchor?.direction ?? 'forward';
+  const anchorVertIdx =
+    n > 0
+      ? direction === 'forward'
+        ? edgeIndex
+        : (edgeIndex + 1) % n
+      : 0;
+
   // Check for self-join against non-adjacent edges when >= 3 vertices exist
   const snapR = options.selfSnapRadius ?? 0.5;
-  const n = poly.vertices.length;
   if (snapR > 0 && n >= 3) {
+    const prevEdgeOfAnchor = (anchorVertIdx - 1 + n) % n;
     let bestDist = snapR;
     let bestPt: [number, number] | null = null;
-    for (let i = 0; i < n - 1; i++) {
-      // Skip the edge immediately touching the last vertex (n - 1)
-      if (i === n - 2) continue;
+    for (let i = 0; i < n; i++) {
+      // Skip edges directly touching the anchor vertex or the split edge itself
+      if (i === edgeIndex || i === anchorVertIdx || i === prevEdgeOfAnchor) {
+        continue;
+      }
       const a = poly.vertices[i];
       const b = poly.vertices[(i + 1) % n];
       const dx = b.x - a.x;
@@ -287,24 +431,37 @@ export function appendPolygonVertex(
     }
   }
 
-  const prevIdx = poly.vertices.length - 1;
-  poly.vertices.push({
+  // Clear any existing curve handle on the edge being split so it doesn't distort
+  if (n >= 2 && poly.vertices[edgeIndex]?.curveControl) {
+    delete poly.vertices[edgeIndex].curveControl;
+  }
+
+  const insertPos = n === 0 ? 0 : edgeIndex + 1;
+  const inheritedBumper =
+    n > 0 ? (poly.vertices[edgeIndex]?.bumperToNext ?? defaultBumper) : defaultBumper;
+
+  poly.vertices.splice(insertPos, 0, {
     x: lx,
     z: lz,
-    bumperToNext: selfJoined ? false : defaultBumper,
+    bumperToNext: selfJoined ? false : inheritedBumper,
   });
-  const newIdx = poly.vertices.length - 1;
+  const newIdx = insertPos;
+  const newN = poly.vertices.length;
 
   if (selfJoined && joinedEdgeIdx >= 0) {
+    const shiftedJoined =
+      joinedEdgeIdx >= insertPos ? joinedEdgeIdx + 1 : joinedEdgeIdx;
     // Open the interior wall on BOTH sides of the self-join seam!
-    poly.vertices[joinedEdgeIdx].bumperToNext = false;
+    poly.vertices[shiftedJoined].bumperToNext = false;
     poly.vertices[newIdx].bumperToNext = false;
   }
 
-  // Optionally curve the incoming edge (prevIdx -> newIdx) smoothly
-  if (options.curved && prevIdx >= 0) {
-    const a = poly.vertices[prevIdx];
-    const b = poly.vertices[newIdx];
+  // Optionally curve the incoming edge between the previous anchor vertex and newIdx
+  if (options.curved && newN >= 2) {
+    const curveStartIdx = direction === 'forward' ? edgeIndex : newIdx;
+    const curveEndIdx = (curveStartIdx + 1) % newN;
+    const a = poly.vertices[curveStartIdx];
+    const b = poly.vertices[curveEndIdx];
     const dx = b.x - a.x;
     const dz = b.z - a.z;
     const len = Math.hypot(dx, dz);
@@ -320,7 +477,13 @@ export function appendPolygonVertex(
     }
   }
 
-  return { index: newIdx, selfJoined };
+  const nextAnchor: PolygonInsertAnchor = {
+    polyId: poly.id,
+    edgeIndex: direction === 'forward' ? newIdx : edgeIndex,
+    direction,
+  };
+
+  return { index: newIdx, selfJoined, nextAnchor };
 }
 
 /**

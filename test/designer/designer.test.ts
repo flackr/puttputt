@@ -941,4 +941,66 @@ describe('Hybrid 3D Course Designer engine, snapping, craft checks & storage', (
     engine.placeOrExtendBumperAt([-1.0, 0, -1.2]);
     expect(engine.getActiveHole().wallOpenings).toHaveLength(0);
   });
+
+  it('inserts new drawn points starting right after a clicked wall side near a vertex (both directions)', () => {
+    const engine = new CourseDesignerEngine(
+      createNewCustomCourse('Polygon Side Insert'),
+      createMemoryStorage()
+    );
+    engine.setPolygonPreset('fairway_green');
+    engine.setPolygonDrawOptions({ mode: 'draw', curved: false });
+    engine.setSelection(null);
+
+    // Build an initial 4-corner rectangle: v0(2,2) -> v1(5,2) -> v2(5,-2) -> v3(2,-2)
+    const polyId = engine.placePolygonAt([2, 0, 2]);
+    engine.placePolygonAt([5, 0, 2]);
+    engine.placePolygonAt([5, 0, -2]);
+    engine.placePolygonAt([2, 0, -2]);
+
+    const poly = engine.getActiveHole().polygons.find((p) => p.id === polyId)!;
+    expect(poly.vertices).toHaveLength(4);
+
+    // 1. Clear anchor, then click on wall v0->v1 NEAR v0 (forward direction along edge 0)
+    engine.setSelection(null);
+    engine.placePolygonAt([2.4, 0, 2.0]);
+    expect(poly.vertices).toHaveLength(4); // First click picks the starting side only!
+    expect(engine.getSnapshot().polygonInsertAnchor).toEqual({
+      polyId,
+      edgeIndex: 0,
+      direction: 'forward',
+    });
+
+    // Next two clicks insert right after v0 moving toward v1: v0 -> P1(3,3) -> P2(4,3) -> v1
+    engine.placePolygonAt([3, 0, 3]);
+    engine.placePolygonAt([4, 0, 3]);
+    expect(poly.vertices).toHaveLength(6);
+    const toWorld = (idx: number) => [
+      poly.position[0] + poly.vertices[idx].x,
+      poly.position[2] + poly.vertices[idx].z,
+    ];
+    expect(toWorld(0)).toEqual([2, 2]);
+    expect(toWorld(1)).toEqual([3, 3]);
+    expect(toWorld(2)).toEqual([4, 3]);
+    expect(toWorld(3)).toEqual([5, 2]);
+
+    // 2. Clear anchor, then click on wall v1(5,2)->v2(5,-2) NEAR v2 (backward from v2 toward v1!)
+    engine.setSelection(null);
+    engine.placePolygonAt([5.0, 0, -1.6]);
+    expect(poly.vertices).toHaveLength(6); // First click picks the starting side only!
+    expect(engine.getSnapshot().polygonInsertAnchor).toEqual({
+      polyId,
+      edgeIndex: 3,
+      direction: 'backward',
+    });
+
+    // Next two clicks start right next to v2(5,-2) moving toward v1(5,2):
+    // In polygon order: v1(5,2) -> Q2(6,1) -> Q1(6,-1) -> v2(5,-2)!
+    engine.placePolygonAt([6, 0, -1]);
+    engine.placePolygonAt([6, 0, 1]);
+    expect(poly.vertices).toHaveLength(8);
+    expect(toWorld(3)).toEqual([5, 2]);
+    expect(toWorld(4)).toEqual([6, 1]);
+    expect(toWorld(5)).toEqual([6, -1]);
+    expect(toWorld(6)).toEqual([5, -2]);
+  });
 });

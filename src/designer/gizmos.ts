@@ -6,7 +6,10 @@ import type {
   DesignerToolMode,
 } from './editor-state.ts';
 import { collectHoleSockets } from './piece-palette.ts';
-import { collectBumperSnapPoints } from './shape-tools.ts';
+import {
+  collectBumperSnapPoints,
+  type PolygonInsertAnchor,
+} from './shape-tools.ts';
 
 interface HandleUserData {
   selection: DesignerSelection;
@@ -222,7 +225,8 @@ export class DesignerGizmos {
     selection: DesignerSelection | null,
     tool: DesignerToolMode,
     visible: boolean,
-    pendingWallPointA?: { position: Vec3Tuple; ownerId?: string } | null
+    pendingWallPointA?: { position: Vec3Tuple; ownerId?: string } | null,
+    polygonInsertAnchor?: PolygonInsertAnchor | null
   ): void {
     this.group.visible = visible;
     this.clearDynamic();
@@ -349,6 +353,50 @@ export class DesignerGizmos {
           const line = new THREE.Line(geo, this.matLine);
           line.renderOrder = 20;
           this.dynamicGroup.add(line);
+        }
+
+        // Highlight active polygon draw insertion edge & starting vertex side!
+        if (
+          polygonInsertAnchor &&
+          polygonInsertAnchor.polyId === poly.id &&
+          poly.vertices.length >= 2
+        ) {
+          const n = poly.vertices.length;
+          const eIdx = Math.max(0, Math.min(n - 1, polygonInsertAnchor.edgeIndex));
+          const startIdx =
+            polygonInsertAnchor.direction === 'forward' ? eIdx : (eIdx + 1) % n;
+          const nextIdx =
+            polygonInsertAnchor.direction === 'forward' ? (eIdx + 1) % n : eIdx;
+          const vStart = poly.vertices[startIdx];
+          const vNext = poly.vertices[nextIdx];
+          const sx = poly.position[0] + vStart.x;
+          const sz = poly.position[2] + vStart.z;
+          const nx = poly.position[0] + vNext.x;
+          const nz = poly.position[2] + vNext.z;
+
+          const activeGeo = new THREE.BufferGeometry().setFromPoints([
+            new THREE.Vector3(sx, poly.position[1] + 0.24, sz),
+            new THREE.Vector3(nx, poly.position[1] + 0.24, nz),
+          ]);
+          this.lineGeos.push(activeGeo);
+          const activeLine = new THREE.Line(activeGeo, this.matBumperLine);
+          activeLine.renderOrder = 25;
+          this.dynamicGroup.add(activeLine);
+
+          // Glowing side-direction dot 28% along the chosen wall from the starting vertex
+          const dx = nx - sx;
+          const dz = nz - sz;
+          const edgeLen = Math.hypot(dx, dz);
+          const offsetFrac = edgeLen > 0.05 ? Math.min(0.35, 0.38 / edgeLen) : 0.25;
+          const sideDot = new THREE.Mesh(this.smallSphereGeo, this.matSelected);
+          sideDot.position.set(
+            sx + dx * offsetFrac,
+            poly.position[1] + 0.25,
+            sz + dz * offsetFrac
+          );
+          sideDot.scale.setScalar(0.85);
+          sideDot.renderOrder = 26;
+          this.dynamicGroup.add(sideDot);
         }
 
         for (let i = 0; i < poly.vertices.length; i++) {

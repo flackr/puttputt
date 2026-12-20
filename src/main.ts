@@ -759,7 +759,8 @@ async function boot(): Promise<void> {
       snap.selection,
       snap.tool,
       store.getState().mode === 'designer' && !snap.playtesting,
-      snap.pendingWallPointA
+      snap.pendingWallPointA,
+      snap.polygonInsertAnchor
     );
     store.updateDesigner({ snapshot: snap, quality });
   };
@@ -784,7 +785,8 @@ async function boot(): Promise<void> {
         snap.selection,
         snap.tool,
         !snap.playtesting,
-        snap.pendingWallPointA
+        snap.pendingWallPointA,
+        snap.polygonInsertAnchor
       );
       store.updateDesigner({ snapshot: snap });
     }

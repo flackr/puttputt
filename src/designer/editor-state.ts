@@ -47,6 +47,7 @@ import {
   deletePolygonVertex,
   deleteSplineControlPoint,
   findNearestBumperSnapPoint,
+  findNearestPolygonEdgeAnchor,
   insertBumperPointAfter,
   insertPolygonVertexAfter,
   insertSplineControlPointAfter,
@@ -54,6 +55,7 @@ import {
   roundPolygonCorner,
   snapPointToHoleWallEdge,
   togglePolygonEdgeCurve,
+  type PolygonInsertAnchor,
   type PolygonPresetId,
 } from './shape-tools.ts';
 
@@ -113,6 +115,7 @@ export interface DesignerSnapshot {
   polygonPreset: PolygonPresetId;
   polygonDrawMode: 'draw' | 'preset';
   polygonCurveEdge: boolean;
+  polygonInsertAnchor: PolygonInsertAnchor | null;
   bumperKind: BumperToolMode;
   pendingWallPointA: { position: Vec3Tuple; ownerId?: string } | null;
   obstacleKind: ObstacleKind;
@@ -149,6 +152,7 @@ export class CourseDesignerEngine {
   private polygonPreset: PolygonPresetId = 'fairway_green';
   private polygonDrawMode: 'draw' | 'preset' = 'draw';
   private polygonCurveEdge = false;
+  private polygonInsertAnchor: PolygonInsertAnchor | null = null;
   private bumperKind: BumperToolMode = 'line';
   private pendingWallPointA: { position: Vec3Tuple; ownerId?: string } | null =
     null;
@@ -207,6 +211,9 @@ export class CourseDesignerEngine {
       polygonPreset: this.polygonPreset,
       polygonDrawMode: this.polygonDrawMode,
       polygonCurveEdge: this.polygonCurveEdge,
+      polygonInsertAnchor: this.polygonInsertAnchor
+        ? { ...this.polygonInsertAnchor }
+        : null,
       bumperKind: this.bumperKind,
       pendingWallPointA: this.pendingWallPointA
         ? {
@@ -268,6 +275,9 @@ export class CourseDesignerEngine {
     if (tool !== 'place_bumper') {
       this.pendingWallPointA = null;
     }
+    if (tool !== 'place_polygon') {
+      this.polygonInsertAnchor = null;
+    }
     this.emit(false);
   }
 
@@ -287,7 +297,12 @@ export class CourseDesignerEngine {
     mode?: 'draw' | 'preset';
     curved?: boolean;
   }): void {
-    if (options.mode) this.polygonDrawMode = options.mode;
+    if (options.mode) {
+      this.polygonDrawMode = options.mode;
+      if (options.mode !== 'draw') {
+        this.polygonInsertAnchor = null;
+      }
+    }
     if (options.curved !== undefined) this.polygonCurveEdge = options.curved;
     this.tool = 'place_polygon';
     this.emit(false);
@@ -377,6 +392,12 @@ export class CourseDesignerEngine {
     this.selection = selection;
     if (selection === null) {
       this.pendingWallPointA = null;
+      this.polygonInsertAnchor = null;
+    } else if (
+      this.polygonInsertAnchor &&
+      selection.id !== this.polygonInsertAnchor.polyId
+    ) {
+      this.polygonInsertAnchor = null;
     }
     this.emit(false);
   }
@@ -819,32 +840,71 @@ export class CourseDesignerEngine {
   }
 
   placePolygonAt(worldPos: Vec3Tuple): string {
-    let polyId = '';
-    this.mutateCourse((_, hole) => {
-      const pt: Vec3Tuple = [
-        this.snapScalar(worldPos[0]),
-        Number(Math.max(0, worldPos[1]).toFixed(3)),
-        this.snapScalar(worldPos[2]),
-      ];
+    const pt: Vec3Tuple = [
+      this.snapScalar(worldPos[0]),
+      Number(Math.max(0, worldPos[1]).toFixed(3)),
+      this.snapScalar(worldPos[2]),
+    ];
 
-      // In Draw mode (default): extend the currently selected polygon directly
-      // point-by-point (or start a fresh drawn polygon if none is selected)!
-      if (this.polygonDrawMode === 'draw') {
-        if (
+    // In Draw mode (default):
+    // 1. If we don't have an active insertion anchor yet, clicking near any wall of an
+    //    existing shape picks the exact vertex & wall side to start inserting after!
+    // 2. Once anchored, every click inserts a new point starting right after that anchor
+    //    along the chosen side.
+    // 3. Clicking open space (away from existing polygon walls) starts a fresh drawn shape!
+    if (this.polygonDrawMode === 'draw') {
+      const holeNow = this.getActiveHole();
+      const anchoredPoly = this.polygonInsertAnchor
+        ? holeNow.polygons.find(
+            (p) => p.id === this.polygonInsertAnchor!.polyId
+          )
+        : null;
+
+      if (!anchoredPoly) {
+        this.polygonInsertAnchor = null;
+        const preferredPolyId =
           this.selection &&
           (this.selection.kind === 'polygon' ||
             this.selection.kind === 'polygon_vertex' ||
             this.selection.kind === 'polygon_curve')
-        ) {
+            ? this.selection.id
+            : undefined;
+        const edgeHit = findNearestPolygonEdgeAnchor(holeNow, worldPos, {
+          preferredPolyId,
+          includeRough: this.polygonPreset === 'island_lawn',
+          maxDist: 0.78,
+        });
+        if (edgeHit) {
+          this.polygonInsertAnchor = {
+            polyId: edgeHit.polyId,
+            edgeIndex: edgeHit.edgeIndex,
+            direction: edgeHit.direction,
+          };
+          this.selection = {
+            kind: 'polygon_vertex',
+            id: edgeHit.polyId,
+            subIndex: edgeHit.anchorVertexIndex,
+          };
+          this.emit(false);
+          return edgeHit.polyId;
+        }
+      }
+
+      let polyId = '';
+      this.mutateCourse((_, hole) => {
+        const activeAnchor = this.polygonInsertAnchor;
+        if (activeAnchor) {
           const existing = hole.polygons.find(
-            (p) => p.id === this.selection!.id
+            (p) => p.id === activeAnchor.polyId
           );
           if (existing) {
             const res = appendPolygonVertex(existing, pt, {
               curved: this.polygonCurveEdge,
               selfSnapRadius: this.socketSnap ? 0.55 : 0,
+              anchor: activeAnchor,
             });
             polyId = existing.id;
+            this.polygonInsertAnchor = res.nextAnchor;
             this.selection = {
               kind: 'polygon_vertex',
               id: existing.id,
@@ -857,14 +917,22 @@ export class CourseDesignerEngine {
         const started = createDrawnPolygonStart(this.polygonPreset, pt);
         hole.polygons.push(started);
         polyId = started.id;
+        this.polygonInsertAnchor = {
+          polyId: started.id,
+          edgeIndex: 0,
+          direction: 'forward',
+        };
         this.selection = {
           kind: 'polygon_vertex',
           id: started.id,
           subIndex: 0,
         };
-        return;
-      }
+      });
+      return polyId;
+    }
 
+    let polyId = '';
+    this.mutateCourse((_, hole) => {
       const poly = createPolygonAt(this.polygonPreset, pt);
       hole.polygons.push(poly);
       polyId = poly.id;

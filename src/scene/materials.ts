@@ -135,6 +135,9 @@ export function createMaterialLibrary(
   const teeMat = new THREE.MeshLambertMaterial({
     color: 0x226e3d,
     flatShading: true,
+    polygonOffset: true,
+    polygonOffsetFactor: -2,
+    polygonOffsetUnits: -3,
   });
 
   return {

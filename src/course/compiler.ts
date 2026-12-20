@@ -1181,16 +1181,39 @@ export function compileHole(
     renderGroup.add(skirtMesh);
   }
 
-  // Tee mat visual marker
-  const teeGeo = new THREE.BoxGeometry(0.9, 0.016, 0.45);
+  // Flush flat tee mat visual marker (aligned to the exact surface height & normal
+  // so the ball rests cleanly on top instead of sinking into a thick box!)
+  const sampledTee = sampleSurfaceAtXZ(
+    hole.tee.position[0],
+    hole.tee.position[2],
+    hole.tee.position[1],
+    staticTriangles
+  );
+  const teePos: Vec3Tuple = [
+    hole.tee.position[0],
+    sampledTee ? sampledTee.y : hole.tee.position[1],
+    hole.tee.position[2],
+  ];
+  const teeGeo = new THREE.PlaneGeometry(0.9, 0.45);
+  teeGeo.rotateX(-Math.PI / 2);
   geometriesToDispose.push(teeGeo);
   const teeMesh = new THREE.Mesh(teeGeo, materials.teeMat);
-  teeMesh.position.set(
-    hole.tee.position[0],
-    hole.tee.position[1] + 0.008,
-    hole.tee.position[2]
+  teeMesh.position.set(teePos[0], teePos[1] + 0.001, teePos[2]);
+  const teeAlignQuat = new THREE.Quaternion().setFromUnitVectors(
+    new THREE.Vector3(0, 1, 0),
+    sampledTee
+      ? new THREE.Vector3(
+          sampledTee.normal[0],
+          sampledTee.normal[1],
+          sampledTee.normal[2]
+        ).normalize()
+      : new THREE.Vector3(0, 1, 0)
   );
-  teeMesh.rotation.y = (hole.tee.yawDeg * Math.PI) / 180;
+  const teeYawQuat = new THREE.Quaternion().setFromAxisAngle(
+    new THREE.Vector3(0, 1, 0),
+    (hole.tee.yawDeg * Math.PI) / 180
+  );
+  teeMesh.quaternion.copy(teeAlignQuat).multiply(teeYawQuat);
   teeMesh.receiveShadow = true;
   teeMesh.name = 'tee-mat';
   renderGroup.add(teeMesh);
@@ -1261,7 +1284,7 @@ export function compileHole(
     movingObstacles,
     cups: compiledCups,
     tee: {
-      position: [...hole.tee.position],
+      position: teePos,
       yawDeg: hole.tee.yawDeg,
     },
     bounds,

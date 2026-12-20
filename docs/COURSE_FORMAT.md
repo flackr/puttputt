@@ -137,10 +137,10 @@ export interface PolygonSurface {
 ### 2.4 Obstacles & Props
 
 - **Static & Dynamic Obstacles (`ObstacleInstance`):**
-  - `bumper_block`, `bumper_cylinder`, `wedge_ramp`, `arch_tunnel`, `boost_pad`, `sand_patch`, `water_basin`
+  - `bumper_block`, `bumper_cylinder`, `wedge_ramp` (Mini Ramp), `bank_ramp` (Bumper Ramp), `bounce_rock` (low-poly faceted ricochet boulder), `dome_bump` (Speed Mound), `arch_tunnel`, `boost_pad`, `sand_patch`, `water_basin`
   - **Animated (deterministic function of `matchTime` so all peers stay perfectly in sync without streaming obstacle positions!):**
     - `rotating_windmill` (`rpm`, `phaseOffset`, `bladeCount`, `bladeLength`)
-    - `sliding_gate` (`axis`, `distance`, `periodSec`, `phaseOffset`)
+    - `sliding_gate` (`pointA`, `pointB`, `gateRatio`, `speed`, `phaseOffset`)
     - `pendulum_blocker` (`arcDeg`, `periodSec`, `phaseOffset`)
 - **Props (`PropInstance`):**
   - Low-poly procedural assets (`pine_tree`, `palm_tree`, `boulder`, `wooden_fence`, `lantern`, `clubhouse_pavilion`, `signboard`, `flag_pole`, `bench`, `flower_cluster`) rendered via `InstancedMesh` where repeated.
@@ -175,6 +175,8 @@ export interface CompiledHole {
 5. **Non-Pinching Splines (`normal.y > 0.2` Invariant):** Keep spline curve bend radii comfortably larger than `width / 2` so inner edges never fold back or invert normals. The Course Designer validates every compiled playable triangle's upward normal live and warns if a curve pinches!
 6. **Readable Slopes & Mobile-Safe Turf Rendering:** Keep flat putting lanes dead-flat (`0°`) and make intentional mounds/hills bold (`deltaY >= 0.20 m`) so slopes read immediately through the world-space mowed checkerboard `DataTexture` (`generateMipmaps = false`, `LinearFilter` for mobile WebGL2 safety) + directional hill vertex shading.
 7. **Smooth-Seam Tagging & Deterministic Compilation:** `compileHole()` is pure and deterministic — given identical `HoleDefinition` JSON, every client builds identical collision triangles, BVH, walkable terrain collider, and deterministic time-driven moving obstacles.
+8. **Unified Island Lawn + Flared Coastal Rock:** Island lawn polygons (`surface: 'rough'`, `thickness >= 1.0`) directly extrude a 2-tier flared rock cliff from their perimeter down below the water line (using `terrainColor`) with no separate top-capped cylinder underneath, so deep sculpted bowls never hit a flat brown lid.
+9. **Hole-Wide Sculpting & Two-Point Wall Openings:** `HoleDefinition.elevationNodes` subdivide and smoothly deform any existing modular piece, spline, polygon, side skirt, and curb rail in place without creating extra pieces (leaving `rough` backdrop un-raised on mounds and smoothly depressed beneath bowls). `HoleDefinition.wallOpenings` cut clean two-point openings along straight or curved perimeter chains before curb stitching.
 
 ---
 
@@ -188,9 +190,10 @@ The Course Designer runs directly inside the 3D Three.js viewport and supports *
 - **Unrestricted Creative Hybrid Tools:**
   1. **Modular Stamp Tool:** Pick a piece (`straight`, `curve` L/R, `ramp`, `hill`, `bridge`, `green_pad`, `tee_pad`); auto-snaps magnetically to open sockets of existing pieces (matching exact position, yaw, elevation, width — including exact octagon apothems for stitched mitered curbs!) or snap to grid / free-place.
   2. **Spline Path Tool:** Create sweeping freeform curved fairways, add/insert/delete control points anywhere in 3D (`X / Y / Z`), adjust width, banking angle (`-25°..+25°`), surface (`fairway` / `ice` / `sand` / `boost`), and left/right/cap bumpers.
-  3. **Freeform Polygon & Sculpt Tool:** Create & edit arbitrary polygon fairways, island lawns, or **flush `thickness: 0` sand/ice/boost overlays**; edit vertices & per-edge bumpers, and place/adjust **Elevation Sculpt Nodes** (smooth domes, cones, or flat-top plateaus with adjustable radius & `deltaY`).
-  4. **Tee, Cup, Obstacles & Props:** Place/move Tee & Cup(s) anywhere (cups auto-snap & cut real 3D holes on slopes/splines!), static bumpers/pillars/boost pads, live-animated `rotating_windmill` / `sliding_gate` / `pendulum_blocker`, and decorative low-poly props.
-  5. **Themes & Environment:** Switch environment presets (`coastal`, `alpine`, `sunset_desert`, `midnight_neon`), sky/sun/water level, hole par/name, and multi-hole management (add/duplicate/reorder/delete holes).
+  3. **Freeform Polygon, Curves & Hole-Wide Sculpting:** Draw shapes directly point-by-point with straight or quadratic-curved edges (`curveControl`), round corners, self-join shapes with automatic interior dividing-wall removal, stamp flush `thickness: 0` sand/ice/boost overlays, and sculpt mounds/bowls directly onto any existing piece, spline, or green (`HoleDefinition.elevationNodes`).
+  4. **Auto-Joining Walls & Two-Point Openings:** Draw standalone auto-joining line/spline bumper walls, or use **Remove Wall** / **Add Wall Back** between any two snapped points on a course piece edge (with draggable red endpoint handles for openings).
+  5. **Tee, Cup, Obstacles & Props:** Place/move Tee & Cup(s) anywhere (cups auto-snap & cut real 3D holes on slopes/splines!), static bumpers/pillars/mini-ramps/bumper-ramps/bounce-rocks/speed-mounds/boost pads, live-animated `rotating_windmill` / `sliding_gate` / `pendulum_blocker`, and decorative low-poly props.
+  6. **Themes & Environment:** Switch environment presets (`coastal`, `alpine`, `sunset_desert`, `midnight_neon`), sky/sun/water level, hole par/name, and multi-hole management (add/duplicate/reorder/delete holes).
 - **Safety, Quality Guardrails & Collaboration:**
   - Full **Undo / Redo** command stack (`Ctrl+Z` / `Ctrl+Y`).
   - **Live Hole Quality & Validation Checklist:** Checks tee, cup, upward playable normals (catches pinched splines!), OOB plane, and Lobby JSON size budget (`< 128 KB`).

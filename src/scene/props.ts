@@ -297,20 +297,20 @@ function buildIslandCliff(prop: PropInstance): THREE.Group {
   const rockMat = flatMat(prop.color ?? '#8b6f52', 0.94);
   const sandMat = flatMat('#d8c08d', 0.96);
 
-  // Coastal rocky island base rising from the sea floor up underneath the lawn
-  // (tapers outward into the ocean instead of an inverted cone, and sits below
-  // the green island-lawn surface so it never pokes through from above).
+  // Coastal rocky island ring rising from the sea floor up underneath the lawn.
+  // Open-ended cylinders (no solid top cap) so legacy saved courses that still
+  // include an `island_cliff` prop never poke a flat brown lid into sculpted bowls!
   const cliff = new THREE.Mesh(
-    new THREE.CylinderGeometry(8.8, 13.8, 2.7, 11, 1),
+    new THREE.CylinderGeometry(8.8, 13.8, 2.7, 11, 1, true),
     rockMat
   );
   cliff.position.y = -1.7;
   cliff.receiveShadow = true;
   group.add(cliff);
 
-  // Subtle low-poly sandbar shelf just at/below the water surface
+  // Subtle low-poly sandbar shelf just at/below the water surface (also open-ended)
   const sandbar = new THREE.Mesh(
-    new THREE.CylinderGeometry(12.2, 16.5, 0.85, 12, 1),
+    new THREE.CylinderGeometry(12.2, 16.5, 0.85, 12, 1, true),
     sandMat
   );
   sandbar.position.y = -2.45;

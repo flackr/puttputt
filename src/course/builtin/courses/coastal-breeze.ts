@@ -42,7 +42,7 @@ function makeIslandLawn(
     id,
     position: [0, -0.06, 0],
     surface: 'rough',
-    thickness: 2.35,
+    thickness: 2.75,
     vertices: pts,
   };
 }
@@ -55,13 +55,6 @@ function makeCoastalDecor(
   rz: number
 ): PropInstance[] {
   return [
-    {
-      id: `${prefix}-cliff`,
-      kind: 'island_cliff',
-      position: [cx, -0.06, cz],
-      scale: [rx / 10.5, 1.0, rz / 10.0],
-      color: '#8b6f52',
-    },
     {
       id: `${prefix}-palm-1`,
       kind: 'palm_tree',

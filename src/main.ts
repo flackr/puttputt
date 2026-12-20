@@ -758,7 +758,8 @@ async function boot(): Promise<void> {
       hole,
       snap.selection,
       snap.tool,
-      store.getState().mode === 'designer' && !snap.playtesting
+      store.getState().mode === 'designer' && !snap.playtesting,
+      snap.pendingWallPointA
     );
     store.updateDesigner({ snapshot: snap, quality });
   };
@@ -782,7 +783,8 @@ async function boot(): Promise<void> {
         designerEngine.getActiveHole(),
         snap.selection,
         snap.tool,
-        !snap.playtesting
+        !snap.playtesting,
+        snap.pendingWallPointA
       );
       store.updateDesigner({ snapshot: snap });
     }
@@ -1877,6 +1879,22 @@ async function boot(): Promise<void> {
       syncPuttingDrivers(false);
       cameraRig.setDesignerOrbitMode(true);
       designerEngine.setPolygonPreset(preset);
+    },
+
+    designerSetPolygonDrawOptions(opts) {
+      designerEngine.setPlaytesting(false);
+      store.updatePutting({ active: false, placingBall: false });
+      syncPuttingDrivers(false);
+      cameraRig.setDesignerOrbitMode(true);
+      designerEngine.setPolygonDrawOptions(opts);
+    },
+
+    designerToggleEdgeCurve() {
+      designerEngine.toggleSelectedEdgeCurve();
+    },
+
+    designerRoundCorner() {
+      designerEngine.roundSelectedCorner();
     },
 
     designerSetBumperKind(kind) {

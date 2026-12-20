@@ -159,7 +159,7 @@ export function createStarterHole(index = 0): HoleDefinition {
         id: `${uid}-island`,
         position: [0, -0.06, 0],
         surface: 'rough',
-        thickness: 2.35,
+        thickness: 2.75,
         vertices: [
           { x: -6.5, z: 6.2 },
           { x: -7.2, z: 0.0 },
@@ -174,13 +174,6 @@ export function createStarterHole(index = 0): HoleDefinition {
     ],
     obstacles: [],
     props: [
-      {
-        id: `${uid}-cliff`,
-        kind: 'island_cliff',
-        position: [0, -0.06, 0],
-        scale: [0.65, 1.0, 0.65],
-        color: '#8b6f52',
-      },
       {
         id: `${uid}-palm`,
         kind: 'palm_tree',

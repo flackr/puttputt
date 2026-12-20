@@ -32,14 +32,17 @@ import {
   type PiecePresetId,
 } from './piece-palette.ts';
 import {
-  addElevationNodeToPolygon,
+  addElevationNodeToHole,
   appendBumperPoint,
+  appendPolygonVertex,
   appendSplineControlPoint,
   createBumperPathAt,
+  createDrawnPolygonStart,
   createObstacleAt,
   createPolygonAt,
   createPropAt,
   createSplineAt,
+  createWallOpeningBetweenPoints,
   deleteBumperPoint,
   deletePolygonVertex,
   deleteSplineControlPoint,
@@ -47,8 +50,14 @@ import {
   insertBumperPointAfter,
   insertPolygonVertexAfter,
   insertSplineControlPointAfter,
+  restoreWallBetweenPoints,
+  roundPolygonCorner,
+  snapPointToHoleWallEdge,
+  togglePolygonEdgeCurve,
   type PolygonPresetId,
 } from './shape-tools.ts';
+
+export type BumperToolMode = 'line' | 'spline' | 'remove_span' | 'add_span';
 
 export type DesignerToolMode =
   | 'select'
@@ -70,9 +79,14 @@ export interface DesignerSelection {
     | 'spline_point'
     | 'polygon'
     | 'polygon_vertex'
+    | 'polygon_curve'
     | 'bumper'
     | 'bumper_point'
+    | 'wall_opening'
+    | 'wall_opening_a'
+    | 'wall_opening_b'
     | 'elevation'
+    | 'hole_elevation'
     | 'obstacle'
     | 'obstacle_point'
     | 'prop'
@@ -97,7 +111,10 @@ export interface DesignerSnapshot {
   tool: DesignerToolMode;
   piecePreset: PiecePresetId;
   polygonPreset: PolygonPresetId;
-  bumperKind: 'line' | 'spline';
+  polygonDrawMode: 'draw' | 'preset';
+  polygonCurveEdge: boolean;
+  bumperKind: BumperToolMode;
+  pendingWallPointA: { position: Vec3Tuple; ownerId?: string } | null;
   obstacleKind: ObstacleKind;
   propKind: PropKind;
   sculptDeltaY: number;
@@ -130,7 +147,11 @@ export class CourseDesignerEngine {
   private tool: DesignerToolMode = 'select';
   private piecePreset: PiecePresetId = 'straight';
   private polygonPreset: PolygonPresetId = 'fairway_green';
-  private bumperKind: 'line' | 'spline' = 'line';
+  private polygonDrawMode: 'draw' | 'preset' = 'draw';
+  private polygonCurveEdge = false;
+  private bumperKind: BumperToolMode = 'line';
+  private pendingWallPointA: { position: Vec3Tuple; ownerId?: string } | null =
+    null;
   private obstacleKind: ObstacleKind = 'bumper_block';
   private propKind: PropKind = 'palm_tree';
   private sculptDeltaY = 0.24;
@@ -184,7 +205,17 @@ export class CourseDesignerEngine {
       tool: this.tool,
       piecePreset: this.piecePreset,
       polygonPreset: this.polygonPreset,
+      polygonDrawMode: this.polygonDrawMode,
+      polygonCurveEdge: this.polygonCurveEdge,
       bumperKind: this.bumperKind,
+      pendingWallPointA: this.pendingWallPointA
+        ? {
+            position: [...this.pendingWallPointA.position],
+            ...(this.pendingWallPointA.ownerId
+              ? { ownerId: this.pendingWallPointA.ownerId }
+              : {}),
+          }
+        : null,
       obstacleKind: this.obstacleKind,
       propKind: this.propKind,
       sculptDeltaY: this.sculptDeltaY,
@@ -234,6 +265,9 @@ export class CourseDesignerEngine {
 
   setTool(tool: DesignerToolMode): void {
     this.tool = tool;
+    if (tool !== 'place_bumper') {
+      this.pendingWallPointA = null;
+    }
     this.emit(false);
   }
 
@@ -249,8 +283,68 @@ export class CourseDesignerEngine {
     this.emit(false);
   }
 
-  setBumperKind(kind: 'line' | 'spline'): void {
+  setPolygonDrawOptions(options: {
+    mode?: 'draw' | 'preset';
+    curved?: boolean;
+  }): void {
+    if (options.mode) this.polygonDrawMode = options.mode;
+    if (options.curved !== undefined) this.polygonCurveEdge = options.curved;
+    this.tool = 'place_polygon';
+    this.emit(false);
+  }
+
+  toggleSelectedEdgeCurve(): boolean {
+    if (
+      !this.selection ||
+      (this.selection.kind !== 'polygon_vertex' &&
+        this.selection.kind !== 'polygon_curve') ||
+      this.selection.subIndex === undefined
+    ) {
+      return false;
+    }
+    const sel = this.selection;
+    let changed = false;
+    this.mutateCourse((_, hole) => {
+      const poly = hole.polygons.find((p) => p.id === sel.id);
+      if (!poly || sel.subIndex === undefined) return;
+      const nowCurved = togglePolygonEdgeCurve(poly, sel.subIndex);
+      this.selection = {
+        kind: nowCurved ? 'polygon_curve' : 'polygon_vertex',
+        id: poly.id,
+        subIndex: sel.subIndex,
+      };
+      changed = true;
+    });
+    return changed;
+  }
+
+  roundSelectedCorner(): boolean {
+    if (
+      !this.selection ||
+      this.selection.kind !== 'polygon_vertex' ||
+      this.selection.subIndex === undefined
+    ) {
+      return false;
+    }
+    const sel = this.selection;
+    let changed = false;
+    this.mutateCourse((_, hole) => {
+      const poly = hole.polygons.find((p) => p.id === sel.id);
+      if (!poly || sel.subIndex === undefined) return;
+      const curveIdx = roundPolygonCorner(poly, sel.subIndex);
+      this.selection = {
+        kind: 'polygon_curve',
+        id: poly.id,
+        subIndex: curveIdx,
+      };
+      changed = true;
+    });
+    return changed;
+  }
+
+  setBumperKind(kind: BumperToolMode): void {
     this.bumperKind = kind;
+    this.pendingWallPointA = null;
     this.tool = 'place_bumper';
     this.emit(false);
   }
@@ -268,7 +362,7 @@ export class CourseDesignerEngine {
   }
 
   setSculptBrush(deltaY: number, radius: number): void {
-    this.sculptDeltaY = Math.max(-0.5, Math.min(0.8, deltaY));
+    this.sculptDeltaY = Math.max(-0.8, Math.min(0.8, deltaY));
     this.sculptRadius = Math.max(0.4, Math.min(3.5, radius));
     this.emit(false);
   }
@@ -281,6 +375,9 @@ export class CourseDesignerEngine {
 
   setSelection(selection: DesignerSelection | null): void {
     this.selection = selection;
+    if (selection === null) {
+      this.pendingWallPointA = null;
+    }
     this.emit(false);
   }
 
@@ -584,6 +681,83 @@ export class CourseDesignerEngine {
   }
 
   placeOrExtendBumperAt(worldPos: Vec3Tuple): string {
+    // Two-point perimeter wall editing on existing course pieces:
+    // Click 1 sets Point A on a course piece wall; Click 2 removes or restores the wall span!
+    if (this.bumperKind === 'remove_span' || this.bumperKind === 'add_span') {
+      const hole = this.getActiveHole();
+      const snapped = snapPointToHoleWallEdge(
+        hole,
+        worldPos,
+        this.pendingWallPointA?.ownerId,
+        1.15
+      );
+      const pt: Vec3Tuple = snapped
+        ? [...snapped.position]
+        : [
+            this.snapScalar(worldPos[0]),
+            Number(worldPos[1].toFixed(3)),
+            this.snapScalar(worldPos[2]),
+          ];
+      const ownerId = snapped?.ownerId || this.pendingWallPointA?.ownerId;
+
+      if (!this.pendingWallPointA) {
+        this.pendingWallPointA = {
+          position: pt,
+          ...(ownerId ? { ownerId } : {}),
+        };
+        this.emit(false);
+        return '';
+      }
+
+      const pointA = this.pendingWallPointA.position;
+      const resolvedOwner =
+        snapped?.ownerId &&
+        (!this.pendingWallPointA.ownerId ||
+          snapped.ownerId === this.pendingWallPointA.ownerId)
+          ? snapped.ownerId
+          : this.pendingWallPointA.ownerId;
+      this.pendingWallPointA = null;
+
+      if (Math.hypot(pt[0] - pointA[0], pt[2] - pointA[2]) < 0.08) {
+        this.emit(false);
+        return '';
+      }
+
+      let resultId = '';
+      if (this.bumperKind === 'remove_span') {
+        this.mutateCourse((_, activeHole) => {
+          if (!activeHole.wallOpenings) {
+            activeHole.wallOpenings = [];
+          }
+          const opening = createWallOpeningBetweenPoints(
+            pointA,
+            pt,
+            resolvedOwner
+          );
+          activeHole.wallOpenings.push(opening);
+          resultId = opening.id;
+          this.selection = { kind: 'wall_opening', id: opening.id };
+        });
+      } else {
+        this.mutateCourse((_, activeHole) => {
+          const res = restoreWallBetweenPoints(
+            activeHole,
+            pointA,
+            pt,
+            resolvedOwner,
+            snapped?.material === 'stone' ? 'stone' : 'wood_bumper'
+          );
+          resultId = res.id ?? '';
+          if (res.action === 'added_bumper' && res.id) {
+            this.selection = { kind: 'bumper', id: res.id };
+          } else {
+            this.selection = null;
+          }
+        });
+      }
+      return resultId;
+    }
+
     let bumperId = '';
     this.mutateCourse((_, hole) => {
       if (!hole.bumpers) {
@@ -629,7 +803,10 @@ export class CourseDesignerEngine {
         }
       }
 
-      const created = createBumperPathAt(this.bumperKind, pt);
+      const created = createBumperPathAt(
+        this.bumperKind === 'spline' ? 'spline' : 'line',
+        pt
+      );
       hole.bumpers.push(created);
       bumperId = created.id;
       this.selection = {
@@ -649,6 +826,45 @@ export class CourseDesignerEngine {
         Number(Math.max(0, worldPos[1]).toFixed(3)),
         this.snapScalar(worldPos[2]),
       ];
+
+      // In Draw mode (default): extend the currently selected polygon directly
+      // point-by-point (or start a fresh drawn polygon if none is selected)!
+      if (this.polygonDrawMode === 'draw') {
+        if (
+          this.selection &&
+          (this.selection.kind === 'polygon' ||
+            this.selection.kind === 'polygon_vertex' ||
+            this.selection.kind === 'polygon_curve')
+        ) {
+          const existing = hole.polygons.find(
+            (p) => p.id === this.selection!.id
+          );
+          if (existing) {
+            const res = appendPolygonVertex(existing, pt, {
+              curved: this.polygonCurveEdge,
+              selfSnapRadius: this.socketSnap ? 0.55 : 0,
+            });
+            polyId = existing.id;
+            this.selection = {
+              kind: 'polygon_vertex',
+              id: existing.id,
+              subIndex: res.index,
+            };
+            return;
+          }
+        }
+
+        const started = createDrawnPolygonStart(this.polygonPreset, pt);
+        hole.polygons.push(started);
+        polyId = started.id;
+        this.selection = {
+          kind: 'polygon_vertex',
+          id: started.id,
+          subIndex: 0,
+        };
+        return;
+      }
+
       const poly = createPolygonAt(this.polygonPreset, pt);
       hole.polygons.push(poly);
       polyId = poly.id;
@@ -660,37 +876,21 @@ export class CourseDesignerEngine {
   sculptElevationAt(worldPos: Vec3Tuple): boolean {
     let sculpted = false;
     this.mutateCourse((_, hole) => {
-      // Find selected fairway polygon, or nearest fairway polygon
-      let poly =
-        this.selection &&
-        (this.selection.kind === 'polygon' ||
-          this.selection.kind === 'polygon_vertex' ||
-          this.selection.kind === 'elevation')
-          ? hole.polygons.find((p) => p.id === this.selection!.id)
-          : undefined;
-      if (!poly) {
-        poly = hole.polygons.find((p) => p.surface === 'fairway');
-      }
-      if (!poly) {
-        // Auto-create a sculpted fairway green right where the user clicks!
-        poly = createPolygonAt('fairway_green', [
-          this.snapScalar(worldPos[0]),
-          0,
-          this.snapScalar(worldPos[2]),
-        ]);
-        hole.polygons.push(poly);
-      }
-      const lx = worldPos[0] - poly.position[0];
-      const lz = worldPos[2] - poly.position[2];
-      const nodeIdx = addElevationNodeToPolygon(
-        poly,
-        lx,
-        lz,
+      // Sculpt ANY existing piece, spline, or polygon in-place via hole-wide
+      // elevation nodes — never forces creating a new polygon!
+      const nodeIdx = addElevationNodeToHole(
+        hole,
+        this.snapScalar(worldPos[0]),
+        this.snapScalar(worldPos[2]),
         this.sculptDeltaY,
         this.sculptRadius,
         'smoothstep'
       );
-      this.selection = { kind: 'elevation', id: poly.id, subIndex: nodeIdx };
+      this.selection = {
+        kind: 'hole_elevation',
+        id: 'hole',
+        subIndex: nodeIdx,
+      };
       sculpted = true;
     });
     return sculpted;
@@ -874,6 +1074,25 @@ export class CourseDesignerEngine {
           }
           moved = true;
         }
+      } else if (
+        sel.kind === 'wall_opening_a' ||
+        sel.kind === 'wall_opening_b'
+      ) {
+        const op = hole.wallOpenings?.find((x) => x.id === sel.id);
+        if (op) {
+          const snapped = this.socketSnap
+            ? snapPointToHoleWallEdge(hole, [sx, worldPos[1], sz], op.ownerId, 0.9)
+            : null;
+          const targetPt: Vec3Tuple = snapped
+            ? [...snapped.position]
+            : [sx, Number(worldPos[1].toFixed(3)), sz];
+          if (sel.kind === 'wall_opening_a') {
+            op.pointA = targetPt;
+          } else {
+            op.pointB = targetPt;
+          }
+          moved = true;
+        }
       } else if (sel.kind === 'polygon') {
         const poly = hole.polygons.find((x) => x.id === sel.id);
         if (poly) {
@@ -889,12 +1108,29 @@ export class CourseDesignerEngine {
           v.z = Number((sz - poly.position[2]).toFixed(3));
           moved = true;
         }
+      } else if (sel.kind === 'polygon_curve' && sel.subIndex !== undefined) {
+        const poly = hole.polygons.find((x) => x.id === sel.id);
+        const v = poly?.vertices[sel.subIndex];
+        if (poly && v) {
+          v.curveControl = [
+            Number((sx - poly.position[0]).toFixed(3)),
+            Number((sz - poly.position[2]).toFixed(3)),
+          ];
+          moved = true;
+        }
       } else if (sel.kind === 'elevation' && sel.subIndex !== undefined) {
         const poly = hole.polygons.find((x) => x.id === sel.id);
         const node = poly?.elevationNodes?.[sel.subIndex];
         if (poly && node) {
           node.x = Number((sx - poly.position[0]).toFixed(3));
           node.z = Number((sz - poly.position[2]).toFixed(3));
+          moved = true;
+        }
+      } else if (sel.kind === 'hole_elevation' && sel.subIndex !== undefined) {
+        const node = hole.elevationNodes?.[sel.subIndex];
+        if (node) {
+          node.x = sx;
+          node.z = sz;
           moved = true;
         }
       } else if (sel.kind === 'obstacle') {
@@ -1089,7 +1325,11 @@ export class CourseDesignerEngine {
           }
           updated = true;
         }
-      } else if (sel.kind === 'polygon' || sel.kind === 'polygon_vertex') {
+      } else if (
+        sel.kind === 'polygon' ||
+        sel.kind === 'polygon_vertex' ||
+        sel.kind === 'polygon_curve'
+      ) {
         const poly = hole.polygons.find((item) => item.id === sel.id);
         if (poly) {
           const allRails = bool('allRails');
@@ -1113,6 +1353,25 @@ export class CourseDesignerEngine {
               if (surface === 'sand' || surface === 'ice' || surface === 'boost') {
                 poly.thickness = 0;
               }
+            }
+          } else if (sel.kind === 'polygon_curve' && sel.subIndex !== undefined) {
+            const v = poly.vertices[sel.subIndex];
+            if (v) {
+              const cx = num('cx');
+              const cz = num('cz');
+              const bumperToNext = bool('bumperToNext');
+              if (cx !== undefined || cz !== undefined) {
+                const cur = v.curveControl ?? [v.x, v.z];
+                v.curveControl = [
+                  cx !== undefined
+                    ? Number((cx - poly.position[0]).toFixed(3))
+                    : cur[0],
+                  cz !== undefined
+                    ? Number((cz - poly.position[2]).toFixed(3))
+                    : cur[1],
+                ];
+              }
+              if (bumperToNext !== undefined) v.bumperToNext = bumperToNext;
             }
           } else if (sel.subIndex !== undefined) {
             const v = poly.vertices[sel.subIndex];
@@ -1155,6 +1414,23 @@ export class CourseDesignerEngine {
           }
           updated = true;
         }
+      } else if (
+        sel.kind === 'wall_opening' ||
+        sel.kind === 'wall_opening_a' ||
+        sel.kind === 'wall_opening_b'
+      ) {
+        const op = hole.wallOpenings?.find((item) => item.id === sel.id);
+        if (op) {
+          const ax = num('ax');
+          const az = num('az');
+          const bx = num('bx');
+          const bz = num('bz');
+          if (ax !== undefined) op.pointA[0] = ax;
+          if (az !== undefined) op.pointA[2] = az;
+          if (bx !== undefined) op.pointB[0] = bx;
+          if (bz !== undefined) op.pointB[2] = bz;
+          updated = true;
+        }
       } else if (sel.kind === 'elevation' && sel.subIndex !== undefined) {
         const poly = hole.polygons.find((item) => item.id === sel.id);
         const node = poly?.elevationNodes?.[sel.subIndex];
@@ -1163,10 +1439,39 @@ export class CourseDesignerEngine {
           const z = num('z');
           const deltaY = num('deltaY');
           const radius = num('radius');
+          const falloff = str('falloff');
           if (x !== undefined) node.x = Number((x - poly.position[0]).toFixed(3));
           if (z !== undefined) node.z = Number((z - poly.position[2]).toFixed(3));
           if (deltaY !== undefined) node.deltaY = Math.max(-0.8, Math.min(1.5, deltaY));
           if (radius !== undefined) node.radius = Math.max(0.35, Math.min(4.5, radius));
+          if (
+            falloff === 'smoothstep' ||
+            falloff === 'cone' ||
+            falloff === 'flat_top'
+          ) {
+            node.falloff = falloff;
+          }
+          updated = true;
+        }
+      } else if (sel.kind === 'hole_elevation' && sel.subIndex !== undefined) {
+        const node = hole.elevationNodes?.[sel.subIndex];
+        if (node) {
+          const x = num('x');
+          const z = num('z');
+          const deltaY = num('deltaY');
+          const radius = num('radius');
+          const falloff = str('falloff');
+          if (x !== undefined) node.x = x;
+          if (z !== undefined) node.z = z;
+          if (deltaY !== undefined) node.deltaY = Math.max(-0.8, Math.min(1.5, deltaY));
+          if (radius !== undefined) node.radius = Math.max(0.35, Math.min(4.5, radius));
+          if (
+            falloff === 'smoothstep' ||
+            falloff === 'cone' ||
+            falloff === 'flat_top'
+          ) {
+            node.falloff = falloff;
+          }
           updated = true;
         }
       } else if (sel.kind === 'obstacle' || sel.kind === 'obstacle_point') {
@@ -1184,6 +1489,16 @@ export class CourseDesignerEngine {
           const sizeX = num('sizeX');
           const sizeY = num('sizeY');
           const sizeZ = num('sizeZ');
+          const material = str('material');
+          if (
+            material === 'fairway' ||
+            material === 'wood_bumper' ||
+            material === 'stone' ||
+            material === 'ice' ||
+            material === 'sand'
+          ) {
+            obs.material = material;
+          }
 
           if (
             sel.kind === 'obstacle_point' &&
@@ -1345,10 +1660,41 @@ export class CourseDesignerEngine {
             }
           }
         }
+      } else if (
+        sel.kind === 'wall_opening' ||
+        sel.kind === 'wall_opening_a' ||
+        sel.kind === 'wall_opening_b'
+      ) {
+        const before = hole.wallOpenings?.length ?? 0;
+        hole.wallOpenings = (hole.wallOpenings ?? []).filter(
+          (w) => w.id !== sel.id
+        );
+        deleted = (hole.wallOpenings?.length ?? 0) < before;
+      } else if (sel.kind === 'polygon_curve' && sel.subIndex !== undefined) {
+        const poly = hole.polygons.find((p) => p.id === sel.id);
+        const v = poly?.vertices[sel.subIndex];
+        if (poly && v && v.curveControl) {
+          delete v.curveControl;
+          this.selection = {
+            kind: 'polygon_vertex',
+            id: poly.id,
+            subIndex: sel.subIndex,
+          };
+          deleted = true;
+          return;
+        }
       } else if (sel.kind === 'elevation' && sel.subIndex !== undefined) {
         const poly = hole.polygons.find((p) => p.id === sel.id);
         if (poly?.elevationNodes && sel.subIndex < poly.elevationNodes.length) {
           poly.elevationNodes.splice(sel.subIndex, 1);
+          deleted = true;
+        }
+      } else if (sel.kind === 'hole_elevation' && sel.subIndex !== undefined) {
+        if (
+          hole.elevationNodes &&
+          sel.subIndex < hole.elevationNodes.length
+        ) {
+          hole.elevationNodes.splice(sel.subIndex, 1);
           deleted = true;
         }
       } else if (sel.kind === 'obstacle' || sel.kind === 'obstacle_point') {
@@ -1385,15 +1731,34 @@ export class CourseDesignerEngine {
       } else if (
         sel.kind === 'polygon' ||
         sel.kind === 'polygon_vertex' ||
+        sel.kind === 'polygon_curve' ||
         sel.kind === 'elevation'
       ) {
         const before = hole.polygons.length;
         hole.polygons = hole.polygons.filter((p) => p.id !== sel.id);
         deleted = hole.polygons.length < before;
+      } else if (sel.kind === 'hole_elevation' && sel.subIndex !== undefined) {
+        if (
+          hole.elevationNodes &&
+          sel.subIndex < hole.elevationNodes.length
+        ) {
+          hole.elevationNodes.splice(sel.subIndex, 1);
+          deleted = true;
+        }
       } else if (sel.kind === 'bumper' || sel.kind === 'bumper_point') {
         const before = hole.bumpers?.length ?? 0;
         hole.bumpers = (hole.bumpers ?? []).filter((b) => b.id !== sel.id);
         deleted = (hole.bumpers?.length ?? 0) < before;
+      } else if (
+        sel.kind === 'wall_opening' ||
+        sel.kind === 'wall_opening_a' ||
+        sel.kind === 'wall_opening_b'
+      ) {
+        const before = hole.wallOpenings?.length ?? 0;
+        hole.wallOpenings = (hole.wallOpenings ?? []).filter(
+          (w) => w.id !== sel.id
+        );
+        deleted = (hole.wallOpenings?.length ?? 0) < before;
       } else if (sel.kind === 'piece') {
         const before = hole.pieces.length;
         hole.pieces = hole.pieces.filter((p) => p.id !== sel.id);
@@ -1427,7 +1792,11 @@ export class CourseDesignerEngine {
           this.selection = { kind: 'spline_point', id: sp.id, subIndex: nextIdx };
           inserted = true;
         }
-      } else if (sel.kind === 'polygon' || sel.kind === 'polygon_vertex') {
+      } else if (
+        sel.kind === 'polygon' ||
+        sel.kind === 'polygon_vertex' ||
+        sel.kind === 'polygon_curve'
+      ) {
         const poly = hole.polygons.find((p) => p.id === sel.id);
         if (poly) {
           const idx = sel.subIndex ?? 0;

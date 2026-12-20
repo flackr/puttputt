@@ -83,6 +83,12 @@ export class DesignerGizmos {
     opacity: 0.85,
     depthTest: false,
   });
+  private readonly matOpeningLine = new THREE.LineBasicMaterial({
+    color: 0xf87171,
+    transparent: true,
+    opacity: 0.92,
+    depthTest: false,
+  });
   private readonly matProp = new THREE.MeshBasicMaterial({
     color: 0x2dd4bf,
     depthTest: false,
@@ -215,7 +221,8 @@ export class DesignerGizmos {
     hole: HoleDefinition | null,
     selection: DesignerSelection | null,
     tool: DesignerToolMode,
-    visible: boolean
+    visible: boolean,
+    pendingWallPointA?: { position: Vec3Tuple; ownerId?: string } | null
   ): void {
     this.group.visible = visible;
     this.clearDynamic();
@@ -324,16 +331,67 @@ export class DesignerGizmos {
         poly.surface === 'boost';
 
       if (showVerts) {
+        // Draw polygon perimeter guide (especially helpful while drawing points 1..3!)
+        if (poly.vertices.length >= 2) {
+          const outlinePts = poly.vertices.map(
+            (v) =>
+              new THREE.Vector3(
+                poly.position[0] + v.x,
+                poly.position[1] + 0.16,
+                poly.position[2] + v.z
+              )
+          );
+          if (poly.vertices.length >= 3) {
+            outlinePts.push(outlinePts[0].clone());
+          }
+          const geo = new THREE.BufferGeometry().setFromPoints(outlinePts);
+          this.lineGeos.push(geo);
+          const line = new THREE.Line(geo, this.matLine);
+          line.renderOrder = 20;
+          this.dynamicGroup.add(line);
+        }
+
         for (let i = 0; i < poly.vertices.length; i++) {
           const v = poly.vertices[i];
+          const wx = poly.position[0] + v.x;
+          const wz = poly.position[2] + v.z;
           this.addHandle(
-            [poly.position[0] + v.x, poly.position[1], poly.position[2] + v.z],
+            [wx, poly.position[1], wz],
             { kind: 'polygon_vertex', id: poly.id, subIndex: i },
             selection,
             this.matPolygon,
             true,
             0.18
           );
+
+          // Draggable cyan Bézier curve handle + tangent legs on curved edges!
+          if (v.curveControl && poly.vertices.length >= 2) {
+            const nextV = poly.vertices[(i + 1) % poly.vertices.length];
+            const cx = poly.position[0] + v.curveControl[0];
+            const cz = poly.position[2] + v.curveControl[1];
+            const cGeo = new THREE.BufferGeometry().setFromPoints([
+              new THREE.Vector3(wx, poly.position[1] + 0.19, wz),
+              new THREE.Vector3(cx, poly.position[1] + 0.22, cz),
+              new THREE.Vector3(
+                poly.position[0] + nextV.x,
+                poly.position[1] + 0.19,
+                poly.position[2] + nextV.z
+              ),
+            ]);
+            this.lineGeos.push(cGeo);
+            const cLine = new THREE.Line(cGeo, this.matLine);
+            cLine.renderOrder = 21;
+            this.dynamicGroup.add(cLine);
+
+            this.addHandle(
+              [cx, poly.position[1], cz],
+              { kind: 'polygon_curve', id: poly.id, subIndex: i },
+              selection,
+              this.matSpline,
+              true,
+              0.22
+            );
+          }
         }
       }
 
@@ -366,6 +424,35 @@ export class DesignerGizmos {
       }
     }
 
+    // 5b. Hole-wide Elevation Sculpt Nodes (deform existing modular pieces, splines & polygons!)
+    if (hole.elevationNodes) {
+      for (let i = 0; i < hole.elevationNodes.length; i++) {
+        const node = hole.elevationNodes[i];
+        const wx = node.x;
+        const wy = Math.max(0, node.deltaY);
+        const wz = node.z;
+        this.addHandle(
+          [wx, wy, wz],
+          { kind: 'hole_elevation', id: 'hole', subIndex: i },
+          selection,
+          this.matElevation,
+          true,
+          0.22
+        );
+
+        const pin = new THREE.Mesh(this.pinGeo, this.matElevation);
+        pin.position.set(wx, 0.21, wz);
+        pin.renderOrder = 20;
+        this.dynamicGroup.add(pin);
+
+        const rRing = new THREE.Mesh(this.radiusRingGeo, this.matElevationRing);
+        rRing.position.set(wx, 0.03, wz);
+        rRing.scale.setScalar(Math.max(0.3, node.radius));
+        rRing.renderOrder = 20;
+        this.dynamicGroup.add(rRing);
+      }
+    }
+
     // 6. Standalone Line & Spline Bumper Walls
     if (hole.bumpers) {
       for (const bm of hole.bumpers) {
@@ -393,6 +480,52 @@ export class DesignerGizmos {
           );
         }
       }
+    }
+
+    // 6b. Two-point perimeter wall openings (Remove Wall spans with draggable A/B handles!)
+    if (hole.wallOpenings) {
+      for (const op of hole.wallOpenings) {
+        const geo = new THREE.BufferGeometry().setFromPoints([
+          new THREE.Vector3(op.pointA[0], op.pointA[1] + 0.16, op.pointA[2]),
+          new THREE.Vector3(op.pointB[0], op.pointB[1] + 0.16, op.pointB[2]),
+        ]);
+        this.lineGeos.push(geo);
+        const line = new THREE.Line(geo, this.matOpeningLine);
+        line.renderOrder = 22;
+        this.dynamicGroup.add(line);
+
+        this.addHandle(
+          op.pointA,
+          { kind: 'wall_opening_a', id: op.id },
+          selection,
+          this.matCup,
+          true,
+          0.18
+        );
+        this.addHandle(
+          op.pointB,
+          { kind: 'wall_opening_b', id: op.id },
+          selection,
+          this.matCup,
+          true,
+          0.18
+        );
+      }
+    }
+
+    // 6c. Pending Point A marker while placing a 2-point Remove/Add Wall span
+    if (pendingWallPointA) {
+      const p = pendingWallPointA.position;
+      const pinMesh = new THREE.Mesh(this.sphereGeo, this.matSelected);
+      pinMesh.position.set(p[0], p[1] + 0.22, p[2]);
+      pinMesh.renderOrder = 26;
+      this.dynamicGroup.add(pinMesh);
+
+      const ring = new THREE.Mesh(this.ringGeo, this.matRingSelected);
+      ring.position.set(p[0], p[1] + 0.04, p[2]);
+      ring.scale.setScalar(1.65);
+      ring.renderOrder = 26;
+      this.dynamicGroup.add(ring);
     }
 
     // 7. Obstacles (with two-point span handles on sliding gates!)
@@ -551,6 +684,7 @@ export class DesignerGizmos {
     this.matObstacle.dispose();
     this.matBumper.dispose();
     this.matBumperLine.dispose();
+    this.matOpeningLine.dispose();
     this.matProp.dispose();
     this.matTee.dispose();
     this.matCup.dispose();

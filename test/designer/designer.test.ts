@@ -1,7 +1,14 @@
 import { describe, expect, it } from '@jest/globals';
 import type { StorageLike } from '../../src/core/settings.ts';
-import { compileHole } from '../../src/course/compiler.ts';
-import { buildAutoJoinedBumpers } from '../../src/course/freeform-geometry.ts';
+import {
+  compileHole,
+  samplePlayableSurfaceHeight,
+} from '../../src/course/compiler.ts';
+import {
+  buildAutoJoinedBumpers,
+  buildPolygonSurface,
+  samplePolygonPerimeter,
+} from '../../src/course/freeform-geometry.ts';
 import { resolveSlidingGateSpec } from '../../src/course/schema.ts';
 import { PhysicsWorld } from '../../src/physics/world.ts';
 import {
@@ -108,7 +115,8 @@ describe('Hybrid 3D Course Designer engine, snapping, craft checks & storage', (
     expect(engine.deleteSelected()).toBe(true);
     expect(engine.getActiveHole().splines[0].points).toHaveLength(4);
 
-    // 2. Place a flush sand overlay -> must enforce thickness: 0 and y + 0.0015!
+    // 2. Stamp a flush sand overlay -> must enforce thickness: 0 and y + 0.0015!
+    engine.setPolygonDrawOptions({ mode: 'preset' });
     engine.setPolygonPreset('sand_overlay');
     const sandId = engine.placePolygonAt([0, 0, -3.5]);
     const sand = engine.getActiveHole().polygons.find((p) => p.id === sandId);
@@ -117,14 +125,16 @@ describe('Hybrid 3D Course Designer engine, snapping, craft checks & storage', (
     expect(sand!.thickness).toBe(0);
     expect(sand!.position[1]).toBeCloseTo(0.0015, 4);
 
-    // 3. Place a fairway polygon & sculpt an elevation mound onto it
+    // 3. Place a fairway polygon & sculpt an elevation mound cleanly via hole-wide sculpt
     engine.setPolygonPreset('fairway_green');
-    const polyId = engine.placePolygonAt([-5, 0, -2]);
+    engine.placePolygonAt([-5, 0, -2]);
     engine.setSculptBrush(0.35, 1.4);
     expect(engine.sculptElevationAt([-4.8, 0, -2.2])).toBe(true);
-    const sculpted = engine.getActiveHole().polygons.find((p) => p.id === polyId);
-    expect(sculpted?.elevationNodes?.length).toBe(1);
-    expect(sculpted?.elevationNodes?.[0].deltaY).toBeCloseTo(0.35, 3);
+    expect(engine.getActiveHole().elevationNodes?.length).toBe(1);
+    expect(engine.getActiveHole().elevationNodes?.[0].deltaY).toBeCloseTo(
+      0.35,
+      3
+    );
 
     // 4. Place animated windmill obstacle & prop
     const propsBefore = engine.getActiveHole().props.length;
@@ -620,5 +630,315 @@ describe('Hybrid 3D Course Designer engine, snapping, craft checks & storage', (
     expect(maxX).toBeGreaterThan(2.0);
     expect(maxY).toBeGreaterThan(0.18);
     compiled.dispose();
+  });
+
+  it('draws polygons point-by-point with curves, rounds corners, and removes interior walls on self-join', () => {
+    const engine = new CourseDesignerEngine(
+      createNewCustomCourse('Curved Shape Draw'),
+      createMemoryStorage()
+    );
+    engine.setPolygonPreset('fairway_green');
+    engine.setPolygonDrawOptions({ mode: 'draw', curved: false });
+    engine.setSelection(null);
+
+    // Draw a custom 4-point polygon directly by clicking (starts new shape, then extends it!)
+    const id1 = engine.placePolygonAt([3.0, 0, 2.0]);
+    const id2 = engine.placePolygonAt([6.0, 0, 2.0]);
+    const id3 = engine.placePolygonAt([6.0, 0, -2.0]);
+    engine.setPolygonDrawOptions({ curved: true });
+    const id4 = engine.placePolygonAt([3.0, 0, -2.0]);
+    expect(id2).toBe(id1);
+    expect(id3).toBe(id1);
+    expect(id4).toBe(id1);
+
+    const poly = engine.getActiveHole().polygons.find((p) => p.id === id1)!;
+    expect(poly.vertices).toHaveLength(4);
+    // Edge 2 -> 3 was drawn in curved mode so vertex 2 has a quadratic curveControl!
+    expect(poly.vertices[2].curveControl).toBeDefined();
+
+    // Toggle edge 0 -> 1 into a curve, and round sharp corner vertex 1
+    engine.setSelection({ kind: 'polygon_vertex', id: id1, subIndex: 0 });
+    expect(engine.toggleSelectedEdgeCurve()).toBe(true);
+    expect(poly.vertices[0].curveControl).toBeDefined();
+
+    engine.setSelection({ kind: 'polygon_vertex', id: id1, subIndex: 1 });
+    expect(engine.roundSelectedCorner()).toBe(true);
+    expect(poly.vertices.length).toBe(5);
+
+    // Tessellated perimeter expands curved edges into many smooth segments
+    const sampled = samplePolygonPerimeter(poly);
+    expect(sampled.length).toBeGreaterThan(20);
+
+    // Self-joining polygon (two opposite-facing edges meet along a shared seam at x = 0):
+    // interior dividing walls between the two joined segments must be automatically suppressed!
+    const selfJoinedPoly = {
+      id: 'self-join-loop',
+      position: [0, 0, 0] as [number, number, number],
+      surface: 'fairway' as const,
+      thickness: 0.25,
+      vertices: [
+        { x: 0, z: 2, bumperToNext: true },
+        { x: 3, z: 2, bumperToNext: true },
+        { x: 3, z: -2, bumperToNext: true },
+        { x: 0, z: -2, bumperToNext: true },
+        { x: 0, z: -0.6, bumperToNext: true }, // seam down
+        { x: 1.6, z: -0.6, bumperToNext: true },
+        { x: 1.6, z: 0.6, bumperToNext: true },
+        { x: 0, z: 0.6, bumperToNext: true }, // meets seam back up!
+        { x: 0, z: -0.6, bumperToNext: true }, // opposite direction along exact same seam!
+        { x: 0, z: 0.6, bumperToNext: true },
+      ],
+    };
+    const builtLoop = buildPolygonSurface(selfJoinedPoly, { deferCurbs: true });
+    expect(builtLoop.surfaceTriangles.length).toBeGreaterThan(4);
+    // Seam edges along x = 0 between z in [-0.6, 0.6] must NOT produce interior curbs!
+    const seamCurbs = builtLoop.curbSegments.filter(
+      (c) =>
+        Math.abs(c.p0[0]) < 0.05 &&
+        Math.abs(c.p1[0]) < 0.05 &&
+        Math.min(c.p0[2], c.p1[2]) >= -0.65 &&
+        Math.max(c.p0[2], c.p1[2]) <= 0.65
+    );
+    expect(seamCurbs).toHaveLength(0);
+  });
+
+  it('sculpts existing modular pieces directly without creating a new polygon', () => {
+    const engine = new CourseDesignerEngine(
+      createNewCustomCourse('Sculpt Existing Piece'),
+      createMemoryStorage()
+    );
+    const polyCountBefore = engine.getActiveHole().polygons.length;
+
+    // Starter hole has a flat modular straightaway centered at (0, 0, 0)
+    engine.setSculptBrush(0.32, 1.5);
+    expect(engine.sculptElevationAt([0, 0, 0])).toBe(true);
+    // Must NOT create any extra polygon!
+    expect(engine.getActiveHole().polygons.length).toBe(polyCountBefore);
+    expect(engine.getActiveHole().elevationNodes).toHaveLength(1);
+
+    const compiled = compileHole(
+      engine.getActiveHole(),
+      engine.getCourse().environment.terrainColor
+    );
+    expect(engine.runQualityCheck(compiled).valid).toBe(true);
+    expect(engine.runQualityCheck(compiled).invertedPlayableTris).toBe(0);
+
+    // Surface at (0, 0) on the existing modular straightaway actually rose by ~+0.32m!
+    const sculptedY = samplePlayableSurfaceHeight(
+      0,
+      0,
+      0.3,
+      compiled.staticTriangles
+    );
+    expect(sculptedY).toBeGreaterThan(0.26);
+
+    // Underlying rough island ground must NOT be lifted above -0.05m when raising a mound!
+    const roughTris = compiled.staticTriangles.filter(
+      (t) => t.material === 'rough'
+    );
+    const maxRoughY = Math.max(
+      ...roughTris.flatMap((t) => [t.a[1], t.b[1], t.c[1]])
+    );
+    expect(maxRoughY).toBeLessThanOrEqual(-0.055);
+    compiled.dispose();
+
+    // Starter hole uses unified island lawn+rock (no separate top-capped island_cliff prop!)
+    expect(
+      engine.getActiveHole().props.some((p) => p.kind === 'island_cliff')
+    ).toBe(false);
+
+    // Lowering a deep bowl (-0.80m — far deeper than the old -0.41m cylinder cliff cap!)
+    // pushes the rough ground cleanly below the bowl with ZERO brown cliff poking through!
+    engine.setSculptBrush(-0.8, 1.8);
+    engine.sculptElevationAt([0, 0, 1.5]);
+    const compiledBowl = compileHole(
+      engine.getActiveHole(),
+      engine.getCourse().environment.terrainColor
+    );
+    const bowlFairwayY = samplePlayableSurfaceHeight(
+      0,
+      1.5,
+      0,
+      compiledBowl.staticTriangles.filter((t) => t.material === 'fairway')
+    );
+    const bowlRoughY = samplePlayableSurfaceHeight(
+      0,
+      1.5,
+      -0.2,
+      compiledBowl.staticTriangles.filter((t) => t.material === 'rough')
+    );
+    expect(bowlFairwayY).toBeLessThan(-0.7);
+    expect(bowlRoughY).toBeLessThan(bowlFairwayY - 0.04);
+
+    // Unified island polygon builds flared coastal rock cliff walls down below the sea line
+    const rockSkirtTris = compiledBowl.staticTriangles.filter(
+      (t) => t.material === 'stone'
+    );
+    const minRockY = Math.min(
+      ...rockSkirtTris.flatMap((t) => [t.a[1], t.b[1], t.c[1]])
+    );
+    const maxRockRadius = Math.max(
+      ...rockSkirtTris.flatMap((t) => [
+        Math.hypot(t.a[0], t.a[2]),
+        Math.hypot(t.b[0], t.b[2]),
+        Math.hypot(t.c[0], t.c[2]),
+      ])
+    );
+    expect(minRockY).toBeLessThan(-2.6);
+    expect(maxRockRadius).toBeGreaterThan(8.5);
+    // No brown stone/cliff geometry sitting above the bowl floor at the bowl center!
+    const centerRockHit = samplePlayableSurfaceHeight(
+      0,
+      1.5,
+      -99,
+      rockSkirtTris
+    );
+    expect(centerRockHit).toBeLessThan(bowlFairwayY - 0.02);
+
+    // And the straightaway's own side skirt along x = ±1.0 near z = 1.5 also dips with the bowl!
+    const sideEdgeSkirtVerts = rockSkirtTris
+      .flatMap((t) => [t.a, t.b, t.c])
+      .filter((v) => Math.abs(Math.abs(v[0]) - 1.0) < 0.05 && Math.abs(v[2] - 1.5) < 0.35);
+    expect(sideEdgeSkirtVerts.length).toBeGreaterThan(0);
+    const maxSideEdgeSkirtY = Math.max(...sideEdgeSkirtVerts.map((v) => v[1]));
+    expect(maxSideEdgeSkirtY).toBeLessThan(-0.2);
+    compiledBowl.dispose();
+  });
+
+  it('compiles and simulates mini-ramps (wedge_ramp, bank_ramp), bounce rocks, and speed mounds', () => {
+    const engine = new CourseDesignerEngine(
+      createNewCustomCourse('Ramps And Rocks'),
+      createMemoryStorage()
+    );
+    engine.setObstacleKind('wedge_ramp');
+    engine.placeObstacleAt([0, 0, 0.5], 0);
+    engine.setObstacleKind('bounce_rock');
+    engine.placeObstacleAt([0, 0, -1.2], 0);
+    engine.setObstacleKind('bank_ramp');
+    engine.placeObstacleAt([0.6, 0, -2.0], 45);
+    engine.setObstacleKind('dome_bump');
+    engine.placeObstacleAt([-0.5, 0, 1.6], 0);
+
+    const compiled = compileHole(
+      engine.getActiveHole(),
+      engine.getCourse().environment.terrainColor
+    );
+    const quality = engine.runQualityCheck(compiled);
+    expect(quality.valid).toBe(true);
+    expect(quality.invertedPlayableTris).toBe(0);
+
+    // 1. Verify a ball rolled along -Z climbs the wedge_ramp (y > 0.14)
+    const physics = new PhysicsWorld({
+      triangles: compiled.staticTriangles,
+      cups: [],
+      oobMinY: -4,
+      waterLevel: -2.2,
+    });
+    let rockBounces = 0;
+    physics.onEvent((ev) => {
+      if (ev.type === 'bounce' && ev.material === 'stone') {
+        rockBounces++;
+      }
+    });
+    const rampBall = physics.spawnBall('b-ramp', [0, 0, 1.8]);
+    rampBall.velocity = [0, 0, -2.6];
+    rampBall.atRest = false;
+
+    let maxY = 0;
+    for (let i = 0; i < 240; i++) {
+      physics.step(1 / 240);
+      if (rampBall.position[1] > maxY) maxY = rampBall.position[1];
+    }
+    expect(maxY).toBeGreaterThan(0.14);
+
+    // 2. Verify a ball rolled directly into the bounce_rock at [0, 0, -1.2] ricochets off its stone facets!
+    const rockBall = physics.spawnBall('b-rock', [0, 0, -0.4]);
+    rockBall.velocity = [0, 0, -2.8];
+    rockBall.atRest = false;
+    for (let i = 0; i < 200; i++) {
+      physics.step(1 / 240);
+    }
+    expect(rockBounces).toBeGreaterThan(0);
+    expect(rockBall.position[2]).toBeGreaterThan(-1.2);
+    compiled.dispose();
+  });
+
+  it('removes and restores a bumper wall span between two points on a course piece', () => {
+    const engine = new CourseDesignerEngine(
+      createNewCustomCourse('Wall Span Edit'),
+      createMemoryStorage()
+    );
+
+    // 1. Remove left bumper wall on the starter straightaway between z = +1.0 and z = -1.0
+    engine.setBumperKind('remove_span');
+    engine.placeOrExtendBumperAt([-0.92, 0, 1.0]);
+    expect(engine.getSnapshot().pendingWallPointA).not.toBeNull();
+    expect(engine.getSnapshot().pendingWallPointA!.position[0]).toBeCloseTo(
+      -1.0,
+      2
+    );
+
+    const openingId = engine.placeOrExtendBumperAt([-1.05, 0, -1.0]);
+    expect(openingId).not.toBe('');
+    expect(engine.getSnapshot().pendingWallPointA).toBeNull();
+    expect(engine.getActiveHole().wallOpenings).toHaveLength(1);
+
+    const compiledOpen = compileHole(
+      engine.getActiveHole(),
+      engine.getCourse().environment.terrainColor
+    );
+    const physOpen = new PhysicsWorld({
+      triangles: compiledOpen.staticTriangles,
+      cups: [],
+      oobMinY: -4,
+      waterLevel: -2.2,
+    });
+
+    // Ball rolling toward -X at z = 0 exits right through the removed wall span!
+    const passBall = physOpen.spawnBall('pass', [0, 0, 0]);
+    passBall.velocity = [-2.4, 0, 0];
+    passBall.atRest = false;
+    // Ball rolling toward -X at z = 2.0 bounces off the intact wall outside the opening!
+    const bounceBall = physOpen.spawnBall('bounce', [0, 0, 2.0]);
+    bounceBall.velocity = [-2.4, 0, 0];
+    bounceBall.atRest = false;
+
+    for (let i = 0; i < 240; i++) {
+      physOpen.step(1 / 240);
+    }
+    expect(passBall.position[0]).toBeLessThan(-1.35);
+    expect(bounceBall.position[0]).toBeGreaterThan(-0.98);
+    compiledOpen.dispose();
+
+    // 2. Add a section of the wall back in the middle (z = +0.35 to z = -0.35) -> splits the opening!
+    engine.setBumperKind('add_span');
+    engine.placeOrExtendBumperAt([-1.0, 0, 0.35]);
+    engine.placeOrExtendBumperAt([-1.0, 0, -0.35]);
+    expect(engine.getActiveHole().wallOpenings).toHaveLength(2);
+
+    const compiledSplit = compileHole(
+      engine.getActiveHole(),
+      engine.getCourse().environment.terrainColor
+    );
+    const physSplit = new PhysicsWorld({
+      triangles: compiledSplit.staticTriangles,
+      cups: [],
+      oobMinY: -4,
+      waterLevel: -2.2,
+    });
+    const blockedMid = physSplit.spawnBall('mid', [0, 0, 0]);
+    blockedMid.velocity = [-2.4, 0, 0];
+    blockedMid.atRest = false;
+    for (let i = 0; i < 240; i++) {
+      physSplit.step(1 / 240);
+    }
+    // Restored middle wall blocks the ball at z = 0 again!
+    expect(blockedMid.position[0]).toBeGreaterThan(-0.98);
+    compiledSplit.dispose();
+
+    // 3. Add the entire span back (z = +1.2 to z = -1.2) -> removes both remaining openings!
+    engine.placeOrExtendBumperAt([-1.0, 0, 1.2]);
+    engine.placeOrExtendBumperAt([-1.0, 0, -1.2]);
+    expect(engine.getActiveHole().wallOpenings).toHaveLength(0);
   });
 });

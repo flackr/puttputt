@@ -101,6 +101,8 @@ export interface PolygonVertex {
   z: number;
   y?: number;
   bumperToNext?: boolean;
+  /** Optional quadratic curve control point [cx, cz] (polygon-local XZ) bending the edge to the next vertex */
+  curveControl?: [number, number];
 }
 
 export interface ElevationNode {
@@ -128,6 +130,9 @@ export type ObstacleKind =
   | 'bumper_block'
   | 'bumper_cylinder'
   | 'wedge_ramp'
+  | 'bank_ramp'
+  | 'bounce_rock'
+  | 'dome_bump'
   | 'boost_pad'
   | 'rotating_windmill'
   | 'sliding_gate'
@@ -255,6 +260,16 @@ export interface BumperPath {
   points: Vec3Tuple[];
 }
 
+export interface WallOpening {
+  id: string;
+  /** Start point of the removed perimeter bumper wall span */
+  pointA: Vec3Tuple;
+  /** End point of the removed perimeter bumper wall span */
+  pointB: Vec3Tuple;
+  /** Optional piece, spline, or polygon owner ID to target */
+  ownerId?: string;
+}
+
 export interface HoleDefinition {
   id: string;
   name: string;
@@ -267,6 +282,10 @@ export interface HoleDefinition {
   splines: SplineTrack[];
   polygons: PolygonSurface[];
   bumpers?: BumperPath[];
+  /** Two-point openings where perimeter bumper walls are removed on course pieces */
+  wallOpenings?: WallOpening[];
+  /** Hole-wide elevation sculpt nodes that smoothly deform existing pieces, splines, and polygons */
+  elevationNodes?: ElevationNode[];
   obstacles: ObstacleInstance[];
   props: PropInstance[];
 }

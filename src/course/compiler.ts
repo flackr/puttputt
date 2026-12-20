@@ -10,6 +10,7 @@ import { applyCameraOcclusionFade } from '../scene/camera-occlusion.ts';
 import { createMaterialLibrary, type MaterialLibrary } from '../scene/materials.ts';
 import { buildPropObject } from '../scene/props.ts';
 import {
+  applyHoleElevationSculpt,
   buildAutoJoinedBumpers,
   buildPolygonSurface,
   buildSplineTrack,
@@ -18,6 +19,7 @@ import {
   applyCurbCutouts,
   applyHeightBlendsToOwner,
   applySkirtCutouts,
+  applyWallOpenings,
   clipCurbsByHalfPlaneNear,
   clipTrianglesByHalfPlaneNear,
   resolveHoleJunctions,
@@ -28,6 +30,7 @@ import {
   buildStitchedCurbs,
   computeNormal,
   pushQuad,
+  pushTri,
   type CurbSegment,
   type PieceSocket,
 } from './modular-pieces.ts';
@@ -284,6 +287,134 @@ function appendObstacleTriangles(
         normal: [0, 1, 0],
         material: mat,
       });
+    }
+  } else if (obs.kind === 'wedge_ramp') {
+    const rampMat: SurfaceMaterialId = obs.material ?? 'fairway';
+    const sideMat: SurfaceMaterialId =
+      rampMat === 'fairway' ? 'wood_bumper' : rampMat;
+    const [sx, sy, sz] = obs.size ?? [0.85, 0.22, 0.95];
+    const hx = sx * 0.5;
+    const hz = sz * 0.5;
+    const fl = W(-hx, 0, hz);
+    const fr = W(hx, 0, hz);
+    const bl = W(-hx, sy, -hz);
+    const br = W(hx, sy, -hz);
+    const bbl = W(-hx, 0, -hz);
+    const bbr = W(hx, 0, -hz);
+    // Sloped ramp deck (+Y/+Z), vertical back (-Z), and triangular cheeks (+X/-X)
+    pushQuad(triangles, fl, fr, br, bl, rampMat, true);
+    pushQuad(triangles, bbr, bbl, bl, br, sideMat, false);
+    pushTri(triangles, fr, bbr, br, sideMat, false);
+    pushTri(triangles, fl, bl, bbl, sideMat, false);
+  } else if (obs.kind === 'bank_ramp') {
+    // Compact two-stage banked bumper-ramp rail (balls ride up & bank cleanly back!)
+    const bankMat: SurfaceMaterialId = obs.material ?? 'wood_bumper';
+    const [sx, sy, sz] = obs.size ?? [1.0, 0.22, 0.38];
+    const hx = sx * 0.5;
+    const hz = sz * 0.5;
+    const prof: Array<[number, number]> = [
+      [hz, 0], // front toe
+      [hz * 0.15, sy * 0.36], // lower ramp knee
+      [-hz * 0.55, sy], // upper bank crest
+      [-hz, sy], // back top
+      [-hz, 0], // back bottom
+    ];
+    for (let i = 0; i < prof.length - 1; i++) {
+      const [z0, y0] = prof[i];
+      const [z1, y1] = prof[i + 1];
+      pushQuad(
+        triangles,
+        W(-hx, y0, z0),
+        W(hx, y0, z0),
+        W(hx, y1, z1),
+        W(-hx, y1, z1),
+        bankMat,
+        i < 2
+      );
+    }
+    const r0 = W(hx, prof[0][1], prof[0][0]);
+    const r1 = W(hx, prof[1][1], prof[1][0]);
+    const r2 = W(hx, prof[2][1], prof[2][0]);
+    const r3 = W(hx, prof[3][1], prof[3][0]);
+    const r4 = W(hx, prof[4][1], prof[4][0]);
+    pushTri(triangles, r0, r4, r1, bankMat, false);
+    pushTri(triangles, r1, r4, r2, bankMat, false);
+    pushTri(triangles, r2, r4, r3, bankMat, false);
+
+    const l0 = W(-hx, prof[0][1], prof[0][0]);
+    const l1 = W(-hx, prof[1][1], prof[1][0]);
+    const l2 = W(-hx, prof[2][1], prof[2][0]);
+    const l3 = W(-hx, prof[3][1], prof[3][0]);
+    const l4 = W(-hx, prof[4][1], prof[4][0]);
+    pushTri(triangles, l0, l1, l4, bankMat, false);
+    pushTri(triangles, l1, l2, l4, bankMat, false);
+    pushTri(triangles, l2, l3, l4, bankMat, false);
+  } else if (obs.kind === 'bounce_rock') {
+    // Stylized faceted low-poly bounceable stone rock (deterministic organic facets)
+    const rockMat: SurfaceMaterialId = obs.material ?? 'stone';
+    const [sx, sy, sz] = obs.size ?? [0.6, 0.36, 0.54];
+    const rx = sx * 0.5;
+    const rz = sz * 0.5;
+    const sides = 7;
+    const baseRing: Vec3Tuple[] = [];
+    const midRing: Vec3Tuple[] = [];
+    for (let i = 0; i < sides; i++) {
+      const ang = (i / sides) * Math.PI * 2;
+      const jitter = 0.86 + ((i * 37) % 10) * 0.028;
+      const midJitter = 0.64 + ((i * 53) % 10) * 0.024;
+      const midY = sy * (0.56 + ((i * 19) % 5) * 0.04);
+      baseRing.push(W(Math.cos(ang) * rx * jitter, 0, Math.sin(ang) * rz * jitter));
+      midRing.push(
+        W(
+          Math.cos(ang + 0.16) * rx * midJitter,
+          midY,
+          Math.sin(ang + 0.16) * rz * midJitter
+        )
+      );
+    }
+    const crown = W(rx * 0.06, sy, -rz * 0.05);
+    for (let i = 0; i < sides; i++) {
+      const j = (i + 1) % sides;
+      pushQuad(
+        triangles,
+        baseRing[j],
+        baseRing[i],
+        midRing[i],
+        midRing[j],
+        rockMat,
+        false
+      );
+      pushTri(triangles, midRing[j], midRing[i], crown, rockMat, false);
+    }
+  } else if (obs.kind === 'dome_bump') {
+    // Compact smooth low-poly speed mound / turtle-back bump
+    const domeMat: SurfaceMaterialId = obs.material ?? 'fairway';
+    const [sx, sy, sz] = obs.size ?? [0.85, 0.14, 0.85];
+    const rx = sx * 0.5;
+    const rz = sz * 0.5;
+    const sides = 12;
+    const outerRing: Vec3Tuple[] = [];
+    const innerRing: Vec3Tuple[] = [];
+    for (let i = 0; i < sides; i++) {
+      const ang = (i / sides) * Math.PI * 2;
+      outerRing.push(W(Math.cos(ang) * rx, 0, Math.sin(ang) * rz));
+      innerRing.push(
+        W(Math.cos(ang) * rx * 0.52, sy * 0.72, Math.sin(ang) * rz * 0.52)
+      );
+    }
+    const crown = W(0, sy, 0);
+    for (let i = 0; i < sides; i++) {
+      const j = (i + 1) % sides;
+      pushQuad(
+        triangles,
+        outerRing[j],
+        outerRing[i],
+        innerRing[i],
+        innerRing[j],
+        domeMat,
+        true
+      );
+      pushTri(triangles, innerRing[j], innerRing[i], crown, domeMat, true);
     }
   }
 }
@@ -945,6 +1076,16 @@ export function compileHole(
     );
   }
 
+  // 4. Apply hole-wide elevation sculpt nodes across ALL existing modular pieces, splines & polygons!
+  if (hole.elevationNodes && hole.elevationNodes.length > 0) {
+    clippedCurbs = applyHoleElevationSculpt(
+      ownerTriangles,
+      ownerSkirts,
+      clippedCurbs,
+      hole.elevationNodes
+    );
+  }
+
   for (const tris of ownerTriangles.values()) {
     staticTriangles.push(...tris);
   }
@@ -959,9 +1100,15 @@ export function compileHole(
     ...junctionRes.addedCurbs,
   ];
 
+  // Apply explicit two-point perimeter wall openings (from Course Designer Remove Wall tool)
+  const finalCurbs =
+    hole.wallOpenings && hole.wallOpenings.length > 0
+      ? applyWallOpenings(mergedCurbs, hole.wallOpenings)
+      : mergedCurbs;
+
   // Stitch & miter ALL touching curbs across pieces, splines, and polygons into
   // continuous watertight rails with zero corner notches or doorway overlaps!
-  buildStitchedCurbs(staticTriangles, mergedCurbs);
+  buildStitchedCurbs(staticTriangles, finalCurbs);
 
   // Compile & auto-join standalone line-segment and curved-spline bumper walls!
   if (hole.bumpers && hole.bumpers.length > 0) {

@@ -3,6 +3,7 @@ import type {
   SurfaceMaterialId,
   Vec3Tuple,
 } from '../core/types.ts';
+import type { WallOpening } from './schema.ts';
 import {
   addEdgeSkirt,
   computeNormal,
@@ -816,6 +817,356 @@ export function applyCurbCutouts(
     }
 
     current = nextList;
+  }
+
+  return current;
+}
+
+function projectPointOnSegXZ(
+  px: number,
+  pz: number,
+  a: Vec3Tuple,
+  b: Vec3Tuple
+): { t: number; dist: number; point: Vec3Tuple } {
+  const dx = b[0] - a[0];
+  const dz = b[2] - a[2];
+  const lenSq = dx * dx + dz * dz;
+  const t =
+    lenSq > 1e-8
+      ? Math.max(0, Math.min(1, ((px - a[0]) * dx + (pz - a[2]) * dz) / lenSq))
+      : 0;
+  const cx = a[0] + dx * t;
+  const cy = a[1] + (b[1] - a[1]) * t;
+  const cz = a[2] + dz * t;
+  return {
+    t,
+    dist: Math.hypot(px - cx, pz - cz),
+    point: [cx, cy, cz],
+  };
+}
+
+function lerpCurbPt(seg: CurbSegment, t: number): Vec3Tuple {
+  return [
+    seg.p0[0] + (seg.p1[0] - seg.p0[0]) * t,
+    seg.p0[1] + (seg.p1[1] - seg.p0[1]) * t,
+    seg.p0[2] + (seg.p1[2] - seg.p0[2]) * t,
+  ];
+}
+
+/**
+ * Removes perimeter bumper wall spans specified by two-point `WallOpening`s.
+ * Supports straight walls (mid-wall doorways), curved pieces, splines, and
+ * freeform polygons by tracing the shortest curb path between `pointA` and `pointB`!
+ */
+export function applyWallOpenings(
+  segments: readonly CurbSegment[],
+  openings: readonly WallOpening[]
+): CurbSegment[] {
+  if (openings.length === 0) return [...segments];
+  let current: CurbSegment[] = [...segments];
+
+  for (const opening of openings) {
+    const a = opening.pointA;
+    const b = opening.pointB;
+    if (Math.hypot(b[0] - a[0], b[2] - a[2]) < 0.04) continue;
+
+    // Group segments by ownerId so we can trace connected curb chains on the piece
+    const ownerGroups = new Map<string, number[]>();
+    for (let i = 0; i < current.length; i++) {
+      const oid = current[i].ownerId ?? '__none__';
+      let list = ownerGroups.get(oid);
+      if (!list) {
+        list = [];
+        ownerGroups.set(oid, list);
+      }
+      list.push(i);
+    }
+
+    const findBestOwnerMatch = (
+      oid: string
+    ): {
+      idxA: number;
+      tA: number;
+      distA: number;
+      idxB: number;
+      tB: number;
+      distB: number;
+    } | null => {
+      const indices = ownerGroups.get(oid);
+      if (!indices || indices.length === 0) return null;
+      let idxA = -1;
+      let tA = 0;
+      let distA = Infinity;
+      let idxB = -1;
+      let tB = 0;
+      let distB = Infinity;
+      for (const idx of indices) {
+        const seg = current[idx];
+        const segY = (seg.p0[1] + seg.p1[1]) * 0.5;
+        if (Math.abs(segY - a[1]) <= 0.75) {
+          const pA = projectPointOnSegXZ(a[0], a[2], seg.p0, seg.p1);
+          if (pA.dist < distA) {
+            distA = pA.dist;
+            idxA = idx;
+            tA = pA.t;
+          }
+        }
+        if (Math.abs(segY - b[1]) <= 0.75) {
+          const pB = projectPointOnSegXZ(b[0], b[2], seg.p0, seg.p1);
+          if (pB.dist < distB) {
+            distB = pB.dist;
+            idxB = idx;
+            tB = pB.t;
+          }
+        }
+      }
+      if (idxA < 0 || idxB < 0 || distA > 0.45 || distB > 0.45) return null;
+      return { idxA, tA, distA, idxB, tB, distB };
+    };
+
+    let targetOwner = opening.ownerId;
+    let match = targetOwner ? findBestOwnerMatch(targetOwner) : null;
+    if (!match) {
+      let bestScore = Infinity;
+      for (const oid of ownerGroups.keys()) {
+        const m = findBestOwnerMatch(oid);
+        if (m && m.distA + m.distB < bestScore) {
+          bestScore = m.distA + m.distB;
+          match = m;
+          targetOwner = oid;
+        }
+      }
+    }
+
+    let appliedChainCut = false;
+
+    if (match && targetOwner) {
+      if (match.idxA === match.idxB) {
+        // Both points lie on the exact same curb segment: cleanly carve out [tLo, tHi]!
+        const seg = current[match.idxA];
+        const tLo = Math.min(match.tA, match.tB);
+        const tHi = Math.max(match.tA, match.tB);
+        const replacement: CurbSegment[] = [];
+        if (tLo > 0.005) {
+          replacement.push({
+            ...seg,
+            p0: [...seg.p0],
+            p1: lerpCurbPt(seg, tLo),
+          });
+        }
+        if (tHi < 0.995) {
+          replacement.push({
+            ...seg,
+            p0: lerpCurbPt(seg, tHi),
+            p1: [...seg.p1],
+          });
+        }
+        current.splice(match.idxA, 1, ...replacement);
+        appliedChainCut = true;
+      } else {
+        // Trace the shortest connected curb path along this owner between segA and segB
+        const indices = ownerGroups.get(targetOwner) ?? [];
+        const nodes: Array<{ x: number; z: number }> = [];
+        const findOrAddNode = (pt: Vec3Tuple): number => {
+          for (let i = 0; i < nodes.length; i++) {
+            if (Math.hypot(nodes[i].x - pt[0], nodes[i].z - pt[2]) < 0.08) {
+              return i;
+            }
+          }
+          nodes.push({ x: pt[0], z: pt[2] });
+          return nodes.length - 1;
+        };
+
+        interface GraphEdge {
+          segIdx: number;
+          toNode: number;
+          len: number;
+        }
+        const adj: GraphEdge[][] = [];
+        const segNodes = new Map<number, [number, number, number]>();
+        for (const idx of indices) {
+          const seg = current[idx];
+          const n0 = findOrAddNode(seg.p0);
+          const n1 = findOrAddNode(seg.p1);
+          while (adj.length < nodes.length) adj.push([]);
+          const len = Math.hypot(
+            seg.p1[0] - seg.p0[0],
+            seg.p1[2] - seg.p0[2]
+          );
+          segNodes.set(idx, [n0, n1, len]);
+          if (idx !== match.idxA && idx !== match.idxB) {
+            adj[n0].push({ segIdx: idx, toNode: n1, len });
+            adj[n1].push({ segIdx: idx, toNode: n0, len });
+          }
+        }
+
+        const shortestBetweenNodes = (
+          startNode: number,
+          endNode: number
+        ): { dist: number; segs: number[] } | null => {
+          if (startNode === endNode) return { dist: 0, segs: [] };
+          const dist = new Array<number>(nodes.length).fill(Infinity);
+          const prevNode = new Array<number>(nodes.length).fill(-1);
+          const prevSeg = new Array<number>(nodes.length).fill(-1);
+          const visited = new Array<boolean>(nodes.length).fill(false);
+          dist[startNode] = 0;
+
+          for (let step = 0; step < nodes.length; step++) {
+            let u = -1;
+            let best = Infinity;
+            for (let i = 0; i < nodes.length; i++) {
+              if (!visited[i] && dist[i] < best) {
+                best = dist[i];
+                u = i;
+              }
+            }
+            if (u < 0 || u === endNode) break;
+            visited[u] = true;
+            for (const e of adj[u] ?? []) {
+              const nd = dist[u] + e.len;
+              if (nd < dist[e.toNode]) {
+                dist[e.toNode] = nd;
+                prevNode[e.toNode] = u;
+                prevSeg[e.toNode] = e.segIdx;
+              }
+            }
+          }
+          if (!Number.isFinite(dist[endNode])) return null;
+          const pathSegs: number[] = [];
+          let cur = endNode;
+          while (cur !== startNode && prevNode[cur] >= 0) {
+            pathSegs.push(prevSeg[cur]);
+            cur = prevNode[cur];
+          }
+          return { dist: dist[endNode], segs: pathSegs };
+        };
+
+        const infoA = segNodes.get(match.idxA)!;
+        const infoB = segNodes.get(match.idxB)!;
+        let bestChoice: {
+          totalDist: number;
+          endA: 0 | 1;
+          endB: 0 | 1;
+          midSegs: number[];
+        } | null = null;
+
+        for (const endA of [0, 1] as const) {
+          for (const endB of [0, 1] as const) {
+            const nodeA = endA === 0 ? infoA[0] : infoA[1];
+            const nodeB = endB === 0 ? infoB[0] : infoB[1];
+            const res = shortestBetweenNodes(nodeA, nodeB);
+            if (!res) continue;
+            const partA =
+              endA === 0 ? match.tA * infoA[2] : (1 - match.tA) * infoA[2];
+            const partB =
+              endB === 0 ? match.tB * infoB[2] : (1 - match.tB) * infoB[2];
+            const totalDist = partA + res.dist + partB;
+            if (!bestChoice || totalDist < bestChoice.totalDist) {
+              bestChoice = { totalDist, endA, endB, midSegs: res.segs };
+            }
+          }
+        }
+
+        if (bestChoice) {
+          const removeSet = new Set<number>(bestChoice.midSegs);
+          const nextList: CurbSegment[] = [];
+          for (let i = 0; i < current.length; i++) {
+            if (removeSet.has(i)) continue;
+            const seg = current[i];
+            if (i === match.idxA) {
+              if (bestChoice.endA === 1 && match.tA > 0.005) {
+                nextList.push({
+                  ...seg,
+                  p0: [...seg.p0],
+                  p1: lerpCurbPt(seg, match.tA),
+                });
+              } else if (bestChoice.endA === 0 && match.tA < 0.995) {
+                nextList.push({
+                  ...seg,
+                  p0: lerpCurbPt(seg, match.tA),
+                  p1: [...seg.p1],
+                });
+              }
+            } else if (i === match.idxB) {
+              if (bestChoice.endB === 1 && match.tB > 0.005) {
+                nextList.push({
+                  ...seg,
+                  p0: [...seg.p0],
+                  p1: lerpCurbPt(seg, match.tB),
+                });
+              } else if (bestChoice.endB === 0 && match.tB < 0.995) {
+                nextList.push({
+                  ...seg,
+                  p0: lerpCurbPt(seg, match.tB),
+                  p1: [...seg.p1],
+                });
+              }
+            } else {
+              nextList.push(seg);
+            }
+          }
+          current = nextList;
+          appliedChainCut = true;
+        }
+      }
+    }
+
+    if (!appliedChainCut) {
+      // Fallback: straight line-band cutout along pointA -> pointB
+      const cdx = b[0] - a[0];
+      const cdz = b[2] - a[2];
+      const cLen = Math.hypot(cdx, cdz);
+      if (cLen < 1e-4) continue;
+      const ux = cdx / cLen;
+      const uz = cdz / cLen;
+      const nx = -uz;
+      const nz = ux;
+      const midY = (a[1] + b[1]) * 0.5;
+
+      const nextList: CurbSegment[] = [];
+      for (const seg of current) {
+        if (opening.ownerId && seg.ownerId !== opening.ownerId) {
+          nextList.push(seg);
+          continue;
+        }
+        const segY = (seg.p0[1] + seg.p1[1]) * 0.5;
+        if (Math.abs(segY - midY) > 0.65) {
+          nextList.push(seg);
+          continue;
+        }
+        const d0 = Math.abs((seg.p0[0] - a[0]) * nx + (seg.p0[2] - a[2]) * nz);
+        const d1 = Math.abs((seg.p1[0] - a[0]) * nx + (seg.p1[2] - a[2]) * nz);
+        if (d0 > 0.22 || d1 > 0.22) {
+          nextList.push(seg);
+          continue;
+        }
+        const s0 = (seg.p0[0] - a[0]) * ux + (seg.p0[2] - a[2]) * uz;
+        const s1 = (seg.p1[0] - a[0]) * ux + (seg.p1[2] - a[2]) * uz;
+        const segMin = Math.min(s0, s1);
+        const segMax = Math.max(s0, s1);
+        const pad = 0.02;
+        if (segMax <= -pad || segMin >= cLen + pad) {
+          nextList.push(seg);
+          continue;
+        }
+        if (segMin >= -pad && segMax <= cLen + pad) {
+          continue;
+        }
+        const span = s1 - s0;
+        if (Math.abs(span) < 1e-5) continue;
+        const tA = (0 - s0) / span;
+        const tB = (cLen - s0) / span;
+        const tLo = Math.max(0, Math.min(tA, tB));
+        const tHi = Math.min(1, Math.max(tA, tB));
+        if (tLo > 0.005) {
+          nextList.push({ ...seg, p0: [...seg.p0], p1: lerpCurbPt(seg, tLo) });
+        }
+        if (tHi < 0.995) {
+          nextList.push({ ...seg, p0: lerpCurbPt(seg, tHi), p1: [...seg.p1] });
+        }
+      }
+      current = nextList;
+    }
   }
 
   return current;

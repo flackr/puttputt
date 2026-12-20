@@ -5,7 +5,10 @@ import {
   type PropKind,
 } from '../course/schema.ts';
 import { COURSE_THEMES } from '../course/storage.ts';
-import type { DesignerToolMode } from '../designer/editor-state.ts';
+import type {
+  BumperToolMode,
+  DesignerToolMode,
+} from '../designer/editor-state.ts';
 import { PIECE_PRESETS, type PiecePresetId } from '../designer/piece-palette.ts';
 import type { PolygonPresetId } from '../designer/shape-tools.ts';
 import type { AppStore, AppUiState } from './store.ts';
@@ -43,6 +46,10 @@ const POLYGON_PRESETS: Array<{ id: PolygonPresetId; label: string }> = [
 const OBSTACLE_PRESETS: Array<{ id: ObstacleKind; label: string }> = [
   { id: 'bumper_block', label: 'Wood Bumper' },
   { id: 'bumper_cylinder', label: 'Stone Pillar' },
+  { id: 'wedge_ramp', label: 'Mini Ramp' },
+  { id: 'bank_ramp', label: 'Bumper Ramp' },
+  { id: 'bounce_rock', label: 'Bounce Rock' },
+  { id: 'dome_bump', label: 'Speed Mound' },
   { id: 'boost_pad', label: 'Boost Strip' },
   { id: 'rotating_windmill', label: 'Windmill' },
   { id: 'sliding_gate', label: 'Sliding Gate' },
@@ -172,21 +179,41 @@ function renderSubPalette(state: AppUiState): string {
   }
 
   if (snap.tool === 'place_bumper') {
+    const isSpanMode =
+      snap.bumperKind === 'remove_span' || snap.bumperKind === 'add_span';
+    const hasPointA = Boolean(snap.pendingWallPointA);
     return `
       <div class="des-sub-section">
-        <div class="des-sub-title">Auto-Joining Bumper Walls</div>
+        <div class="des-sub-title">Bumper Walls & Openings</div>
         <div class="des-chip-grid">
           <button class="des-sub-btn ${snap.bumperKind === 'line' ? 'active' : ''}" data-des-bumper="line">Line Wall</button>
           <button class="des-sub-btn ${snap.bumperKind === 'spline' ? 'active' : ''}" data-des-bumper="spline">Spline Wall</button>
+          <button class="des-sub-btn ${snap.bumperKind === 'remove_span' ? 'active' : ''}" data-des-bumper="remove_span">✂ Remove Wall</button>
+          <button class="des-sub-btn ${snap.bumperKind === 'add_span' ? 'active' : ''}" data-des-bumper="add_span">＋ Add Wall Back</button>
         </div>
-        <label class="checkbox-row small">
-          <input id="des-socket-snap" type="checkbox" ${snap.socketSnap ? 'checked' : ''} />
-          <span>🧲 Auto-Join Endpoints</span>
-        </label>
-        <button class="secondary-btn compact-btn" data-action="des-clear-sel">+ Start New Wall</button>
-        <p class="muted small">
-          Click to start & extend wall segments. Touching line & spline bumper endpoints automatically weld into seamless mitered rails!
-        </p>
+        ${
+          isSpanMode
+            ? `
+          <p class="muted small">
+            ${
+              hasPointA
+                ? `<strong>Point A placed</strong> — click <strong>Point B</strong> along the course edge to ${snap.bumperKind === 'remove_span' ? 'remove the bumper wall' : 'add the bumper wall back'}!`
+                : `Click <strong>Point A</strong>, then <strong>Point B</strong> along any course piece edge to ${snap.bumperKind === 'remove_span' ? 'cut out the bumper wall between them' : 'restore or add a bumper wall between them'}.`
+            }
+          </p>
+          ${hasPointA ? '<button class="secondary-btn compact-btn" data-action="des-clear-sel">Cancel Point A</button>' : ''}
+        `
+            : `
+          <label class="checkbox-row small">
+            <input id="des-socket-snap" type="checkbox" ${snap.socketSnap ? 'checked' : ''} />
+            <span>🧲 Auto-Join Endpoints</span>
+          </label>
+          <button class="secondary-btn compact-btn" data-action="des-clear-sel">+ Start New Wall</button>
+          <p class="muted small">
+            Click to start & extend wall segments. Touching line & spline bumper endpoints automatically weld into seamless mitered rails!
+          </p>
+        `
+        }
       </div>
     `;
   }
@@ -196,11 +223,38 @@ function renderSubPalette(state: AppUiState): string {
       (p) =>
         `<button class="des-sub-btn ${snap.polygonPreset === p.id ? 'active' : ''}" data-des-poly="${p.id}">${esc(p.label)}</button>`
     ).join('');
+    const isDraw = snap.polygonDrawMode === 'draw';
     return `
       <div class="des-sub-section">
-        <div class="des-sub-title">Polygons & Flush Traps</div>
+        <div class="des-sub-title">Draw Shapes & Curves</div>
+        <div class="des-chip-grid">
+          <button class="des-sub-btn ${isDraw ? 'active' : ''}" data-des-poly-mode="draw">✏ Draw Points</button>
+          <button class="des-sub-btn ${!isDraw ? 'active' : ''}" data-des-poly-mode="preset">⬟ Stamp Preset</button>
+        </div>
+        ${
+          isDraw
+            ? `
+          <div class="des-chip-grid">
+            <button class="des-sub-btn ${!snap.polygonCurveEdge ? 'active' : ''}" data-des-poly-curve="0">📏 Straight</button>
+            <button class="des-sub-btn ${snap.polygonCurveEdge ? 'active' : ''}" data-des-poly-curve="1">〰 Curved</button>
+          </div>
+          <label class="checkbox-row small">
+            <input id="des-socket-snap" type="checkbox" ${snap.socketSnap ? 'checked' : ''} />
+            <span>🧲 Snap & Auto-Open Self-Join</span>
+          </label>
+          <button class="secondary-btn compact-btn" data-action="des-clear-sel">+ Start New Shape</button>
+        `
+            : ''
+        }
+        <div class="des-sub-title" style="margin-top:6px;">Surface</div>
         <div class="des-chip-grid">${chips}</div>
-        <p class="muted small">Sand, Ice & Boost auto-place flush (0 lip) over greens!</p>
+        <p class="muted small">
+          ${
+            isDraw
+              ? 'Click to add points/curves directly onto the selected shape (or start a new one). Click near an earlier edge to join the shape with itself & remove the dividing wall!'
+              : 'Click anywhere to stamp a preset shape. Switch to Draw Points or Select a vertex to curve any edge or corner!'
+          }
+        </p>
       </div>
     `;
   }
@@ -216,13 +270,13 @@ function renderSubPalette(state: AppUiState): string {
         </div>
         <label class="des-slider-field">
           <span>Height (${snap.sculptDeltaY > 0 ? '+' : ''}${snap.sculptDeltaY.toFixed(2)}m)</span>
-          <input id="des-sculpt-dy" type="range" min="-0.45" max="0.65" step="0.05" value="${snap.sculptDeltaY}" />
+          <input id="des-sculpt-dy" type="range" min="-0.65" max="0.65" step="0.05" value="${snap.sculptDeltaY}" />
         </label>
         <label class="des-slider-field">
           <span>Radius (${snap.sculptRadius.toFixed(2)}m)</span>
           <input id="des-sculpt-rad" type="range" min="0.45" max="3.0" step="0.05" value="${snap.sculptRadius}" />
         </label>
-        <p class="muted small">Click any fairway green to add a smooth mound or bowl.</p>
+        <p class="muted small">Click ANY existing piece, spline, or green to sculpt smooth mounds or bowls — no new piece needed!</p>
       </div>
     `;
   }
@@ -432,29 +486,63 @@ function renderSelectionInspector(state: AppUiState): string {
     `;
   }
 
-  if (sel.kind === 'polygon' || sel.kind === 'polygon_vertex') {
+  if (
+    sel.kind === 'polygon' ||
+    sel.kind === 'polygon_vertex' ||
+    sel.kind === 'polygon_curve'
+  ) {
     const poly = hole.polygons.find((item) => item.id === sel.id);
     if (!poly) return '';
     const v =
-      sel.kind === 'polygon_vertex' && sel.subIndex !== undefined
+      (sel.kind === 'polygon_vertex' || sel.kind === 'polygon_curve') &&
+      sel.subIndex !== undefined
         ? poly.vertices[sel.subIndex]
         : null;
+    const isCurveHandle = sel.kind === 'polygon_curve' && Boolean(v);
+    const hasCurve = Boolean(v?.curveControl);
     return `
       <div class="des-sel-card">
         <div class="des-sel-header">
-          <strong>⬟ ${v ? `Vertex #${(sel.subIndex ?? 0) + 1}/${poly.vertices.length}` : `Polygon (${poly.surface})`}</strong>
+          <strong>⬟ ${
+            isCurveHandle
+              ? `Curve Edge #${(sel.subIndex ?? 0) + 1}`
+              : v
+                ? `Vertex #${(sel.subIndex ?? 0) + 1}/${poly.vertices.length}`
+                : `Shape (${poly.surface})`
+          }</strong>
           <button class="text-btn danger-text" data-action="des-delete-parent">Delete Shape</button>
         </div>
         ${
-          v
+          isCurveHandle && v
             ? `
+          <div class="des-num-grid">
+            ${numField('Curve X', 'cx', poly.position[0] + (v.curveControl?.[0] ?? v.x))}
+            ${numField('Curve Z', 'cz', poly.position[2] + (v.curveControl?.[1] ?? v.z))}
+          </div>
+          ${checkField('Wall on Curved Edge', 'bumperToNext', Boolean(v.bumperToNext))}
+          <div class="des-hole-ops">
+            <button class="secondary-btn compact-btn" data-action="des-toggle-curve">📏 Straighten Edge</button>
+          </div>
+        `
+            : v
+              ? `
           <div class="des-num-grid">
             ${numField('X', 'x', poly.position[0] + v.x)}
             ${numField('Z', 'z', poly.position[2] + v.z)}
           </div>
-          ${checkField('Rail to Next Vertex', 'bumperToNext', Boolean(v.bumperToNext))}
+          ${checkField('Wall to Next Vertex', 'bumperToNext', Boolean(v.bumperToNext))}
+          <div class="des-hole-ops">
+            <button class="secondary-btn compact-btn" data-action="des-toggle-curve">
+              ${hasCurve ? '📏 Straighten Edge' : '〰 Curve Edge'}
+            </button>
+            ${
+              poly.vertices.length >= 3
+                ? '<button class="chip-btn" data-action="des-round-corner">🌀 Round Corner</button>'
+                : ''
+            }
+          </div>
         `
-            : `
+              : `
           <div class="des-num-grid">
             ${numField('X', 'x', poly.position[0])}
             ${numField('Y', 'y', poly.position[1])}
@@ -479,9 +567,9 @@ function renderSelectionInspector(state: AppUiState): string {
           <button class="chip-btn" data-sel-quick-bool="allRails:false">No Walls</button>
         </div>
         <div class="des-hole-ops">
-          <button class="secondary-btn compact-btn" data-action="des-insert-sub">+ Insert Vtx</button>
+          <button class="secondary-btn compact-btn" data-action="des-insert-sub">+ Split Edge</button>
           ${
-            v && poly.vertices.length > 3
+            v && !isCurveHandle && poly.vertices.length > 3
               ? '<button class="chip-btn danger-text" data-action="des-delete-sel">Del Vtx</button>'
               : ''
           }
@@ -545,10 +633,52 @@ function renderSelectionInspector(state: AppUiState): string {
     `;
   }
 
-  if (sel.kind === 'elevation' && sel.subIndex !== undefined) {
-    const poly = hole.polygons.find((item) => item.id === sel.id);
-    const node = poly?.elevationNodes?.[sel.subIndex];
-    if (!poly || !node) return '';
+  if (
+    sel.kind === 'wall_opening' ||
+    sel.kind === 'wall_opening_a' ||
+    sel.kind === 'wall_opening_b'
+  ) {
+    const op = hole.wallOpenings?.find((item) => item.id === sel.id);
+    if (!op) return '';
+    const spanLen = Math.hypot(
+      op.pointB[0] - op.pointA[0],
+      op.pointB[2] - op.pointA[2]
+    );
+    return `
+      <div class="des-sel-card">
+        <div class="des-sel-header">
+          <strong>✂ Wall Opening (${spanLen.toFixed(2)}m)</strong>
+          <button class="text-btn" data-action="des-delete-sel">＋ Restore Wall</button>
+        </div>
+        <div class="des-num-grid">
+          ${numField('A X', 'ax', op.pointA[0])}
+          ${numField('A Z', 'az', op.pointA[2])}
+          ${numField('B X', 'bx', op.pointB[0])}
+          ${numField('B Z', 'bz', op.pointB[2])}
+        </div>
+        <p class="muted small">
+          Drag the two red handles in 3D to widen or narrow the wall gap, or click <strong>Restore Wall</strong> to bring the wall back.
+        </p>
+      </div>
+    `;
+  }
+
+  if (
+    (sel.kind === 'elevation' || sel.kind === 'hole_elevation') &&
+    sel.subIndex !== undefined
+  ) {
+    const poly =
+      sel.kind === 'elevation'
+        ? hole.polygons.find((item) => item.id === sel.id)
+        : null;
+    const node =
+      sel.kind === 'hole_elevation'
+        ? hole.elevationNodes?.[sel.subIndex]
+        : poly?.elevationNodes?.[sel.subIndex];
+    if (!node) return '';
+    const wx = poly ? poly.position[0] + node.x : node.x;
+    const wz = poly ? poly.position[2] + node.z : node.z;
+    const falloff = node.falloff ?? 'smoothstep';
     return `
       <div class="des-sel-card">
         <div class="des-sel-header">
@@ -556,11 +686,19 @@ function renderSelectionInspector(state: AppUiState): string {
           <button class="text-btn danger-text" data-action="des-delete-sel">Delete</button>
         </div>
         <div class="des-num-grid">
-          ${numField('X', 'x', poly.position[0] + node.x)}
-          ${numField('Z', 'z', poly.position[2] + node.z)}
+          ${numField('X', 'x', wx)}
+          ${numField('Z', 'z', wz)}
           ${numField('Height', 'deltaY', node.deltaY, 0.05)}
           ${numField('Radius', 'radius', node.radius, 0.1)}
         </div>
+        <label class="des-inline-field">
+          <span>Profile</span>
+          <select class="select-input compact" data-sel-str="falloff">
+            <option value="smoothstep" ${falloff === 'smoothstep' ? 'selected' : ''}>Smooth Dome</option>
+            <option value="cone" ${falloff === 'cone' ? 'selected' : ''}>Pointed Cone</option>
+            <option value="flat_top" ${falloff === 'flat_top' ? 'selected' : ''}>Flat Plateau</option>
+          </select>
+        </label>
       </div>
     `;
   }
@@ -602,6 +740,13 @@ function renderSelectionInspector(state: AppUiState): string {
         </div>
       `;
     }
+    const showMat =
+      obs.kind === 'wedge_ramp' ||
+      obs.kind === 'bank_ramp' ||
+      obs.kind === 'bounce_rock' ||
+      obs.kind === 'dome_bump' ||
+      obs.kind === 'bumper_block' ||
+      obs.kind === 'bumper_cylinder';
     return `
       <div class="des-sel-card">
         <div class="des-sel-header">
@@ -616,8 +761,24 @@ function renderSelectionInspector(state: AppUiState): string {
           ${obs.speed !== undefined ? numField('Speed', 'speed', obs.speed, 0.15) : ''}
           ${obs.amplitude !== undefined ? numField('Amp', 'amplitude', obs.amplitude, 0.1) : ''}
           ${obs.size ? numField('W', 'sizeX', obs.size[0], 0.1) : ''}
+          ${obs.size ? numField('H', 'sizeY', obs.size[1], 0.05) : ''}
           ${obs.size ? numField('D', 'sizeZ', obs.size[2], 0.1) : ''}
         </div>
+        ${
+          showMat
+            ? `
+          <label class="des-inline-field">
+            <span>Material</span>
+            <select class="select-input compact" data-sel-str="material">
+              <option value="fairway" ${obs.material === 'fairway' ? 'selected' : ''}>Turf Green</option>
+              <option value="wood_bumper" ${(obs.material ?? 'wood_bumper') === 'wood_bumper' ? 'selected' : ''}>Wood Bumper</option>
+              <option value="stone" ${obs.material === 'stone' ? 'selected' : ''}>Stone Rock</option>
+              <option value="ice" ${obs.material === 'ice' ? 'selected' : ''}>Ice</option>
+            </select>
+          </label>
+        `
+            : ''
+        }
       </div>
     `;
   }
@@ -861,6 +1022,12 @@ export function attachDesignerEvents(
         case 'des-insert-sub':
           handlers.designerInsertSubPoint?.();
           return;
+        case 'des-toggle-curve':
+          handlers.designerToggleEdgeCurve?.();
+          return;
+        case 'des-round-corner':
+          handlers.designerRoundCorner?.();
+          return;
       }
     }
 
@@ -902,6 +1069,22 @@ export function attachDesignerEvents(
       return;
     }
 
+    const polyModeBtn = target.closest<HTMLElement>('[data-des-poly-mode]');
+    if (polyModeBtn?.dataset.desPolyMode) {
+      handlers.designerSetPolygonDrawOptions?.({
+        mode: polyModeBtn.dataset.desPolyMode as 'draw' | 'preset',
+      });
+      return;
+    }
+
+    const polyCurveBtn = target.closest<HTMLElement>('[data-des-poly-curve]');
+    if (polyCurveBtn?.dataset.desPolyCurve !== undefined) {
+      handlers.designerSetPolygonDrawOptions?.({
+        curved: polyCurveBtn.dataset.desPolyCurve === '1',
+      });
+      return;
+    }
+
     const polyBtn = target.closest<HTMLElement>('[data-des-poly]');
     if (polyBtn?.dataset.desPoly) {
       handlers.designerSetPolygonPreset?.(
@@ -913,7 +1096,7 @@ export function attachDesignerEvents(
     const bumperBtn = target.closest<HTMLElement>('[data-des-bumper]');
     if (bumperBtn?.dataset.desBumper) {
       handlers.designerSetBumperKind?.(
-        bumperBtn.dataset.desBumper as 'line' | 'spline'
+        bumperBtn.dataset.desBumper as BumperToolMode
       );
       return;
     }

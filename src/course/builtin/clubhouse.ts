@@ -134,7 +134,7 @@ export function createClubhouseCourse(): CourseDefinition {
             id: 'island-lawn',
             position: [0, -0.05, 0],
             surface: 'rough',
-            thickness: 2.35,
+            thickness: 2.75,
             vertices: [
               { x: -9.8, z: 7.4 },
               { x: -11.4, z: 1.2 },
@@ -201,13 +201,6 @@ export function createClubhouseCourse(): CourseDefinition {
           },
         ],
         props: [
-          {
-            id: 'island-base-cliff',
-            kind: 'island_cliff',
-            position: [0, -0.05, 0],
-            scale: [1.0, 1.0, 0.92],
-            color: '#8b6f52',
-          },
           {
             id: 'main-pavilion',
             kind: 'clubhouse_pavilion',

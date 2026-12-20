@@ -35,6 +35,7 @@ import {
   type SavedCourseSummary,
 } from '../course/storage.ts';
 import type {
+  BumperToolMode,
   DesignerSnapshot,
   DesignerToolMode,
   HoleQualityReport,
@@ -172,7 +173,13 @@ export interface UiActionHandlers {
   designerSetTool(tool: DesignerToolMode): void;
   designerSetPiecePreset(preset: PiecePresetId): void;
   designerSetPolygonPreset(preset: PolygonPresetId): void;
-  designerSetBumperKind(kind: 'line' | 'spline'): void;
+  designerSetPolygonDrawOptions(opts: {
+    mode?: 'draw' | 'preset';
+    curved?: boolean;
+  }): void;
+  designerToggleEdgeCurve(): void;
+  designerRoundCorner(): void;
+  designerSetBumperKind(kind: BumperToolMode): void;
   designerSetObstacleKind(kind: ObstacleKind): void;
   designerSetPropKind(kind: PropKind): void;
   designerSetSculptBrush(deltaY: number, radius: number): void;

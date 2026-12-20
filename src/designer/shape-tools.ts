@@ -1,4 +1,13 @@
 import type { SurfaceMaterialId, Vec3Tuple } from '../core/types.ts';
+import {
+  buildPolygonSurface,
+  buildSplineTrack,
+  evalElevation,
+} from '../course/freeform-geometry.ts';
+import {
+  buildModularPiece,
+  type CurbSegment,
+} from '../course/modular-pieces.ts';
 import type {
   BumperPath,
   ElevationNode,
@@ -10,6 +19,7 @@ import type {
   PropKind,
   SplineControlPoint,
   SplineTrack,
+  WallOpening,
 } from '../course/schema.ts';
 
 export type PolygonPresetId =
@@ -148,7 +158,7 @@ export function createPolygonAt(
       id,
       position: [x, -0.06, z],
       surface: 'rough',
-      thickness: 2.35,
+      thickness: 2.75,
       vertices: [
         { x: -4.5, z: 4.0 },
         { x: 4.5, z: 4.0 },
@@ -179,17 +189,240 @@ export function createPolygonAt(
   };
 }
 
+export function createDrawnPolygonStart(
+  preset: PolygonPresetId,
+  pos: Vec3Tuple
+): PolygonSurface {
+  const id = `pg-draw-${Math.random().toString(36).slice(2, 6)}`;
+  const [x, y, z] = pos;
+  const isOverlay =
+    preset === 'sand_overlay' ||
+    preset === 'ice_overlay' ||
+    preset === 'boost_overlay';
+  const surface: SurfaceMaterialId =
+    preset === 'sand_overlay'
+      ? 'sand'
+      : preset === 'ice_overlay'
+        ? 'ice'
+        : preset === 'boost_overlay'
+          ? 'boost'
+          : preset === 'island_lawn'
+            ? 'rough'
+            : 'fairway';
+
+  return {
+    id,
+    position: [
+      x,
+      isOverlay
+        ? Number((y + 0.0015).toFixed(4))
+        : preset === 'island_lawn'
+          ? -0.06
+          : y,
+      z,
+    ],
+    surface,
+    thickness: isOverlay ? 0 : preset === 'island_lawn' ? 2.75 : 0.28,
+    subdivisionSpacing: surface === 'fairway' ? 0.45 : undefined,
+    vertices: [
+      {
+        x: 0,
+        z: 0,
+        bumperToNext: surface === 'fairway',
+      },
+    ],
+    elevationNodes: [],
+  };
+}
+
+/**
+ * Appends a new vertex onto an existing polygon in world space.
+ * - Optionally adds a smooth curve handle on the new incoming edge (`curved = true`).
+ * - If placed near a non-adjacent existing edge/vertex of the SAME polygon
+ *   (self-joining a loop/ring), snaps cleanly onto the seam and opens the walls
+ *   between the two joined segments (`bumperToNext = false`)!
+ */
+export function appendPolygonVertex(
+  poly: PolygonSurface,
+  worldPos: Vec3Tuple,
+  options: { curved?: boolean; selfSnapRadius?: number } = {}
+): { index: number; selfJoined: boolean } {
+  let lx = Number((worldPos[0] - poly.position[0]).toFixed(3));
+  let lz = Number((worldPos[2] - poly.position[2]).toFixed(3));
+  const defaultBumper = poly.surface === 'fairway';
+  let selfJoined = false;
+  let joinedEdgeIdx = -1;
+
+  // Check for self-join against non-adjacent edges when >= 3 vertices exist
+  const snapR = options.selfSnapRadius ?? 0.5;
+  const n = poly.vertices.length;
+  if (snapR > 0 && n >= 3) {
+    let bestDist = snapR;
+    let bestPt: [number, number] | null = null;
+    for (let i = 0; i < n - 1; i++) {
+      // Skip the edge immediately touching the last vertex (n - 1)
+      if (i === n - 2) continue;
+      const a = poly.vertices[i];
+      const b = poly.vertices[(i + 1) % n];
+      const dx = b.x - a.x;
+      const dz = b.z - a.z;
+      const lenSq = dx * dx + dz * dz;
+      const t =
+        lenSq > 1e-6
+          ? Math.max(0, Math.min(1, ((lx - a.x) * dx + (lz - a.z) * dz) / lenSq))
+          : 0;
+      const px = a.x + dx * t;
+      const pz = a.z + dz * t;
+      const dist = Math.hypot(lx - px, lz - pz);
+      if (dist < bestDist) {
+        bestDist = dist;
+        bestPt = [Number(px.toFixed(3)), Number(pz.toFixed(3))];
+        joinedEdgeIdx = i;
+      }
+    }
+    if (bestPt && joinedEdgeIdx >= 0) {
+      lx = bestPt[0];
+      lz = bestPt[1];
+      selfJoined = true;
+    }
+  }
+
+  const prevIdx = poly.vertices.length - 1;
+  poly.vertices.push({
+    x: lx,
+    z: lz,
+    bumperToNext: selfJoined ? false : defaultBumper,
+  });
+  const newIdx = poly.vertices.length - 1;
+
+  if (selfJoined && joinedEdgeIdx >= 0) {
+    // Open the interior wall on BOTH sides of the self-join seam!
+    poly.vertices[joinedEdgeIdx].bumperToNext = false;
+    poly.vertices[newIdx].bumperToNext = false;
+  }
+
+  // Optionally curve the incoming edge (prevIdx -> newIdx) smoothly
+  if (options.curved && prevIdx >= 0) {
+    const a = poly.vertices[prevIdx];
+    const b = poly.vertices[newIdx];
+    const dx = b.x - a.x;
+    const dz = b.z - a.z;
+    const len = Math.hypot(dx, dz);
+    if (len > 0.15) {
+      const mx = (a.x + b.x) * 0.5;
+      const mz = (a.z + b.z) * 0.5;
+      // Bow gently perpendicular to the chord (user can drag the cyan curve handle freely!)
+      const bow = Math.min(0.85, len * 0.24);
+      a.curveControl = [
+        Number((mx - (dz / len) * bow).toFixed(3)),
+        Number((mz + (dx / len) * bow).toFixed(3)),
+      ];
+    }
+  }
+
+  return { index: newIdx, selfJoined };
+}
+
+/**
+ * Toggles an edge (`index -> (index + 1) % n`) between a straight segment and
+ * an editable smooth quadratic curve. Returns `true` if now curved, `false` if straightened.
+ */
+export function togglePolygonEdgeCurve(
+  poly: PolygonSurface,
+  index: number
+): boolean {
+  const n = poly.vertices.length;
+  if (n < 3 || index < 0 || index >= n) return false;
+  const a = poly.vertices[index];
+  const b = poly.vertices[(index + 1) % n];
+  if (a.curveControl) {
+    delete a.curveControl;
+    return false;
+  }
+  const dx = b.x - a.x;
+  const dz = b.z - a.z;
+  const len = Math.hypot(dx, dz) || 1;
+  const bow = Math.min(0.9, Math.max(0.22, len * 0.24));
+  const mx = (a.x + b.x) * 0.5;
+  const mz = (a.z + b.z) * 0.5;
+  a.curveControl = [
+    Number((mx + (dz / len) * bow).toFixed(3)),
+    Number((mz - (dx / len) * bow).toFixed(3)),
+  ];
+  return true;
+}
+
+/**
+ * Converts a sharp polygon corner vertex into a smooth quadratic curve corner
+ * (replaces corner `B` with two tangent endpoints + curve control at `B`).
+ */
+export function roundPolygonCorner(
+  poly: PolygonSurface,
+  index: number,
+  ratio = 0.28
+): number {
+  const n = poly.vertices.length;
+  if (n < 3 || index < 0 || index >= n) return index;
+  const prevIdx = (index - 1 + n) % n;
+  const nextIdx = (index + 1) % n;
+  const a = poly.vertices[prevIdx];
+  const b = poly.vertices[index];
+  const c = poly.vertices[nextIdx];
+  const r = Math.max(0.1, Math.min(0.42, ratio));
+
+  const t1 = {
+    x: Number((b.x + (a.x - b.x) * r).toFixed(3)),
+    z: Number((b.z + (a.z - b.z) * r).toFixed(3)),
+    y: b.y,
+    bumperToNext: b.bumperToNext,
+    curveControl: [b.x, b.z] as [number, number],
+  };
+  const t2 = {
+    x: Number((b.x + (c.x - b.x) * r).toFixed(3)),
+    z: Number((b.z + (c.z - b.z) * r).toFixed(3)),
+    y: b.y,
+    bumperToNext: b.bumperToNext,
+  };
+  poly.vertices.splice(index, 1, t1, t2);
+  return index;
+}
+
 export function insertPolygonVertexAfter(
   poly: PolygonSurface,
   index: number
 ): number {
   const n = poly.vertices.length;
-  if (n < 3) return index;
+  if (n < 2) return index;
   const a = poly.vertices[index];
   const b = poly.vertices[(index + 1) % n];
+  let mx = (a.x + b.x) * 0.5;
+  let mz = (a.z + b.z) * 0.5;
+  if (a.curveControl) {
+    // Split quadratic curve cleanly at t = 0.5 using de Casteljau!
+    const [cx, cz] = a.curveControl;
+    mx = 0.25 * a.x + 0.5 * cx + 0.25 * b.x;
+    mz = 0.25 * a.z + 0.5 * cz + 0.25 * b.z;
+    const c1: [number, number] = [
+      Number(((a.x + cx) * 0.5).toFixed(3)),
+      Number(((a.z + cz) * 0.5).toFixed(3)),
+    ];
+    const c2: [number, number] = [
+      Number(((cx + b.x) * 0.5).toFixed(3)),
+      Number(((cz + b.z) * 0.5).toFixed(3)),
+    ];
+    a.curveControl = c1;
+    const mid = {
+      x: Number(mx.toFixed(3)),
+      z: Number(mz.toFixed(3)),
+      bumperToNext: a.bumperToNext,
+      curveControl: c2,
+    };
+    poly.vertices.splice(index + 1, 0, mid);
+    return index + 1;
+  }
   const mid = {
-    x: Number(((a.x + b.x) * 0.5).toFixed(3)),
-    z: Number(((a.z + b.z) * 0.5).toFixed(3)),
+    x: Number(mx.toFixed(3)),
+    z: Number(mz.toFixed(3)),
     bumperToNext: a.bumperToNext,
   };
   poly.vertices.splice(index + 1, 0, mid);
@@ -230,6 +463,27 @@ export function addElevationNodeToPolygon(
   return poly.elevationNodes.length - 1;
 }
 
+export function addElevationNodeToHole(
+  hole: HoleDefinition,
+  worldX: number,
+  worldZ: number,
+  deltaY = 0.24,
+  radius = 1.15,
+  falloff: ElevationNode['falloff'] = 'smoothstep'
+): number {
+  if (!hole.elevationNodes) {
+    hole.elevationNodes = [];
+  }
+  hole.elevationNodes.push({
+    x: Number(worldX.toFixed(3)),
+    z: Number(worldZ.toFixed(3)),
+    radius,
+    deltaY,
+    falloff,
+  });
+  return hole.elevationNodes.length - 1;
+}
+
 export function createObstacleAt(
   kind: ObstacleKind,
   pos: Vec3Tuple,
@@ -253,6 +507,18 @@ export function createObstacleAt(
     base.radius = 0.22;
     base.height = 0.24;
     base.material = 'stone';
+  } else if (kind === 'wedge_ramp') {
+    base.size = [0.85, 0.22, 0.95];
+    base.material = 'fairway';
+  } else if (kind === 'bank_ramp') {
+    base.size = [1.0, 0.22, 0.38];
+    base.material = 'wood_bumper';
+  } else if (kind === 'bounce_rock') {
+    base.size = [0.6, 0.36, 0.54];
+    base.material = 'stone';
+  } else if (kind === 'dome_bump') {
+    base.size = [0.85, 0.14, 0.85];
+    base.material = 'fairway';
   } else if (kind === 'boost_pad') {
     base.size = [0.8, 0.01, 1.3];
     base.material = 'boost';
@@ -436,4 +702,323 @@ export function findNearestBumperSnapPoint(
     }
   }
   return best;
+}
+
+export interface WallEdgeSnap {
+  position: Vec3Tuple;
+  ownerId: string;
+  material: SurfaceMaterialId;
+  dist: number;
+}
+
+/**
+ * Collects all perimeter edges (both currently walled and open/un-walled) across
+ * every playable modular piece, spline track, and polygon in the hole so the
+ * Remove Wall / Add Wall Back tools snap cleanly to any course edge!
+ */
+export function collectAllHolePerimeterSegments(
+  hole: HoleDefinition
+): CurbSegment[] {
+  const segs: CurbSegment[] = [];
+  const elevNodes = hole.elevationNodes ?? [];
+
+  const lift = (p: Vec3Tuple): Vec3Tuple =>
+    elevNodes.length > 0
+      ? [
+          p[0],
+          Number((p[1] + evalElevation(p[0], p[2], elevNodes)).toFixed(3)),
+          p[2],
+        ]
+      : [Number(p[0].toFixed(3)), Number(p[1].toFixed(3)), Number(p[2].toFixed(3))];
+
+  for (const piece of hole.pieces) {
+    const built = buildModularPiece(
+      {
+        ...piece,
+        bumperLeft: true,
+        bumperRight: true,
+        bumperFront: true,
+        bumperBack: true,
+        bumperInner: true,
+        bumperOuter: true,
+      },
+      { deferCurbs: true }
+    );
+    for (const s of built.curbSegments) {
+      segs.push({
+        ...s,
+        ownerId: piece.id,
+        p0: lift(s.p0),
+        p1: lift(s.p1),
+      });
+    }
+  }
+
+  for (const spline of hole.splines) {
+    const built = buildSplineTrack(
+      {
+        ...spline,
+        startCapBumper: true,
+        endCapBumper: true,
+        points: spline.points.map((pt) => ({
+          ...pt,
+          leftBumper: true,
+          rightBumper: true,
+        })),
+      },
+      { deferCurbs: true }
+    );
+    for (const s of built.curbSegments) {
+      segs.push({
+        ...s,
+        ownerId: spline.id,
+        p0: lift(s.p0),
+        p1: lift(s.p1),
+      });
+    }
+  }
+
+  for (const poly of hole.polygons) {
+    if (poly.surface === 'rough' || poly.surface === 'oob') continue;
+    const built = buildPolygonSurface(
+      {
+        ...poly,
+        vertices: poly.vertices.map((v) => ({ ...v, bumperToNext: true })),
+      },
+      { deferCurbs: true }
+    );
+    for (const s of built.curbSegments) {
+      segs.push({
+        ...s,
+        ownerId: poly.id,
+        p0: lift(s.p0),
+        p1: lift(s.p1),
+      });
+    }
+  }
+
+  return segs;
+}
+
+/**
+ * Snaps a clicked 3D position onto the nearest perimeter wall edge of any
+ * playable course piece, spline, or polygon (with optional preference for the
+ * same owner when picking Point B after Point A).
+ */
+export function snapPointToHoleWallEdge(
+  hole: HoleDefinition,
+  worldPos: Vec3Tuple,
+  preferredOwnerId?: string,
+  maxDist = 0.95
+): WallEdgeSnap | null {
+  const segs = collectAllHolePerimeterSegments(hole);
+  let best: WallEdgeSnap | null = null;
+  let bestScore = maxDist;
+
+  for (const seg of segs) {
+    const dx = seg.p1[0] - seg.p0[0];
+    const dz = seg.p1[2] - seg.p0[2];
+    const lenSq = dx * dx + dz * dz;
+    const t =
+      lenSq > 1e-8
+        ? Math.max(
+            0,
+            Math.min(
+              1,
+              ((worldPos[0] - seg.p0[0]) * dx +
+                (worldPos[2] - seg.p0[2]) * dz) /
+                lenSq
+            )
+          )
+        : 0;
+    const cx = seg.p0[0] + dx * t;
+    const cy = seg.p0[1] + (seg.p1[1] - seg.p0[1]) * t;
+    const cz = seg.p0[2] + dz * t;
+    const dist = Math.hypot(worldPos[0] - cx, worldPos[2] - cz);
+    if (dist > maxDist) continue;
+    const ownerBonus =
+      preferredOwnerId && seg.ownerId === preferredOwnerId ? -0.18 : 0;
+    const score = dist + ownerBonus;
+    if (score < bestScore) {
+      bestScore = score;
+      best = {
+        position: [
+          Number(cx.toFixed(3)),
+          Number(cy.toFixed(3)),
+          Number(cz.toFixed(3)),
+        ],
+        ownerId: seg.ownerId ?? '',
+        material: seg.material,
+        dist,
+      };
+    }
+  }
+
+  return best;
+}
+
+export function createWallOpeningBetweenPoints(
+  pointA: Vec3Tuple,
+  pointB: Vec3Tuple,
+  ownerId?: string
+): WallOpening {
+  return {
+    id: `wo-${Math.random().toString(36).slice(2, 6)}`,
+    pointA: [
+      Number(pointA[0].toFixed(3)),
+      Number(pointA[1].toFixed(3)),
+      Number(pointA[2].toFixed(3)),
+    ],
+    pointB: [
+      Number(pointB[0].toFixed(3)),
+      Number(pointB[1].toFixed(3)),
+      Number(pointB[2].toFixed(3)),
+    ],
+    ...(ownerId ? { ownerId } : {}),
+  };
+}
+
+/**
+ * Restores a bumper wall between two points on a course piece:
+ *  1. First trims, splits, or deletes any overlapping `WallOpening` so the
+ *     piece's native perimeter bumper wall returns cleanly between A and B.
+ *  2. If no opening overlapped, re-enables a matching disabled polygon edge
+ *     (`bumperToNext = true`) or inserts a flush auto-joining bumper wall
+ *     directly along A -> B!
+ */
+export function restoreWallBetweenPoints(
+  hole: HoleDefinition,
+  pointA: Vec3Tuple,
+  pointB: Vec3Tuple,
+  ownerId?: string,
+  material: SurfaceMaterialId = 'wood_bumper'
+): {
+  action: 'restored_opening' | 'enabled_polygon_edge' | 'added_bumper';
+  id?: string;
+} {
+  // 1. Check overlapping WallOpenings first
+  const openings = hole.wallOpenings ?? [];
+  if (openings.length > 0) {
+    let modified = false;
+    const nextOpenings: WallOpening[] = [];
+    for (const op of openings) {
+      if (ownerId && op.ownerId && op.ownerId !== ownerId) {
+        nextOpenings.push(op);
+        continue;
+      }
+      const dx = op.pointB[0] - op.pointA[0];
+      const dz = op.pointB[2] - op.pointA[2];
+      const len = Math.hypot(dx, dz);
+      if (len < 1e-4) {
+        modified = true;
+        continue;
+      }
+      const ux = dx / len;
+      const uz = dz / len;
+      const nx = -uz;
+      const nz = ux;
+      const perpA = Math.abs(
+        (pointA[0] - op.pointA[0]) * nx + (pointA[2] - op.pointA[2]) * nz
+      );
+      const perpB = Math.abs(
+        (pointB[0] - op.pointA[0]) * nx + (pointB[2] - op.pointA[2]) * nz
+      );
+      if (perpA > 0.55 && perpB > 0.55) {
+        nextOpenings.push(op);
+        continue;
+      }
+      const sA =
+        ((pointA[0] - op.pointA[0]) * ux + (pointA[2] - op.pointA[2]) * uz) /
+        len;
+      const sB =
+        ((pointB[0] - op.pointA[0]) * ux + (pointB[2] - op.pointA[2]) * uz) /
+        len;
+      const tLo = Math.max(0, Math.min(sA, sB));
+      const tHi = Math.min(1, Math.max(sA, sB));
+      if (tHi - tLo <= 0.02) {
+        nextOpenings.push(op);
+        continue;
+      }
+
+      modified = true;
+      const lerpOp = (t: number): Vec3Tuple => [
+        Number((op.pointA[0] + dx * t).toFixed(3)),
+        Number((op.pointA[1] + (op.pointB[1] - op.pointA[1]) * t).toFixed(3)),
+        Number((op.pointA[2] + dz * t).toFixed(3)),
+      ];
+      if (tLo <= 0.05 && tHi >= 0.95) {
+        // Fully restored! Drop the opening completely
+      } else if (tLo <= 0.05) {
+        nextOpenings.push({ ...op, pointA: lerpOp(tHi) });
+      } else if (tHi >= 0.95) {
+        nextOpenings.push({ ...op, pointB: lerpOp(tLo) });
+      } else {
+        // Split into two openings leaving a restored wall segment right between A and B!
+        nextOpenings.push({ ...op, pointB: lerpOp(tLo) });
+        nextOpenings.push({
+          id: `wo-${Math.random().toString(36).slice(2, 6)}`,
+          pointA: lerpOp(tHi),
+          pointB: [...op.pointB],
+          ...(op.ownerId ? { ownerId: op.ownerId } : {}),
+        });
+      }
+    }
+    if (modified) {
+      hole.wallOpenings = nextOpenings;
+      return { action: 'restored_opening' };
+    }
+  }
+
+  // 2. Check if A and B span a disabled polygon edge (`bumperToNext === false`)
+  for (const poly of hole.polygons) {
+    if (poly.surface === 'rough' || poly.surface === 'oob') continue;
+    if (ownerId && poly.id !== ownerId) continue;
+    const n = poly.vertices.length;
+    for (let i = 0; i < n; i++) {
+      const v0 = poly.vertices[i];
+      if (v0.bumperToNext) continue;
+      const v1 = poly.vertices[(i + 1) % n];
+      const w0x = poly.position[0] + v0.x;
+      const w0z = poly.position[2] + v0.z;
+      const w1x = poly.position[0] + v1.x;
+      const w1z = poly.position[2] + v1.z;
+      const matchDirect =
+        Math.hypot(pointA[0] - w0x, pointA[2] - w0z) < 0.45 &&
+        Math.hypot(pointB[0] - w1x, pointB[2] - w1z) < 0.45;
+      const matchRev =
+        Math.hypot(pointA[0] - w1x, pointA[2] - w1z) < 0.45 &&
+        Math.hypot(pointB[0] - w0x, pointB[2] - w0z) < 0.45;
+      if (matchDirect || matchRev) {
+        v0.bumperToNext = true;
+        return { action: 'enabled_polygon_edge', id: poly.id };
+      }
+    }
+  }
+
+  // 3. Otherwise place a flush auto-joining bumper wall segment directly along A -> B!
+  if (!hole.bumpers) {
+    hole.bumpers = [];
+  }
+  const bm: BumperPath = {
+    id: `bm-${Math.random().toString(36).slice(2, 6)}`,
+    kind: 'line',
+    material,
+    width: 0.11,
+    height: 0.13,
+    closed: false,
+    points: [
+      [
+        Number(pointA[0].toFixed(3)),
+        Number(pointA[1].toFixed(3)),
+        Number(pointA[2].toFixed(3)),
+      ],
+      [
+        Number(pointB[0].toFixed(3)),
+        Number(pointB[1].toFixed(3)),
+        Number(pointB[2].toFixed(3)),
+      ],
+    ],
+  };
+  hole.bumpers.push(bm);
+  return { action: 'added_bumper', id: bm.id };
 }

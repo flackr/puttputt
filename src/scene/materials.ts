@@ -81,19 +81,70 @@ function createTurfGridTexture(): THREE.DataTexture {
   return tex;
 }
 
+/**
+ * Generates a lightweight 128x128 omnidirectional speed-diamond DataTexture for
+ * boost surfaces (1 tile = 0.5 m x 0.5 m, mobile-safe LinearFilter without mipmaps).
+ */
+function createBoostPadTexture(): THREE.DataTexture {
+  const size = 128;
+  const half = size >> 1;
+  const data = new Uint8Array(size * size * 4);
+
+  for (let y = 0; y < size; y++) {
+    for (let x = 0; x < size; x++) {
+      const idx = (y * size + x) * 4;
+      const dx = Math.abs(x - half) / half;
+      const dy = Math.abs(y - half) / half;
+      const diamond = dx + dy;
+      const onRing =
+        Math.abs(diamond - 0.52) < 0.09 || Math.abs(diamond - 0.96) < 0.08;
+      const onCenter = diamond < 0.18;
+
+      let r = 242;
+      let g = 148;
+      let b = 14;
+      if (onRing || onCenter) {
+        r = 255;
+        g = 236;
+        b = 145;
+      }
+
+      data[idx] = r;
+      data[idx + 1] = g;
+      data[idx + 2] = b;
+      data[idx + 3] = 255;
+    }
+  }
+
+  const tex = new THREE.DataTexture(data, size, size, THREE.RGBAFormat);
+  tex.wrapS = THREE.RepeatWrapping;
+  tex.wrapT = THREE.RepeatWrapping;
+  tex.generateMipmaps = false;
+  tex.minFilter = THREE.LinearFilter;
+  tex.magFilter = THREE.LinearFilter;
+  tex.colorSpace = THREE.SRGBColorSpace;
+  tex.anisotropy = 1;
+  tex.needsUpdate = true;
+  return tex;
+}
+
 export function createMaterialLibrary(
   terrainColorHex = '#7c624c'
 ): MaterialLibrary {
   const surfaces = {} as Record<SurfaceMaterialId, THREE.MeshLambertMaterial>;
   const turfMap = createTurfGridTexture();
+  const boostMap = createBoostPadTexture();
 
   for (const [key, entry] of Object.entries(SURFACE_PALETTE)) {
     const matId = key as SurfaceMaterialId;
     const isFairway = matId === 'fairway';
+    const isBoost = matId === 'boost';
     surfaces[matId] = new THREE.MeshLambertMaterial({
-      // Fairway combines world-space mowed grid texture + strong slope vertex shading
-      color: isFairway ? 0xffffff : entry.color,
+      // Fairway combines world-space mowed grid texture + strong slope vertex shading;
+      // boost uses crisp omnidirectional speed-diamond tiles.
+      color: isFairway || isBoost ? 0xffffff : entry.color,
       ...(isFairway && turfMap ? { map: turfMap } : {}),
+      ...(isBoost && boostMap ? { map: boostMap } : {}),
       flatShading: !isFairway,
       vertexColors: isFairway,
     });
@@ -142,6 +193,7 @@ export function createMaterialLibrary(
         mat.dispose();
       }
       turfMap?.dispose();
+      boostMap?.dispose();
       skirt.dispose();
       cupInner.dispose();
       cupRim.dispose();

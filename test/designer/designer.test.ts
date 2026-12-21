@@ -1148,4 +1148,58 @@ describe('Hybrid 3D Course Designer engine, snapping, craft checks & storage', (
 
     compiled.dispose();
   });
+
+  it('accelerates the ball along its current rolling direction on any boost surface polygon', () => {
+    const engine = new CourseDesignerEngine(
+      createNewCustomCourse('Omnidirectional Boost'),
+      createMemoryStorage()
+    );
+    engine.setPolygonDrawOptions({ mode: 'preset' });
+    engine.setPolygonPreset('boost_overlay');
+    engine.placePolygonAt([0, 0, 0]);
+
+    const compiled = compileHole(
+      engine.getActiveHole(),
+      engine.getCourse().environment.terrainColor
+    );
+
+    const physics = new PhysicsWorld({
+      triangles: compiled.staticTriangles,
+      cups: [],
+      oobMinY: -4,
+      waterLevel: -2.2,
+    });
+
+    // 1. Roll forward (-Z) onto boost polygon -> accelerates along -Z!
+    const ballFwd = physics.spawnBall('fwd', [0, 0, 1.3]);
+    ballFwd.velocity = [0, 0, -1.6];
+    ballFwd.atRest = false;
+    let peakFwd = 0;
+    for (let i = 0; i < 240; i++) {
+      physics.step(1 / 240);
+      if (-ballFwd.velocity[2] > peakFwd) peakFwd = -ballFwd.velocity[2];
+    }
+    expect(peakFwd).toBeGreaterThan(3.0);
+
+    // 2. Roll sideways (+X) onto the exact same boost polygon -> accelerates along +X!
+    const ballSide = physics.spawnBall('side', [-0.6, 0, 0]);
+    ballSide.velocity = [1.5, 0, 0];
+    ballSide.atRest = false;
+    let peakRight = 0;
+    for (let i = 0; i < 140; i++) {
+      physics.step(1 / 240);
+      if (ballSide.velocity[0] > peakRight) peakRight = ballSide.velocity[0];
+    }
+    expect(peakRight).toBeGreaterThan(2.5);
+
+    // 3. Ball trapped bouncing back and forth across the boost pad between side walls
+    //    experiences diminishing boost over time and reliably settles to rest!
+    for (let i = 0; i < 240 * 14; i++) {
+      physics.step(1 / 240);
+      if (ballSide.atRest) break;
+    }
+    expect(ballSide.atRest).toBe(true);
+
+    compiled.dispose();
+  });
 });

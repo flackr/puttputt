@@ -2,6 +2,23 @@ import resolve from '@rollup/plugin-node-resolve';
 import typescript from '@rollup/plugin-typescript';
 import terser from '@rollup/plugin-terser';
 import copy from 'rollup-plugin-copy';
+import {
+  DEFAULT_COURSES_DIR,
+  generateBuiltinCourses,
+} from './scripts/generate-builtin-courses.mjs';
+
+function builtinCoursesPlugin() {
+  return {
+    name: 'puttputt-builtin-courses',
+    buildStart() {
+      const result = generateBuiltinCourses();
+      this.addWatchFile(DEFAULT_COURSES_DIR);
+      for (const file of result.files) {
+        this.addWatchFile(file);
+      }
+    },
+  };
+}
 
 export default [
   {
@@ -13,6 +30,7 @@ export default [
       sourcemap: true,
     },
     plugins: [
+      builtinCoursesPlugin(),
       resolve({ browser: true }),
       typescript(),
       terser(),

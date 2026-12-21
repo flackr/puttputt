@@ -77,13 +77,14 @@ export interface CompiledHole {
 
 function buildBufferGeometryFromTriangles(
   triangles: PhysicsTriangle[],
-  smoothSlopeShading = false
+  smoothSlopeShading = false,
+  uvScale = 0
 ): THREE.BufferGeometry {
   const positions = new Float32Array(triangles.length * 9);
   const normals = new Float32Array(triangles.length * 9);
-  const uvs = smoothSlopeShading
-    ? new Float32Array(triangles.length * 6)
-    : null;
+  const effectiveUvScale = uvScale > 0 ? uvScale : smoothSlopeShading ? 1 : 0;
+  const uvs =
+    effectiveUvScale > 0 ? new Float32Array(triangles.length * 6) : null;
 
   // For smooth turf fairways, accumulate shared-vertex normals so mounds & splines
   // render smoothly without jagged triangle crease lines!
@@ -138,9 +139,8 @@ function buildBufferGeometryFromTriangles(
 
       if (uvs) {
         const uvOff = i * 6 + vIdx * 2;
-        // 1.0 m world-space tile -> crisp 0.5 m mowed checkerboard grid squares
-        uvs[uvOff] = v[0];
-        uvs[uvOff + 1] = v[2];
+        uvs[uvOff] = v[0] * effectiveUvScale;
+        uvs[uvOff + 1] = v[2] * effectiveUvScale;
       }
 
       const n = normalAccum ? (normalAccum.get(vKey(v)) ?? t.normal) : t.normal;
@@ -1524,7 +1524,12 @@ export function compileHole(
   const geometriesToDispose: THREE.BufferGeometry[] = [];
 
   for (const [matId, tris] of buckets.entries()) {
-    const geo = buildBufferGeometryFromTriangles(tris, matId === 'fairway');
+    const uvScale = matId === 'fairway' ? 1 : matId === 'boost' ? 2 : 0;
+    const geo = buildBufferGeometryFromTriangles(
+      tris,
+      matId === 'fairway',
+      uvScale
+    );
     geometriesToDispose.push(geo);
     const mesh = new THREE.Mesh(geo, materials.surfaces[matId]);
     mesh.receiveShadow = true;

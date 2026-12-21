@@ -1,4 +1,5 @@
 node_modules/
 dist/
+src/course/builtin/generated-courses.ts
 .DS_Store
 *.log

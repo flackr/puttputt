@@ -4,10 +4,16 @@
   "description": "Multiplayer 3D mini-golf web game with WebXR, mouse, touch & motion controls powered by Lobby",
   "type": "module",
   "scripts": {
+    "sync-courses": "node scripts/generate-builtin-courses.mjs",
+    "postinstall": "node scripts/generate-builtin-courses.mjs",
+    "prebuild": "npm run sync-courses",
     "build": "rollup -c rollup.config.js",
+    "predev": "npm run sync-courses",
     "dev": "rollup -c rollup.config.js -w",
     "serve": "node scripts/serve.mjs",
+    "pretest": "npm run sync-courses",
     "test": "node --experimental-vm-modules node_modules/jest/bin/jest.js",
+    "prelint": "npm run sync-courses",
     "lint": "eslint \"src/**/*.ts\" \"test/**/*.ts\"",
     "lint:fix": "eslint \"src/**/*.ts\" \"test/**/*.ts\" --fix",
     "format": "prettier \"src/**/*\" \"test/**/*\" --write"

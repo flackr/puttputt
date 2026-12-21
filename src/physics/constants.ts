@@ -99,7 +99,7 @@ export const SURFACE_PHYSICS: Record<SurfaceMaterialId, SurfacePhysicsProps> = {
     staticSlopeThreshold: 0.035,
     restitution: 0.42,
     tangentialDamping: 0.04,
-    boostAccel: 6.5,
+    boostAccel: 8.5,
   },
   oob: {
     rollingFriction: 0.15,

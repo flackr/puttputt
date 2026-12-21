@@ -203,7 +203,7 @@ The Course Designer runs directly inside the 3D Three.js viewport and supports *
 
 ## 5. Course Storage, Import/Export & Lobby Sync (`src/course/storage.ts`)
 
-1. **Built-in Courses:** Bundled in `src/course/builtin/` (always available offline).
+1. **Built-in Courses:** Bundled in `src/course/builtin/` (always available offline). To feature any exported Course Designer `.puttputt.json` (or `.json`) file, simply drop it into `courses/` at the repository root — `scripts/generate-builtin-courses.mjs` automatically detects it during `lint`, `test`, `dev`, and `build` and registers it in `BUILTIN_COURSES` (`src/course/builtin/catalog.ts`).
 2. **Local Custom Courses (`localStorage`):** Saved under namespaced keys (`puttputt:courses:v1:<id>` + index) with auto-save draft recovery in the Course Designer.
 3. **JSON File Import / Export:** Download any custom course as `<slug>.puttputt.json` and import via file picker or drag-and-drop (validated & sanitized by `validateCourseDefinition()`).
 4. **Zero-Upload Multiplayer Sharing via Lobby:**

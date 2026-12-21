@@ -51,6 +51,10 @@ npm run lint       # Runs ESLint
 npm run format     # Formats src/ and test/ with Prettier
 ```
 
+### Featuring Custom Courses
+
+To include a course created in the in-game Course Designer as a built-in course, export it (`.puttputt.json`) and drop the file into [`courses/`](courses/README.md). The build, test, and lint scripts automatically detect all `*.json` files in `courses/`, validate and compile every hole, and register them in the built-in catalog.
+
 ## License
 
 See [LICENSE](LICENSE).

@@ -50,6 +50,8 @@ export interface BallState {
   sleepTimer: number;
   slowSettleTimer: number;
   cupSettleTimer: number;
+  /** Cumulative active boost duration (sec) used during the current shot; fades to 0% so balls always settle */
+  boostTimeUsed: number;
   strikeCooldown: number;
   strokes: number;
 }
@@ -164,6 +166,7 @@ export class PhysicsWorld {
       sleepTimer: 0,
       slowSettleTimer: 0,
       cupSettleTimer: 0,
+      boostTimeUsed: 0,
       strikeCooldown: 0,
       strokes: 0,
     };
@@ -194,6 +197,7 @@ export class PhysicsWorld {
     ball.sleepTimer = 0;
     ball.slowSettleTimer = 0;
     ball.cupSettleTimer = 0;
+    ball.boostTimeUsed = 0;
     ball.strikeCooldown = 0.2;
     if (resetStrokes) {
       ball.strokes = 0;
@@ -224,6 +228,7 @@ export class PhysicsWorld {
     ball.sleepTimer = 0;
     ball.slowSettleTimer = 0;
     ball.cupSettleTimer = 0;
+    ball.boostTimeUsed = 0;
     ball.strikeCooldown = 0.25;
   }
 
@@ -286,6 +291,7 @@ export class PhysicsWorld {
     ball.atRest = false;
     ball.sleepTimer = 0;
     ball.slowSettleTimer = 0;
+    ball.boostTimeUsed = 0;
     if (countStroke) {
       ball.strokes++;
     }
@@ -314,6 +320,7 @@ export class PhysicsWorld {
     ball.strokes++;
     ball.sleepTimer = 0;
     ball.slowSettleTimer = 0;
+    ball.boostTimeUsed = 0;
 
     this.emit({
       type: 'putt',
@@ -363,6 +370,7 @@ export class PhysicsWorld {
     ball.groundMaterial = 'fairway';
     ball.sleepTimer = 0;
     ball.slowSettleTimer = 0;
+    ball.boostTimeUsed = 0;
     ball.strokes++;
     this.emit({ type: 'oob', ballId: ball.id, reason });
   }
@@ -563,12 +571,6 @@ export class PhysicsWorld {
 
       if (ny > 0.45) {
         recordGroundContact(nx, ny, nz, tri.material);
-
-        if (props.boostAccel && tri.boostDirection) {
-          ball.velocity[0] += tri.boostDirection[0] * props.boostAccel * dt;
-          ball.velocity[1] += tri.boostDirection[1] * props.boostAccel * dt;
-          ball.velocity[2] += tri.boostDirection[2] * props.boostAccel * dt;
-        }
       }
 
       remainingDt *= 1 - hitT;
@@ -663,12 +665,6 @@ export class PhysicsWorld {
 
         if (ny > 0.45) {
           recordGroundContact(nx, ny, nz, tri.material);
-
-          if (props.boostAccel && tri.boostDirection) {
-            ball.velocity[0] += tri.boostDirection[0] * props.boostAccel * dt;
-            ball.velocity[1] += tri.boostDirection[1] * props.boostAccel * dt;
-            ball.velocity[2] += tri.boostDirection[2] * props.boostAccel * dt;
-          }
         }
       }
     }
@@ -701,12 +697,38 @@ export class PhysicsWorld {
 
       if (tSpeed > 1e-6) {
         const effectiveMu = computeEffectiveRollingFriction(props, tSpeed);
-        const decel = (effectiveMu * GRAVITY * ny + 0.11 * tSpeed) * dt;
-        const nextSpeed = Math.max(0, tSpeed - decel);
-        const ratio = nextSpeed / tSpeed;
-        ball.velocity[0] = tvx * ratio + vn * nx;
-        ball.velocity[1] = tvy * ratio + vn * ny;
-        ball.velocity[2] = tvz * ratio + vn * nz;
+        const frictionDecel = (effectiveMu * GRAVITY * ny + 0.11 * tSpeed) * dt;
+        if (props.boostAccel && tSpeed > 0.025) {
+          // Omnidirectional turbo boost along current rolling direction, diminishing
+          // smoothly over cumulative boost time in a single shot (full for 1.0s,
+          // fading to 0% by 2.6s) so balls trapped bouncing over a pad always settle!
+          const BOOST_FULL_SEC = 1.0;
+          const BOOST_FADE_SEC = 1.6;
+          const BOOST_SOFT_CAP = 7.5;
+          const decay = Math.max(
+            0,
+            1 - Math.max(0, ball.boostTimeUsed - BOOST_FULL_SEC) / BOOST_FADE_SEC
+          );
+          ball.boostTimeUsed += dt;
+
+          const capFactor = Math.max(
+            0,
+            Math.min(1, (BOOST_SOFT_CAP - tSpeed) / 1.5)
+          );
+          const accelDelta = props.boostAccel * capFactor * decay * dt;
+          const dragDelta = frictionDecel * (1 - decay);
+          const nextSpeed = Math.max(0, tSpeed + accelDelta - dragDelta);
+          const ratio = nextSpeed / tSpeed;
+          ball.velocity[0] = tvx * ratio + vn * nx;
+          ball.velocity[1] = tvy * ratio + vn * ny;
+          ball.velocity[2] = tvz * ratio + vn * nz;
+        } else {
+          const nextSpeed = Math.max(0, tSpeed - frictionDecel);
+          const ratio = nextSpeed / tSpeed;
+          ball.velocity[0] = tvx * ratio + vn * nx;
+          ball.velocity[1] = tvy * ratio + vn * ny;
+          ball.velocity[2] = tvz * ratio + vn * nz;
+        }
       }
 
       // Two-tier sleep detection:
@@ -753,6 +775,7 @@ export class PhysicsWorld {
         ball.atRest = true;
         ball.sleepTimer = 0;
         ball.slowSettleTimer = 0;
+        ball.boostTimeUsed = 0;
         ball.lastSafePosition[0] = ball.position[0];
         ball.lastSafePosition[1] = ball.position[1];
         ball.lastSafePosition[2] = ball.position[2];

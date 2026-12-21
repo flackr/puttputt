@@ -49,5 +49,7 @@ export interface PhysicsTriangle {
   nonWalkable?: boolean;
   /** True for bumper bottom caps so standing over a bumper stays supported at green height */
   walkableBase?: boolean;
+  /** True for non-course structures (e.g. pedestrian walkways) so stopping on them resets OOB */
+  offCourse?: boolean;
   boostDirection?: Vec3Tuple;
 }

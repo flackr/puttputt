@@ -59,6 +59,8 @@ export interface BallState {
   grounded: boolean;
   groundNormal: Vec3Tuple;
   groundMaterial: SurfaceMaterialId;
+  /** True when currently resting on an off-course structure (e.g. walkway, boulder, rough) */
+  groundOffCourse?: boolean;
   sleepTimer: number;
   slowSettleTimer: number;
   cupSettleTimer: number;
@@ -102,12 +104,13 @@ export interface PhysicsWorldConfig {
   resetWhenStoppedOffGreen?: boolean;
 }
 
-function isOffGreenMaterial(material: SurfaceMaterialId): boolean {
-  return material === 'rough' || material === 'oob' || material === 'water';
-}
-
 function isPlayableGreenMaterial(material: SurfaceMaterialId): boolean {
-  return !isOffGreenMaterial(material);
+  return (
+    material === 'fairway' ||
+    material === 'sand' ||
+    material === 'ice' ||
+    material === 'boost'
+  );
 }
 
 /**
@@ -189,6 +192,7 @@ export class PhysicsWorld {
       grounded: true,
       groundNormal: [0, 1, 0],
       groundMaterial: 'fairway',
+      groundOffCourse: false,
       sleepTimer: 0,
       slowSettleTimer: 0,
       cupSettleTimer: 0,
@@ -226,6 +230,7 @@ export class PhysicsWorld {
     ball.sunkCupId = null;
     ball.grounded = true;
     ball.groundMaterial = 'fairway';
+    ball.groundOffCourse = false;
     ball.sleepTimer = 0;
     ball.slowSettleTimer = 0;
     ball.cupSettleTimer = 0;
@@ -264,6 +269,7 @@ export class PhysicsWorld {
     ball.sunkCupId = null;
     ball.grounded = false;
     ball.groundMaterial = 'fairway';
+    ball.groundOffCourse = false;
     ball.sleepTimer = 0;
     ball.slowSettleTimer = 0;
     ball.cupSettleTimer = 0;
@@ -318,6 +324,7 @@ export class PhysicsWorld {
     ball.groundNormal[1] = 1;
     ball.groundNormal[2] = 0;
     ball.groundMaterial = 'fairway';
+    ball.groundOffCourse = false;
     ball.sleepTimer = 0;
     ball.slowSettleTimer = 0;
     ball.cupSettleTimer = 0;
@@ -389,6 +396,7 @@ export class PhysicsWorld {
     ball.groundNormal[1] = 1;
     ball.groundNormal[2] = 0;
     ball.groundMaterial = 'fairway';
+    ball.groundOffCourse = false;
     ball.sleepTimer = 0;
     ball.slowSettleTimer = 0;
     ball.cupSettleTimer = 0;
@@ -516,7 +524,7 @@ export class PhysicsWorld {
   applyBallImpulse(id: string, velocity: Vec3Tuple, countStroke = true): void {
     const ball = this.balls.get(id);
     if (!ball || ball.sunk) return;
-    if (isPlayableGreenMaterial(ball.groundMaterial)) {
+    if (!ball.groundOffCourse && isPlayableGreenMaterial(ball.groundMaterial)) {
       ball.lastSafePosition[0] = ball.position[0];
       ball.lastSafePosition[1] = ball.position[1];
       ball.lastSafePosition[2] = ball.position[2];
@@ -549,7 +557,8 @@ export class PhysicsWorld {
     const prevSafeX = ball.position[0];
     const prevSafeY = ball.position[1];
     const prevSafeZ = ball.position[2];
-    const wasOnGreen = isPlayableGreenMaterial(ball.groundMaterial);
+    const wasOnGreen =
+      !ball.groundOffCourse && isPlayableGreenMaterial(ball.groundMaterial);
 
     const result = resolvePutterImpact(putter, ball, false);
     if (!result || !result.struck) return false;
@@ -673,6 +682,7 @@ export class PhysicsWorld {
     ball.atRest = true;
     ball.grounded = true;
     ball.groundMaterial = 'fairway';
+    ball.groundOffCourse = false;
     ball.sleepTimer = 0;
     ball.slowSettleTimer = 0;
     ball.stuckAnchorPos[0] = ball.position[0];
@@ -714,21 +724,15 @@ export class PhysicsWorld {
       nx: number,
       ny: number,
       nz: number,
-      material: SurfaceMaterialId
+      material: SurfaceMaterialId,
+      offCourse = false
     ) => {
       if (ny <= 0.45) return;
       // Strongly prefer actual playable ground surfaces over curb/wall bevels so a
       // ball resting right against a wood bumper on a banked ramp stays ON the green!
       // (Sand/ice/boost are imprinted directly into the fairway mesh so they never overlap.)
-      const priority =
-        material === 'fairway' ||
-        material === 'sand' ||
-        material === 'ice' ||
-        material === 'boost'
-          ? 2
-          : material === 'rough'
-            ? 1
-            : 0;
+      const playable = !offCourse && isPlayableGreenMaterial(material);
+      const priority = playable ? 2 : material === 'rough' ? 1 : 0;
       if (
         !ball.grounded ||
         priority > bestGroundPriority ||
@@ -741,6 +745,7 @@ export class PhysicsWorld {
         ball.groundNormal[1] = ny;
         ball.groundNormal[2] = nz;
         ball.groundMaterial = material;
+        ball.groundOffCourse = !playable;
       }
     };
 
@@ -884,7 +889,7 @@ export class PhysicsWorld {
       }
 
       if (ny > 0.45) {
-        recordGroundContact(nx, ny, nz, tri.material);
+        recordGroundContact(nx, ny, nz, tri.material, Boolean(tri.offCourse));
       }
 
       remainingDt *= 1 - hitT;
@@ -1077,11 +1082,11 @@ export class PhysicsWorld {
         ball.sleepTimer >= SLEEP_DURATION_SEC ||
         ball.slowSettleTimer >= SLOW_SETTLE_DURATION_SEC
       ) {
-        // If the ball came to rest OFF the playable green (e.g. on rough/lawn/prop),
+        // If the ball came to rest OFF the playable green (e.g. on rough/walkway/prop),
         // automatically reset it back onto the green!
         if (
           this.resetWhenStoppedOffGreen &&
-          !isPlayableGreenMaterial(ball.groundMaterial)
+          (ball.groundOffCourse || !isPlayableGreenMaterial(ball.groundMaterial))
         ) {
           this.resetBallOob(ball, 'off_green');
           return;
@@ -1147,7 +1152,9 @@ export class PhysicsWorld {
       if (ball.stuckTimer >= 1.5) {
         if (
           this.resetWhenStoppedOffGreen &&
-          (!ball.grounded || !isPlayableGreenMaterial(ball.groundMaterial))
+          (!ball.grounded ||
+            ball.groundOffCourse ||
+            !isPlayableGreenMaterial(ball.groundMaterial))
         ) {
           this.resetBallOob(ball, 'off_green');
           return;

@@ -833,7 +833,13 @@ export function buildSplineTrack(
       distSinceSupport += segRun;
     }
 
-    return { surfaceTriangles, skirtTriangles, curbSegments };
+    // Pedestrian walkways are off-course structures: balls coming to rest on any
+    // walkway (even if styled with sand/fairway) reset OOB just like off-green terrain.
+    for (const tri of surfaceTriangles) {
+      tri.offCourse = true;
+    }
+
+    return { surfaceTriangles, skirtTriangles, curbSegments, cliffEdgeTriangles };
   }
 
   // Specialized 3D cross-section spline profiles: guided `half_pipe` chute & enclosed `tube`!

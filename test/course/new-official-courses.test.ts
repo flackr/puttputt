@@ -604,6 +604,30 @@ describe('Alpine Peaks & Sunset Canyon official courses and new Designer feature
     expect(wk?.walkwaySupports).toBe(false);
     expect(wk?.walkwayGroundBorder).toBe('bumper');
 
+    // 5. Walkways are off-course: a ball coming to rest on a walkway resets OOB (+1 stroke)
+    const walkWorld = new PhysicsWorld({
+      triangles: compiled.staticTriangles,
+      cups: [],
+      oobMinY: -5,
+    });
+    const oobReasons: string[] = [];
+    walkWorld.onEvent((ev) => {
+      if (ev.type === 'oob') oobReasons.push(ev.reason);
+    });
+    const wb = walkWorld.spawnBall('p1', [0, 0, 3.2]);
+    wb.lastSafePosition = [0, 0.025, 0]; // safe fairway spot
+    wb.position = [0, 1.32, -1.6]; // dropped onto the elevated walkway deck
+    wb.velocity = [0, -0.1, 0];
+    wb.atRest = false;
+    wb.strokes = 1;
+    for (let s = 0; s < 240 * 4; s++) {
+      walkWorld.step(1 / 240);
+      if (oobReasons.length > 0) break;
+    }
+    expect(oobReasons).toContain('off_green');
+    expect(wb.strokes).toBe(2);
+    expect(wb.position[2]).toBeCloseTo(0, 3);
+
     compiled.dispose();
   });
 

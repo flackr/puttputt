@@ -1,0 +1,2090 @@
+{
+  "schemaVersion": 1,
+  "id": "coastal-breeze",
+  "name": "Coastal Breeze",
+  "author": "PuttPutt",
+  "description": "Sunny 9-hole seaside mini-golf featuring doglegs, twin ridges, a rotating windmill, sweeping S-curve, open-water tidepool bridge, and cliffside finale.",
+  "theme": "coastal",
+  "updatedAt": 1734739200000,
+  "environment": {
+    "skyTopColor": "#2a90d9",
+    "skyHorizonColor": "#cdeeff",
+    "fogColor": "#cdeeff",
+    "fogNear": 32,
+    "fogFar": 105,
+    "sunDirection": [
+      0.66,
+      0.56,
+      0.5
+    ],
+    "sunColor": "#fff6e0",
+    "ambientColor": "#9dd5f7",
+    "waterLevel": -2.2,
+    "waterColor": "#2596be",
+    "terrainColor": "#8d6e52"
+  },
+  "holes": [
+    {
+      "id": "cb-hole-1",
+      "name": "Harbor Warmup",
+      "par": 2,
+      "oobMinY": -3,
+      "tee": {
+        "position": [
+          0,
+          0,
+          2.4
+        ],
+        "yawDeg": 0
+      },
+      "cups": [
+        {
+          "id": "cb-h1-cup",
+          "position": [
+            0,
+            0,
+            -2.6
+          ],
+          "flagColor": "#ef4444"
+        }
+      ],
+      "pieces": [
+        {
+          "id": "h1-main",
+          "kind": "straight",
+          "position": [
+            0,
+            0,
+            3.2
+          ],
+          "yawDeg": 0,
+          "length": 6.8,
+          "width": 2.1,
+          "bumperLeft": true,
+          "bumperRight": true,
+          "bumperBack": true,
+          "bumperFront": true
+        }
+      ],
+      "splines": [],
+      "polygons": [
+        {
+          "id": "h1-lawn",
+          "position": [
+            0,
+            -0.06,
+            0
+          ],
+          "surface": "rough",
+          "thickness": 2.75,
+          "vertices": [
+            {
+              "x": 6.78,
+              "z": -0.2
+            },
+            {
+              "x": 4.97,
+              "z": 3.64
+            },
+            {
+              "x": 2.1,
+              "z": 6.66
+            },
+            {
+              "x": -1.9,
+              "z": 6.01
+            },
+            {
+              "x": -5.49,
+              "z": 4.04
+            },
+            {
+              "x": -6.14,
+              "z": -0.2
+            },
+            {
+              "x": -5.49,
+              "z": -4.44
+            },
+            {
+              "x": -1.9,
+              "z": -6.41
+            },
+            {
+              "x": 2.1,
+              "z": -7.06
+            },
+            {
+              "x": 4.97,
+              "z": -4.04
+            }
+          ]
+        }
+      ],
+      "obstacles": [
+        {
+          "id": "h1-bank",
+          "kind": "bumper_block",
+          "position": [
+            -0.28,
+            0,
+            -0.15
+          ],
+          "yawDeg": 24,
+          "size": [
+            0.95,
+            0.15,
+            0.16
+          ],
+          "material": "wood_bumper"
+        }
+      ],
+      "props": [
+        {
+          "id": "h1-palm-1",
+          "kind": "palm_tree",
+          "position": [
+            -4.608,
+            -0.06,
+            -3.736
+          ],
+          "yawDeg": 35,
+          "scale": 1.05
+        },
+        {
+          "id": "h1-palm-2",
+          "kind": "palm_tree",
+          "position": [
+            4.608,
+            -0.06,
+            -2.58
+          ],
+          "yawDeg": 145,
+          "scale": 0.98
+        },
+        {
+          "id": "h1-pine-1",
+          "kind": "pine_tree",
+          "position": [
+            -4.352,
+            -0.06,
+            3.0639999999999996
+          ],
+          "scale": 1
+        },
+        {
+          "id": "h1-boulder-1",
+          "kind": "boulder",
+          "position": [
+            4.096,
+            -0.06,
+            3.336
+          ],
+          "yawDeg": 40,
+          "scale": 0.95
+        },
+        {
+          "id": "h1-lantern-1",
+          "kind": "lantern",
+          "position": [
+            -2.8800000000000003,
+            -0.06,
+            -4.416
+          ]
+        },
+        {
+          "id": "h1-flowers-1",
+          "kind": "flower_cluster",
+          "position": [
+            2.688,
+            -0.06,
+            -4.143999999999999
+          ],
+          "color": "#fbbf24"
+        }
+      ]
+    },
+    {
+      "id": "cb-hole-2",
+      "name": "Lighthouse Dogleg",
+      "par": 3,
+      "oobMinY": -3,
+      "tee": {
+        "position": [
+          0,
+          0,
+          2.2
+        ],
+        "yawDeg": 0
+      },
+      "cups": [
+        {
+          "id": "cb-h2-cup",
+          "position": [
+            4.8,
+            0,
+            -3.4
+          ],
+          "flagColor": "#f59e0b"
+        }
+      ],
+      "pieces": [
+        {
+          "id": "h2-entry",
+          "kind": "straight",
+          "position": [
+            0,
+            0,
+            3
+          ],
+          "yawDeg": 0,
+          "length": 4,
+          "width": 1.8,
+          "bumperLeft": true,
+          "bumperRight": true,
+          "bumperBack": true
+        },
+        {
+          "id": "h2-turn",
+          "kind": "curve",
+          "position": [
+            0,
+            0,
+            -1
+          ],
+          "yawDeg": 0,
+          "radius": 2.4,
+          "angleDeg": 90,
+          "width": 1.8,
+          "bumperInner": true,
+          "bumperOuter": true
+        },
+        {
+          "id": "h2-finish",
+          "kind": "straight",
+          "position": [
+            2.4,
+            0,
+            -3.4
+          ],
+          "yawDeg": -90,
+          "length": 3.4,
+          "width": 1.8,
+          "bumperLeft": true,
+          "bumperRight": true,
+          "bumperFront": true
+        }
+      ],
+      "splines": [],
+      "polygons": [
+        {
+          "id": "h2-lawn",
+          "position": [
+            0,
+            -0.06,
+            0
+          ],
+          "surface": "rough",
+          "thickness": 2.75,
+          "vertices": [
+            {
+              "x": 10.46,
+              "z": -0.4
+            },
+            {
+              "x": 8.3,
+              "z": 3.44
+            },
+            {
+              "x": 4.89,
+              "z": 6.46
+            },
+            {
+              "x": 0.15,
+              "z": 5.81
+            },
+            {
+              "x": -4.12,
+              "z": 3.84
+            },
+            {
+              "x": -4.9,
+              "z": -0.4
+            },
+            {
+              "x": -4.12,
+              "z": -4.64
+            },
+            {
+              "x": 0.15,
+              "z": -6.61
+            },
+            {
+              "x": 4.89,
+              "z": -7.26
+            },
+            {
+              "x": 8.3,
+              "z": -4.24
+            }
+          ]
+        }
+      ],
+      "obstacles": [
+        {
+          "id": "h2-bank-corner",
+          "kind": "bumper_block",
+          "position": [
+            0.55,
+            0,
+            -2.85
+          ],
+          "yawDeg": -45,
+          "size": [
+            1.1,
+            0.15,
+            0.16
+          ],
+          "material": "wood_bumper"
+        },
+        {
+          "id": "h2-pillar",
+          "kind": "bumper_cylinder",
+          "position": [
+            3.4,
+            0,
+            -3.05
+          ],
+          "yawDeg": 0,
+          "radius": 0.2,
+          "height": 0.22,
+          "material": "stone"
+        }
+      ],
+      "props": [
+        {
+          "id": "h2-palm-1",
+          "kind": "palm_tree",
+          "position": [
+            -3.0719999999999996,
+            -0.06,
+            -3.936
+          ],
+          "yawDeg": 35,
+          "scale": 1.05
+        },
+        {
+          "id": "h2-palm-2",
+          "kind": "palm_tree",
+          "position": [
+            7.872,
+            -0.06,
+            -2.78
+          ],
+          "yawDeg": 145,
+          "scale": 0.98
+        },
+        {
+          "id": "h2-pine-1",
+          "kind": "pine_tree",
+          "position": [
+            -2.7680000000000002,
+            -0.06,
+            2.864
+          ],
+          "scale": 1
+        },
+        {
+          "id": "h2-boulder-1",
+          "kind": "boulder",
+          "position": [
+            7.263999999999999,
+            -0.06,
+            3.136
+          ],
+          "yawDeg": 40,
+          "scale": 0.95
+        },
+        {
+          "id": "h2-lantern-1",
+          "kind": "lantern",
+          "position": [
+            -1.02,
+            -0.06,
+            -4.6160000000000005
+          ]
+        },
+        {
+          "id": "h2-flowers-1",
+          "kind": "flower_cluster",
+          "position": [
+            5.592,
+            -0.06,
+            -4.343999999999999
+          ],
+          "color": "#fbbf24"
+        }
+      ]
+    },
+    {
+      "id": "cb-hole-3",
+      "name": "Twin Ridges",
+      "par": 3,
+      "oobMinY": -3,
+      "tee": {
+        "position": [
+          0,
+          0,
+          3.2
+        ],
+        "yawDeg": 0
+      },
+      "cups": [
+        {
+          "id": "cb-h3-cup",
+          "position": [
+            0.2,
+            0,
+            -3.1
+          ],
+          "flagColor": "#10b981"
+        }
+      ],
+      "pieces": [],
+      "splines": [],
+      "polygons": [
+        {
+          "id": "h3-lawn",
+          "position": [
+            0,
+            -0.06,
+            0
+          ],
+          "surface": "rough",
+          "thickness": 2.75,
+          "vertices": [
+            {
+              "x": 7.21,
+              "z": 0
+            },
+            {
+              "x": 5.28,
+              "z": 4.18
+            },
+            {
+              "x": 2.23,
+              "z": 7.46
+            },
+            {
+              "x": -2.02,
+              "z": 6.76
+            },
+            {
+              "x": -5.83,
+              "z": 4.61
+            },
+            {
+              "x": -6.53,
+              "z": 0
+            },
+            {
+              "x": -5.83,
+              "z": -4.61
+            },
+            {
+              "x": -2.02,
+              "z": -6.76
+            },
+            {
+              "x": 2.23,
+              "z": -7.46
+            },
+            {
+              "x": 5.28,
+              "z": -4.18
+            }
+          ]
+        },
+        {
+          "id": "h3-green",
+          "position": [
+            0,
+            0,
+            0
+          ],
+          "surface": "fairway",
+          "thickness": 0.28,
+          "subdivisionSpacing": 0.42,
+          "vertices": [
+            {
+              "x": -1.65,
+              "z": 4,
+              "bumperToNext": true
+            },
+            {
+              "x": -1.65,
+              "z": 1.5,
+              "bumperToNext": true
+            },
+            {
+              "x": -2.15,
+              "z": -0.5,
+              "bumperToNext": true
+            },
+            {
+              "x": -1.75,
+              "z": -3.9,
+              "bumperToNext": true
+            },
+            {
+              "x": 1.75,
+              "z": -3.9,
+              "bumperToNext": true
+            },
+            {
+              "x": 2.15,
+              "z": -0.5,
+              "bumperToNext": true
+            },
+            {
+              "x": 1.65,
+              "z": 1.5,
+              "bumperToNext": true
+            },
+            {
+              "x": 1.65,
+              "z": 4,
+              "bumperToNext": true
+            }
+          ],
+          "elevationNodes": [
+            {
+              "x": -0.88,
+              "z": 0.75,
+              "radius": 1.15,
+              "deltaY": 0.26,
+              "falloff": "smoothstep"
+            },
+            {
+              "x": 0.92,
+              "z": -1.15,
+              "radius": 1.15,
+              "deltaY": 0.24,
+              "falloff": "smoothstep"
+            }
+          ]
+        }
+      ],
+      "obstacles": [
+        {
+          "id": "h3-guard",
+          "kind": "bumper_cylinder",
+          "position": [
+            -0.85,
+            0,
+            -2.4
+          ],
+          "yawDeg": 0,
+          "radius": 0.22,
+          "height": 0.24,
+          "material": "stone"
+        }
+      ],
+      "props": [
+        {
+          "id": "h3-palm-1",
+          "kind": "palm_tree",
+          "position": [
+            -4.896,
+            -0.06,
+            -3.8480000000000003
+          ],
+          "yawDeg": 35,
+          "scale": 1.05
+        },
+        {
+          "id": "h3-palm-2",
+          "kind": "palm_tree",
+          "position": [
+            4.896,
+            -0.06,
+            -2.59
+          ],
+          "yawDeg": 145,
+          "scale": 0.98
+        },
+        {
+          "id": "h3-pine-1",
+          "kind": "pine_tree",
+          "position": [
+            -4.6240000000000006,
+            -0.06,
+            3.552
+          ],
+          "scale": 1
+        },
+        {
+          "id": "h3-boulder-1",
+          "kind": "boulder",
+          "position": [
+            4.352,
+            -0.06,
+            3.8480000000000003
+          ],
+          "yawDeg": 40,
+          "scale": 0.95
+        },
+        {
+          "id": "h3-lantern-1",
+          "kind": "lantern",
+          "position": [
+            -3.06,
+            -0.06,
+            -4.588
+          ]
+        },
+        {
+          "id": "h3-flowers-1",
+          "kind": "flower_cluster",
+          "position": [
+            2.856,
+            -0.06,
+            -4.292
+          ],
+          "color": "#fbbf24"
+        }
+      ]
+    },
+    {
+      "id": "cb-hole-4",
+      "name": "Boardwalk Ramp",
+      "par": 3,
+      "oobMinY": -3,
+      "tee": {
+        "position": [
+          0,
+          0,
+          2.7
+        ],
+        "yawDeg": 0
+      },
+      "cups": [
+        {
+          "id": "cb-h4-cup",
+          "position": [
+            0,
+            0.5,
+            -4.48
+          ],
+          "flagColor": "#3b82f6"
+        }
+      ],
+      "pieces": [
+        {
+          "id": "h4-tee",
+          "kind": "straight",
+          "position": [
+            0,
+            0,
+            3.4
+          ],
+          "yawDeg": 0,
+          "length": 2.6,
+          "width": 1.6,
+          "bumperLeft": true,
+          "bumperRight": true,
+          "bumperBack": true
+        },
+        {
+          "id": "h4-ramp",
+          "kind": "ramp",
+          "position": [
+            0,
+            0,
+            0.8
+          ],
+          "yawDeg": 0,
+          "length": 3,
+          "width": 1.6,
+          "deltaY": 0.5,
+          "bumperLeft": true,
+          "bumperRight": true
+        },
+        {
+          "id": "h4-top",
+          "kind": "green_pad",
+          "position": [
+            0,
+            0.5,
+            -4.1314
+          ],
+          "yawDeg": 0,
+          "shape": "octagon",
+          "radius": 2.0905,
+          "bumperOuter": true,
+          "openEdges": [
+            1
+          ]
+        }
+      ],
+      "splines": [],
+      "polygons": [
+        {
+          "id": "h4-lawn",
+          "position": [
+            0,
+            -0.06,
+            0
+          ],
+          "surface": "rough",
+          "thickness": 2.75,
+          "vertices": [
+            {
+              "x": 7,
+              "z": -1.2
+            },
+            {
+              "x": 5.13,
+              "z": 3.43
+            },
+            {
+              "x": 2.16,
+              "z": 7.07
+            },
+            {
+              "x": -1.96,
+              "z": 6.29
+            },
+            {
+              "x": -5.66,
+              "z": 3.91
+            },
+            {
+              "x": -6.34,
+              "z": -1.2
+            },
+            {
+              "x": -5.66,
+              "z": -6.31
+            },
+            {
+              "x": -1.96,
+              "z": -8.69
+            },
+            {
+              "x": 2.16,
+              "z": -9.47
+            },
+            {
+              "x": 5.13,
+              "z": -5.83
+            }
+          ]
+        }
+      ],
+      "obstacles": [
+        {
+          "id": "h4-pillar",
+          "kind": "bumper_cylinder",
+          "position": [
+            0,
+            0.5,
+            -3.41
+          ],
+          "yawDeg": 0,
+          "radius": 0.22,
+          "height": 0.24,
+          "material": "stone"
+        }
+      ],
+      "props": [
+        {
+          "id": "h4-palm-1",
+          "kind": "palm_tree",
+          "position": [
+            -4.752,
+            -0.06,
+            -5.4639999999999995
+          ],
+          "yawDeg": 35,
+          "scale": 1.05
+        },
+        {
+          "id": "h4-palm-2",
+          "kind": "palm_tree",
+          "position": [
+            4.752,
+            -0.06,
+            -4.069999999999999
+          ],
+          "yawDeg": 145,
+          "scale": 0.98
+        },
+        {
+          "id": "h4-pine-1",
+          "kind": "pine_tree",
+          "position": [
+            -4.488,
+            -0.06,
+            2.7359999999999998
+          ],
+          "scale": 1
+        },
+        {
+          "id": "h4-boulder-1",
+          "kind": "boulder",
+          "position": [
+            4.224,
+            -0.06,
+            3.063999999999999
+          ],
+          "yawDeg": 40,
+          "scale": 0.95
+        },
+        {
+          "id": "h4-lantern-1",
+          "kind": "lantern",
+          "position": [
+            -2.9699999999999998,
+            -0.06,
+            -6.284
+          ]
+        },
+        {
+          "id": "h4-flowers-1",
+          "kind": "flower_cluster",
+          "position": [
+            2.772,
+            -0.06,
+            -5.9559999999999995
+          ],
+          "color": "#fbbf24"
+        }
+      ]
+    },
+    {
+      "id": "cb-hole-5",
+      "name": "Windmill Wharf",
+      "par": 3,
+      "oobMinY": -3,
+      "tee": {
+        "position": [
+          0,
+          0,
+          3.2
+        ],
+        "yawDeg": 0
+      },
+      "cups": [
+        {
+          "id": "cb-h5-cup",
+          "position": [
+            0,
+            0,
+            -3
+          ],
+          "flagColor": "#ef4444"
+        }
+      ],
+      "pieces": [
+        {
+          "id": "h5-fairway",
+          "kind": "straight",
+          "position": [
+            0,
+            0,
+            4
+          ],
+          "yawDeg": 0,
+          "length": 8.2,
+          "width": 2.2,
+          "bumperLeft": true,
+          "bumperRight": true,
+          "bumperBack": true,
+          "bumperFront": true
+        }
+      ],
+      "splines": [],
+      "polygons": [
+        {
+          "id": "h5-lawn",
+          "position": [
+            0,
+            -0.06,
+            0
+          ],
+          "surface": "rough",
+          "thickness": 2.75,
+          "vertices": [
+            {
+              "x": 7.21,
+              "z": 0
+            },
+            {
+              "x": 5.28,
+              "z": 4.29
+            },
+            {
+              "x": 2.23,
+              "z": 7.66
+            },
+            {
+              "x": -2.02,
+              "z": 6.94
+            },
+            {
+              "x": -5.83,
+              "z": 4.74
+            },
+            {
+              "x": -6.53,
+              "z": 0
+            },
+            {
+              "x": -5.83,
+              "z": -4.74
+            },
+            {
+              "x": -2.02,
+              "z": -6.94
+            },
+            {
+              "x": 2.23,
+              "z": -7.66
+            },
+            {
+              "x": 5.28,
+              "z": -4.29
+            }
+          ]
+        }
+      ],
+      "obstacles": [
+        {
+          "id": "h5-windmill",
+          "kind": "rotating_windmill",
+          "position": [
+            0,
+            0,
+            -0.35
+          ],
+          "yawDeg": 0,
+          "speed": 1.15,
+          "phaseOffset": 0.4,
+          "material": "wood_bumper"
+        }
+      ],
+      "props": [
+        {
+          "id": "h5-palm-1",
+          "kind": "palm_tree",
+          "position": [
+            -4.896,
+            -0.06,
+            -3.952
+          ],
+          "yawDeg": 35,
+          "scale": 1.05
+        },
+        {
+          "id": "h5-palm-2",
+          "kind": "palm_tree",
+          "position": [
+            4.896,
+            -0.06,
+            -2.6599999999999997
+          ],
+          "yawDeg": 145,
+          "scale": 0.98
+        },
+        {
+          "id": "h5-pine-1",
+          "kind": "pine_tree",
+          "position": [
+            -4.6240000000000006,
+            -0.06,
+            3.6479999999999997
+          ],
+          "scale": 1
+        },
+        {
+          "id": "h5-boulder-1",
+          "kind": "boulder",
+          "position": [
+            4.352,
+            -0.06,
+            3.952
+          ],
+          "yawDeg": 40,
+          "scale": 0.95
+        },
+        {
+          "id": "h5-lantern-1",
+          "kind": "lantern",
+          "position": [
+            -3.06,
+            -0.06,
+            -4.712
+          ]
+        },
+        {
+          "id": "h5-flowers-1",
+          "kind": "flower_cluster",
+          "position": [
+            2.856,
+            -0.06,
+            -4.4079999999999995
+          ],
+          "color": "#fbbf24"
+        },
+        {
+          "id": "h5-bench",
+          "kind": "bench",
+          "position": [
+            -3.2,
+            -0.06,
+            2.2
+          ],
+          "yawDeg": 80
+        }
+      ]
+    },
+    {
+      "id": "cb-hole-6",
+      "name": "Driftwood S-Curve",
+      "par": 3,
+      "oobMinY": -3,
+      "tee": {
+        "position": [
+          0,
+          0,
+          4.1
+        ],
+        "yawDeg": 0
+      },
+      "cups": [
+        {
+          "id": "cb-h6-cup",
+          "position": [
+            0.15,
+            0.24,
+            -4.8
+          ],
+          "flagColor": "#f59e0b"
+        }
+      ],
+      "pieces": [],
+      "splines": [
+        {
+          "id": "h6-scurve",
+          "surface": "fairway",
+          "bumperMaterial": "wood_bumper",
+          "samplesPerSegment": 14,
+          "startCapBumper": true,
+          "endCapBumper": true,
+          "points": [
+            {
+              "position": [
+                0,
+                0,
+                4.8
+              ],
+              "width": 1.75,
+              "bankDeg": 0
+            },
+            {
+              "position": [
+                0.35,
+                0.03,
+                2.5
+              ],
+              "width": 1.75,
+              "bankDeg": 0
+            },
+            {
+              "position": [
+                1.15,
+                0.1,
+                0.1
+              ],
+              "width": 1.8,
+              "bankDeg": 0
+            },
+            {
+              "position": [
+                -0.85,
+                0.18,
+                -2.5
+              ],
+              "width": 1.85,
+              "bankDeg": 0
+            },
+            {
+              "position": [
+                0.15,
+                0.24,
+                -5.4
+              ],
+              "width": 2.05,
+              "bankDeg": 0
+            }
+          ]
+        }
+      ],
+      "polygons": [
+        {
+          "id": "h6-lawn",
+          "position": [
+            0,
+            -0.06,
+            0
+          ],
+          "surface": "rough",
+          "thickness": 2.75,
+          "vertices": [
+            {
+              "x": 7.78,
+              "z": -0.3
+            },
+            {
+              "x": 5.74,
+              "z": 4.89
+            },
+            {
+              "x": 2.51,
+              "z": 8.97
+            },
+            {
+              "x": -1.99,
+              "z": 8.1
+            },
+            {
+              "x": -6.02,
+              "z": 5.43
+            },
+            {
+              "x": -6.76,
+              "z": -0.3
+            },
+            {
+              "x": -6.02,
+              "z": -6.03
+            },
+            {
+              "x": -1.99,
+              "z": -8.7
+            },
+            {
+              "x": 2.51,
+              "z": -9.57
+            },
+            {
+              "x": 5.74,
+              "z": -5.49
+            }
+          ]
+        }
+      ],
+      "obstacles": [],
+      "props": [
+        {
+          "id": "h6-palm-1",
+          "kind": "palm_tree",
+          "position": [
+            -5.034,
+            -0.06,
+            -5.084
+          ],
+          "yawDeg": 35,
+          "scale": 1.05
+        },
+        {
+          "id": "h6-palm-2",
+          "kind": "palm_tree",
+          "position": [
+            5.3340000000000005,
+            -0.06,
+            -3.5199999999999996
+          ],
+          "yawDeg": 145,
+          "scale": 0.98
+        },
+        {
+          "id": "h6-pine-1",
+          "kind": "pine_tree",
+          "position": [
+            -4.746,
+            -0.06,
+            4.116
+          ],
+          "scale": 1
+        },
+        {
+          "id": "h6-boulder-1",
+          "kind": "boulder",
+          "position": [
+            4.758000000000001,
+            -0.06,
+            4.484
+          ],
+          "yawDeg": 40,
+          "scale": 0.95
+        },
+        {
+          "id": "h6-lantern-1",
+          "kind": "lantern",
+          "position": [
+            -3.0900000000000003,
+            -0.06,
+            -6.004
+          ]
+        },
+        {
+          "id": "h6-flowers-1",
+          "kind": "flower_cluster",
+          "position": [
+            3.174,
+            -0.06,
+            -5.635999999999999
+          ],
+          "color": "#fbbf24"
+        }
+      ]
+    },
+    {
+      "id": "cb-hole-7",
+      "name": "Tidepool Bridge",
+      "par": 3,
+      "oobMinY": -3,
+      "tee": {
+        "position": [
+          0,
+          0,
+          3.9
+        ],
+        "yawDeg": 0
+      },
+      "cups": [
+        {
+          "id": "cb-h7-cup",
+          "position": [
+            0,
+            0,
+            -4.1
+          ],
+          "flagColor": "#06b6d4"
+        }
+      ],
+      "pieces": [
+        {
+          "id": "h7-launch",
+          "kind": "straight",
+          "position": [
+            0,
+            0,
+            4.6
+          ],
+          "yawDeg": 0,
+          "length": 3,
+          "width": 2,
+          "bumperLeft": true,
+          "bumperRight": true,
+          "bumperBack": true
+        },
+        {
+          "id": "h7-bridge",
+          "kind": "bridge",
+          "position": [
+            0,
+            0,
+            1.6
+          ],
+          "yawDeg": 0,
+          "length": 2.8,
+          "width": 1.5,
+          "bumperLeft": false,
+          "bumperRight": false
+        },
+        {
+          "id": "h7-landing",
+          "kind": "straight",
+          "position": [
+            0,
+            0,
+            -1.2
+          ],
+          "yawDeg": 0,
+          "length": 3.8,
+          "width": 2.2,
+          "bumperLeft": true,
+          "bumperRight": true,
+          "bumperFront": true
+        }
+      ],
+      "splines": [],
+      "polygons": [
+        {
+          "id": "h7-south-islet",
+          "position": [
+            0,
+            -0.06,
+            0
+          ],
+          "surface": "rough",
+          "thickness": 2.75,
+          "vertices": [
+            {
+              "x": 4.88,
+              "z": 3.6
+            },
+            {
+              "x": 3.57,
+              "z": 5.41
+            },
+            {
+              "x": 1.51,
+              "z": 6.83
+            },
+            {
+              "x": -1.36,
+              "z": 6.52
+            },
+            {
+              "x": -3.94,
+              "z": 5.59
+            },
+            {
+              "x": -4.42,
+              "z": 3.6
+            },
+            {
+              "x": -3.94,
+              "z": 1.61
+            },
+            {
+              "x": -1.36,
+              "z": 0.68
+            },
+            {
+              "x": 1.51,
+              "z": 0.37
+            },
+            {
+              "x": 3.57,
+              "z": 1.79
+            }
+          ]
+        },
+        {
+          "id": "h7-north-islet",
+          "position": [
+            0,
+            -0.06,
+            0
+          ],
+          "surface": "rough",
+          "thickness": 2.75,
+          "vertices": [
+            {
+              "x": 5.51,
+              "z": -3.4
+            },
+            {
+              "x": 4.04,
+              "z": -1.26
+            },
+            {
+              "x": 1.7,
+              "z": 0.43
+            },
+            {
+              "x": -1.54,
+              "z": 0.07
+            },
+            {
+              "x": -4.46,
+              "z": -1.03
+            },
+            {
+              "x": -4.99,
+              "z": -3.4
+            },
+            {
+              "x": -4.46,
+              "z": -5.77
+            },
+            {
+              "x": -1.54,
+              "z": -6.87
+            },
+            {
+              "x": 1.7,
+              "z": -7.23
+            },
+            {
+              "x": 4.04,
+              "z": -5.54
+            }
+          ]
+        }
+      ],
+      "obstacles": [
+        {
+          "id": "h7-gate",
+          "kind": "sliding_gate",
+          "position": [
+            0,
+            0,
+            -2.55
+          ],
+          "yawDeg": 0,
+          "size": [
+            0.76,
+            0.18,
+            0.16
+          ],
+          "speed": 1.55,
+          "amplitude": 0.56,
+          "material": "wood_bumper"
+        }
+      ],
+      "props": [
+        {
+          "id": "h7-n-palm-1",
+          "kind": "palm_tree",
+          "position": [
+            -3.7439999999999998,
+            -0.06,
+            -5.3759999999999994
+          ],
+          "yawDeg": 35,
+          "scale": 1.05
+        },
+        {
+          "id": "h7-n-palm-2",
+          "kind": "palm_tree",
+          "position": [
+            3.7439999999999998,
+            -0.06,
+            -4.7299999999999995
+          ],
+          "yawDeg": 145,
+          "scale": 0.98
+        },
+        {
+          "id": "h7-n-pine-1",
+          "kind": "pine_tree",
+          "position": [
+            -3.5360000000000005,
+            -0.06,
+            -1.576
+          ],
+          "scale": 1
+        },
+        {
+          "id": "h7-n-boulder-1",
+          "kind": "boulder",
+          "position": [
+            3.3280000000000003,
+            -0.06,
+            -1.424
+          ],
+          "yawDeg": 40,
+          "scale": 0.95
+        },
+        {
+          "id": "h7-n-lantern-1",
+          "kind": "lantern",
+          "position": [
+            -2.3400000000000003,
+            -0.06,
+            -5.756
+          ]
+        },
+        {
+          "id": "h7-n-flowers-1",
+          "kind": "flower_cluster",
+          "position": [
+            2.184,
+            -0.06,
+            -5.603999999999999
+          ],
+          "color": "#fbbf24"
+        },
+        {
+          "id": "h7-s-palm",
+          "kind": "palm_tree",
+          "position": [
+            -3.2,
+            -0.06,
+            4.2
+          ],
+          "yawDeg": 20,
+          "scale": 0.95
+        },
+        {
+          "id": "h7-s-boulder",
+          "kind": "boulder",
+          "position": [
+            3,
+            -0.06,
+            4.1
+          ],
+          "yawDeg": 60,
+          "scale": 0.9
+        }
+      ]
+    },
+    {
+      "id": "cb-hole-8",
+      "name": "Sandbar Split",
+      "par": 4,
+      "oobMinY": -3,
+      "tee": {
+        "position": [
+          0,
+          0,
+          3.9
+        ],
+        "yawDeg": 0
+      },
+      "cups": [
+        {
+          "id": "cb-h8-cup",
+          "position": [
+            0,
+            0,
+            -3.8
+          ],
+          "flagColor": "#eab308"
+        }
+      ],
+      "pieces": [],
+      "splines": [],
+      "polygons": [
+        {
+          "id": "h8-lawn",
+          "position": [
+            0,
+            -0.06,
+            0
+          ],
+          "surface": "rough",
+          "thickness": 2.75,
+          "vertices": [
+            {
+              "x": 8.06,
+              "z": 0
+            },
+            {
+              "x": 5.9,
+              "z": 4.63
+            },
+            {
+              "x": 2.49,
+              "z": 8.27
+            },
+            {
+              "x": -2.25,
+              "z": 7.49
+            },
+            {
+              "x": -6.52,
+              "z": 5.11
+            },
+            {
+              "x": -7.3,
+              "z": 0
+            },
+            {
+              "x": -6.52,
+              "z": -5.11
+            },
+            {
+              "x": -2.25,
+              "z": -7.49
+            },
+            {
+              "x": 2.49,
+              "z": -8.27
+            },
+            {
+              "x": 5.9,
+              "z": -4.63
+            }
+          ]
+        },
+        {
+          "id": "h8-fairway",
+          "position": [
+            0,
+            0,
+            0
+          ],
+          "surface": "fairway",
+          "thickness": 0.28,
+          "subdivisionSpacing": 0.48,
+          "vertices": [
+            {
+              "x": -1.4,
+              "z": 4.6,
+              "bumperToNext": true
+            },
+            {
+              "x": -1.4,
+              "z": 2.5,
+              "bumperToNext": true
+            },
+            {
+              "x": -3,
+              "z": 0.4,
+              "bumperToNext": true
+            },
+            {
+              "x": -2.8,
+              "z": -2.2,
+              "bumperToNext": true
+            },
+            {
+              "x": -1.5,
+              "z": -4.6,
+              "bumperToNext": true
+            },
+            {
+              "x": 1.5,
+              "z": -4.6,
+              "bumperToNext": true
+            },
+            {
+              "x": 2.8,
+              "z": -2.2,
+              "bumperToNext": true
+            },
+            {
+              "x": 3,
+              "z": 0.4,
+              "bumperToNext": true
+            },
+            {
+              "x": 1.4,
+              "z": 2.5,
+              "bumperToNext": true
+            },
+            {
+              "x": 1.4,
+              "z": 4.6,
+              "bumperToNext": true
+            }
+          ],
+          "elevationNodes": [
+            {
+              "x": -1.7,
+              "z": -0.6,
+              "radius": 1.25,
+              "deltaY": 0.2,
+              "falloff": "smoothstep"
+            }
+          ]
+        },
+        {
+          "id": "h8-sand-bunker",
+          "position": [
+            0,
+            0,
+            0
+          ],
+          "surface": "sand",
+          "thickness": 0,
+          "vertices": [
+            {
+              "x": -0.85,
+              "z": 0.9
+            },
+            {
+              "x": 0.85,
+              "z": 0.9
+            },
+            {
+              "x": 1.15,
+              "z": -0.2
+            },
+            {
+              "x": 0.75,
+              "z": -1.35
+            },
+            {
+              "x": -0.75,
+              "z": -1.35
+            },
+            {
+              "x": -1.15,
+              "z": -0.2
+            }
+          ]
+        }
+      ],
+      "obstacles": [
+        {
+          "id": "h8-bank-r",
+          "kind": "bumper_block",
+          "position": [
+            2.05,
+            0,
+            0.45
+          ],
+          "yawDeg": -28,
+          "size": [
+            0.9,
+            0.15,
+            0.16
+          ],
+          "material": "wood_bumper"
+        },
+        {
+          "id": "h8-pillar-l",
+          "kind": "bumper_cylinder",
+          "position": [
+            -1.75,
+            0,
+            -2.25
+          ],
+          "yawDeg": 0,
+          "radius": 0.24,
+          "height": 0.26,
+          "material": "stone"
+        },
+        {
+          "id": "h8-pillar-r",
+          "kind": "bumper_cylinder",
+          "position": [
+            1.65,
+            0,
+            -2.55
+          ],
+          "yawDeg": 0,
+          "radius": 0.24,
+          "height": 0.26,
+          "material": "stone"
+        }
+      ],
+      "props": [
+        {
+          "id": "h8-palm-1",
+          "kind": "palm_tree",
+          "position": [
+            -5.4719999999999995,
+            -0.06,
+            -4.263999999999999
+          ],
+          "yawDeg": 35,
+          "scale": 1.05
+        },
+        {
+          "id": "h8-palm-2",
+          "kind": "palm_tree",
+          "position": [
+            5.4719999999999995,
+            -0.06,
+            -2.8699999999999997
+          ],
+          "yawDeg": 145,
+          "scale": 0.98
+        },
+        {
+          "id": "h8-pine-1",
+          "kind": "pine_tree",
+          "position": [
+            -5.168,
+            -0.06,
+            3.9359999999999995
+          ],
+          "scale": 1
+        },
+        {
+          "id": "h8-boulder-1",
+          "kind": "boulder",
+          "position": [
+            4.864,
+            -0.06,
+            4.263999999999999
+          ],
+          "yawDeg": 40,
+          "scale": 0.95
+        },
+        {
+          "id": "h8-lantern-1",
+          "kind": "lantern",
+          "position": [
+            -3.42,
+            -0.06,
+            -5.084
+          ]
+        },
+        {
+          "id": "h8-flowers-1",
+          "kind": "flower_cluster",
+          "position": [
+            3.1919999999999997,
+            -0.06,
+            -4.755999999999999
+          ],
+          "color": "#fbbf24"
+        }
+      ]
+    },
+    {
+      "id": "cb-hole-9",
+      "name": "Cliffside Finale",
+      "par": 4,
+      "oobMinY": -3.2,
+      "tee": {
+        "position": [
+          0,
+          0,
+          4.4
+        ],
+        "yawDeg": 0
+      },
+      "cups": [
+        {
+          "id": "cb-h9-cup",
+          "position": [
+            0,
+            0.55,
+            -5.58
+          ],
+          "flagColor": "#a855f7"
+        }
+      ],
+      "pieces": [
+        {
+          "id": "h9-entry",
+          "kind": "straight",
+          "position": [
+            0,
+            0,
+            5.2
+          ],
+          "yawDeg": 0,
+          "length": 4.8,
+          "width": 1.85,
+          "bumperLeft": true,
+          "bumperRight": true,
+          "bumperBack": true
+        },
+        {
+          "id": "h9-summit-ramp",
+          "kind": "ramp",
+          "position": [
+            0,
+            0,
+            0.4
+          ],
+          "yawDeg": 0,
+          "length": 3.2,
+          "width": 1.85,
+          "deltaY": 0.55,
+          "bumperLeft": true,
+          "bumperRight": true
+        },
+        {
+          "id": "h9-summit-green",
+          "kind": "green_pad",
+          "position": [
+            0,
+            0.55,
+            -5.0331
+          ],
+          "yawDeg": 0,
+          "shape": "octagon",
+          "radius": 2.4171,
+          "bumperOuter": true,
+          "openEdges": [
+            1
+          ]
+        }
+      ],
+      "splines": [],
+      "polygons": [
+        {
+          "id": "h9-lawn",
+          "position": [
+            0,
+            -0.06,
+            0
+          ],
+          "surface": "rough",
+          "thickness": 2.75,
+          "vertices": [
+            {
+              "x": 7.84,
+              "z": -0.8
+            },
+            {
+              "x": 5.75,
+              "z": 4.62
+            },
+            {
+              "x": 2.42,
+              "z": 8.88
+            },
+            {
+              "x": -2.2,
+              "z": 7.96
+            },
+            {
+              "x": -6.35,
+              "z": 5.18
+            },
+            {
+              "x": -7.1,
+              "z": -0.8
+            },
+            {
+              "x": -6.35,
+              "z": -6.78
+            },
+            {
+              "x": -2.2,
+              "z": -9.56
+            },
+            {
+              "x": 2.42,
+              "z": -10.48
+            },
+            {
+              "x": 5.75,
+              "z": -6.22
+            }
+          ]
+        }
+      ],
+      "obstacles": [
+        {
+          "id": "h9-pendulum",
+          "kind": "pendulum_blocker",
+          "position": [
+            0,
+            0,
+            2.2
+          ],
+          "yawDeg": 0,
+          "size": [
+            0.46,
+            0.18,
+            0.16
+          ],
+          "speed": 1.65,
+          "amplitude": 0.72,
+          "material": "wood_bumper"
+        },
+        {
+          "id": "h9-bank-l",
+          "kind": "bumper_block",
+          "position": [
+            -0.85,
+            0.55,
+            -4.68
+          ],
+          "yawDeg": 35,
+          "size": [
+            0.85,
+            0.15,
+            0.16
+          ],
+          "material": "wood_bumper"
+        },
+        {
+          "id": "h9-bank-r",
+          "kind": "bumper_block",
+          "position": [
+            0.85,
+            0.55,
+            -4.68
+          ],
+          "yawDeg": -35,
+          "size": [
+            0.85,
+            0.15,
+            0.16
+          ],
+          "material": "wood_bumper"
+        }
+      ],
+      "props": [
+        {
+          "id": "h9-palm-1",
+          "kind": "palm_tree",
+          "position": [
+            -5.328,
+            -0.06,
+            -5.792
+          ],
+          "yawDeg": 35,
+          "scale": 1.05
+        },
+        {
+          "id": "h9-palm-2",
+          "kind": "palm_tree",
+          "position": [
+            5.328,
+            -0.06,
+            -4.16
+          ],
+          "yawDeg": 145,
+          "scale": 0.98
+        },
+        {
+          "id": "h9-pine-1",
+          "kind": "pine_tree",
+          "position": [
+            -5.032000000000001,
+            -0.06,
+            3.808
+          ],
+          "scale": 1
+        },
+        {
+          "id": "h9-boulder-1",
+          "kind": "boulder",
+          "position": [
+            4.736000000000001,
+            -0.06,
+            4.192
+          ],
+          "yawDeg": 40,
+          "scale": 0.95
+        },
+        {
+          "id": "h9-lantern-1",
+          "kind": "lantern",
+          "position": [
+            -3.33,
+            -0.06,
+            -6.752
+          ]
+        },
+        {
+          "id": "h9-flowers-1",
+          "kind": "flower_cluster",
+          "position": [
+            3.108,
+            -0.06,
+            -6.367999999999999
+          ],
+          "color": "#fbbf24"
+        },
+        {
+          "id": "h9-pavilion",
+          "kind": "clubhouse_pavilion",
+          "position": [
+            0,
+            -0.06,
+            -8.8
+          ],
+          "yawDeg": 0
+        }
+      ]
+    }
+  ]
+}

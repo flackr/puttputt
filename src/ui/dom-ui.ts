@@ -648,9 +648,10 @@ export class DomUiController {
   }
 
   private renderSoloTab(state: AppUiState): string {
-    const cards = state.courses
-      .map(
-        (c) => `
+    const renderCards = (items: AppUiState['courses']): string =>
+      items
+        .map(
+          (c) => `
       <label class="radio-card ${state.selectedSoloCourseId === c.id ? 'selected' : ''}">
         <input type="radio" name="solo-course" value="${escapeHtml(c.id)}" ${state.selectedSoloCourseId === c.id ? 'checked' : ''} />
         <div>
@@ -659,14 +660,38 @@ export class DomUiController {
         </div>
       </label>
     `
-      )
-      .join('');
+        )
+        .join('');
+
+    const official = state.courses.filter((c) => c.category === 'official');
+    const featured = state.courses.filter((c) => c.category === 'featured');
+    const custom = state.courses.filter((c) => c.category === 'custom');
+
+    const sections: string[] = [];
+    if (official.length > 0) {
+      sections.push(`
+        <h3 class="section-heading">Official</h3>
+        <div class="stack">${renderCards(official)}</div>
+      `);
+    }
+    if (featured.length > 0) {
+      sections.push(`
+        <h3 class="section-heading">Featured</h3>
+        <div class="stack">${renderCards(featured)}</div>
+      `);
+    }
+    if (custom.length > 0) {
+      sections.push(`
+        <h3 class="section-heading">Custom</h3>
+        <div class="stack">${renderCards(custom)}</div>
+      `);
+    }
 
     return `
       <div class="section">
         <h2 class="panel-subtitle">Solo Play (Offline Ready)</h2>
         ${this.renderBallColorPicker(state.settings.ballColor)}
-        <div class="stack">${cards}</div>
+        ${sections.join('')}
         <button class="primary-btn" data-action="start-solo">Launch Selected Course</button>
       </div>
     `;
@@ -861,11 +886,26 @@ export class DomUiController {
               ? `<option value="${escapeHtml(room.course.courseId)}" selected>${escapeHtml(room.course.courseName)} (${room.course.holeCount} ${room.course.holeCount === 1 ? 'hole' : 'holes'} • Shared)</option>`
               : ''
           }
-          ${state.courses
-            .map(
-              (c) =>
-                `<option value="${escapeHtml(c.id)}" ${(room.course?.courseId ?? state.courses[0]?.id) === c.id ? 'selected' : ''}>${escapeHtml(c.name)} (${c.holeCount} ${c.holeCount === 1 ? 'hole' : 'holes'})</option>`
-            )
+          ${(
+            [
+              ['Official', 'official'],
+              ['Featured', 'featured'],
+              ['Custom', 'custom'],
+            ] as const
+          )
+            .map(([label, cat]) => {
+              const items = state.courses.filter((c) => c.category === cat);
+              if (items.length === 0) return '';
+              const selectedId =
+                room.course?.courseId ?? state.courses[0]?.id ?? '';
+              const opts = items
+                .map(
+                  (c) =>
+                    `<option value="${escapeHtml(c.id)}" ${selectedId === c.id ? 'selected' : ''}>${escapeHtml(c.name)} (${c.holeCount} ${c.holeCount === 1 ? 'hole' : 'holes'})</option>`
+                )
+                .join('');
+              return `<optgroup label="${label}">${opts}</optgroup>`;
+            })
             .join('')}
         </select>
         ${this.renderSaveRoomCourseButton(state)}

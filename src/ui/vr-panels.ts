@@ -45,6 +45,17 @@ function drawRoundRectPath(
   ctx.closePath();
 }
 
+function formatCourseCategory(category: CourseCatalogItem['category']): string {
+  switch (category) {
+    case 'official':
+      return 'Official';
+    case 'featured':
+      return 'Featured';
+    case 'custom':
+      return 'Custom';
+  }
+}
+
 function getPlayableCourses(state: AppUiState): CourseCatalogItem[] {
   const playable = state.courses.filter((c) => c.id !== 'clubhouse-island');
   return playable.length > 0 ? playable : state.courses;
@@ -249,7 +260,7 @@ export class ClubhouseVrBoard {
       {
         id: 'btn-solo-course-info',
         label: soloCourse.name,
-        sublabel: `${soloCourse.holeCount} hole${soloCourse.holeCount === 1 ? '' : 's'} • ${soloCourse.source === 'custom' ? 'Custom' : 'Built-in'}`,
+        sublabel: `${soloCourse.holeCount} hole${soloCourse.holeCount === 1 ? '' : 's'} • ${formatCourseCategory(soloCourse.category)}`,
         x: 126,
         y: 190,
         w: 400,
@@ -470,7 +481,7 @@ export class ClubhouseVrBoard {
         {
           id: 'btn-room-course-name',
           label: `Course: ${roomCourse.name}`,
-          sublabel: `${roomCourse.holeCount} hole${roomCourse.holeCount === 1 ? '' : 's'}`,
+          sublabel: `${roomCourse.holeCount} hole${roomCourse.holeCount === 1 ? '' : 's'} • ${formatCourseCategory(roomCourse.category)}`,
           x: 732,
           y: 302,
           w: 424,

@@ -1,5 +1,5 @@
 import { describe, expect, it } from '@jest/globals';
-import { createCoastalBreezeCourse } from '../../src/course/builtin/courses/coastal-breeze.ts';
+import { getBuiltinCourseById } from '../../src/course/builtin/catalog.ts';
 import { compileHole } from '../../src/course/compiler.ts';
 import { validateCourseDefinition } from '../../src/course/schema.ts';
 import { FIXED_PHYSICS_DT } from '../../src/physics/constants.ts';
@@ -7,7 +7,7 @@ import { PhysicsWorld } from '../../src/physics/world.ts';
 
 describe('Coastal Breeze 9-hole course & deterministic animated obstacles', () => {
   it('validates and compiles all 9 holes headless with upward playable normals and cut cups', () => {
-    const course = createCoastalBreezeCourse();
+    const course = getBuiltinCourseById('coastal-breeze')!;
     expect(course.holes).toHaveLength(9);
 
     const validation = validateCourseDefinition(course);
@@ -37,7 +37,7 @@ describe('Coastal Breeze 9-hole course & deterministic animated obstacles', () =
   });
 
   it('deterministically animates Hole 5 windmill, Hole 7 sliding gate & boost pad, and Hole 9 pendulum', () => {
-    const course = createCoastalBreezeCourse();
+    const course = getBuiltinCourseById('coastal-breeze')!;
 
     // Hole 5: Rotating Windmill dynamic triangles move deterministically with elapsedSec
     const h5 = compileHole(course.holes[4], course.environment.terrainColor);
@@ -94,7 +94,7 @@ describe('Coastal Breeze 9-hole course & deterministic animated obstacles', () =
   });
 
   it('rolls smoothly into the Hole 8 sand trap with zero upward lip bounce and applies sand friction', () => {
-    const course = createCoastalBreezeCourse();
+    const course = getBuiltinCourseById('coastal-breeze')!;
     const h8 = compileHole(course.holes[7], course.environment.terrainColor);
     const world = new PhysicsWorld({
       triangles: h8.staticTriangles,

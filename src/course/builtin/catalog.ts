@@ -1,7 +1,12 @@
 import type { CourseDefinition } from '../schema.ts';
 import { createClubhouseCourse } from './clubhouse.ts';
-import { createCoastalBreezeCourse } from './courses/coastal-breeze.ts';
-import { GENERATED_JSON_COURSES } from './generated-courses.ts';
+import {
+  GENERATED_BUILTIN_COURSES,
+  GENERATED_CLUBHOUSE_COURSE,
+  type BuiltinCourseCategory,
+} from './generated-courses.ts';
+
+export type { BuiltinCourseCategory };
 
 export interface BuiltinCourseMeta {
   id: string;
@@ -10,6 +15,7 @@ export interface BuiltinCourseMeta {
   holeCount: number;
   totalPar: number;
   source: 'builtin';
+  category: BuiltinCourseCategory;
   create: () => CourseDefinition;
 }
 
@@ -19,6 +25,7 @@ function cloneCourseDefinition(course: CourseDefinition): CourseDefinition {
 
 function makeMeta(
   course: CourseDefinition,
+  category: BuiltinCourseCategory,
   create: () => CourseDefinition
 ): BuiltinCourseMeta {
   return {
@@ -28,28 +35,32 @@ function makeMeta(
     holeCount: course.holes.length,
     totalPar: course.holes.reduce((sum, h) => sum + h.par, 0),
     source: 'builtin',
+    category,
     create,
   };
 }
 
-const COASTAL_BREEZE = createCoastalBreezeCourse();
-const CLUBHOUSE = createClubhouseCourse();
+/**
+ * All built-in playable courses, automatically discovered from:
+ *  - `courses/official/*.json`  (`category: 'official'`)
+ *  - `courses/featured/*.json`  (`category: 'featured'`)
+ */
+export const BUILTIN_COURSES: readonly BuiltinCourseMeta[] =
+  GENERATED_BUILTIN_COURSES.map(({ category, course }) =>
+    makeMeta(course, category, () => cloneCourseDefinition(course))
+  );
 
-const jsonCourseMetas: BuiltinCourseMeta[] = [];
-const seenIds = new Set<string>([COASTAL_BREEZE.id, CLUBHOUSE.id]);
-for (const course of GENERATED_JSON_COURSES) {
-  if (seenIds.has(course.id)) continue;
-  seenIds.add(course.id);
-  jsonCourseMetas.push(makeMeta(course, () => cloneCourseDefinition(course)));
-}
+export const OFFICIAL_COURSES: readonly BuiltinCourseMeta[] =
+  BUILTIN_COURSES.filter((c) => c.category === 'official');
 
-export const BUILTIN_COURSES: readonly BuiltinCourseMeta[] = [
-  makeMeta(COASTAL_BREEZE, createCoastalBreezeCourse),
-  ...jsonCourseMetas,
-  makeMeta(CLUBHOUSE, createClubhouseCourse),
-];
+export const FEATURED_COURSES: readonly BuiltinCourseMeta[] =
+  BUILTIN_COURSES.filter((c) => c.category === 'featured');
 
 export function getBuiltinCourseById(id: string): CourseDefinition | null {
   const entry = BUILTIN_COURSES.find((c) => c.id === id);
-  return entry ? entry.create() : null;
+  if (entry) return entry.create();
+  if (GENERATED_CLUBHOUSE_COURSE && GENERATED_CLUBHOUSE_COURSE.id === id) {
+    return createClubhouseCourse();
+  }
+  return null;
 }

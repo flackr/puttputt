@@ -93,12 +93,15 @@ export interface MatchHudState {
   }>;
 }
 
+export type CourseCategory = 'official' | 'featured' | 'custom';
+
 export interface CourseCatalogItem {
   id: string;
   name: string;
   description: string;
   holeCount: number;
   source: 'builtin' | 'custom';
+  category: CourseCategory;
 }
 
 export interface ActiveRoomUiState {
@@ -262,6 +265,7 @@ export const BUILTIN_COURSE_CATALOG: CourseCatalogItem[] = BUILTIN_COURSES.map(
     description: c.description,
     holeCount: c.holeCount,
     source: c.source,
+    category: c.category,
   })
 );
 
@@ -347,6 +351,7 @@ export class AppStore {
         description: c.description,
         holeCount: c.holeCount,
         source: 'custom' as const,
+        category: 'custom' as const,
       })),
     ];
 
@@ -575,6 +580,7 @@ export class AppStore {
         description: c.description,
         holeCount: c.holeCount,
         source: 'custom' as const,
+        category: 'custom' as const,
       })),
     ];
     this.setState({

@@ -86,6 +86,7 @@ function intersectSegsXZ(
 function collapseInnerEdgeCusps(
   edgePts: Vec3Tuple[],
   fwdDirs: ReadonlyArray<[number, number]>,
+  frames: readonly SampledFrame[],
   closed: boolean
 ): void {
   const n = edgePts.length;
@@ -164,9 +165,16 @@ function collapseInnerEdgeCusps(
       edgePts[endSegNextIdx][0] - best.pt[0],
       edgePts[endSegNextIdx][2] - best.pt[2]
     );
-    const firstSnap = best.tA < 0.03 || distToStart < 0.06 ? 0 : 1;
-    const lastSnap =
+    const rawFirstSnap = best.tA < 0.03 || distToStart < 0.06 ? 0 : 1;
+    const rawLastSnap =
       best.tB > 0.97 || distToEnd < 0.06 ? best.span + 1 : best.span;
+    // Never move the open start/end anchor vertices (0 or n-1) of an open spline, so
+    // junction sockets and side-wall blends stay aligned to 0.000 mm!
+    const firstSnap = !closed && best.startIdx === 0 ? 1 : rawFirstSnap;
+    const lastSnap =
+      !closed && best.startIdx + best.span + 1 >= n - 1
+        ? best.span
+        : rawLastSnap;
     for (let step = firstSnap; step <= lastSnap; step++) {
       const idx = (best.startIdx + step) % n;
       edgePts[idx] = [best.pt[0], best.pt[1], best.pt[2]];
@@ -177,7 +185,7 @@ function collapseInnerEdgeCusps(
     const easeSteps = 3;
     for (let k = 1; k <= easeSteps; k++) {
       const idxBefore = best.startIdx + firstSnap - k;
-      if (closed || idxBefore >= 0) {
+      if (closed || idxBefore > 0) {
         const idx = ((idxBefore % n) + n) % n;
         const t = k / (easeSteps + 1);
         const s = t * t * (3 - 2 * t);
@@ -188,7 +196,7 @@ function collapseInnerEdgeCusps(
         ];
       }
       const idxAfter = best.startIdx + lastSnap + k;
-      if (closed || idxAfter < n) {
+      if (closed || idxAfter < n - 1) {
         const idx = ((idxAfter % n) + n) % n;
         const t = k / (easeSteps + 1);
         const s = t * t * (3 - 2 * t);
@@ -198,6 +206,67 @@ function collapseInnerEdgeCusps(
           edgePts[idx][2],
         ];
       }
+    }
+  }
+
+  // Second pass: collapse near-cusp pinches where an inner curve squeezes consecutive
+  // vertices within < 4.5 cm (< 35% of centerline step) without quite crossing, which
+  // would otherwise produce a steep vertical spike on sloped bends!
+  let i = 0;
+  while (i < segCount) {
+    const iNext = (i + 1) % n;
+    const dEdge = Math.hypot(
+      edgePts[iNext][0] - edgePts[i][0],
+      edgePts[iNext][2] - edgePts[i][2]
+    );
+    const dCenter = Math.hypot(
+      frames[iNext].pos[0] - frames[i].pos[0],
+      frames[iNext].pos[2] - frames[i].pos[2]
+    );
+    if (dEdge >= 1e-4 && dEdge < 0.045 && dEdge < dCenter * 0.35) {
+      let end = i + 1;
+      while (end < segCount) {
+        const eNext = (end + 1) % n;
+        const de = Math.hypot(
+          edgePts[eNext][0] - edgePts[end][0],
+          edgePts[eNext][2] - edgePts[end][2]
+        );
+        const dc = Math.hypot(
+          frames[eNext].pos[0] - frames[end].pos[0],
+          frames[eNext].pos[2] - frames[end].pos[2]
+        );
+        if (de < 0.045 && de < dc * 0.35) {
+          end++;
+        } else {
+          break;
+        }
+      }
+      let target: Vec3Tuple;
+      if (!closed && i === 0) {
+        // Keep open start vertex anchored exactly to OpenTrackEnd!
+        target = [edgePts[0][0], edgePts[0][1], edgePts[0][2]];
+      } else if (!closed && end >= n - 1) {
+        // Keep open end vertex anchored exactly to OpenTrackEnd!
+        target = [edgePts[n - 1][0], edgePts[n - 1][1], edgePts[n - 1][2]];
+      } else {
+        let sx = 0;
+        let sy = 0;
+        let sz = 0;
+        const count = end - i + 1;
+        for (let k = i; k <= end; k++) {
+          const p = edgePts[k % n];
+          sx += p[0];
+          sy += p[1];
+          sz += p[2];
+        }
+        target = [sx / count, sy / count, sz / count];
+      }
+      for (let k = i; k <= end; k++) {
+        edgePts[k % n] = [target[0], target[1], target[2]];
+      }
+      i = end + 1;
+    } else {
+      i++;
     }
   }
 }
@@ -344,10 +413,10 @@ export function buildSplineTrack(
     fwdDirs.push([f.right[2], -f.right[0]]);
   }
 
-  // Collapse inner-bend swallowtail self-intersections on sharp turns so the green
-  // floor, mitered bumper rails, and skirts meet cleanly at the exact corner intersection!
-  collapseInnerEdgeCusps(leftPts, fwdDirs, closed);
-  collapseInnerEdgeCusps(rightPts, fwdDirs, closed);
+  // Collapse inner-bend swallowtail self-intersections AND near-cusp pinches on sharp
+  // turns so the green floor, mitered bumper rails, and skirts meet cleanly with zero ridges!
+  collapseInnerEdgeCusps(leftPts, fwdDirs, frames, closed);
+  collapseInnerEdgeCusps(rightPts, fwdDirs, frames, closed);
 
   const quadCount = closed ? frames.length : frames.length - 1;
   const maxTrackWidth = frames.reduce((m, f) => Math.max(m, f.width), 0);

@@ -61,7 +61,8 @@ export function createClubhouseCourse(): CourseDefinition {
             flagColor: '#3b82f6',
           },
         ],
-        // Modular pieces: flush ramp leading straight into open-entry octagon upper green
+        // Modular pieces: ramp auto-joined onto the northwest polygon wall via resolveHoleJunctions,
+        // leading straight into an open-entry octagon upper green
         pieces: [
           {
             id: 'ramp-approach',
@@ -71,9 +72,12 @@ export function createClubhouseCourse(): CourseDefinition {
             length: 2.6,
             width: 1.44,
             deltaY: 0.45,
+            thickness: 0.35,
             surface: 'fairway',
             bumperLeft: true,
             bumperRight: true,
+            bumperBack: false,
+            bumperFront: false,
           },
           {
             id: 'ramp-top-green',
@@ -82,19 +86,23 @@ export function createClubhouseCourse(): CourseDefinition {
             yawDeg: 0,
             shape: 'octagon',
             radius: 1.881,
+            thickness: 0.35,
             surface: 'fairway',
             bumperOuter: true,
             // Edge 1 of octagon sits along +Z (south), matching the exact top of ramp-approach!
             openEdges: [1],
           },
         ],
-        // Smooth curved spline branching flush off the open right doorway of the green (x=2.4, z in [0.8, 2.3])
+        // Smooth curved spline auto-joined onto the right wall of central-practice-green (x = 2.4)
+        // via resolveHoleJunctions (auto-cuts doorway curbs/skirts & blends elevation seamlessly!)
         splines: [
           {
             id: 'clubhouse-curved-lane',
             surface: 'fairway',
             bumperMaterial: 'wood_bumper',
             samplesPerSegment: 14,
+            thickness: 0.35,
+            startCapBumper: false,
             endCapBumper: true,
             points: [
               {
@@ -105,15 +113,15 @@ export function createClubhouseCourse(): CourseDefinition {
                 rightBumper: true,
               },
               {
-                position: [4.1, 0.05, 1.55],
-                width: 1.56,
+                position: [4.25, 0.05, 1.55],
+                width: 1.58,
                 bankDeg: 0,
                 leftBumper: true,
                 rightBumper: true,
               },
               {
-                position: [5.15, 0.13, 0.0],
-                width: 1.72,
+                position: [5.15, 0.12, -0.05],
+                width: 1.74,
                 bankDeg: 0,
                 leftBumper: true,
                 rightBumper: true,
@@ -128,7 +136,8 @@ export function createClubhouseCourse(): CourseDefinition {
             ],
           },
         ],
-        // Arbitrary sculpted polygon surfaces: main terrace ground + central putting green
+        // Unified island rock lawn + clean continuous central putting green polygon
+        // (uses curved edges, per-edge wall/skirt heights, and automatic junction cutouts!)
         polygons: [
           {
             id: 'island-lawn',
@@ -136,49 +145,66 @@ export function createClubhouseCourse(): CourseDefinition {
             surface: 'rough',
             thickness: 2.75,
             vertices: [
-              { x: -9.8, z: 7.4 },
-              { x: -11.4, z: 1.2 },
-              { x: -9.6, z: -6.8 },
-              { x: -3.2, z: -9.6 },
-              { x: 4.8, z: -9.2 },
-              { x: 10.6, z: -4.2 },
-              { x: 10.8, z: 3.4 },
-              { x: 6.4, z: 8.6 },
-              { x: -2.6, z: 9.2 },
+              { x: -9.8, z: 7.4, wallHeightToNext: 0, skirtHeightToNext: 2.75 },
+              { x: -11.4, z: 1.2, wallHeightToNext: 0, skirtHeightToNext: 2.75 },
+              { x: -9.6, z: -6.8, wallHeightToNext: 0, skirtHeightToNext: 2.75 },
+              { x: -3.2, z: -9.6, wallHeightToNext: 0, skirtHeightToNext: 2.75 },
+              { x: 4.8, z: -9.2, wallHeightToNext: 0, skirtHeightToNext: 2.75 },
+              { x: 10.6, z: -4.2, wallHeightToNext: 0, skirtHeightToNext: 2.75 },
+              { x: 10.8, z: 3.4, wallHeightToNext: 0, skirtHeightToNext: 2.75 },
+              { x: 6.4, z: 8.6, wallHeightToNext: 0, skirtHeightToNext: 2.75 },
+              { x: -2.6, z: 9.2, wallHeightToNext: 0, skirtHeightToNext: 2.75 },
             ],
           },
           {
             id: 'central-practice-green',
             position: [0, 0.0, 0],
             surface: 'fairway',
-            thickness: 0.25,
-            subdivisionSpacing: 0.42,
-            // Perimeter flows seamlessly into left ramp wing (open at z=1.4) and right curved spline (open at x=2.4)
+            thickness: 0.35,
+            // Continuous perimeter with curved northern arc; resolveHoleJunctions automatically
+            // opens the exact doorways for both ramp-approach (z=1.4) and clubhouse-curved-lane (x=2.4)!
             vertices: [
-              { x: -2.4, z: 5.4, bumperToNext: true },
-              { x: -2.4, z: 3.1, bumperToNext: true },
-              { x: -4.62, z: 3.1, bumperToNext: true },
-              { x: -4.62, z: 1.4, bumperToNext: false }, // Open mouth flush with ramp-approach!
-              { x: -3.18, z: 1.4, bumperToNext: true },
-              { x: -2.4, z: 0.9, bumperToNext: true },
-              { x: -2.1, z: -1.8, bumperToNext: true },
-              { x: 0.0, z: -2.4, bumperToNext: true },
-              { x: 2.1, z: -1.5, bumperToNext: true },
-              { x: 2.4, z: 0.8, bumperToNext: false }, // Open mouth flush with clubhouse-curved-lane!
-              { x: 2.4, z: 2.3, bumperToNext: true },
-              { x: 2.4, z: 5.4, bumperToNext: true },
-            ],
-            elevationNodes: [
-              // One bold, clearly readable dome hill off to the right — leaves the main
-              // tee-to-short-cup straight putting lane cleanly dead-flat!
+              { x: -2.4, z: 5.4, wallHeightToNext: 0.12, skirtHeightToNext: 0.35 },
+              { x: -2.4, z: 3.1, wallHeightToNext: 0.12, skirtHeightToNext: 0.35 },
+              { x: -4.62, z: 3.1, wallHeightToNext: 0.12, skirtHeightToNext: 0.35 },
+              { x: -4.62, z: 1.4, wallHeightToNext: 0.12, skirtHeightToNext: 0.35 },
+              { x: -3.18, z: 1.4, wallHeightToNext: 0.12, skirtHeightToNext: 0.35 },
               {
-                x: 1.25,
-                z: 1.5,
-                radius: 1.05,
-                deltaY: 0.24,
-                falloff: 'smoothstep',
+                x: -2.4,
+                z: 0.9,
+                wallHeightToNext: 0.12,
+                skirtHeightToNext: 0.35,
+                curveControl: [-2.55, -1.1],
               },
+              {
+                x: -1.6,
+                z: -2.0,
+                wallHeightToNext: 0.12,
+                skirtHeightToNext: 0.35,
+                curveControl: [0.0, -2.65],
+              },
+              {
+                x: 1.7,
+                z: -1.85,
+                wallHeightToNext: 0.12,
+                skirtHeightToNext: 0.35,
+                curveControl: [2.45, -0.9],
+              },
+              { x: 2.4, z: 0.4, wallHeightToNext: 0.12, skirtHeightToNext: 0.35 },
+              { x: 2.4, z: 5.4, wallHeightToNext: 0.12, skirtHeightToNext: 0.35 },
             ],
+          },
+        ],
+        // Hole-wide elevation sculpting on our regular alternating-diagonal grid:
+        // One bold, clearly readable dome hill off to the right — leaves the main
+        // tee-to-short-cup straight putting lane cleanly dead-flat!
+        elevationNodes: [
+          {
+            x: 1.25,
+            z: 1.5,
+            radius: 1.05,
+            deltaY: 0.24,
+            falloff: 'smoothstep',
           },
         ],
         obstacles: [

@@ -15,6 +15,11 @@ import {
   buildStitchedCurbs,
   type CurbSegment,
 } from '../../src/course/modular-pieces.ts';
+import {
+  applyCurbCutouts,
+  resolveHoleJunctions,
+  type OpenTrackEnd,
+} from '../../src/course/junction-solver.ts';
 import type { PhysicsTriangle } from '../../src/core/types.ts';
 import { validateCourseDefinition } from '../../src/course/schema.ts';
 
@@ -125,13 +130,47 @@ describe('Course schema & unified geometry compiler', () => {
     expect(rampCup.position[1]).toBeCloseTo(0.45, 3);
     expect(bankCup.normal[1]).toBeGreaterThan(0.8);
 
-    // Verify all playable turf/rough surfaces in the Clubhouse face upward (+Y)
+    // Verify all playable turf/rough surfaces in the Clubhouse face cleanly upward
+    // with no pinched vertical ridges on the curved right ramp
     const playableTris = compiled.staticTriangles.filter(
       (t) => t.material === 'fairway' || t.material === 'rough'
     );
     expect(playableTris.length).toBeGreaterThan(50);
     for (const tri of playableTris) {
-      expect(tri.normal[1]).toBeGreaterThan(0.2);
+      expect(tri.normal[1]).toBeGreaterThan(0.85);
+    }
+
+    // Verify both auto-joined Clubhouse doorways (right curved lane at x=2.4 and left
+    // ramp at z=1.4) are 100% flush with zero fairway gaps!
+    const fairwayTris = compiled.staticTriangles.filter(
+      (t) => t.material === 'fairway' && t.normal[1] > 0.2
+    );
+    const hasFairwayAt = (x: number, z: number): boolean =>
+      fairwayTris.some((t) => {
+        const det =
+          (t.b[2] - t.c[2]) * (t.a[0] - t.c[0]) +
+          (t.c[0] - t.b[0]) * (t.a[2] - t.c[2]);
+        if (Math.abs(det) < 1e-9) return false;
+        const w1 =
+          ((t.b[2] - t.c[2]) * (x - t.c[0]) +
+            (t.c[0] - t.b[0]) * (z - t.c[2])) /
+          det;
+        const w2 =
+          ((t.c[2] - t.a[2]) * (x - t.c[0]) +
+            (t.a[0] - t.c[0]) * (z - t.c[2])) /
+          det;
+        const w3 = 1 - w1 - w2;
+        return w1 >= -1e-4 && w2 >= -1e-4 && w3 >= -1e-4;
+      });
+    for (let z = 0.85; z <= 2.25; z += 0.14) {
+      for (const x of [2.36, 2.4, 2.44]) {
+        expect(hasFairwayAt(x, z)).toBe(true);
+      }
+    }
+    for (let x = -4.55; x <= -3.25; x += 0.14) {
+      for (const z of [1.36, 1.4, 1.44]) {
+        expect(hasFairwayAt(x, z)).toBe(true);
+      }
     }
 
     compiled.dispose();
@@ -266,24 +305,85 @@ describe('Course schema & unified geometry compiler', () => {
       }
     }
 
-    // 3. Cross-piece stitching: all 4 Clubhouse pieces (polygon + ramp + octagon + spline)
-    // must stitch into ONE closed continuous mitered curb loop with zero open end caps!
+    // 3. Cross-piece stitching with automatic junction resolution: all Clubhouse pieces
+    // (polygon + ramp + octagon + curved spline) must auto-open doorways and stitch into
+    // ONE closed continuous mitered curb loop with zero open end caps!
     const hole = createClubhouseCourse().holes[0];
     const allSegs: CurbSegment[] = [];
+    const openEnds: OpenTrackEnd[] = [];
     for (const p of hole.pieces) {
-      allSegs.push(...buildModularPiece(p, { deferCurbs: true }).curbSegments);
+      const built = buildModularPiece(p, { deferCurbs: true });
+      for (const seg of built.curbSegments) {
+        seg.ownerId = p.id;
+        allSegs.push(seg);
+      }
+      if (p.kind === 'ramp') {
+        const entry = built.sockets.find((s) => s.name === 'entry')!;
+        const hw = entry.width * 0.5;
+        openEnds.push({
+          ownerId: p.id,
+          center: [...entry.position],
+          outDir: [0, 1],
+          width: entry.width,
+          leftPt: [entry.position[0] + hw, entry.position[1], entry.position[2]],
+          rightPt: [entry.position[0] - hw, entry.position[1], entry.position[2]],
+          hasLeftWall: true,
+          hasRightWall: true,
+          surface: 'fairway',
+          bumperMaterial: 'wood_bumper',
+          bumperWidth: 0.08,
+          bumperHeight: 0.12,
+          thickness: 0.35,
+          isFlat: false,
+        });
+      }
     }
     for (const s of hole.splines) {
-      allSegs.push(...buildSplineTrack(s, { deferCurbs: true }).curbSegments);
+      const built = buildSplineTrack(s, { deferCurbs: true });
+      for (const seg of built.curbSegments) {
+        seg.ownerId = s.id;
+        allSegs.push(seg);
+      }
+      const p0 = s.points[0];
+      const p1 = s.points[1];
+      const dx = p1.position[0] - p0.position[0];
+      const dz = p1.position[2] - p0.position[2];
+      const len = Math.hypot(dx, dz) || 1;
+      const outDir: [number, number] = [-dx / len, -dz / len];
+      const hw = p0.width * 0.5;
+      openEnds.push({
+        ownerId: s.id,
+        center: [...p0.position],
+        outDir,
+        width: p0.width,
+        leftPt: [p0.position[0] + outDir[1] * hw, p0.position[1], p0.position[2] - outDir[0] * hw],
+        rightPt: [p0.position[0] - outDir[1] * hw, p0.position[1], p0.position[2] + outDir[0] * hw],
+        hasLeftWall: true,
+        hasRightWall: true,
+        surface: 'fairway',
+        bumperMaterial: 'wood_bumper',
+        bumperWidth: 0.08,
+        bumperHeight: 0.12,
+        thickness: 0.35,
+        isFlat: false,
+      });
     }
     for (const poly of hole.polygons) {
-      allSegs.push(
-        ...buildPolygonSurface(poly, { deferCurbs: true }).curbSegments
-      );
+      const built = buildPolygonSurface(poly, { deferCurbs: true });
+      for (const seg of built.curbSegments) {
+        seg.ownerId = poly.id;
+        allSegs.push(seg);
+      }
     }
+    const jRes = resolveHoleJunctions(openEnds, allSegs);
+    expect(jRes.wallBranchCount).toBe(2);
+    const resolvedSegs = [
+      ...applyCurbCutouts(allSegs, jRes.cutouts),
+      ...jRes.addedCurbs,
+    ];
     const stitchedTris: PhysicsTriangle[] = [];
-    buildStitchedCurbs(stitchedTris, allSegs);
+    buildStitchedCurbs(stitchedTris, resolvedSegs);
     // Every closed loop has exactly 6 tris per segment (0 open end caps)
-    expect(stitchedTris).toHaveLength(allSegs.length * 6);
+    expect(stitchedTris).toHaveLength(resolvedSegs.length * 6);
   });
 });

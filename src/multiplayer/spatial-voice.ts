@@ -43,6 +43,12 @@ export class SpatialVoiceController {
   private lastSpeakingSignature = '';
   private lastSpatialTickMs = 0;
   private readonly spatialTickIntervalMs = 33; // ~30 Hz spatial coordinate updates
+  /**
+   * Maximum virtual distance (meters) reported to Web Audio's inverse distance
+   * panner. Preserves exact 3D stereo direction while guaranteeing a ~28% minimum
+   * volume floor so distant friends remain clearly audible across the entire hole!
+   */
+  private readonly maxSpatialAttenuationDistance = 10.0;
 
   constructor(room: LobbyRoomLike, initialSpatialMode: SpatialVoiceMode = 'spatial') {
     this.voice = room.voice;
@@ -182,8 +188,8 @@ export class SpatialVoiceController {
     } else {
       this.voice.setSpatialConfig({
         distanceModel: 'inverse',
-        refDistance: 2.0,
-        maxDistance: 45.0,
+        refDistance: 2.5,
+        maxDistance: this.maxSpatialAttenuationDistance,
         rolloffFactor: 0.85,
       });
     }
@@ -306,11 +312,27 @@ export class SpatialVoiceController {
     }
 
     if (typeof this.voice.setPeerPosition === 'function') {
+      const maxDist = this.maxSpatialAttenuationDistance;
       for (const [clientId, pos] of Object.entries(peerPositions)) {
+        let px = pos[0];
+        let py = pos[1];
+        let pz = pos[2];
+        if (this.spatialMode === 'spatial') {
+          const dx = px - listenerPos[0];
+          const dy = py - listenerPos[1];
+          const dz = pz - listenerPos[2];
+          const dist = Math.hypot(dx, dy, dz);
+          if (dist > maxDist && dist > 1e-4) {
+            const scale = maxDist / dist;
+            px = listenerPos[0] + dx * scale;
+            py = listenerPos[1] + dy * scale;
+            pz = listenerPos[2] + dz * scale;
+          }
+        }
         this.voice.setPeerPosition(clientId, {
-          x: pos[0],
-          y: pos[1],
-          z: pos[2],
+          x: px,
+          y: py,
+          z: pz,
         });
       }
     }

@@ -74,6 +74,9 @@ export interface MatchHudState {
   activeTurnAlias: string | null;
   isLocalTurn: boolean;
   canPutt: boolean;
+  canSkipTurn: boolean;
+  skipTurnWaitSec: number;
+  turnNotification: boolean;
   scorecardOpen: boolean;
   holePars: number[];
   scorecardRows: ScorecardRow[];
@@ -221,6 +224,7 @@ export interface UiActionHandlers {
   enterFreeWalk(): void;
   enterPracticePutting(): void;
   resetBallToTee(): void;
+  resetBallToLastSafe(): void;
   togglePlaceBallMode(): void;
   nudgeAimYaw(deltaRad: number): void;
   alignAimToCup(): void;
@@ -277,6 +281,9 @@ export const DEFAULT_MATCH_HUD: MatchHudState = {
   activeTurnAlias: null,
   isLocalTurn: true,
   canPutt: true,
+  canSkipTurn: false,
+  skipTurnWaitSec: 0,
+  turnNotification: false,
   scorecardOpen: false,
   holePars: [2],
   scorecardRows: [],
@@ -536,6 +543,16 @@ export class AppStore {
       match: {
         ...this.state.match,
         scorecardOpen: !this.state.match.scorecardOpen,
+      },
+    });
+  }
+
+  setScorecardOpen(open: boolean): void {
+    if (this.state.match.scorecardOpen === open) return;
+    this.setState({
+      match: {
+        ...this.state.match,
+        scorecardOpen: open,
       },
     });
   }

@@ -369,6 +369,21 @@ describe('Lobby client, room state sync & 3D spatial voice', () => {
       z: -2.0,
     });
 
+    // Distant peer (30m away along +X) is clamped to 10m along the exact direction
+    // vector so spatial audio keeps exact direction AND a minimum volume floor!
+    const updatedFar = spatial.updateSpatialPositions(
+      200,
+      [0, 1.6, 4],
+      [0, 0, -1],
+      [0, 1, 0],
+      { 'client-far': [30, 1.6, 4] }
+    );
+    expect(updatedFar).toBe(true);
+    const farPos = mockVoice.getPeerPositions().get('client-far')!;
+    expect(farPos.x).toBeCloseTo(10.0, 3);
+    expect(farPos.y).toBeCloseTo(1.6, 3);
+    expect(farPos.z).toBeCloseTo(4.0, 3);
+
     // Switching to global course radio sets rolloffFactor to 0
     spatial.setSpatialMode('global');
     expect(mockVoice.getLastSpatialConfig()?.rolloffFactor).toBe(0);
@@ -547,5 +562,99 @@ describe('Lobby client, room state sync & 3D spatial voice', () => {
     unsubUi();
     unsubSpeak();
     voice.dispose();
+  });
+
+  it('reclaims a refreshed player scorecard, resting ball lie, and turn order by Lobby userId', async () => {
+    const { room } = createMockRoom();
+    room.userId = 42;
+    const sync = new RoomStateSync(room);
+    await sync.waitUntilReady();
+
+    sync.publishLocalPlayer({
+      alias: 'Alice',
+      ballColor: '#ef4444',
+      avatarColor: '#38bdf8',
+      handedness: 'right',
+      platform: 'desktop',
+      ready: true,
+      voiceJoined: false,
+    });
+    await sync.updateConfig({ mode: 'turn_based' });
+    await sync.setMatchPhase('playing', 0);
+
+    // Finish hole 0 in 2 strokes, advance to hole 1, take 1 stroke mid-hole
+    await sync.commitBallAndScore({
+      holeIndex: 0,
+      position: [0, 0, -2.5],
+      atRest: true,
+      sunk: true,
+      strokeCount: 2,
+      recordScore: true,
+    });
+    await sync.setMatchPhase('playing', 1);
+    await sync.commitBallAndScore({
+      holeIndex: 1,
+      position: [1.25, 0.02, -0.8],
+      atRest: true,
+      sunk: false,
+      strokeCount: 1,
+      recordScore: true,
+      nextTurnClientId: 'client-alice',
+    });
+
+    // Simulate Alice's browser refresh: old client-alice disconnects & rejoins as client-alice-rejoined (same userId = 42!)
+    await room.state.eventual.at('players').at('client-alice').delete();
+    const rejoinedRoom: LobbyRoomLike = {
+      ...room,
+      clientId: 'client-alice-rejoined',
+      userId: 42,
+      defineState: undefined,
+    };
+    const rejoinedSync = new RoomStateSync(rejoinedRoom);
+    await rejoinedSync.waitUntilReady();
+
+    const reclaimed = await rejoinedSync.reclaimRejoinedPlayer(42, 'Alice');
+    expect(reclaimed).not.toBeNull();
+    expect(reclaimed!.reclaimedFromClientId).toBe('client-alice');
+
+    const snap = rejoinedSync.getSnapshot();
+    expect(snap.scores['client-alice']).toBeUndefined();
+    expect(snap.scores['client-alice-rejoined'].strokesByHole[0]).toBe(2);
+    expect(snap.scores['client-alice-rejoined'].sunkByHole[0]).toBe(true);
+    expect(snap.scores['client-alice-rejoined'].strokesByHole[1]).toBe(1);
+    expect(snap.committedBalls['client-alice-rejoined'].position).toEqual([
+      1.25, 0.02, -0.8,
+    ]);
+    expect(snap.committedBalls['client-alice-rejoined'].strokeCount).toBe(1);
+    expect(snap.match.turnOrder).toContain('client-alice-rejoined');
+    expect(snap.match.activeTurnClientId).toBe('client-alice-rejoined');
+
+    rejoinedSync.dispose();
+    sync.dispose();
+  });
+
+  it('broadcasts transient ball sound events (putt, bounce, sink) with monotonic seq numbers', async () => {
+    const { room } = createMockRoom();
+    const sync = new RoomStateSync(room);
+    await sync.waitUntilReady();
+
+    sync.publishBallSoundEvent('putt', 2.4, undefined, [0, 0, 2]);
+    let ev = sync.getBallEvents()['client-alice'];
+    expect(ev.seq).toBe(1);
+    expect(ev.type).toBe('putt');
+    expect(ev.speed).toBeCloseTo(2.4, 2);
+
+    sync.publishBallSoundEvent('bounce', 1.8, 'wood_bumper', [1, 0, 0]);
+    ev = sync.getBallEvents()['client-alice'];
+    expect(ev.seq).toBe(2);
+    expect(ev.type).toBe('bounce');
+    expect(ev.material).toBe('wood_bumper');
+
+    sync.publishBallSoundEvent('sunk', 1, undefined, [0, 0, -2]);
+    ev = sync.getBallEvents()['client-alice'];
+    expect(ev.seq).toBe(3);
+    expect(ev.type).toBe('sunk');
+
+    sync.dispose();
   });
 });

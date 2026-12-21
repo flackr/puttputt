@@ -789,6 +789,26 @@ body {
   color: #dcfce7;
 }
 
+.turn-pill.turn-announce {
+  animation: turnPillDock 2.4s cubic-bezier(0.22, 1, 0.36, 1) forwards;
+  will-change: transform;
+}
+
+@keyframes turnPillDock {
+  0% {
+    transform: translateY(26vh) scale(1.65);
+    box-shadow: 0 14px 36px rgba(34, 197, 94, 0.45);
+  }
+  52% {
+    transform: translateY(26vh) scale(1.55);
+    box-shadow: 0 14px 36px rgba(34, 197, 94, 0.4);
+  }
+  100% {
+    transform: translateY(0) scale(1);
+    box-shadow: none;
+  }
+}
+
 .match-modal-backdrop {
   position: fixed;
   inset: 0;

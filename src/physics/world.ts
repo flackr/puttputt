@@ -50,6 +50,9 @@ export interface BallState {
   sleepTimer: number;
   slowSettleTimer: number;
   cupSettleTimer: number;
+  /** Displacement anchor & timer for catching balls wedged in steep cliff crevices (even when !grounded) */
+  stuckAnchorPos: Vec3Tuple;
+  stuckTimer: number;
   /** Cumulative active boost duration (sec) used during the current shot; fades to 0% so balls always settle */
   boostTimeUsed: number;
   strikeCooldown: number;
@@ -69,7 +72,7 @@ export type PhysicsEvent =
   | {
       type: 'oob';
       ballId: string;
-      reason: 'fall' | 'water' | 'hazard' | 'off_green';
+      reason: 'fall' | 'water' | 'hazard' | 'off_green' | 'manual';
     }
   | { type: 'rest'; ballId: string; position: Vec3Tuple }
   | { type: 'ball_hit'; pair: BallCollisionPairEvent };
@@ -166,6 +169,8 @@ export class PhysicsWorld {
       sleepTimer: 0,
       slowSettleTimer: 0,
       cupSettleTimer: 0,
+      stuckAnchorPos: [...startPos],
+      stuckTimer: 0,
       boostTimeUsed: 0,
       strikeCooldown: 0,
       strokes: 0,
@@ -197,6 +202,10 @@ export class PhysicsWorld {
     ball.sleepTimer = 0;
     ball.slowSettleTimer = 0;
     ball.cupSettleTimer = 0;
+    ball.stuckAnchorPos[0] = ball.position[0];
+    ball.stuckAnchorPos[1] = ball.position[1];
+    ball.stuckAnchorPos[2] = ball.position[2];
+    ball.stuckTimer = 0;
     ball.boostTimeUsed = 0;
     ball.strikeCooldown = 0.2;
     if (resetStrokes) {
@@ -228,6 +237,10 @@ export class PhysicsWorld {
     ball.sleepTimer = 0;
     ball.slowSettleTimer = 0;
     ball.cupSettleTimer = 0;
+    ball.stuckAnchorPos[0] = ball.position[0];
+    ball.stuckAnchorPos[1] = ball.position[1];
+    ball.stuckAnchorPos[2] = ball.position[2];
+    ball.stuckTimer = 0;
     ball.boostTimeUsed = 0;
     ball.strikeCooldown = 0.25;
   }
@@ -291,6 +304,10 @@ export class PhysicsWorld {
     ball.atRest = false;
     ball.sleepTimer = 0;
     ball.slowSettleTimer = 0;
+    ball.stuckAnchorPos[0] = ball.position[0];
+    ball.stuckAnchorPos[1] = ball.position[1];
+    ball.stuckAnchorPos[2] = ball.position[2];
+    ball.stuckTimer = 0;
     ball.boostTimeUsed = 0;
     if (countStroke) {
       ball.strokes++;
@@ -320,6 +337,10 @@ export class PhysicsWorld {
     ball.strokes++;
     ball.sleepTimer = 0;
     ball.slowSettleTimer = 0;
+    ball.stuckAnchorPos[0] = ball.position[0];
+    ball.stuckAnchorPos[1] = ball.position[1];
+    ball.stuckAnchorPos[2] = ball.position[2];
+    ball.stuckTimer = 0;
     ball.boostTimeUsed = 0;
 
     this.emit({
@@ -355,9 +376,21 @@ export class PhysicsWorld {
     }
   }
 
+  /**
+   * Manually resets a ball back to its last safe lie with a +1 stroke penalty,
+   * identical to an out-of-bounds reset (helpful if a ball ever gets wedged or
+   * trapped in an unplayable spot).
+   */
+  resetBallToLastSafe(id: string): boolean {
+    const ball = this.balls.get(id);
+    if (!ball || ball.sunk) return false;
+    this.resetBallOob(ball, 'manual');
+    return true;
+  }
+
   private resetBallOob(
     ball: BallState,
-    reason: 'fall' | 'water' | 'hazard' | 'off_green'
+    reason: 'fall' | 'water' | 'hazard' | 'off_green' | 'manual'
   ): void {
     ball.position[0] = ball.lastSafePosition[0];
     ball.position[1] = ball.lastSafePosition[1];
@@ -370,6 +403,10 @@ export class PhysicsWorld {
     ball.groundMaterial = 'fairway';
     ball.sleepTimer = 0;
     ball.slowSettleTimer = 0;
+    ball.stuckAnchorPos[0] = ball.position[0];
+    ball.stuckAnchorPos[1] = ball.position[1];
+    ball.stuckAnchorPos[2] = ball.position[2];
+    ball.stuckTimer = 0;
     ball.boostTimeUsed = 0;
     ball.strokes++;
     this.emit({ type: 'oob', ballId: ball.id, reason });
@@ -775,6 +812,10 @@ export class PhysicsWorld {
         ball.atRest = true;
         ball.sleepTimer = 0;
         ball.slowSettleTimer = 0;
+        ball.stuckAnchorPos[0] = ball.position[0];
+        ball.stuckAnchorPos[1] = ball.position[1];
+        ball.stuckAnchorPos[2] = ball.position[2];
+        ball.stuckTimer = 0;
         ball.boostTimeUsed = 0;
         ball.lastSafePosition[0] = ball.position[0];
         ball.lastSafePosition[1] = ball.position[1];
@@ -789,6 +830,56 @@ export class PhysicsWorld {
     } else if (!inCup) {
       ball.sleepTimer = 0;
       ball.slowSettleTimer = 0;
+    }
+
+    // 5b. Displacement-based wedged/stuck detector (catches balls pinched between
+    //     steep cliff faces or narrow crevices even when `ball.grounded` is false!)
+    if (!inCup && !ball.atRest) {
+      const dispFromAnchor = Math.hypot(
+        ball.position[0] - ball.stuckAnchorPos[0],
+        ball.position[1] - ball.stuckAnchorPos[1],
+        ball.position[2] - ball.stuckAnchorPos[2]
+      );
+      const speedNow = Math.hypot(
+        ball.velocity[0],
+        ball.velocity[1],
+        ball.velocity[2]
+      );
+      if (dispFromAnchor < 0.055 && speedNow < 0.55) {
+        ball.stuckTimer += dt;
+      } else {
+        ball.stuckAnchorPos[0] = ball.position[0];
+        ball.stuckAnchorPos[1] = ball.position[1];
+        ball.stuckAnchorPos[2] = ball.position[2];
+        ball.stuckTimer = 0;
+      }
+
+      if (ball.stuckTimer >= 1.5) {
+        if (
+          this.resetWhenStoppedOffGreen &&
+          (!ball.grounded || !isPlayableGreenMaterial(ball.groundMaterial))
+        ) {
+          this.resetBallOob(ball, 'off_green');
+          return;
+        }
+        ball.velocity[0] = 0;
+        ball.velocity[1] = 0;
+        ball.velocity[2] = 0;
+        ball.atRest = true;
+        ball.sleepTimer = 0;
+        ball.slowSettleTimer = 0;
+        ball.stuckTimer = 0;
+        ball.boostTimeUsed = 0;
+        ball.lastSafePosition[0] = ball.position[0];
+        ball.lastSafePosition[1] = ball.position[1];
+        ball.lastSafePosition[2] = ball.position[2];
+        this.emit({
+          type: 'rest',
+          ballId: ball.id,
+          position: [ball.position[0], ball.position[1], ball.position[2]],
+        });
+        return;
+      }
     }
 
     // 6. Immediate out-of-bounds / water hazard reset (+1 stroke penalty)

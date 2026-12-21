@@ -2,6 +2,7 @@ import * as THREE from 'three';
 import type { UserSettings } from '../core/settings.ts';
 import type { Handedness, QuatTuple, Vec3Tuple } from '../core/types.ts';
 import type { MagicWindowPose } from '../input/motion-input.ts';
+import type { XrControllerTracker } from '../input/xr-controllers.ts';
 import type {
   WalkableCollider,
   WalkStepResult,
@@ -99,11 +100,24 @@ export class CameraRigController {
   private readonly desiredLookAt = new THREE.Vector3();
   private readonly currentLookAt = new THREE.Vector3(0, 0.05, 0);
 
+  // Spectate manual right-drag orbit override state
+  private spectateActive = false;
+  private spectateManualOrbit = false;
+  private spectateDragging = false;
+  private spectateYaw = 0;
+  private spectateDesiredYaw = 0;
+  private spectatePitch = 0.52;
+  private spectateDesiredPitch = 0.52;
+  private spectateDistance = 3.5;
+  private spectateDesiredDistance = 3.5;
+  private readonly spectateTarget = new THREE.Vector3();
+
   private isPointerDragging = false;
   private designerOrbitMode = false;
   private lastPointerX = 0;
   private lastPointerY = 0;
   private readonly keysPressed = new Set<string>();
+  private xrControllers: XrControllerTracker | null = null;
 
   // WebXR locomotion state
   private snapTurnCooldown = 0;
@@ -130,13 +144,17 @@ export class CameraRigController {
     xrRig: THREE.Group,
     scene: THREE.Scene,
     canvas: HTMLCanvasElement,
-    options: { onPointerLockChange?: (locked: boolean) => void } = {}
+    options: {
+      onPointerLockChange?: (locked: boolean) => void;
+      xrControllers?: XrControllerTracker;
+    } = {}
   ) {
     this.renderer = renderer;
     this.camera = camera;
     this.xrRig = xrRig;
     this.canvas = canvas;
     this.onPointerLockChange = options.onPointerLockChange;
+    this.xrControllers = options.xrControllers ?? null;
 
     // Default XR spawn right in front of the Clubhouse Board overlooking the green
     this.xrRig.position.set(0, 0, 1.4);
@@ -383,10 +401,27 @@ export class CameraRigController {
     this.xrRig.updateMatrixWorld(true);
   }
 
+  setSpectateActive(active: boolean): void {
+    this.spectateActive = active;
+    if (!active) {
+      this.spectateDragging = false;
+    }
+  }
+
+  resetSpectateOrbit(): void {
+    this.spectateManualOrbit = false;
+    this.spectateDragging = false;
+  }
+
+  isSpectateManualOrbit(): boolean {
+    return this.spectateManualOrbit;
+  }
+
   /**
-   * Smooth gallery camera for spectating unfinished players after sinking out.
+   * Smooth gallery camera for spectating unfinished players or waiting in Turn-Based mode.
    * - Follow mode: elevated broadcast angle behind the spectated ball looking toward the cup.
    * - Overview mode: high panoramic vantage framing the entire hole so you can watch everyone.
+   * - Right-click & drag unlocks automatic rotation and lets you orbit manually around the target!
    */
   updateSpectateCamera(
     dt: number,
@@ -400,10 +435,45 @@ export class CameraRigController {
     this.xrRig.position.set(0, 0, 0);
     this.xrRig.rotation.set(0, 0, 0);
 
+    const cx = (holeBounds.min.x + holeBounds.max.x) * 0.5;
+    const cz = (holeBounds.min.z + holeBounds.max.z) * 0.5;
+    const cy = Math.max(holeBounds.min.y, 0);
+
     if (overviewMode) {
-      const cx = (holeBounds.min.x + holeBounds.max.x) * 0.5;
-      const cz = (holeBounds.min.z + holeBounds.max.z) * 0.5;
-      const cy = Math.max(holeBounds.min.y, 0);
+      this.spectateTarget.set(cx, cy + 0.15, cz);
+    } else {
+      this.spectateTarget.set(
+        targetBallPos[0],
+        targetBallPos[1] + 0.08,
+        targetBallPos[2]
+      );
+    }
+
+    if (this.spectateManualOrbit) {
+      const orbitDamp = 1 - Math.exp(-10 * dt);
+      this.spectateYaw += (this.spectateDesiredYaw - this.spectateYaw) * orbitDamp;
+      this.spectatePitch +=
+        (this.spectateDesiredPitch - this.spectatePitch) * orbitDamp;
+      this.spectateDistance +=
+        (this.spectateDesiredDistance - this.spectateDistance) * orbitDamp;
+
+      const horiz = Math.cos(this.spectatePitch) * this.spectateDistance;
+      const vert = Math.sin(this.spectatePitch) * this.spectateDistance;
+      this.desiredCamPos.set(
+        this.spectateTarget.x + Math.sin(this.spectateYaw) * horiz,
+        Math.max(this.spectateTarget.y + 0.35, this.spectateTarget.y + vert),
+        this.spectateTarget.z + Math.cos(this.spectateYaw) * horiz
+      );
+      this.desiredLookAt.copy(this.spectateTarget);
+
+      const camDamp = 1 - Math.exp(-12 * dt);
+      this.camera.position.lerp(this.desiredCamPos, camDamp);
+      this.currentLookAt.lerp(this.desiredLookAt, camDamp);
+      this.camera.lookAt(this.currentLookAt);
+      return;
+    }
+
+    if (overviewMode) {
       const spanX = holeBounds.max.x - holeBounds.min.x;
       const spanZ = holeBounds.max.z - holeBounds.min.z;
       const span = Math.max(6, Math.hypot(spanX, spanZ));
@@ -608,6 +678,31 @@ export class CameraRigController {
   };
 
   private readonly onPointerDown = (e: PointerEvent): void => {
+    // Right-click & drag while spectating unlocks automatic rotation for manual orbit!
+    if (this.spectateActive && e.button === 2) {
+      if (!this.spectateManualOrbit) {
+        const offX = this.camera.position.x - this.spectateTarget.x;
+        const offY = this.camera.position.y - this.spectateTarget.y;
+        const offZ = this.camera.position.z - this.spectateTarget.z;
+        const dist = Math.max(2.0, Math.hypot(offX, offY, offZ));
+        const horiz = Math.hypot(offX, offZ);
+        this.spectateYaw = Math.atan2(offX, offZ);
+        this.spectateDesiredYaw = this.spectateYaw;
+        this.spectatePitch = Math.max(
+          0.12,
+          Math.min(1.36, Math.atan2(offY, Math.max(0.01, horiz)))
+        );
+        this.spectateDesiredPitch = this.spectatePitch;
+        this.spectateDistance = dist;
+        this.spectateDesiredDistance = dist;
+        this.spectateManualOrbit = true;
+      }
+      this.spectateDragging = true;
+      this.lastPointerX = e.clientX;
+      this.lastPointerY = e.clientY;
+      return;
+    }
+
     if (this.mode === 'putting' || this.mode === 'magic_window') return;
     if (this.designerOrbitMode) {
       // In Designer edit mode, left-click edits/selects; right-drag, middle-drag, or Alt+left-drag orbits
@@ -634,6 +729,19 @@ export class CameraRigController {
   };
 
   private readonly onPointerMove = (e: PointerEvent): void => {
+    if (this.spectateDragging) {
+      const dx = e.clientX - this.lastPointerX;
+      const dy = e.clientY - this.lastPointerY;
+      this.lastPointerX = e.clientX;
+      this.lastPointerY = e.clientY;
+      this.spectateDesiredYaw -= dx * 0.0055;
+      this.spectateDesiredPitch = Math.max(
+        0.1,
+        Math.min(1.38, this.spectateDesiredPitch + dy * 0.0045)
+      );
+      return;
+    }
+
     if (this.mode === 'putting' || this.mode === 'magic_window') return;
 
     if (this.pointerLocked) {
@@ -669,11 +777,19 @@ export class CameraRigController {
 
   private readonly onPointerUp = (): void => {
     this.isPointerDragging = false;
+    this.spectateDragging = false;
   };
 
   private readonly onWheel = (e: WheelEvent): void => {
     if (this.mode === 'free_walk' || this.mode === 'magic_window') return;
     e.preventDefault();
+    if (this.spectateActive && this.spectateManualOrbit) {
+      this.spectateDesiredDistance = Math.max(
+        1.8,
+        Math.min(24, this.spectateDesiredDistance + e.deltaY * 0.007)
+      );
+      return;
+    }
     if (this.mode === 'putting') {
       this.puttZoom = Math.max(
         0.95,
@@ -774,23 +890,41 @@ export class CameraRigController {
     let moveX = 0;
     let moveZ = 0;
     let turnAxis = 0;
-    let teleportSourceIndex = -1;
+    let teleportController: THREE.Group | null = null;
 
-    const sources = session.inputSources;
-    for (let i = 0; i < sources.length; i++) {
-      const src = sources[i];
-      const gp = src.gamepad;
-      if (!gp || gp.axes.length < 2) continue;
-
-      const axX = gp.axes.length >= 4 ? gp.axes[2] : gp.axes[0];
-      const axY = gp.axes.length >= 4 ? gp.axes[3] : gp.axes[1];
-
-      if (src.handedness === 'left') {
+    if (this.xrControllers) {
+      const left = this.xrControllers.getHand('left');
+      const right = this.xrControllers.getHand('right');
+      const leftGp = left?.inputSource.gamepad;
+      if (leftGp && leftGp.axes.length >= 2) {
+        const axX = leftGp.axes.length >= 4 ? leftGp.axes[2] : leftGp.axes[0];
+        const axY = leftGp.axes.length >= 4 ? leftGp.axes[3] : leftGp.axes[1];
         if (Math.abs(axX) > 0.15) moveX += axX;
         if (Math.abs(axY) > 0.15) moveZ += axY;
-        if (axY < -0.55) teleportSourceIndex = i;
-      } else if (src.handedness === 'right') {
+        if (axY < -0.55 && left) teleportController = left.controller;
+      }
+      const rightGp = right?.inputSource.gamepad;
+      if (rightGp && rightGp.axes.length >= 2) {
+        const axX = rightGp.axes.length >= 4 ? rightGp.axes[2] : rightGp.axes[0];
         if (Math.abs(axX) > 0.25) turnAxis = axX;
+      }
+    } else {
+      const sources = session.inputSources;
+      for (let i = 0; i < sources.length; i++) {
+        const src = sources[i];
+        const gp = src.gamepad;
+        if (!gp || gp.axes.length < 2) continue;
+
+        const axX = gp.axes.length >= 4 ? gp.axes[2] : gp.axes[0];
+        const axY = gp.axes.length >= 4 ? gp.axes[3] : gp.axes[1];
+
+        if (src.handedness === 'left') {
+          if (Math.abs(axX) > 0.15) moveX += axX;
+          if (Math.abs(axY) > 0.15) moveZ += axY;
+          if (axY < -0.55) teleportController = this.renderer.xr.getController(i);
+        } else if (src.handedness === 'right') {
+          if (Math.abs(axX) > 0.25) turnAxis = axX;
+        }
       }
     }
 
@@ -880,8 +1014,8 @@ export class CameraRigController {
       }
     } else {
       // Teleport arc mode
-      if (teleportSourceIndex >= 0) {
-        const controller = this.renderer.xr.getController(teleportSourceIndex);
+      if (teleportController) {
+        const controller = teleportController;
         controller.getWorldPosition(this.scratchControllerPos);
         this.scratchRayMat.extractRotation(controller.matrixWorld);
         this.scratchControllerDir

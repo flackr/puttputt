@@ -55,7 +55,10 @@ describe('Coastal Breeze 9-hole course & deterministic animated obstacles', () =
     expect(h5.movingObstacles.dynamicTriangles[0].a).toEqual(snapA);
     h5.dispose();
 
-    // Hole 7: Boost pad accelerates ball cleanly across the water bridge!
+    // Hole 7: Tidepool Bridge (open-water bridge into sliding gate, no boost pad!)
+    expect(
+      course.holes[6].obstacles.some((o) => o.kind === 'boost_pad')
+    ).toBe(false);
     const h7 = compileHole(course.holes[6], course.environment.terrainColor);
     expect(h7.movingObstacles.hasObstacles()).toBe(true); // sliding gate
     const world = new PhysicsWorld({
@@ -70,17 +73,17 @@ describe('Coastal Breeze 9-hole course & deterministic animated obstacles', () =
     });
     world.setDynamicTriangles(h7.movingObstacles.dynamicTriangles);
     const ball = world.spawnBall('p1', h7.tee.position);
-    world.applyBallImpulse('p1', [0, 0, -2.2]);
-    let peakForwardSpeed = 0;
-    for (let i = 0; i < 400; i++) {
+    world.applyBallImpulse('p1', [0, 0, -4.0]);
+    let minZ = ball.position[2];
+    for (let i = 0; i < 650; i++) {
       h7.movingObstacles.update(i * FIXED_PHYSICS_DT);
       world.step(FIXED_PHYSICS_DT);
-      if (-ball.velocity[2] > peakForwardSpeed) {
-        peakForwardSpeed = -ball.velocity[2];
+      if (ball.position[2] < minZ) {
+        minZ = ball.position[2];
       }
     }
-    // Boost pad must accelerate the ball significantly above initial 2.2 m/s launch!
-    expect(peakForwardSpeed).toBeGreaterThan(3.0);
+    // Ball rolls cleanly across the open-water bridge onto the northern landing green!
+    expect(minZ).toBeLessThan(-1.5);
     h7.dispose();
 
     // Hole 9: Pendulum blocker

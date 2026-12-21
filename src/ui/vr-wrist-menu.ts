@@ -1,4 +1,5 @@
 import * as THREE from 'three';
+import type { XrControllerTracker } from '../input/xr-controllers.ts';
 import type { AppStore, AppUiState } from './store.ts';
 
 interface WristButton {
@@ -13,9 +14,9 @@ interface WristButton {
 }
 
 const CANVAS_W = 512;
-const CANVAS_H = 420;
+const CANVAS_H = 492;
 const PANEL_W = 0.25;
-const PANEL_H = 0.205;
+const PANEL_H = 0.24;
 
 function drawRoundRect(
   ctx: CanvasRenderingContext2D,
@@ -53,11 +54,16 @@ export interface WristMenuActions {
 export class VrWristMenu {
   readonly group = new THREE.Group();
   readonly panelMesh: THREE.Mesh;
+  readonly turnBannerGroup = new THREE.Group();
   private readonly store: AppStore;
   private readonly actions: WristMenuActions;
+  private readonly controllers: XrControllerTracker;
   private readonly canvas: HTMLCanvasElement;
   private readonly ctx: CanvasRenderingContext2D;
   private readonly texture: THREE.CanvasTexture;
+  private readonly laserLine: THREE.Line;
+  private readonly turnBannerTexture: THREE.CanvasTexture;
+  private turnBannerRemainingSec = 0;
   private readonly raycaster = new THREE.Raycaster();
   private readonly unsubscribe: () => void;
 
@@ -77,10 +83,16 @@ export class VrWristMenu {
   private readonly domOrigin = new THREE.Vector3();
   private readonly domDir = new THREE.Vector3();
   private readonly domMat = new THREE.Matrix4();
+  private readonly headDir = new THREE.Vector3();
 
-  constructor(store: AppStore, actions: WristMenuActions) {
+  constructor(
+    store: AppStore,
+    actions: WristMenuActions,
+    controllers: XrControllerTracker
+  ) {
     this.store = store;
     this.actions = actions;
+    this.controllers = controllers;
     this.group.name = 'vr-wrist-menu';
     this.group.visible = false;
 
@@ -111,56 +123,132 @@ export class VrWristMenu {
     this.panelMesh.rotation.x = -0.35;
     this.group.add(this.panelMesh);
 
+    // Subtle world-space laser pointer line shown when aiming dominant hand at the wrist menu
+    const laserPositions = new Float32Array(6);
+    const laserGeo = new THREE.BufferGeometry();
+    laserGeo.setAttribute('position', new THREE.BufferAttribute(laserPositions, 3));
+    const laserMat = new THREE.LineBasicMaterial({
+      color: 0x38bdf8,
+      transparent: true,
+      opacity: 0.9,
+      depthTest: false,
+    });
+    this.laserLine = new THREE.Line(laserGeo, laserMat);
+    this.laserLine.visible = false;
+    this.laserLine.renderOrder = 30;
+
+    // Floating 3D VR "⛳ YOUR TURN!" gaze banner (visible briefly when your turn starts in VR!)
+    const bannerCanvas = document.createElement('canvas');
+    bannerCanvas.width = 512;
+    bannerCanvas.height = 128;
+    const bCtx = bannerCanvas.getContext('2d');
+    if (bCtx) {
+      drawRoundRect(bCtx, 8, 8, 496, 112, 24);
+      bCtx.fillStyle = 'rgba(15, 23, 42, 0.94)';
+      bCtx.fill();
+      bCtx.lineWidth = 4;
+      bCtx.strokeStyle = '#4ade80';
+      bCtx.stroke();
+
+      bCtx.fillStyle = '#4ade80';
+      bCtx.font = 'bold 54px system-ui, -apple-system, sans-serif';
+      bCtx.textAlign = 'center';
+      bCtx.textBaseline = 'middle';
+      bCtx.fillText('⛳ YOUR TURN!', 256, 66);
+    }
+    this.turnBannerTexture = new THREE.CanvasTexture(bannerCanvas);
+    this.turnBannerTexture.colorSpace = THREE.SRGBColorSpace;
+    this.turnBannerTexture.generateMipmaps = false;
+    this.turnBannerTexture.minFilter = THREE.LinearFilter;
+    const bannerMesh = new THREE.Mesh(
+      new THREE.PlaneGeometry(0.74, 0.185),
+      new THREE.MeshBasicMaterial({
+        map: this.turnBannerTexture,
+        transparent: true,
+        toneMapped: false,
+        depthTest: false,
+      })
+    );
+    bannerMesh.renderOrder = 32;
+    this.turnBannerGroup.name = 'vr-turn-banner';
+    this.turnBannerGroup.visible = false;
+    this.turnBannerGroup.add(bannerMesh);
+
     this.unsubscribe = this.store.subscribe((state) => {
       this.redraw(state);
     });
   }
 
+  getLaserLine(): THREE.Line {
+    return this.laserLine;
+  }
+
+  showTurnNotification(durationSec = 3.2): void {
+    this.turnBannerRemainingSec = Math.max(this.turnBannerRemainingSec, durationSec);
+  }
+
   update(
     renderer: THREE.WebGLRenderer,
-    camera: THREE.PerspectiveCamera
+    camera: THREE.PerspectiveCamera,
+    dt = 0.016
   ): void {
     const session = renderer.xr.getSession();
     if (!renderer.xr.isPresenting || !session) {
       this.group.visible = false;
+      this.laserLine.visible = false;
+      this.turnBannerGroup.visible = false;
+      this.turnBannerRemainingSec = 0;
       this.pinnedOpen = false;
       return;
     }
 
-    const handedness = this.store.getState().settings.handedness;
-    let offHandIdx = -1;
-    let domHandIdx = -1;
-    let toggleNow = false;
-    let domTriggerNow = false;
-
-    for (let i = 0; i < session.inputSources.length; i++) {
-      const src = session.inputSources[i];
-      if (src.handedness === handedness) {
-        domHandIdx = i;
-        if (src.gamepad && src.gamepad.buttons[0]?.pressed) {
-          domTriggerNow = true;
-        }
-      } else if (src.handedness === 'left' || src.handedness === 'right') {
-        offHandIdx = i;
-        // B/Y button (index 5) toggles wrist menu pinned state
-        if (src.gamepad && src.gamepad.buttons[5]?.pressed) {
-          toggleNow = true;
-        }
+    // Floating 3D VR "⛳ YOUR TURN!" gaze-following banner
+    if (this.turnBannerRemainingSec > 0) {
+      this.turnBannerRemainingSec = Math.max(0, this.turnBannerRemainingSec - dt);
+      camera.getWorldPosition(this.headPos);
+      camera.getWorldDirection(this.headDir);
+      this.headDir.y = 0;
+      if (this.headDir.lengthSq() < 1e-5) {
+        this.headDir.set(0, 0, -1);
+      } else {
+        this.headDir.normalize();
       }
+      this.turnBannerGroup.position.set(
+        this.headPos.x + this.headDir.x * 1.45,
+        this.headPos.y + 0.18,
+        this.headPos.z + this.headDir.z * 1.45
+      );
+      this.turnBannerGroup.rotation.set(
+        0,
+        Math.atan2(-this.headDir.x, -this.headDir.z),
+        0
+      );
+      this.turnBannerGroup.visible = this.turnBannerRemainingSec > 0;
+    } else {
+      this.turnBannerGroup.visible = false;
     }
+
+    const handedness = this.store.getState().settings.handedness;
+    const offHandSide = handedness === 'right' ? 'left' : 'right';
+    const domTracked = this.controllers.getHand(handedness);
+    const offTracked = this.controllers.getHand(offHandSide);
+
+    const toggleNow = Boolean(offTracked?.inputSource.gamepad?.buttons[5]?.pressed);
+    const domTriggerNow = Boolean(domTracked?.inputSource.gamepad?.buttons[0]?.pressed);
 
     if (toggleNow && !this.prevTogglePressed) {
       this.pinnedOpen = !this.pinnedOpen;
     }
     this.prevTogglePressed = toggleNow;
 
-    if (offHandIdx < 0) {
+    if (!offTracked) {
       this.group.visible = false;
+      this.laserLine.visible = false;
       this.prevSelectPressed = domTriggerNow;
       return;
     }
 
-    const offCtrl = renderer.xr.getController(offHandIdx);
+    const offCtrl = offTracked.controller;
     offCtrl.getWorldPosition(this.offPos);
     offCtrl.getWorldQuaternion(this.offQuat);
     this.group.position.copy(this.offPos);
@@ -182,13 +270,14 @@ export class VrWristMenu {
       distToHead < 0.85 && this.panelNormal.dot(this.toHead) > 0.48;
     this.group.visible = this.pinnedOpen || lookingAtWrist;
 
-    if (!this.group.visible || domHandIdx < 0) {
+    if (!this.group.visible || !domTracked) {
+      this.laserLine.visible = false;
       this.prevSelectPressed = domTriggerNow;
       return;
     }
 
     // Raycast dominant hand controller onto wrist panel
-    const domCtrl = renderer.xr.getController(domHandIdx);
+    const domCtrl = domTracked.controller;
     domCtrl.getWorldPosition(this.domOrigin);
     this.domMat.extractRotation(domCtrl.matrixWorld);
     this.domDir.set(0, 0, -1).applyMatrix4(this.domMat).normalize();
@@ -196,7 +285,14 @@ export class VrWristMenu {
     this.raycaster.set(this.domOrigin, this.domDir);
     const hits = this.raycaster.intersectObject(this.panelMesh, false);
     let hitBtn: WristButton | null = null;
-    if (hits.length > 0 && hits[0].uv) {
+    if (hits.length > 0 && hits[0].uv && hits[0].distance < 1.8) {
+      const posAttr = this.laserLine.geometry.attributes
+        .position as THREE.BufferAttribute;
+      posAttr.setXYZ(0, this.domOrigin.x, this.domOrigin.y, this.domOrigin.z);
+      posAttr.setXYZ(1, hits[0].point.x, hits[0].point.y, hits[0].point.z);
+      posAttr.needsUpdate = true;
+      this.laserLine.visible = true;
+
       const cx = hits[0].uv.x * CANVAS_W;
       const cy = (1 - hits[0].uv.y) * CANVAS_H;
       for (const b of this.buttons) {
@@ -205,6 +301,8 @@ export class VrWristMenu {
           break;
         }
       }
+    } else {
+      this.laserLine.visible = false;
     }
 
     const nextHover = hitBtn?.id ?? null;
@@ -214,7 +312,9 @@ export class VrWristMenu {
     }
 
     if (hitBtn && domTriggerNow && !this.prevSelectPressed) {
+      this.prevSelectPressed = true;
       hitBtn.onClick();
+      return;
     }
     this.prevSelectPressed = domTriggerNow;
   }
@@ -224,7 +324,8 @@ export class VrWristMenu {
     const isRight = state.settings.handedness === 'right';
     const inClubhouse = state.match.phase === 'clubhouse';
     const canSpectate =
-      state.putting.sunk &&
+      (state.putting.sunk ||
+        (state.match.mode === 'turn_based' && !state.match.isLocalTurn)) &&
       state.match.phase === 'playing' &&
       state.match.unfinishedPlayers.length > 0;
     const spectateName = state.match.spectateTargetAlias
@@ -339,6 +440,22 @@ export class VrWristMenu {
         },
       },
       {
+        id: 'w-reset-safe',
+        label: inClubhouse ? 'Reset to Tee' : 'Reset Ball (+1)',
+        x: 18,
+        y: 296,
+        w: 476,
+        h: 60,
+        accent: '#f97316',
+        onClick: () => {
+          if (inClubhouse) {
+            h.resetBallToTee?.();
+          } else {
+            h.resetBallToLastSafe?.();
+          }
+        },
+      },
+      {
         id: 'w-board',
         label:
           state.match.phase === 'hole_summary'
@@ -349,9 +466,9 @@ export class VrWristMenu {
                 ? 'Clubhouse'
                 : 'Go to Board',
         x: 18,
-        y: 296,
+        y: 368,
         w: 230,
-        h: 68,
+        h: 64,
         accent:
           state.match.phase === 'hole_summary' ||
           state.match.phase === 'course_complete'
@@ -373,9 +490,9 @@ export class VrWristMenu {
         id: 'w-exit-vr',
         label: 'Exit VR',
         x: 264,
-        y: 296,
+        y: 368,
         w: 230,
-        h: 68,
+        h: 64,
         accent: '#ef4444',
         onClick: () => void h.toggleXr?.(),
       },
@@ -458,7 +575,7 @@ export class VrWristMenu {
         : !state.authUser && state.lobbyAvailable
           ? 'Need Lobby Sign-In? Tap Exit VR to sign in via browser'
           : 'Switch Putter Hand swaps putter & wrist menu hands';
-    ctx.fillText(footer, CANVAS_W * 0.5, 392);
+    ctx.fillText(footer, CANVAS_W * 0.5, 462);
 
     this.texture.needsUpdate = true;
   }
@@ -468,5 +585,8 @@ export class VrWristMenu {
     this.panelMesh.geometry.dispose();
     (this.panelMesh.material as THREE.Material).dispose();
     this.texture.dispose();
+    this.laserLine.geometry.dispose();
+    (this.laserLine.material as THREE.Material).dispose();
+    this.turnBannerTexture.dispose();
   }
 }

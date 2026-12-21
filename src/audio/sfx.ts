@@ -148,4 +148,28 @@ export class SoundEffects {
     src.connect(filter).connect(gain).connect(ctx.destination);
     src.start(now);
   }
+
+  /**
+   * Warm, crisp 2-note ascending chime notifying the player it is now their turn!
+   */
+  playYourTurn(): void {
+    const ctx = this.ensureContext();
+    if (!ctx) return;
+
+    const now = ctx.currentTime;
+    const notes = [587.33, 880.0]; // D5 -> A5 bright bell interval
+    notes.forEach((freq, i) => {
+      const osc = ctx.createOscillator();
+      const gain = ctx.createGain();
+      osc.type = 'sine';
+      const t = now + i * 0.11;
+      osc.frequency.setValueAtTime(freq, t);
+      gain.gain.setValueAtTime(0.001, t);
+      gain.gain.linearRampToValueAtTime(0.28 * this.volume, t + 0.018);
+      gain.gain.exponentialRampToValueAtTime(0.001, t + 0.34);
+      osc.connect(gain).connect(ctx.destination);
+      osc.start(t);
+      osc.stop(t + 0.36);
+    });
+  }
 }

@@ -674,4 +674,75 @@ describe('Deterministic 240 Hz mini-golf physics & cup cutouts', () => {
     expect(firmLeft!.clubSpeed).toBeLessThanOrEqual(4.8);
     expect(firmLeft!.arcRad).toBeLessThan(-0.15);
   });
+
+  it('auto-resets a ball wedged between steep cliff faces and supports manual resetBallToLastSafe (+1 stroke)', () => {
+    // Build a steep V-trough of stone cliff faces (70 deg walls, ny ~ 0.34 < 0.45 -> never "grounded"!)
+    const makeTri = (
+      a: [number, number, number],
+      b: [number, number, number],
+      c: [number, number, number],
+      material: 'fairway' | 'stone'
+    ): PhysicsTriangle => {
+      const ux = b[0] - a[0];
+      const uy = b[1] - a[1];
+      const uz = b[2] - a[2];
+      const vx = c[0] - a[0];
+      const vy = c[1] - a[1];
+      const vz = c[2] - a[2];
+      const nx = uy * vz - uz * vy;
+      const ny = uz * vx - ux * vz;
+      const nz = ux * vy - uy * vx;
+      const len = Math.hypot(nx, ny, nz) || 1;
+      return { a, b, c, normal: [nx / len, ny / len, nz / len], material };
+    };
+
+    const triangles: PhysicsTriangle[] = [
+      // Safe fairway patch at x = -2
+      makeTri([-3, 0, 1], [-1, 0, 1], [-1, 0, -1], 'fairway'),
+      makeTri([-3, 0, 1], [-1, 0, -1], [-3, 0, -1], 'fairway'),
+      // Steep V-shaped stone cliff crevice centered at x = 0 (slope ~72 deg -> ny < 0.45!)
+      makeTri([-0.15, 0.5, 1], [0, 0, 1], [0, 0, -1], 'stone'),
+      makeTri([-0.15, 0.5, 1], [0, 0, -1], [-0.15, 0.5, -1], 'stone'),
+      makeTri([0, 0, 1], [0.15, 0.5, 1], [0.15, 0.5, -1], 'stone'),
+      makeTri([0, 0, 1], [0.15, 0.5, -1], [0, 0, -1], 'stone'),
+    ];
+
+    const world = new PhysicsWorld({
+      triangles,
+      cups: [],
+      oobMinY: -5,
+      resetWhenStoppedOffGreen: true,
+    });
+    const oobReasons: string[] = [];
+    world.onEvent((ev) => {
+      if (ev.type === 'oob') oobReasons.push(ev.reason);
+    });
+
+    const ball = world.spawnBall('p1', [-2, 0, 0]);
+    // Drop the ball straight into the steep stone V-crevice at (0, 0.2, 0)
+    ball.position = [0, 0.2, 0];
+    ball.velocity = [0, 0, 0];
+    ball.atRest = false;
+
+    for (let i = 0; i < 240 * 3; i++) {
+      world.step(FIXED_PHYSICS_DT);
+      if (ball.atRest) break;
+    }
+
+    // Stuck-ball displacement detector catches the cliff wedge and resets back to lastSafePosition!
+    expect(ball.atRest).toBe(true);
+    expect(oobReasons).toContain('off_green');
+    expect(ball.position[0]).toBeCloseTo(-2, 1);
+    expect(ball.strokes).toBe(1);
+
+    // Manual Reset Ball button resets to lastSafePosition with +1 stroke and reason 'manual'
+    ball.position = [-1.4, BALL_RADIUS, 0.5];
+    ball.velocity = [0.5, 0, 0];
+    ball.atRest = false;
+    expect(world.resetBallToLastSafe('p1')).toBe(true);
+    expect(ball.atRest).toBe(true);
+    expect(ball.position[0]).toBeCloseTo(-2, 1);
+    expect(ball.strokes).toBe(2);
+    expect(oobReasons[oobReasons.length - 1]).toBe('manual');
+  });
 });

@@ -3,7 +3,9 @@ import type { StorageLike } from '../../src/core/settings.ts';
 import { createCoastalBreezeCourse } from '../../src/course/builtin/courses/coastal-breeze.ts';
 import {
   SoloMatchSession,
+  TURN_SKIP_INACTIVITY_MS,
   canLocalPlayerPutt,
+  evaluateSkipTurnEligibility,
   isHoleComplete,
   pickNextTurnPlayer,
   pickSkipTurnPlayer,
@@ -275,5 +277,39 @@ describe('Scorecard, Solo round loop & Multiplayer match rules', () => {
     expect(computeAvatarProximityAlpha(mid)).toBeCloseTo(0.5, 4);
     expect(computeAvatarProximityAlpha(AVATAR_FADE_FAR_M)).toBe(1);
     expect(computeAvatarProximityAlpha(4.0)).toBe(1);
+  });
+
+  it('prevents skipping an active player turn while shooting or recently aiming/moving near their ball', () => {
+    // 1. Ball currently rolling -> cannot skip!
+    const whileRolling = evaluateSkipTurnEligibility({
+      nowMs: 50_000,
+      turnStartedAtMs: 10_000,
+      lastActivityAtMs: 10_000,
+      ballMoving: true,
+    });
+    expect(whileRolling.canSkip).toBe(false);
+    expect(whileRolling.reason).toBe('active_shot');
+
+    // 2. Player aimed / moved near ball 3 seconds ago -> cannot skip, reports 9s remaining
+    const recentAim = evaluateSkipTurnEligibility({
+      nowMs: 50_000,
+      turnStartedAtMs: 20_000,
+      lastActivityAtMs: 47_000,
+      ballMoving: false,
+    });
+    expect(recentAim.canSkip).toBe(false);
+    expect(recentAim.reason).toBe('recent_activity');
+    expect(recentAim.waitSec).toBe(9);
+
+    // 3. Inactive for >= TURN_SKIP_INACTIVITY_MS -> skip unlocks!
+    const inactive = evaluateSkipTurnEligibility({
+      nowMs: 50_000 + TURN_SKIP_INACTIVITY_MS,
+      turnStartedAtMs: 20_000,
+      lastActivityAtMs: 47_000,
+      ballMoving: false,
+    });
+    expect(inactive.canSkip).toBe(true);
+    expect(inactive.waitSec).toBe(0);
+    expect(inactive.reason).toBe('eligible');
   });
 });

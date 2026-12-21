@@ -445,10 +445,10 @@ function buildHole6(): HoleDefinition {
 }
 
 function buildHole7(): HoleDefinition {
-  // Hole 7: Tidepool Boost (Par 3) — Boost pad across an open water bridge into a sliding gate!
+  // Hole 7: Tidepool Bridge (Par 3) — Narrow open-water bridge into a timed sliding gate!
   return {
     id: 'cb-hole-7',
-    name: 'Tidepool Boost',
+    name: 'Tidepool Bridge',
     par: 3,
     oobMinY: -3.0,
     tee: { position: [0, 0, 3.9], yawDeg: 0 },
@@ -500,14 +500,6 @@ function buildHole7(): HoleDefinition {
       makeIslandLawn('h7-north-islet', 0, -3.4, 5.2, 3.8),
     ],
     obstacles: [
-      {
-        id: 'h7-boost',
-        kind: 'boost_pad',
-        position: [0, 0, 2.45],
-        yawDeg: 0,
-        size: [0.85, 0.01, 1.3],
-        material: 'boost',
-      },
       {
         id: 'h7-gate',
         kind: 'sliding_gate',
@@ -737,7 +729,7 @@ export function createCoastalBreezeCourse(): CourseDefinition {
     name: 'Coastal Breeze',
     author: 'PuttPutt',
     description:
-      'Sunny 9-hole seaside mini-golf featuring doglegs, twin ridges, a rotating windmill, sweeping S-curve, tidepool boost bridge, and cliffside finale.',
+      'Sunny 9-hole seaside mini-golf featuring doglegs, twin ridges, a rotating windmill, sweeping S-curve, open-water tidepool bridge, and cliffside finale.',
     theme: 'coastal',
     updatedAt: 1734739200000,
     environment: COASTAL_ENV,

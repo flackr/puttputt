@@ -31,6 +31,7 @@ import { DesignerGizmos } from './designer/gizmos.ts';
 import {
   SoloMatchSession,
   canLocalPlayerPutt,
+  evaluateSkipTurnEligibility,
   isPlayerFinishedOnHole,
   pickNextTurnPlayer,
   pickSkipTurnPlayer,
@@ -50,6 +51,7 @@ import {
 import { MouseSwingInput } from './input/mouse-input.ts';
 import { computeAimYawToward } from './input/swing-math.ts';
 import { TouchSwingInput } from './input/touch-input.ts';
+import { XrControllerTracker } from './input/xr-controllers.ts';
 import { XrPutterInput } from './input/xr-input.ts';
 import {
   LobbyAdapter,
@@ -138,6 +140,9 @@ async function boot(): Promise<void> {
   const sfx = new SoundEffects();
   sfx.setVolume(initialSettings.sfxVolume);
 
+  // Authoritative 1:1 WebXR left/right hand controller tracker (survives VR exit/re-entry!)
+  const xrControllers = new XrControllerTracker(sceneRenderer.renderer);
+
   const cameraRig = new CameraRigController(
     sceneRenderer.renderer,
     sceneRenderer.camera,
@@ -148,6 +153,7 @@ async function boot(): Promise<void> {
       onPointerLockChange: (locked) => {
         store.setPointerLocked(locked);
       },
+      xrControllers,
     }
   );
 
@@ -178,7 +184,7 @@ async function boot(): Promise<void> {
   const mouseSwing = new MouseSwingInput(canvas);
   const touchSwing = new TouchSwingInput(canvas);
   const motionSwing = new MotionSwingInput();
-  const xrPutter = new XrPutterInput(sceneRenderer.renderer);
+  const xrPutter = new XrPutterInput(sceneRenderer.renderer, xrControllers);
   sceneRenderer.scene.add(xrPutter.heldBallMesh);
   store.updatePutting({ motionPermission: motionSwing.getPermissionState() });
 
@@ -242,8 +248,9 @@ async function boot(): Promise<void> {
     aimYawRad = computeAimYawToward(localBall.position, bestCup.position);
   };
 
-  // Putting & match keyboard shortcuts (A/D aim, R align cup, T reset tee, P place, S scorecard, Tab overview)
+  // Putting & match keyboard shortcuts (A/D aim, R align cup, T reset tee, P place, Hold Tab scores, V overview)
   const puttKeys = new Set<string>();
+  let tabOpenedScorecard = false;
   window.addEventListener('keydown', (e) => {
     const active = document.activeElement;
     if (
@@ -256,6 +263,16 @@ async function boot(): Promise<void> {
     }
     puttKeys.add(e.code);
     const stNow = store.getState();
+
+    // Hold Tab to peek at the Scorecard during any match (works in Walk, Spectate, and Putting!)
+    if (e.code === 'Tab' && stNow.mode !== 'designer' && stNow.match.phase !== 'clubhouse') {
+      e.preventDefault();
+      if (!e.repeat && !stNow.match.scorecardOpen) {
+        tabOpenedScorecard = true;
+        store.setScorecardOpen(true);
+      }
+      return;
+    }
 
     // Course Designer keyboard shortcuts (Undo/Redo, Delete, Rotate Q/E, Drop Ball P)
     if (stNow.mode === 'designer') {
@@ -298,10 +315,6 @@ async function boot(): Promise<void> {
       }
     }
 
-    if (e.code === 'KeyS' && stNow.match.phase !== 'clubhouse') {
-      store.toggleScorecardOpen();
-      return;
-    }
     if (!stNow.putting.active) return;
 
     if (e.code === 'KeyR') {
@@ -318,13 +331,23 @@ async function boot(): Promise<void> {
       store.getHandlers().togglePlaceBallMode?.();
     } else if (e.code === 'Escape' && stNow.putting.placingBall) {
       store.getHandlers().togglePlaceBallMode?.();
-    } else if (e.code === 'Tab') {
-      e.preventDefault();
+    } else if (e.code === 'KeyV') {
       cameraRig.toggleAerialPreview();
     }
   });
   window.addEventListener('keyup', (e) => {
     puttKeys.delete(e.code);
+    if (e.code === 'Tab' && tabOpenedScorecard) {
+      tabOpenedScorecard = false;
+      store.setScorecardOpen(false);
+    }
+  });
+  window.addEventListener('blur', () => {
+    puttKeys.clear();
+    if (tabOpenedScorecard) {
+      tabOpenedScorecard = false;
+      store.setScorecardOpen(false);
+    }
   });
 
   // Forward declarations initialized below (needed by mountHole & physics callbacks)
@@ -510,13 +533,16 @@ async function boot(): Promise<void> {
     unsubPhysics?.();
     unsubPhysics = physics.onEvent((ev) => {
       if (ev.type === 'ball_hit') {
-        sfx.playPutt(Math.min(2.5, ev.pair.impactSpeed * 0.8));
+        const hitSpd = Math.min(2.5, ev.pair.impactSpeed * 0.8);
+        sfx.playPutt(hitSpd);
+        stateSync?.publishBallSoundEvent('ball_hit', hitSpd);
         return;
       }
       if (ev.ballId !== LOCAL_BALL_ID) return;
 
       if (ev.type === 'putt') {
         sfx.playPutt(ev.speed);
+        stateSync?.publishBallSoundEvent('putt', ev.speed, undefined, localBall.position);
         xrPutter.triggerImpactHaptic(ev.speed);
         mouseSwing.notifyBallStruck();
         touchSwing.notifyBallStruck();
@@ -534,11 +560,14 @@ async function boot(): Promise<void> {
         broadcastLocalBallNow();
       } else if (ev.type === 'bounce') {
         sfx.playBounce(ev.speed, ev.material);
+        stateSync?.publishBallSoundEvent('bounce', ev.speed, ev.material, localBall.position);
         broadcastLocalBallNow();
       } else if (ev.type === 'rim') {
         sfx.playRimRattle(ev.speed);
+        stateSync?.publishBallSoundEvent('rim', ev.speed, undefined, localBall.position);
       } else if (ev.type === 'sunk') {
         sfx.playCupDrop();
+        stateSync?.publishBallSoundEvent('sunk', 1, undefined, localBall.position);
         const cup = activeHole.cups.find((c) => c.id === ev.cupId);
         const par =
           activeHoleIndex >= 0
@@ -564,11 +593,18 @@ async function boot(): Promise<void> {
       } else if (ev.type === 'oob') {
         if (ev.reason === 'water') {
           sfx.playSplash();
+          stateSync?.publishBallSoundEvent('splash', 1, 'water', localBall.position);
         } else {
           sfx.playRimRattle(0.4);
+          stateSync?.publishBallSoundEvent('oob', 0.4, undefined, localBall.position);
         }
         ballVisual.clearTrail();
-        alignAimToNearestCup();
+        if (
+          store.getState().match.mode !== 'turn_based' ||
+          store.getState().match.isLocalTurn
+        ) {
+          alignAimToNearestCup();
+        }
         store.updatePutting({
           strokes: localBall.strokes,
           ballAtRest: true,
@@ -576,9 +612,11 @@ async function boot(): Promise<void> {
         store.setStatusBanner({
           kind: 'info',
           text:
-            ev.reason === 'off_green'
-              ? 'Ball stopped off the green (+1 stroke) — reset onto the green.'
-              : 'Out of bounds (+1 stroke) — ball returned to last safe lie.',
+            ev.reason === 'manual'
+              ? 'Ball reset to last safe lie (+1 stroke).'
+              : ev.reason === 'off_green'
+                ? 'Ball stopped off the green (+1 stroke) — reset onto the green.'
+                : 'Out of bounds (+1 stroke) — ball returned to last safe lie.',
         });
         broadcastLocalBallNow();
 
@@ -600,7 +638,10 @@ async function boot(): Promise<void> {
           void commitLocalBallToRoom(false, false);
         }
       } else if (ev.type === 'rest') {
-        alignAimToNearestCup();
+        // In Turn-Based mode, don't jerk aim/camera back onto our ball if the turn is handing off
+        if (store.getState().match.mode !== 'turn_based') {
+          alignAimToNearestCup();
+        }
         store.updatePutting({ ballAtRest: true });
         broadcastLocalBallNow();
 
@@ -837,37 +878,43 @@ async function boot(): Promise<void> {
   };
 
   // Off-hand VR Wrist Menu (look at wrist or press B/Y to toggle)
-  const vrWristMenu = new VrWristMenu(store, {
-    snapToBall: () => {
-      alignAimToNearestCup();
-      cameraRig.snapXrRigToBall(
-        localBall.position,
-        aimYawRad,
-        store.getState().settings.handedness
-      );
+  const vrWristMenu = new VrWristMenu(
+    store,
+    {
+      snapToBall: () => {
+        alignAimToNearestCup();
+        cameraRig.snapXrRigToBall(
+          localBall.position,
+          aimYawRad,
+          store.getState().settings.handedness
+        );
+      },
+      spectateActivePlayer: () => {
+        const m = store.getState().match;
+        if (m.unfinishedPlayers.length === 0) return;
+        if (m.unfinishedPlayers.length > 1) {
+          store.getHandlers().cycleSpectateTarget?.(1);
+        }
+        const nextTargetId =
+          store.getState().match.spectateTargetClientId ??
+          m.unfinishedPlayers[0].clientId;
+        const ballPos = resolveSpectatedBallPosition(
+          nextTargetId,
+          spectateBallScratch
+        );
+        const cupPos = activeHole.cups[0]?.position ?? activeHole.tee.position;
+        cameraRig.snapXrRigToSpectate(ballPos, cupPos);
+      },
+      goToBoard: () => {
+        sceneRenderer.xrRig.position.set(0, 0, -1.2);
+        sceneRenderer.xrRig.rotation.y = 0;
+      },
     },
-    spectateActivePlayer: () => {
-      const m = store.getState().match;
-      if (m.unfinishedPlayers.length === 0) return;
-      if (m.unfinishedPlayers.length > 1) {
-        store.getHandlers().cycleSpectateTarget?.(1);
-      }
-      const nextTargetId =
-        store.getState().match.spectateTargetClientId ??
-        m.unfinishedPlayers[0].clientId;
-      const ballPos = resolveSpectatedBallPosition(
-        nextTargetId,
-        spectateBallScratch
-      );
-      const cupPos = activeHole.cups[0]?.position ?? activeHole.tee.position;
-      cameraRig.snapXrRigToSpectate(ballPos, cupPos);
-    },
-    goToBoard: () => {
-      sceneRenderer.xrRig.position.set(0, 0, -1.2);
-      sceneRenderer.xrRig.rotation.y = 0;
-    },
-  });
+    xrControllers
+  );
   sceneRenderer.scene.add(vrWristMenu.group);
+  sceneRenderer.scene.add(vrWristMenu.getLaserLine());
+  sceneRenderer.scene.add(vrWristMenu.turnBannerGroup);
 
   // Floating 3D VR Scorecard, Hole Summary & Course Complete Podium panel
   const vrScorecard = new VrScorecardPanel(store);
@@ -883,10 +930,10 @@ async function boot(): Promise<void> {
     ];
   };
 
+  // Always suppress native browser right-click menu on the 3D canvas (used for
+  // camera orbit in Hole View, Island View, Spectate, Putting aim, and Designer!)
   canvas.addEventListener('contextmenu', (e) => {
-    if (store.getState().mode === 'designer') {
-      e.preventDefault();
-    }
+    e.preventDefault();
   });
 
   const dropBallAtPointAndPutt = (pt: Vec3Tuple, enterPlaytest = false): void => {
@@ -1108,10 +1155,48 @@ async function boot(): Promise<void> {
       activeCourse.id !== course.id || activeHoleIndex !== holeIdx;
     if (needsMount) {
       mountHole(course, holeIdx, false);
+      cameraRig.resetSpectateOrbit();
       store.setMode('playing');
       store.setMenuCollapsed(true);
       store.updatePutting({ active: true });
       syncPuttingDrivers(true);
+
+      // Restore returning player's exact lie, strokes & sunk status on browser refresh/rejoin!
+      const restoredBall = snap.committedBalls[snap.localClientId];
+      const restoredScore = snap.scores[snap.localClientId];
+      const restoredStrokes =
+        restoredScore?.strokesByHole?.[holeIdx] ??
+        (restoredBall?.holeIndex === holeIdx ? restoredBall.strokeCount : 0);
+      const restoredSunk = Boolean(
+        restoredScore?.sunkByHole?.[holeIdx] ||
+          (restoredBall?.holeIndex === holeIdx && restoredBall.sunk)
+      );
+      if (
+        restoredBall &&
+        restoredBall.holeIndex === holeIdx &&
+        (restoredStrokes > 0 || restoredSunk)
+      ) {
+        localBall.position[0] = restoredBall.position[0];
+        localBall.position[1] = restoredBall.position[1];
+        localBall.position[2] = restoredBall.position[2];
+        localBall.lastSafePosition[0] = restoredBall.position[0];
+        localBall.lastSafePosition[1] = restoredBall.position[1];
+        localBall.lastSafePosition[2] = restoredBall.position[2];
+        localBall.velocity[0] = 0;
+        localBall.velocity[1] = 0;
+        localBall.velocity[2] = 0;
+        localBall.atRest = true;
+        localBall.sunk = restoredSunk;
+        localBall.strokes = restoredStrokes;
+        lastSyncedCommittedStrokeId = restoredBall.lastStrokeId;
+        ballVisual.clearTrail();
+        alignAimToNearestCup();
+        store.updatePutting({
+          strokes: restoredStrokes,
+          sunk: restoredSunk,
+          ballAtRest: true,
+        });
+      }
     }
 
     // Reconcile local ball if another player disturbed it in Turn-Based + Collisions mode
@@ -1131,7 +1216,12 @@ async function boot(): Promise<void> {
       localBall.lastSafePosition[0] = myCommitted.position[0];
       localBall.lastSafePosition[1] = myCommitted.position[1];
       localBall.lastSafePosition[2] = myCommitted.position[2];
-      alignAimToNearestCup();
+      if (
+        snap.config.mode !== 'turn_based' ||
+        snap.match.activeTurnClientId === snap.localClientId
+      ) {
+        alignAimToNearestCup();
+      }
     }
 
     const holeDef = course.holes[holeIdx];
@@ -1189,9 +1279,61 @@ async function boot(): Promise<void> {
         : [];
 
     const prevMatch = store.getState().match;
+    if (
+      activeTurnId !== trackedTurnClientId ||
+      holeIdx !== trackedTurnHoleIndex ||
+      matchPhase !== 'playing'
+    ) {
+      trackedTurnClientId = activeTurnId;
+      trackedTurnHoleIndex = holeIdx;
+      activeTurnStartedAtMs = stateSync ? stateSync.getRoomNowMs() : Date.now();
+    }
+    const isLocalTurnNow =
+      snap.config.mode !== 'turn_based' ||
+      activeTurnId === null ||
+      activeTurnId === snap.localClientId;
+
+    // In Turn-Based mode, notify the player (chime + VR haptics + VR 3D banner + 2D toast)
+    // and smoothly line up their shot ONLY when transitioning into their turn!
+    const becameLocalTurn =
+      snap.config.mode === 'turn_based' &&
+      matchPhase === 'playing' &&
+      !localBall.sunk &&
+      isLocalTurnNow &&
+      (!prevMatch.isLocalTurn ||
+        prevMatch.phase !== 'playing' ||
+        prevMatch.holeIndex !== holeIdx);
+
+    if (becameLocalTurn) {
+      sfx.playYourTurn();
+      xrPutter.triggerTurnHaptic();
+      vrWristMenu.showTurnNotification(3.2);
+      alignAimToNearestCup();
+      cameraRig.resetSpectateOrbit();
+      if (!sceneRenderer.isInXr()) {
+        store.updatePutting({ active: true });
+        syncPuttingDrivers(true);
+      }
+      if (turnNotifyTimer !== null) {
+        window.clearTimeout(turnNotifyTimer);
+      }
+      turnNotifyTimer = window.setTimeout(() => {
+        turnNotifyTimer = null;
+        store.updateMatch({ turnNotification: false });
+      }, 3200);
+    }
+
     let spectateTargetClientId: string | null = null;
     if (unfinishedPlayers.length > 0) {
       if (
+        snap.config.mode === 'turn_based' &&
+        activeTurnId &&
+        activeTurnId !== snap.localClientId &&
+        unfinishedPlayers.some((u) => u.clientId === activeTurnId)
+      ) {
+        // In Turn-Based mode, automatically follow the active shooter when their turn begins
+        spectateTargetClientId = activeTurnId;
+      } else if (
         prevMatch.spectateTargetClientId &&
         unfinishedPlayers.some(
           (u) => u.clientId === prevMatch.spectateTargetClientId
@@ -1226,11 +1368,13 @@ async function boot(): Promise<void> {
       ballCollisions: snap.config.ballCollisions,
       activeTurnClientId: activeTurnId,
       activeTurnAlias,
-      isLocalTurn:
-        snap.config.mode !== 'turn_based' ||
-        activeTurnId === null ||
-        activeTurnId === snap.localClientId,
+      isLocalTurn: isLocalTurnNow,
       canPutt: canPuttNow,
+      turnNotification: becameLocalTurn
+        ? true
+        : isLocalTurnNow
+          ? prevMatch.turnNotification
+          : false,
       scorecardOpen:
         needsMount || matchPhase !== 'playing' ? false : prevMatch.scorecardOpen,
       holePars,
@@ -1271,6 +1415,17 @@ async function boot(): Promise<void> {
     }
   };
 
+  const lastSeenSoundSeq = new Map<string, number>();
+  let turnNotifyTimer: number | null = null;
+  let trackedTurnClientId: string | null = null;
+  let trackedTurnHoleIndex = -1;
+  let activeTurnStartedAtMs = Date.now();
+  let localTurnActivityAtMs = 0;
+  let lastCheckedAimYaw = aimYawRad;
+  const lastVrActivityHeadPos: Vec3Tuple = [0, 0, 0];
+  const lastVrActivityPutterPos: Vec3Tuple = [0, 0, 0];
+  let lastSkipEvalTimeMs = 0;
+
   const cleanupRoomSession = (): void => {
     unsubSync?.();
     unsubSync = null;
@@ -1283,6 +1438,11 @@ async function boot(): Promise<void> {
     stateSync?.dispose();
     stateSync = null;
     latestRoomSnapshot = null;
+    lastSeenSoundSeq.clear();
+    if (turnNotifyTimer !== null) {
+      window.clearTimeout(turnNotifyTimer);
+      turnNotifyTimer = null;
+    }
     avatarManager.syncPeers([]);
     remoteBalls.clear();
     store.setActiveRoomMeta(null);
@@ -1313,8 +1473,23 @@ async function boot(): Promise<void> {
     await stateSync.waitUntilReady();
 
     const st = store.getState();
+    const localAlias = st.authUser?.alias ?? 'Player';
+
+    // Reclaim prior scorecard, resting ball lie & turn-order slot if this user refreshed
+    // their browser and rejoined the same room under a new ephemeral clientId!
+    const reclaimed = await stateSync.reclaimRejoinedPlayer(
+      room.userId,
+      localAlias
+    );
+    if (reclaimed) {
+      store.setStatusBanner({
+        kind: 'success',
+        text: 'Welcome back! Restored your scorecard and ball position.',
+      });
+    }
+
     stateSync.publishLocalPlayer({
-      alias: st.authUser?.alias ?? 'Player',
+      alias: localAlias,
       ballColor: st.settings.ballColor,
       avatarColor: st.settings.avatarColor,
       handedness: st.settings.handedness,
@@ -1322,9 +1497,16 @@ async function boot(): Promise<void> {
       ready: false,
       voiceJoined: false,
     });
-    // Immediately broadcast our ball on the Clubhouse practice green so friends see it right away!
-    broadcastLocalBallNow();
-    void commitLocalBallToRoom(localBall.sunk, false);
+
+    // Only broadcast default Clubhouse ball if the room is still in the Clubhouse
+    // (don't clobber an active course match's committed ball when rejoining mid-hole!).
+    if (stateSync.getSnapshot().match.phase === 'clubhouse') {
+      broadcastLocalBallNow();
+      void commitLocalBallToRoom(localBall.sunk, false);
+    } else {
+      // Ensure we reconcile onto the live match hole immediately after reclaiming scores
+      applyMultiplayerSnapshot(stateSync.getSnapshot());
+    }
 
     let lastVoiceJoined = false;
     unsubVoice = spatialVoice.subscribe((voiceSnap) => {
@@ -1615,6 +1797,17 @@ async function boot(): Promise<void> {
 
     async skipCurrentTurn() {
       if (!stateSync) return;
+      const stSkip = store.getState().match;
+      if (!stSkip.canSkipTurn) {
+        store.setStatusBanner({
+          kind: 'info',
+          text:
+            stSkip.skipTurnWaitSec > 0
+              ? `Player is active — skip unlocks in ${stSkip.skipTurnWaitSec}s of inactivity.`
+              : 'Cannot skip while player is actively taking a shot.',
+        });
+        return;
+      }
       const snap = stateSync.getSnapshot();
       const course = resolveCourseForRoom(snap);
       const holeDef = course.holes[snap.match.holeIndex];
@@ -1665,6 +1858,17 @@ async function boot(): Promise<void> {
       syncPuttingDrivers(store.getState().putting.active);
       broadcastLocalBallNow();
       void commitLocalBallToRoom(false, false);
+    },
+
+    resetBallToLastSafe() {
+      const m = store.getState().match;
+      if (m.phase === 'clubhouse') {
+        store.getHandlers().resetBallToTee?.();
+        return;
+      }
+      if (localBall.sunk) return;
+      if (m.mode === 'turn_based' && !m.isLocalTurn) return;
+      physics.resetBallToLastSafe(LOCAL_BALL_ID);
     },
 
     togglePlaceBallMode() {
@@ -1728,6 +1932,11 @@ async function boot(): Promise<void> {
         list.findIndex((u) => u.clientId === m.spectateTargetClientId)
       );
       const next = list[(idx + delta + list.length) % list.length];
+      cameraRig.resetSpectateOrbit();
+      if (cameraRig.getMode() === 'free_walk') {
+        cameraRig.exitFreeWalk();
+      }
+      store.updatePutting({ active: true });
       store.updateMatch({
         spectateTargetClientId: next.clientId,
         spectateTargetAlias: next.alias,
@@ -1736,6 +1945,11 @@ async function boot(): Promise<void> {
 
     toggleSpectateView() {
       const cur = store.getState().match.spectateView;
+      cameraRig.resetSpectateOrbit();
+      if (cameraRig.getMode() === 'free_walk') {
+        cameraRig.exitFreeWalk();
+      }
+      store.updatePutting({ active: true });
       store.updateMatch({
         spectateView: cur === 'follow' ? 'overview' : 'follow',
       });
@@ -2149,12 +2363,14 @@ async function boot(): Promise<void> {
     },
 
     setCameraPreset(preset) {
+      cameraRig.setSpectateActive(false);
       store.updatePutting({ active: false });
       syncPuttingDrivers(false);
       cameraRig.applyPreset(preset);
     },
 
     enterFreeWalk() {
+      cameraRig.setSpectateActive(false);
       store.updatePutting({ active: false });
       syncPuttingDrivers(false);
       cameraRig.enterFreeWalk(true);
@@ -2395,13 +2611,33 @@ async function boot(): Promise<void> {
     // Show full shaft + grip in VR (held in hand); show clean unobstructed putter head only on flat screens
     putterVisual.sync(putterState, shaftLengthMeters, !presenting);
 
-    const spectatingActive =
+    const canSpectateNow =
       !presenting &&
       currentState.match.phase === 'playing' &&
-      localBall.sunk &&
       currentState.match.unfinishedPlayers.length > 0 &&
-      currentState.menuCollapsed &&
-      !currentState.match.scorecardOpen;
+      (localBall.sunk ||
+        (currentState.match.mode === 'turn_based' &&
+          !currentState.match.isLocalTurn));
+
+    // Only drive the broadcast spectate camera when the player hasn't switched
+    // into Desktop Free Walk or Hole Orbit view. Keeping Tab held to peek at the
+    // Scorecard overlays scores WITHOUT changing or jumping the camera view!
+    const spectatingActive =
+      canSpectateNow &&
+      currentState.putting.active &&
+      cameraRig.getMode() !== 'free_walk' &&
+      currentState.menuCollapsed;
+
+    cameraRig.setSpectateActive(spectatingActive);
+    if (!presenting && currentState.platform === 'desktop') {
+      const wantMousePutt =
+        currentState.putting.active &&
+        !currentState.putting.placingBall &&
+        !spectatingActive &&
+        canPuttRightNow &&
+        cameraRig.getMode() !== 'free_walk';
+      mouseSwing.setEnabled(wantMousePutt);
+    }
 
     if (spectatingActive) {
       const targetPos = resolveSpectatedBallPosition(
@@ -2423,7 +2659,8 @@ async function boot(): Promise<void> {
       !presenting &&
       currentState.putting.active &&
       currentState.menuCollapsed &&
-      !currentState.putting.placingBall
+      !currentState.putting.placingBall &&
+      cameraRig.getMode() !== 'free_walk'
     ) {
       cameraRig.updatePuttingCamera(
         dt,
@@ -2441,7 +2678,8 @@ async function boot(): Promise<void> {
         const wantAimOcclusion =
           cameraRig.getMode() === 'putting' &&
           localBall.atRest &&
-          !localBall.sunk;
+          !localBall.sunk &&
+          canPuttRightNow;
         stepCameraOcclusion(
           dt,
           wantAimOcclusion,
@@ -2460,13 +2698,87 @@ async function boot(): Promise<void> {
 
     sceneRenderer.updateWater(elapsedSec);
     vrBoard.updateXrPointer(sceneRenderer.renderer);
-    vrWristMenu.update(sceneRenderer.renderer, sceneRenderer.camera);
+    vrWristMenu.update(sceneRenderer.renderer, sceneRenderer.camera, dt);
     vrScorecard.update(sceneRenderer.renderer, sceneRenderer.camera);
+
+    // Play synced putt, wall-bounce, rim-rattle, cup-drop & splash sounds from remote players!
+    if (stateSync && latestRoomSnapshot) {
+      const roomNowMs = stateSync.getRoomNowMs();
+      const events = stateSync.getBallEvents();
+      for (const [cid, ev] of Object.entries(events)) {
+        if (!ev || cid === latestRoomSnapshot.localClientId) continue;
+        const prevSeq = lastSeenSoundSeq.get(cid) ?? 0;
+        if (ev.seq <= prevSeq) continue;
+        lastSeenSoundSeq.set(cid, ev.seq);
+        // Ignore stale events from before we joined
+        if (Math.abs(roomNowMs - ev.t) > 2000) continue;
+        if (ev.type === 'putt' || ev.type === 'ball_hit') {
+          sfx.playPutt(ev.speed);
+        } else if (ev.type === 'bounce') {
+          sfx.playBounce(ev.speed, ev.material ?? 'wood_bumper');
+        } else if (ev.type === 'rim' || ev.type === 'oob') {
+          sfx.playRimRattle(ev.speed);
+        } else if (ev.type === 'sunk') {
+          sfx.playCupDrop();
+        } else if (ev.type === 'splash') {
+          sfx.playSplash();
+        }
+      }
+    }
 
     // 4. Broadcast local head, putter & live ball + update remote avatars, remote balls & spatial voice
     cameraRig.getListenerPose(listenerPose);
 
+    // Track local turn activity (prevents host from skipping an active player!):
+    // - Ball currently rolling
+    // - Desktop/mobile aiming or armed putter
+    // - VR head/putter movement while standing near the ball
     if (stateSync) {
+      const roomNowMs = stateSync.getRoomNowMs();
+      let activeNow = !localBall.atRest && !localBall.sunk;
+      if (presenting) {
+        const distHeadToBall = Math.hypot(
+          listenerPose.position[0] - localBall.position[0],
+          listenerPose.position[2] - localBall.position[2]
+        );
+        const headMoved = Math.hypot(
+          listenerPose.position[0] - lastVrActivityHeadPos[0],
+          listenerPose.position[1] - lastVrActivityHeadPos[1],
+          listenerPose.position[2] - lastVrActivityHeadPos[2]
+        );
+        const putterMoved = Math.hypot(
+          putterState.position[0] - lastVrActivityPutterPos[0],
+          putterState.position[1] - lastVrActivityPutterPos[1],
+          putterState.position[2] - lastVrActivityPutterPos[2]
+        );
+        if (headMoved > 0.035) {
+          lastVrActivityHeadPos[0] = listenerPose.position[0];
+          lastVrActivityHeadPos[1] = listenerPose.position[1];
+          lastVrActivityHeadPos[2] = listenerPose.position[2];
+          if (distHeadToBall < 2.8) activeNow = true;
+        }
+        if (putterState.visible && putterMoved > 0.03) {
+          lastVrActivityPutterPos[0] = putterState.position[0];
+          lastVrActivityPutterPos[1] = putterState.position[1];
+          lastVrActivityPutterPos[2] = putterState.position[2];
+          if (distHeadToBall < 2.8) activeNow = true;
+        }
+      } else {
+        if (
+          Math.abs(aimYawRad - lastCheckedAimYaw) > 0.005 ||
+          putterState.active ||
+          mouseSwing.isArmed() ||
+          touchSwing.isArmed() ||
+          motionSwing.isArmed()
+        ) {
+          lastCheckedAimYaw = aimYawRad;
+          activeNow = true;
+        }
+      }
+      if (activeNow) {
+        localTurnActivityAtMs = roomNowMs;
+      }
+
       stateSync.publishPose(
         listenerPose.position,
         listenerPose.quaternion,
@@ -2477,8 +2789,40 @@ async function boot(): Promise<void> {
               quat: putterState.orientation,
               active: putterState.active,
             }
-          : undefined
+          : undefined,
+        localTurnActivityAtMs
       );
+
+      // Periodically (~2 Hz) evaluate whether Skip Turn should be unlocked for the host
+      if (
+        latestRoomSnapshot &&
+        latestRoomSnapshot.isBroadcaster &&
+        currentState.match.phase === 'playing' &&
+        currentState.match.mode === 'turn_based' &&
+        !currentState.match.isLocalTurn &&
+        currentState.match.activeTurnClientId &&
+        timeMs - lastSkipEvalTimeMs >= 450
+      ) {
+        lastSkipEvalTimeMs = timeMs;
+        const activeId = currentState.match.activeTurnClientId;
+        const activePose = stateSync.getPoses()[activeId];
+        const activeLiveBall = stateSync.getLiveBalls()[activeId];
+        const elig = evaluateSkipTurnEligibility({
+          nowMs: roomNowMs,
+          turnStartedAtMs: activeTurnStartedAtMs,
+          lastActivityAtMs: activePose?.activeAtMs ?? null,
+          ballMoving: Boolean(activeLiveBall?.moving),
+        });
+        if (
+          elig.canSkip !== currentState.match.canSkipTurn ||
+          elig.waitSec !== currentState.match.skipTurnWaitSec
+        ) {
+          store.updateMatch({
+            canSkipTurn: elig.canSkip,
+            skipTurnWaitSec: elig.waitSec,
+          });
+        }
+      }
 
       // Stream local ball at 25 Hz while rolling (and periodic heartbeat at rest)
       stateSync.publishLiveBall(

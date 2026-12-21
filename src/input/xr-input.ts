@@ -2,6 +2,7 @@ import * as THREE from 'three';
 import type { UserSettings } from '../core/settings.ts';
 import type { Vec3Tuple } from '../core/types.ts';
 import type { PutterHeadState } from '../physics/putter-impact.ts';
+import type { XrControllerTracker } from './xr-controllers.ts';
 
 interface PoseSample {
   timeSec: number;
@@ -41,6 +42,7 @@ export interface XrPutterUpdateResult {
  */
 export class XrPutterInput {
   private readonly renderer: THREE.WebGLRenderer;
+  private readonly controllers: XrControllerTracker;
   readonly heldBallMesh: THREE.Mesh;
   private readonly ring: PoseSample[] = [];
   private ringHead = 0;
@@ -72,8 +74,12 @@ export class XrPutterInput {
   private readonly basisMat = new THREE.Matrix4();
   private readonly dropPosScratch: Vec3Tuple = [0, 0, 0];
 
-  constructor(renderer: THREE.WebGLRenderer) {
+  constructor(
+    renderer: THREE.WebGLRenderer,
+    controllers: XrControllerTracker
+  ) {
     this.renderer = renderer;
+    this.controllers = controllers;
     for (let i = 0; i < RING_SIZE; i++) {
       this.ring.push({ timeSec: 0, x: 0, y: 0, z: 0 });
     }
@@ -114,6 +120,21 @@ export class XrPutterInput {
   }
 
   /**
+   * Fires a distinct double-pulse haptic tap on both controllers when it becomes
+   * the VR player's turn in Turn-Based mode!
+   */
+  triggerTurnHaptic(): void {
+    this.pulseGamepad(this.activeGamepad, 0.55, 85);
+    this.pulseGamepad(this.offHandGamepad, 0.45, 85);
+    if (typeof window !== 'undefined') {
+      window.setTimeout(() => {
+        this.pulseGamepad(this.activeGamepad, 0.72, 110);
+        this.pulseGamepad(this.offHandGamepad, 0.55, 110);
+      }, 150);
+    }
+  }
+
+  /**
    * Updates `putterOut` from the dominant WebXR hand controller and handles
    * off-hand over-the-shoulder ball grab & drop!
    */
@@ -147,28 +168,21 @@ export class XrPutterInput {
       this.heldBallMesh.visible = false;
     }
 
-    let dominantIndex = -1;
-    let offHandIndex = -1;
+    const offHandSide = settings.handedness === 'right' ? 'left' : 'right';
+    const domTracked = this.controllers.getHand(settings.handedness);
+    const offTracked = this.controllers.getHand(offHandSide);
+
+    this.activeGamepad = domTracked?.inputSource.gamepad ?? null;
+    this.offHandGamepad = offTracked?.inputSource.gamepad ?? null;
+
     let snapButtonNow = false;
     let offTriggerNow = false;
-
-    for (let i = 0; i < session.inputSources.length; i++) {
-      const src = session.inputSources[i];
-      if (src.handedness === settings.handedness) {
-        dominantIndex = i;
-        this.activeGamepad = src.gamepad ?? null;
-      } else if (src.handedness === 'left' || src.handedness === 'right') {
-        offHandIndex = i;
-        this.offHandGamepad = src.gamepad ?? null;
-        if (src.gamepad && src.gamepad.buttons[0]?.pressed) {
-          offTriggerNow = true;
-        }
-      }
-      if (
-        src.gamepad &&
-        src.gamepad.buttons.length > 4 &&
-        src.gamepad.buttons[4].pressed
-      ) {
+    if (offTracked?.inputSource.gamepad?.buttons[0]?.pressed) {
+      offTriggerNow = true;
+    }
+    for (const h of [domTracked, offTracked]) {
+      const gp = h?.inputSource.gamepad;
+      if (gp && gp.buttons.length > 4 && gp.buttons[4].pressed) {
         snapButtonNow = true;
       }
     }
@@ -178,8 +192,8 @@ export class XrPutterInput {
 
     // Over-the-shoulder ball grab & drop using off-hand trigger
     let dropBallPosition: Vec3Tuple | null = null;
-    if (offHandIndex >= 0) {
-      const offCtrl = this.renderer.xr.getController(offHandIndex);
+    if (offTracked) {
+      const offCtrl = offTracked.controller;
       offCtrl.getWorldPosition(this.offCtrlPos);
       camera.getWorldPosition(this.headPos);
       camera.getWorldDirection(this.headFwd);
@@ -213,14 +227,14 @@ export class XrPutterInput {
     }
     this.prevOffTriggerPressed = offTriggerNow;
 
-    if (dominantIndex < 0) {
+    if (!domTracked) {
       putterOut.active = false;
       putterOut.visible = false;
       this.wasTracking = false;
       return { snapToBall: snapTriggered, dropBallPosition };
     }
 
-    const controller = this.renderer.xr.getController(dominantIndex);
+    const controller = domTracked.controller;
     controller.getWorldPosition(this.ctrlPos);
     controller.getWorldQuaternion(this.ctrlQuat);
 
@@ -228,13 +242,17 @@ export class XrPutterInput {
     this.shaftDir.set(0, 0, -1).applyQuaternion(this.ctrlQuat).normalize();
 
     // Extend along the hand's pointing ray toward the ACTUAL 3D course ground
-    // height right underneath the clubhead (up to MAX_SHAFT_LENGTH = 1.35 m).
+    // height right underneath the clubhead (up to MAX_SHAFT_LENGTH = 1.35 m),
+    // but NEVER extend lower than the ball's height (`ballPos[1]`) so putting near
+    // the edge of a raised ledge/bridge stays naturally aligned with the ball!
     const clubSoleOffset = 0.022;
-    let targetGroundY = ballPos[1];
+    const minClubY = ballPos[1];
+    let targetGroundY = minClubY;
     let shaftLen = DEFAULT_AIR_SHAFT_LENGTH;
     if (this.shaftDir.y < -0.08) {
       for (let pass = 0; pass < 2; pass++) {
-        const distToFloor = (targetGroundY - this.ctrlPos.y) / this.shaftDir.y;
+        const clampedTargetY = Math.max(minClubY, targetGroundY);
+        const distToFloor = (clampedTargetY - this.ctrlPos.y) / this.shaftDir.y;
         if (distToFloor > 0) {
           shaftLen = Math.max(
             MIN_SHAFT_LENGTH,
@@ -244,9 +262,14 @@ export class XrPutterInput {
         if (sampleGroundHeight) {
           const probeX = this.ctrlPos.x + this.shaftDir.x * shaftLen;
           const probeZ = this.ctrlPos.z + this.shaftDir.z * shaftLen;
-          const surfaceY = sampleGroundHeight(probeX, probeZ, targetGroundY);
-          targetGroundY = surfaceY + clubSoleOffset;
+          const surfaceY = sampleGroundHeight(probeX, probeZ, clampedTargetY);
+          targetGroundY = Math.max(minClubY, surfaceY + clubSoleOffset);
         }
+      }
+      // Final safety clamp: never let the clubhead drop below ballPos[1]
+      const maxLenToBallY = (minClubY - this.ctrlPos.y) / this.shaftDir.y;
+      if (maxLenToBallY > 0 && shaftLen > maxLenToBallY) {
+        shaftLen = Math.max(MIN_SHAFT_LENGTH, maxLenToBallY);
       }
     }
     this.shaftLength = shaftLen;

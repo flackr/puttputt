@@ -281,6 +281,45 @@ export function reconcileMatchProgress(params: {
   };
 }
 
+export const TURN_SKIP_INACTIVITY_MS = 12_000;
+
+export interface SkipTurnEligibility {
+  canSkip: boolean;
+  waitSec: number;
+  reason: 'active_shot' | 'recent_activity' | 'eligible';
+}
+
+/**
+ * Determines whether the host is allowed to skip the active player's turn.
+ * Prevents skipping while the player's ball is rolling or if they have shown
+ * recent turn activity (aiming, arming putter, or moving near their ball in VR).
+ */
+export function evaluateSkipTurnEligibility(params: {
+  nowMs: number;
+  turnStartedAtMs: number;
+  lastActivityAtMs: number | null;
+  ballMoving: boolean;
+  inactivityThresholdMs?: number;
+}): SkipTurnEligibility {
+  if (params.ballMoving) {
+    return { canSkip: false, waitSec: 0, reason: 'active_shot' };
+  }
+  const threshold = params.inactivityThresholdMs ?? TURN_SKIP_INACTIVITY_MS;
+  const latestActivity = Math.max(
+    params.turnStartedAtMs,
+    params.lastActivityAtMs ?? 0
+  );
+  const elapsed = Math.max(0, params.nowMs - latestActivity);
+  if (elapsed < threshold) {
+    return {
+      canSkip: false,
+      waitSec: Math.max(1, Math.ceil((threshold - elapsed) / 1000)),
+      reason: 'recent_activity',
+    };
+  }
+  return { canSkip: true, waitSec: 0, reason: 'eligible' };
+}
+
 /**
  * Determines whether the local player is allowed to strike their ball right now.
  */

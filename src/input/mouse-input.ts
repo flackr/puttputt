@@ -170,9 +170,10 @@ export class MouseSwingInput {
 
     if (this.armed) {
       const sens = settings.mouseSensitivity;
-      // 1 pixel forward ~ 0.0022 m scaled by sensitivity
-      const dFwd = this.pendingForwardDelta * 0.0022 * sens;
-      const dLat = this.pendingLateralDelta * 0.00055 * sens;
+      // Gentler forward weight (~43% softer) so short/medium putts have fine touch
+      // without overshooting, while fast flicks still reach full ramp power.
+      const dFwd = this.pendingForwardDelta * 0.00125 * sens;
+      const dLat = this.pendingLateralDelta * 0.00115 * sens;
       this.pendingForwardDelta = 0;
       this.pendingLateralDelta = 0;
 
@@ -180,15 +181,26 @@ export class MouseSwingInput {
         -0.75,
         Math.min(0.42, this.forwardOffset + dFwd)
       );
-      // Lateral drift shifts path slightly & gently twists clubface (decays smoothly toward 0)
+      // Horizontal movement shifts the swing path AND rotates the clubface into
+      // the actual mouse travel angle, producing realistic off-angle push/pull putts
+      // if you don't swing straight!
       this.lateralOffset = Math.max(
-        -0.08,
-        Math.min(0.08, this.lateralOffset * Math.exp(-4.5 * dt) + dLat)
+        -0.14,
+        Math.min(0.14, this.lateralOffset * Math.exp(-3.2 * dt) + dLat)
       );
-      this.faceTwistRad = Math.max(
-        -0.28,
-        Math.min(0.28, this.faceTwistRad * Math.exp(-5.0 * dt) - dLat * 2.2)
-      );
+
+      const moveMag = Math.hypot(dFwd, dLat);
+      let nextTwist = this.faceTwistRad * Math.exp(-3.6 * dt);
+      if (moveMag > 0.0004) {
+        // Compute swing path angle relative to straight ahead (+ = left/pull, - = right/push).
+        // Use |dFwd| so pushing forward-right twists the face open (right) and pulling
+        // straight back doesn't invert the angle abruptly.
+        const pathAngle = Math.atan2(-dLat, Math.max(0.004, Math.abs(dFwd)));
+        const blend = Math.min(0.65, moveMag * 18);
+        const signedAngle = dFwd >= -0.0005 ? pathAngle : -pathAngle * 0.45;
+        nextTwist = nextTwist * (1 - blend) + signedAngle * 0.72 * blend;
+      }
+      this.faceTwistRad = Math.max(-0.42, Math.min(0.42, nextTwist));
 
       updatePutterStateFromLocalSwing(
         putterOut,

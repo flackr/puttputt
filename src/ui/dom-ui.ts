@@ -388,7 +388,9 @@ export class DomUiController {
     const turnBanner =
       onCourse && m.isMultiplayer && m.mode === 'turn_based'
         ? `
-          <div class="turn-pill ${m.isLocalTurn ? 'turn-yours' : ''}">
+          <div class="turn-pill ${m.isLocalTurn ? 'turn-yours' : ''} ${
+            m.turnNotification && m.isLocalTurn ? 'turn-announce' : ''
+          }" data-key="turn-pill">
             <span>${
               m.isLocalTurn
                 ? '⛳ Your Turn!'
@@ -396,7 +398,19 @@ export class DomUiController {
             }</span>
             ${
               !m.isLocalTurn && state.activeRoom?.isBroadcaster
-                ? '<button class="chip-btn" data-action="skip-turn">Skip Turn</button>'
+                ? `<button class="chip-btn" data-action="skip-turn" ${
+                    m.canSkipTurn ? '' : 'disabled'
+                  } title="${
+                    m.canSkipTurn
+                      ? 'Skip inactive player turn'
+                      : 'Cannot skip while player is actively playing'
+                  }">${
+                    m.canSkipTurn
+                      ? 'Skip Turn'
+                      : m.skipTurnWaitSec > 0
+                        ? `Skip (${m.skipTurnWaitSec}s)`
+                        : 'Playing…'
+                  }</button>`
                 : ''
             }
           </div>
@@ -404,7 +418,9 @@ export class DomUiController {
         : '';
 
     const spectatingOthers =
-      p.sunk && onCourse && m.unfinishedPlayers.length > 0;
+      onCourse &&
+      m.unfinishedPlayers.length > 0 &&
+      (p.sunk || (m.mode === 'turn_based' && !m.isLocalTurn));
 
     if (spectatingOthers) {
       const target =
@@ -414,17 +430,25 @@ export class DomUiController {
       const hasMultiple = m.unfinishedPlayers.length > 1;
       const viewLabel =
         m.spectateView === 'overview' ? '📷 Follow Ball' : '🗺 Hole View';
+      const statusBadge = p.sunk
+        ? `⛳ ${escapeHtml(m.lastHoleCallout ?? 'Finished')} (${p.strokes})`
+        : `Strokes: ${p.strokes}/${m.strokeCap}`;
       return `
         ${turnBanner}
         <div class="spectate-bar" data-key="spectate-bar">
-          <span class="stroke-badge">⛳ ${escapeHtml(m.lastHoleCallout ?? 'Finished')} (${p.strokes})</span>
+          <span class="stroke-badge">${statusBadge}</span>
           <div class="spectate-target">
             ${hasMultiple ? '<button class="chip-btn" data-action="spectate-prev" aria-label="Previous player">◀</button>' : ''}
             <span class="spectate-label">👀 Watching <strong>${escapeHtml(target.alias)}</strong> (${target.strokes} str)</span>
             ${hasMultiple ? '<button class="chip-btn" data-action="spectate-next" aria-label="Next player">▶</button>' : ''}
           </div>
           <button class="chip-btn" data-action="spectate-view">${viewLabel}</button>
-          <button class="chip-btn" data-action="toggle-scorecard">📋 Score</button>
+          ${
+            !isMobile
+              ? `<button class="chip-btn ${state.pointerLocked ? 'chip-live' : ''}" data-action="cam-walk">🚶 Walk</button>`
+              : ''
+          }
+          <button class="chip-btn" data-action="toggle-scorecard">📋 Score (Tab)</button>
         </div>
       `;
     }
@@ -460,14 +484,19 @@ export class DomUiController {
                   ? p.armed
                     ? 'Pull back & push mouse forward through the ball!'
                     : onCourse
-                      ? 'Hold Left Click & push mouse forward • Right-Drag / A-D aim • S scorecard • Tab overview'
-                      : 'Hold Left Click & push mouse forward • Right-Drag / A-D aim • P place ball • Tab overview'
+                      ? 'Hold Left Click & push mouse forward • Right-Drag / A-D aim • Hold Tab scores • V overview'
+                      : 'Hold Left Click & push mouse forward • Right-Drag / A-D aim • P place ball • V overview'
                   : 'Ball rolling…'
           }
         </span>
         ${onCourse ? '' : `<button class="chip-btn ${p.placingBall ? 'chip-accent' : ''}" data-action="place-ball">📍 Place (P)</button>`}
+        ${
+          onCourse && !p.sunk && (m.isLocalTurn || m.mode !== 'turn_based')
+            ? '<button class="chip-btn" data-action="reset-last-safe" title="Reset stuck ball to last safe lie (+1 stroke)">↺ Reset (+1)</button>'
+            : ''
+        }
         <button class="chip-btn" data-action="align-cup">Aim Cup (R)</button>
-        <button class="chip-btn" data-action="toggle-aerial">Overview (Tab)</button>
+        <button class="chip-btn" data-action="toggle-aerial">Overview (V)</button>
       </div>
     `;
 
@@ -475,7 +504,13 @@ export class DomUiController {
       <div class="mobile-putt-hud" data-key="mobile-putt-hud">
         <div class="mobile-putt-row">
           <span class="stroke-badge">Strokes: <strong>${p.strokes}</strong></span>
-          <button class="chip-btn ${p.placingBall ? 'chip-accent' : ''}" data-action="place-ball">📍 Place</button>
+          ${
+            onCourse
+              ? !p.sunk && (m.isLocalTurn || m.mode !== 'turn_based')
+                ? '<button class="chip-btn" data-action="reset-last-safe">↺ Reset (+1)</button>'
+                : ''
+              : `<button class="chip-btn ${p.placingBall ? 'chip-accent' : ''}" data-action="place-ball">📍 Place</button>`
+          }
           <button class="chip-btn" data-action="align-cup">Aim</button>
           <button class="chip-btn" data-action="switch-mobile-swing">Magic Window</button>
         </div>
@@ -1012,6 +1047,9 @@ export class DomUiController {
         return;
       case 'reset-ball':
         handlers.resetBallToTee?.();
+        return;
+      case 'reset-last-safe':
+        handlers.resetBallToLastSafe?.();
         return;
       case 'place-ball':
         handlers.togglePlaceBallMode?.();

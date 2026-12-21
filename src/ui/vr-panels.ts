@@ -319,8 +319,15 @@ export class ClubhouseVrBoard {
       {
         id: 'btn-turn',
         label:
-          state.settings.turnMode === 'snap' ? 'Turn: Snap' : 'Turn: Smooth',
-        sublabel: 'Right thumbstick turn',
+          state.settings.turnMode === 'snap'
+            ? 'Turn: Snap'
+            : state.settings.turnMode === 'smooth'
+              ? 'Turn: Smooth'
+              : 'Turn: Off (Strafe)',
+        sublabel:
+          state.settings.turnMode === 'off'
+            ? 'Stick sides walk sideways'
+            : 'Thumbstick turning mode',
         x: 334,
         y: 398,
         w: 276,
@@ -328,7 +335,12 @@ export class ClubhouseVrBoard {
         accent: '#f59e0b',
         onClick: () =>
           handlers.updateSettings?.({
-            turnMode: state.settings.turnMode === 'snap' ? 'smooth' : 'snap',
+            turnMode:
+              state.settings.turnMode === 'snap'
+                ? 'smooth'
+                : state.settings.turnMode === 'smooth'
+                  ? 'off'
+                  : 'snap',
           }),
       },
       {

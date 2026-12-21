@@ -94,7 +94,10 @@ export function sanitizeSettings(raw: unknown): UserSettings {
         : DEFAULT_SETTINGS.gripToPutt,
     locomotionMode:
       obj.locomotionMode === 'teleport' ? 'teleport' : 'smooth_walk',
-    turnMode: obj.turnMode === 'smooth' ? 'smooth' : 'snap',
+    turnMode:
+      obj.turnMode === 'smooth' || obj.turnMode === 'off'
+        ? obj.turnMode
+        : 'snap',
     walkSpeed:
       typeof obj.walkSpeed === 'number' && Number.isFinite(obj.walkSpeed)
         ? clamp(obj.walkSpeed, 1.5, 4.5)

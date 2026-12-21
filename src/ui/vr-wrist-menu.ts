@@ -1161,8 +1161,16 @@ export class VrWristMenu {
       },
       {
         id: 's-turn',
-        label: s.turnMode === 'snap' ? 'Turn: Snap' : 'Turn: Smooth',
-        sublabel: 'Left / right on either stick',
+        label:
+          s.turnMode === 'snap'
+            ? 'Turn: Snap'
+            : s.turnMode === 'smooth'
+              ? 'Turn: Smooth'
+              : 'Turn: Off (Strafe)',
+        sublabel:
+          s.turnMode === 'off'
+            ? 'Stick sides walk sideways'
+            : 'Push stick far left/right to turn',
         x: 394,
         y: 258,
         w: 348,
@@ -1170,7 +1178,12 @@ export class VrWristMenu {
         accent: '#f59e0b',
         onClick: () =>
           h.updateSettings?.({
-            turnMode: s.turnMode === 'snap' ? 'smooth' : 'snap',
+            turnMode:
+              s.turnMode === 'snap'
+                ? 'smooth'
+                : s.turnMode === 'smooth'
+                  ? 'off'
+                  : 'snap',
           }),
       },
       {
@@ -1181,10 +1194,13 @@ export class VrWristMenu {
         w: 348,
         h: 66,
         accent: '#f59e0b',
-        onClick: () =>
+        disabled: s.turnMode !== 'snap',
+        onClick: () => {
+          if (s.turnMode !== 'snap') return;
           h.updateSettings?.({
             snapTurnDeg: s.snapTurnDeg === 30 ? 45 : 30,
-          }),
+          });
+        },
       },
       {
         id: 's-shadows',

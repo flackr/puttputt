@@ -28,7 +28,7 @@ export type Handedness = 'right' | 'left';
 
 export type LocomotionMode = 'teleport' | 'smooth_walk';
 
-export type TurnMode = 'snap' | 'smooth';
+export type TurnMode = 'snap' | 'smooth' | 'off';
 
 export type MobileSwingMode = 'touch' | 'motion';
 

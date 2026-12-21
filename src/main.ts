@@ -1375,18 +1375,55 @@ async function boot(): Promise<void> {
     return out;
   };
 
+  const snapVrRigToSpectateTarget = (targetId: string): void => {
+    const ballPos = resolveSpectatedBallPosition(targetId, spectateBallScratch);
+    const cupPos = activeHole.cups[0]?.position ?? activeHole.tee.position;
+    const pose = stateSync?.getPoses()[targetId];
+    const handedness =
+      latestRoomSnapshot?.players[targetId]?.handedness ?? 'right';
+    cameraRig.snapXrRigToSpectate(
+      ballPos,
+      cupPos,
+      pose?.headPos ?? null,
+      handedness
+    );
+    xrPutter.resetTracking();
+  };
+
+  const snapVrRigToBallOrSpectate = (
+    handednessOverride?: 'left' | 'right'
+  ): void => {
+    const st = store.getState();
+    const m = st.match;
+    const shouldSpectate =
+      m.phase === 'playing' &&
+      m.unfinishedPlayers.length > 0 &&
+      (localBall.sunk || (m.mode === 'turn_based' && !m.isLocalTurn));
+    if (shouldSpectate) {
+      const preferredId =
+        m.mode === 'turn_based' &&
+        m.activeTurnClientId &&
+        m.unfinishedPlayers.some((u) => u.clientId === m.activeTurnClientId)
+          ? m.activeTurnClientId
+          : (m.spectateTargetClientId ?? m.unfinishedPlayers[0].clientId);
+      snapVrRigToSpectateTarget(preferredId);
+      return;
+    }
+    alignAimToNearestCup();
+    cameraRig.snapXrRigToBall(
+      localBall.position,
+      aimYawRad,
+      handednessOverride ?? st.settings.handedness
+    );
+    xrPutter.resetTracking();
+  };
+
   // Off-hand VR Wrist Menu (look at wrist or press B/Y to toggle)
   const vrWristMenu = new VrWristMenu(
     store,
     {
       snapToBall: () => {
-        alignAimToNearestCup();
-        cameraRig.snapXrRigToBall(
-          localBall.position,
-          aimYawRad,
-          store.getState().settings.handedness
-        );
-        xrPutter.resetTracking();
+        snapVrRigToBallOrSpectate();
       },
       spectateActivePlayer: () => {
         const m = store.getState().match;
@@ -1397,12 +1434,7 @@ async function boot(): Promise<void> {
         const nextTargetId =
           store.getState().match.spectateTargetClientId ??
           m.unfinishedPlayers[0].clientId;
-        const ballPos = resolveSpectatedBallPosition(
-          nextTargetId,
-          spectateBallScratch
-        );
-        const cupPos = activeHole.cups[0]?.position ?? activeHole.tee.position;
-        cameraRig.snapXrRigToSpectate(ballPos, cupPos);
+        snapVrRigToSpectateTarget(nextTargetId);
       },
       goToBoard: () => {
         sceneRenderer.xrRig.position.set(0, 0, -1.2);
@@ -3163,13 +3195,7 @@ async function boot(): Promise<void> {
       }
       shaftLengthMeters = xrPutter.getShaftLength();
       if (xrRes.snapToBall) {
-        alignAimToNearestCup();
-        cameraRig.snapXrRigToBall(
-          localBall.position,
-          aimYawRad,
-          xrRes.switchedHand ?? currentState.settings.handedness
-        );
-        xrPutter.resetTracking();
+        snapVrRigToBallOrSpectate(xrRes.switchedHand ?? undefined);
         putterState.active = false;
       }
       if (

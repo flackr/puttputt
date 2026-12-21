@@ -1146,6 +1146,7 @@ export class DomUiController {
           <select id="setting-turn" class="select-input">
             <option value="snap" ${s.turnMode === 'snap' ? 'selected' : ''}>Snap Turn (${s.snapTurnDeg}°)</option>
             <option value="smooth" ${s.turnMode === 'smooth' ? 'selected' : ''}>Smooth Turn</option>
+            <option value="off" ${s.turnMode === 'off' ? 'selected' : ''}>Off (Stick Sides Walk Sideways)</option>
           </select>
         </label>
 
@@ -1604,7 +1605,10 @@ export class DomUiController {
         return;
       case 'setting-turn':
         handlers.updateSettings?.({
-          turnMode: (el as HTMLSelectElement).value as 'snap' | 'smooth',
+          turnMode: (el as HTMLSelectElement).value as
+            | 'snap'
+            | 'smooth'
+            | 'off',
         });
         return;
       case 'setting-grip-to-putt':

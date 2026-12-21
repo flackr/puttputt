@@ -14,6 +14,11 @@ import {
   saveSettings,
   type StorageLike,
 } from '../../src/core/settings.ts';
+import {
+  computeXrBallSnapStand,
+  computeXrSpectateStand,
+  evaluateXrTurnInput,
+} from '../../src/scene/camera-rig.ts';
 
 function createMemoryStorage(): StorageLike {
   const map = new Map<string, string>();
@@ -180,5 +185,44 @@ describe('Core loop and user settings', () => {
     const wrappedDiff = Math.min(angularDiff, Math.PI * 2 - angularDiff);
     expect(wrappedDiff).toBeGreaterThanOrEqual(Math.PI / 3 - 1e-4);
     expect(first.position[1]).toBeGreaterThanOrEqual(4.6);
+  });
+
+  it('supports disabling VR joystick turn, requires strong side push for snap turn, and positions VR ball/spectate snaps accurately', () => {
+    // Turn mode 'off' persists cleanly
+    expect(sanitizeSettings({ turnMode: 'off' }).turnMode).toBe('off');
+
+    // Snap turn: slight/moderate side deflection while walking forward must NOT fire
+    expect(evaluateXrTurnInput(0.45, -0.8, 'snap', 0, false).snapDir).toBe(0);
+    expect(evaluateXrTurnInput(0.65, 0.0, 'snap', 0, false).snapDir).toBe(0);
+    // Deliberate strong side push engages cleanly and latches
+    const snapRight = evaluateXrTurnInput(0.82, 0.05, 'snap', 0, false);
+    expect(snapRight.snapDir).toBe(-1);
+    expect(snapRight.nextLatched).toBe(true);
+    // While latched during cooldown, does not re-trigger
+    expect(evaluateXrTurnInput(0.82, 0.05, 'snap', 0.25, true).snapDir).toBe(0);
+    // Turn mode 'off' never emits rotation
+    expect(evaluateXrTurnInput(1.0, 0, 'off', 0, false)).toEqual({
+      snapDir: 0,
+      smoothRate: 0,
+      nextLatched: false,
+    });
+
+    // Ball snap: closer laterally (0.38m) and slightly further from the hole (+0.14m behind ball along -Z aim)
+    const rightStand = computeXrBallSnapStand([0, 0, 0], 0, 'right');
+    expect(rightStand.standX).toBeCloseTo(-0.38, 4);
+    expect(rightStand.standZ).toBeCloseTo(0.14, 4);
+    expect(rightStand.desiredWorldYaw).toBeCloseTo(-Math.PI / 2, 4);
+
+    // Spectate snap: stands behind (+Z) & off to the open side (+X for right-handed putter),
+    // facing mostly toward the hole (-Z) and partly toward the player (-X)
+    const spec = computeXrSpectateStand([0, 0, 0], [0, 0, -8], [-0.38, 1.6, 0.14], 'right');
+    expect(spec.standZ).toBeGreaterThan(1.5);
+    expect(spec.standX).toBeGreaterThan(0.8);
+    // Facing vector from desiredWorldYaw: (-sin(yaw), -cos(yaw))
+    const lookX = -Math.sin(spec.desiredWorldYaw);
+    const lookZ = -Math.cos(spec.desiredWorldYaw);
+    expect(lookZ).toBeLessThan(-0.9); // mostly toward the hole (-Z)
+    expect(lookX).toBeLessThan(-0.1); // partly angled toward the player (-X)
+    expect(lookX).toBeGreaterThan(-0.5);
   });
 });

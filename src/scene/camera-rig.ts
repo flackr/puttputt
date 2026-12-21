@@ -1,6 +1,11 @@
 import * as THREE from 'three';
 import type { UserSettings } from '../core/settings.ts';
-import type { Handedness, QuatTuple, Vec3Tuple } from '../core/types.ts';
+import type {
+  Handedness,
+  QuatTuple,
+  TurnMode,
+  Vec3Tuple,
+} from '../core/types.ts';
 import type { MagicWindowPose } from '../input/motion-input.ts';
 import type { XrControllerTracker } from '../input/xr-controllers.ts';
 import type {
@@ -14,6 +19,152 @@ export type ClubhouseCameraPreset =
   | 'island_overview';
 
 export type DesktopCameraMode = 'orbit' | 'free_walk' | 'putting' | 'magic_window';
+
+export const XR_SNAP_TURN_ENGAGE_THRESHOLD = 0.72;
+export const XR_SNAP_TURN_RELEASE_THRESHOLD = 0.38;
+
+export interface XrStandPose {
+  standX: number;
+  standZ: number;
+  desiredWorldYaw: number;
+}
+
+/**
+ * Computes the VR putting stance position & facing yaw beside the player's ball:
+ * stands close (`0.38 m` laterally) and slightly behind the ball (`0.14 m` further
+ * from the hole) facing square toward the ball so the hole is directly to the
+ * player's left (right-handed) or right (left-handed).
+ */
+export function computeXrBallSnapStand(
+  ballPos: Vec3Tuple,
+  aimYawRad: number,
+  handedness: Handedness
+): XrStandPose {
+  const sinY = Math.sin(aimYawRad);
+  const cosY = Math.cos(aimYawRad);
+  const fwdX = -sinY;
+  const fwdZ = -cosY;
+  const rightX = cosY;
+  const rightZ = -sinY;
+  const side = handedness === 'right' ? -0.38 : 0.38;
+  const backOffset = 0.14;
+  return {
+    standX: ballPos[0] + rightX * side - fwdX * backOffset,
+    standZ: ballPos[2] + rightZ * side - fwdZ * backOffset,
+    desiredWorldYaw:
+      aimYawRad + (handedness === 'right' ? -Math.PI / 2 : Math.PI / 2),
+  };
+}
+
+/**
+ * Computes a VR spectator vantage point behind & off to the side of the active
+ * putting player, facing mostly toward the hole (~65%) and partly toward the
+ * active player (~35%) so you can watch both their stroke and the putt line.
+ */
+export function computeXrSpectateStand(
+  targetBallPos: Vec3Tuple,
+  cupPos: Vec3Tuple,
+  targetPlayerPos?: Vec3Tuple | null,
+  targetPlayerHandedness: Handedness = 'right'
+): XrStandPose {
+  const dx = cupPos[0] - targetBallPos[0];
+  const dz = cupPos[2] - targetBallPos[2];
+  const dist = Math.hypot(dx, dz);
+  const dirX = dist > 1e-3 ? dx / dist : 0;
+  const dirZ = dist > 1e-3 ? dz / dist : -1;
+  const rightX = -dirZ;
+  const rightZ = dirX;
+
+  // Determine which side of the putting line the active player stands on so we
+  // position the spectator behind & slightly to the open side (unobstructed view).
+  let playerSide = targetPlayerHandedness === 'left' ? 1 : -1;
+  let anchorX = targetBallPos[0];
+  let anchorZ = targetBallPos[2];
+  if (targetPlayerPos) {
+    const relX = targetPlayerPos[0] - targetBallPos[0];
+    const relZ = targetPlayerPos[2] - targetBallPos[2];
+    const relDist = Math.hypot(relX, relZ);
+    if (relDist < 2.2) {
+      const sideProj = relX * rightX + relZ * rightZ;
+      if (Math.abs(sideProj) > 0.08) {
+        playerSide = sideProj >= 0 ? 1 : -1;
+      }
+      anchorX = targetBallPos[0] * 0.55 + targetPlayerPos[0] * 0.45;
+      anchorZ = targetBallPos[2] * 0.55 + targetPlayerPos[2] * 0.45;
+    }
+  }
+
+  const spectatorSide = playerSide >= 0 ? -1 : 1;
+  const standX = anchorX - dirX * 2.15 + rightX * (1.3 * spectatorSide);
+  const standZ = anchorZ - dirZ * 2.15 + rightZ * (1.3 * spectatorSide);
+
+  // Blend facing: 65% toward the hole + 35% toward the active player/ball
+  const toPlayerX = anchorX - standX;
+  const toPlayerZ = anchorZ - standZ;
+  const tpLen = Math.hypot(toPlayerX, toPlayerZ);
+  const tpX = tpLen > 1e-3 ? toPlayerX / tpLen : dirX;
+  const tpZ = tpLen > 1e-3 ? toPlayerZ / tpLen : dirZ;
+
+  const lookX = dirX * 0.65 + tpX * 0.35;
+  const lookZ = dirZ * 0.65 + tpZ * 0.35;
+  return {
+    standX,
+    standZ,
+    desiredWorldYaw: Math.atan2(-lookX, -lookZ),
+  };
+}
+
+/**
+ * Evaluates thumbstick turning with strong snap-turn side-push requirement,
+ * horizontal dominance check (prevents accidental snap turns while walking
+ * forward), release hysteresis, and full `'off'` disabling.
+ */
+export function evaluateXrTurnInput(
+  axX: number,
+  axY: number,
+  turnMode: TurnMode,
+  snapCooldown: number,
+  snapLatched: boolean
+): {
+  snapDir: -1 | 0 | 1;
+  smoothRate: number;
+  nextLatched: boolean;
+} {
+  if (turnMode === 'off') {
+    return { snapDir: 0, smoothRate: 0, nextLatched: false };
+  }
+  const absX = Math.abs(axX);
+  const absY = Math.abs(axY);
+
+  if (turnMode === 'smooth') {
+    if (absX > 0.38 && absX > absY * 0.85) {
+      const scaled = (absX - 0.38) / (1 - 0.38);
+      return {
+        snapDir: 0,
+        smoothRate: Math.sign(axX) * Math.min(1, scaled),
+        nextLatched: false,
+      };
+    }
+    return { snapDir: 0, smoothRate: 0, nextLatched: false };
+  }
+
+  // Snap turn: require a deliberate strong push to the side (>= 0.72) and clear
+  // horizontal dominance over forward/back movement so walking straight never snaps!
+  let nextLatched = snapLatched;
+  if (absX < XR_SNAP_TURN_RELEASE_THRESHOLD) {
+    nextLatched = false;
+  }
+  const engaged =
+    absX >= XR_SNAP_TURN_ENGAGE_THRESHOLD && absX > absY * 1.15;
+  if (engaged && (!nextLatched || snapCooldown <= 0)) {
+    return {
+      snapDir: axX > 0 ? -1 : 1,
+      smoothRate: 0,
+      nextLatched: true,
+    };
+  }
+  return { snapDir: 0, smoothRate: 0, nextLatched };
+}
 
 interface PresetSpec {
   target: Vec3Tuple;
@@ -125,6 +276,7 @@ export class CameraRigController {
 
   // WebXR locomotion state
   private snapTurnCooldown = 0;
+  private snapTurnLatched = false;
   private xrLocomotionCooldown = 0;
   private teleportArcMesh: THREE.Line;
   private teleportTargetRing: THREE.Mesh;
@@ -404,25 +556,21 @@ export class CameraRigController {
 
   /**
    * Snaps the WebXR rig so the player's actual headset XZ lands cleanly beside
-   * the golf ball in a natural putting stance facing directly toward the ball
-   * (hole to the left for right-hand putting, hole to the right for left-hand),
-   * compensating for both roomscale XZ offset and physical headset yaw!
+   * the golf ball (close to the ball, slightly further from the hole) in a
+   * natural putting stance facing directly toward the ball (hole to the left
+   * for right-hand putting, hole to the right for left-hand), compensating for
+   * both roomscale XZ offset and physical headset yaw!
    */
   snapXrRigToBall(
     ballPos: Vec3Tuple,
     aimYawRad: number,
     handedness: Handedness
   ): void {
-    const sinY = Math.sin(aimYawRad);
-    const cosY = Math.cos(aimYawRad);
-    const rightX = cosY;
-    const rightZ = -sinY;
-    // Right-handed player stands to the left of the aim line (-right), facing +right
-    // (directly toward the ball, with the hole to their left).
-    // Left-handed player stands to the right (+right), facing -right (hole to their right).
-    const side = handedness === 'right' ? -0.52 : 0.52;
-    const standX = ballPos[0] + rightX * side;
-    const standZ = ballPos[2] + rightZ * side;
+    const { standX, standZ, desiredWorldYaw } = computeXrBallSnapStand(
+      ballPos,
+      aimYawRad,
+      handedness
+    );
     const sampledY = this.walkable?.sampleGroundHeight(
       standX,
       standZ,
@@ -430,8 +578,6 @@ export class CameraRigController {
     );
     const standY = sampledY ?? Math.max(-0.05, ballPos[1] - 0.02);
 
-    const desiredWorldYaw =
-      aimYawRad + (handedness === 'right' ? -Math.PI / 2 : Math.PI / 2);
     const rigYaw = desiredWorldYaw - this.getXrHeadLocalYaw();
     this.xrRig.rotation.y = rigYaw;
     this.xrHovering = false;
@@ -453,21 +599,22 @@ export class CameraRigController {
   }
 
   /**
-   * Teleports the WebXR rig to a comfortable elevated gallery vantage point
-   * behind & slightly to the side of a spectated player's ball overlooking the
-   * ball-to-cup line (far enough back not to block or crowd them).
+   * Teleports the WebXR rig to a spectator vantage point behind & off to the
+   * side of the active player, facing mostly toward the hole and partly toward
+   * them so you have a clear view of their shot.
    */
-  snapXrRigToSpectate(targetBallPos: Vec3Tuple, cupPos: Vec3Tuple): void {
-    const dx = cupPos[0] - targetBallPos[0];
-    const dz = cupPos[2] - targetBallPos[2];
-    const dist = Math.hypot(dx, dz);
-    const dirX = dist > 1e-3 ? dx / dist : 0;
-    const dirZ = dist > 1e-3 ? dz / dist : -1;
-    // Stand 2.1m behind and 1.1m to the side so we have a clear gallery angle
-    const rightX = -dirZ;
-    const rightZ = dirX;
-    const standX = targetBallPos[0] - dirX * 2.1 + rightX * 1.1;
-    const standZ = targetBallPos[2] - dirZ * 2.1 + rightZ * 1.1;
+  snapXrRigToSpectate(
+    targetBallPos: Vec3Tuple,
+    cupPos: Vec3Tuple,
+    targetPlayerPos?: Vec3Tuple | null,
+    targetPlayerHandedness: Handedness = 'right'
+  ): void {
+    const { standX, standZ, desiredWorldYaw } = computeXrSpectateStand(
+      targetBallPos,
+      cupPos,
+      targetPlayerPos,
+      targetPlayerHandedness
+    );
     const sampledY = this.walkable?.sampleGroundHeight(
       standX,
       standZ,
@@ -475,12 +622,11 @@ export class CameraRigController {
     );
     const standY = sampledY ?? Math.max(-0.05, targetBallPos[1]);
 
-    // Face the midpoint between ball and cup (compensating for roomscale head yaw)
-    const lookX = targetBallPos[0] + dirX * Math.min(2.0, dist * 0.45) - standX;
-    const lookZ = targetBallPos[2] + dirZ * Math.min(2.0, dist * 0.45) - standZ;
-    const desiredWorldYaw = Math.atan2(-lookX, -lookZ);
     const rigYaw = desiredWorldYaw - this.getXrHeadLocalYaw();
     this.xrRig.rotation.y = rigYaw;
+    this.xrHovering = false;
+    this.xrHoverHoldSec = 0;
+    this.xrLocomotionCooldown = Math.max(this.xrLocomotionCooldown, 0.45);
 
     const localX = this.renderer.xr.isPresenting ? this.camera.position.x : 0;
     const localZ = this.renderer.xr.isPresenting ? this.camera.position.z : 0;
@@ -989,69 +1135,93 @@ export class CameraRigController {
     this.snapTurnCooldown = Math.max(0, this.snapTurnCooldown - dt);
     this.xrLocomotionCooldown = Math.max(0, this.xrLocomotionCooldown - dt);
 
-    // Single-controller friendly locomotion:
-    // - Pushing forward/back on EITHER joystick moves forward/back along look direction
-    // - Pushing left/right on EITHER joystick rotates the viewport (Snap or Smooth)
+    // Single-controller friendly controller-directed locomotion:
+    // - Pushing forward/back on EITHER joystick moves in the direction that
+    //   controller/joystick is pointing (not head gaze!)
+    // - Pushing left/right rotates the viewport (Snap or Smooth), OR walks
+    //   sideways (strafes) when Turn Mode is set to 'off'!
+    let moveX = 0;
     let moveZ = 0;
-    let turnAxis = 0;
+    let moveMagSq = 0;
+    let moveController: THREE.Group | null = null;
+    let turnAxX = 0;
+    let turnAxY = 0;
     let teleportController: THREE.Group | null = null;
 
     const readStick = (
       gp: Gamepad | null | undefined,
       ctrl: THREE.Group | null
-    ): THREE.Group | null => {
-      if (!gp || gp.axes.length < 2) return null;
+    ): void => {
+      if (!gp || gp.axes.length < 2) return;
       const axX = gp.axes.length >= 4 ? gp.axes[2] : gp.axes[0];
       const axY = gp.axes.length >= 4 ? gp.axes[3] : gp.axes[1];
-      if (Math.abs(axY) > 0.15) {
-        if (Math.abs(axY) > Math.abs(moveZ)) moveZ = axY;
+
+      if (settings.turnMode === 'off') {
+        const magSq = axX * axX + axY * axY;
+        if (magSq > 0.15 * 0.15 && magSq > moveMagSq) {
+          moveMagSq = magSq;
+          moveX = axX;
+          moveZ = axY;
+          moveController = ctrl;
+        }
+      } else {
+        if (Math.abs(axY) > 0.15 && Math.abs(axY) > Math.abs(moveZ)) {
+          moveZ = axY;
+          moveController = ctrl;
+        }
+        if (Math.abs(axX) > Math.abs(turnAxX)) {
+          turnAxX = axX;
+          turnAxY = axY;
+        }
       }
-      if (Math.abs(axX) > 0.25) {
-        if (Math.abs(axX) > Math.abs(turnAxis)) turnAxis = axX;
+
+      if (axY < -0.55 && ctrl && !teleportController) {
+        teleportController = ctrl;
       }
-      if (axY < -0.55 && ctrl) {
-        return ctrl;
-      }
-      return null;
     };
 
     if (this.xrControllers) {
       const left = this.xrControllers.getHand('left');
       const right = this.xrControllers.getHand('right');
-      teleportController =
-        readStick(left?.inputSource.gamepad, left?.controller ?? null) ??
-        teleportController;
-      teleportController =
-        readStick(right?.inputSource.gamepad, right?.controller ?? null) ??
-        teleportController;
+      readStick(left?.inputSource.gamepad, left?.controller ?? null);
+      readStick(right?.inputSource.gamepad, right?.controller ?? null);
     } else {
       const sources = session.inputSources;
       for (let i = 0; i < sources.length; i++) {
-        teleportController =
-          readStick(sources[i].gamepad, this.renderer.xr.getController(i)) ??
-          teleportController;
+        readStick(sources[i].gamepad, this.renderer.xr.getController(i));
       }
     }
 
+    const turnEval = evaluateXrTurnInput(
+      turnAxX,
+      turnAxY,
+      settings.turnMode,
+      this.snapTurnCooldown,
+      this.snapTurnLatched
+    );
+    this.snapTurnLatched = turnEval.nextLatched;
+
+    const hasMoveInput = Math.abs(moveZ) > 0.15 || Math.abs(moveX) > 0.15;
+    const hasTurnInput =
+      turnEval.snapDir !== 0 || Math.abs(turnEval.smoothRate) > 0;
+
     // Suppress accidental putter-ball strikes whenever moving or turning with joystick
-    if (Math.abs(moveZ) > 0.15 || Math.abs(turnAxis) > 0.25) {
+    if (hasMoveInput || hasTurnInput) {
       this.xrLocomotionCooldown = Math.max(this.xrLocomotionCooldown, 0.22);
     }
 
-    // Turning: snap or smooth based on settings.turnMode
-    if (Math.abs(turnAxis) > 0.25) {
-      if (settings.turnMode === 'smooth') {
-        this.xrRig.rotation.y -= turnAxis * 1.9 * dt;
-      } else if (this.snapTurnCooldown <= 0) {
-        const snapRad = (settings.snapTurnDeg * Math.PI) / 180;
-        this.xrRig.rotation.y += turnAxis > 0 ? -snapRad : snapRad;
-        this.snapTurnCooldown = 0.32;
-      }
+    // Turning: snap, smooth, or disabled ('off')
+    if (settings.turnMode === 'smooth' && turnEval.smoothRate !== 0) {
+      this.xrRig.rotation.y -= turnEval.smoothRate * 1.9 * dt;
+    } else if (settings.turnMode === 'snap' && turnEval.snapDir !== 0) {
+      const snapRad = (settings.snapTurnDeg * Math.PI) / 180;
+      this.xrRig.rotation.y += turnEval.snapDir * snapRad;
+      this.snapTurnCooldown = 0.42;
     }
 
     // Movement: Smooth Walk vs. Teleport Arc based on settings.locomotionMode
-    // Refresh xrRig world matrix right after any snap/smooth turn so forward
-    // movement always matches the player's newly rotated heading!
+    // Refresh xrRig world matrix right after any snap/smooth turn so controller
+    // world directions match the player's newly rotated heading!
     this.xrRig.updateMatrixWorld(true);
 
     if (settings.locomotionMode === 'smooth_walk') {
@@ -1059,13 +1229,24 @@ export class CameraRigController {
       this.teleportTargetRing.visible = false;
       this.teleportActive = false;
 
-      // Full 3D gaze vector for hover trigger (look up + hold forward for ~1s) and 3D flight
-      this.camera.getWorldDirection(this.scratchForward);
-      const lookPitchY = this.scratchForward.y;
+      // Resolve 3D pointing direction of the active joystick's controller
+      // (falls back to headset direction only if no controller transform exists).
+      const activeCtrl = moveController as THREE.Group | null;
+      if (activeCtrl) {
+        this.scratchRayMat.extractRotation(activeCtrl.matrixWorld);
+        this.scratchForward
+          .set(0, 0, -1)
+          .applyMatrix4(this.scratchRayMat)
+          .normalize();
+      } else {
+        this.camera.getWorldDirection(this.scratchForward);
+      }
+
+      const aimPitchY = this.scratchForward.y;
       const pushingForward = -moveZ > 0.52;
 
       if (!this.xrHovering) {
-        if (pushingForward && lookPitchY > 0.42) {
+        if (pushingForward && aimPitchY > 0.42) {
           this.xrHoverHoldSec += dt;
           if (this.xrHoverHoldSec >= 0.95) {
             this.xrHovering = true;
@@ -1078,11 +1259,35 @@ export class CameraRigController {
 
       if (this.xrHovering) {
         const flySpeed = settings.walkSpeed * 1.4;
-        if (Math.abs(moveZ) > 0.01) {
-          const fwdAmt = -moveZ;
-          this.xrRig.position.x += this.scratchForward.x * fwdAmt * flySpeed * dt;
+        if (hasMoveInput) {
+          // Clamp combined stick magnitude to <= 1.0 for consistent diagonal speed
+          const mag = Math.hypot(moveX, moveZ);
+          const scale = mag > 1 ? 1 / mag : 1;
+          const fwdAmt = -moveZ * scale;
+          const strafeAmt = moveX * scale;
+
+          // Compute horizontal right vector from controller forward for strafing
+          this.scratchRight.set(this.scratchForward.x, 0, this.scratchForward.z);
+          if (this.scratchRight.lengthSq() > 1e-4) {
+            this.scratchRight.normalize();
+            const rx = -this.scratchRight.z;
+            const rz = this.scratchRight.x;
+            this.scratchRight.set(rx, 0, rz);
+          } else {
+            this.scratchRight.set(1, 0, 0).applyQuaternion(this.xrRig.quaternion);
+            this.scratchRight.y = 0;
+            this.scratchRight.normalize();
+          }
+
+          this.xrRig.position.x +=
+            (this.scratchForward.x * fwdAmt + this.scratchRight.x * strafeAmt) *
+            flySpeed *
+            dt;
           this.xrRig.position.y += this.scratchForward.y * fwdAmt * flySpeed * dt;
-          this.xrRig.position.z += this.scratchForward.z * fwdAmt * flySpeed * dt;
+          this.xrRig.position.z +=
+            (this.scratchForward.z * fwdAmt + this.scratchRight.z * strafeAmt) *
+            flySpeed *
+            dt;
           this.xrRig.position.y = Math.max(-4.5, Math.min(28, this.xrRig.position.y));
           this.clampToIslandWalkable(this.xrRig.position);
         }
@@ -1098,7 +1303,7 @@ export class CameraRigController {
           if (
             groundY !== null &&
             this.xrRig.position.y <= groundY + 0.05 &&
-            !(pushingForward && lookPitchY > 0.25)
+            !(pushingForward && aimPitchY > 0.25)
           ) {
             this.xrRig.position.y = groundY;
             this.targetXrFootY = groundY;
@@ -1106,22 +1311,53 @@ export class CameraRigController {
           }
         }
       } else {
-        if (Math.abs(moveZ) > 0.01) {
-          // `this.camera` is parented to `this.xrRig` and holds local headset rotation,
-          // so `this.camera.getWorldDirection()` includes BOTH xrRig snap/smooth turn
-          // AND physical head rotation without double-rotating!
-          this.scratchForward.y = 0;
-          if (this.scratchForward.lengthSq() > 1e-6) {
+        if (hasMoveInput) {
+          // Project controller/joystick facing onto horizontal XZ plane; if the
+          // controller is held nearly straight vertical, fall back to its thumbstick
+          // face orientation so direction stays intuitive even when pointing down!
+          const horizSq =
+            this.scratchForward.x * this.scratchForward.x +
+            this.scratchForward.z * this.scratchForward.z;
+          if (horizSq >= 0.0225) {
+            this.scratchForward.y = 0;
             this.scratchForward.normalize();
+          } else if (activeCtrl) {
+            const upSign = this.scratchForward.y < 0 ? 1 : -1;
+            this.scratchForward
+              .set(0, upSign, 0)
+              .applyMatrix4(this.scratchRayMat);
+            this.scratchForward.y = 0;
+            if (this.scratchForward.lengthSq() > 1e-6) {
+              this.scratchForward.normalize();
+            } else {
+              this.scratchForward
+                .set(0, 0, -1)
+                .applyQuaternion(this.xrRig.quaternion);
+              this.scratchForward.y = 0;
+              this.scratchForward.normalize();
+            }
           } else {
-            this.scratchForward.set(0, 0, -1).applyQuaternion(this.xrRig.quaternion);
+            this.scratchForward
+              .set(0, 0, -1)
+              .applyQuaternion(this.xrRig.quaternion);
             this.scratchForward.y = 0;
             this.scratchForward.normalize();
           }
 
+          // Horizontal right = forward × +Y = (-fwd.z, 0, fwd.x)
+          const rightX = -this.scratchForward.z;
+          const rightZ = this.scratchForward.x;
+
+          const mag = Math.hypot(moveX, moveZ);
+          const scale = mag > 1 ? 1 / mag : 1;
+          const fwdAmt = -moveZ * scale;
+          const strafeAmt = moveX * scale;
+
           const speed = settings.walkSpeed;
-          const dx = this.scratchForward.x * -moveZ * speed * dt;
-          const dz = this.scratchForward.z * -moveZ * speed * dt;
+          const dx =
+            (this.scratchForward.x * fwdAmt + rightX * strafeAmt) * speed * dt;
+          const dz =
+            (this.scratchForward.z * fwdAmt + rightZ * strafeAmt) * speed * dt;
 
           if (this.walkable) {
             this.camera.getWorldPosition(this.scratchWorldPos);
@@ -1162,9 +1398,10 @@ export class CameraRigController {
       }
     } else {
       // Teleport arc mode (either controller pushing forward aims teleport arc!)
-      if (teleportController) {
+      const activeTeleportCtrl = teleportController as THREE.Group | null;
+      if (activeTeleportCtrl) {
         this.xrLocomotionCooldown = Math.max(this.xrLocomotionCooldown, 0.25);
-        const controller = teleportController;
+        const controller = activeTeleportCtrl;
         controller.getWorldPosition(this.scratchControllerPos);
         this.scratchRayMat.extractRotation(controller.matrixWorld);
         this.scratchControllerDir

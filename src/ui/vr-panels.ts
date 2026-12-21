@@ -563,7 +563,7 @@ export class ClubhouseVrBoard {
                 : 'Mute Spatial Mic'
             : 'Join Spatial Voice',
           sublabel: state.voice.connected
-            ? `${state.voice.participants.length + 1} in voice • ${state.voice.spatialMode}`
+            ? `${state.voice.participants.length + 1} in voice • ${state.settings.spatialVoiceMode}`
             : 'First time? Exit VR if mic prompt hidden',
           x: 650,
           y: 490,
@@ -618,7 +618,7 @@ export class ClubhouseVrBoard {
       state.voice.connected ? '1' : '0',
       state.voice.receiveOnly ? '1' : '0',
       state.voice.muted ? '1' : '0',
-      state.voice.spatialMode,
+      state.settings.spatialVoiceMode,
       state.voice.participants.length,
       state.voice.lastError ?? '',
       this.hoveredButtonId ?? '',

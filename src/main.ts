@@ -1,5 +1,6 @@
 import * as THREE from 'three';
 import { SoundEffects } from './audio/sfx.ts';
+import { AmbientSoundscape } from './audio/soundscape.ts';
 import { FixedStepLoop } from './core/loop.ts';
 import { loadSettings } from './core/settings.ts';
 import type { PlatformKind, Vec3Tuple } from './core/types.ts';
@@ -147,11 +148,16 @@ async function boot(): Promise<void> {
     pendingInviteCode: inviteCode,
   });
 
-  // 1. Initialize Three.js + WebXR renderer & audio SFX
+  // 1. Initialize Three.js + WebXR renderer, audio SFX, and ambient music/soundscape
   const sceneRenderer = createSceneRenderer(canvas);
   sceneRenderer.applyShadowQuality(initialSettings.shadowQuality);
   const sfx = new SoundEffects();
   sfx.setVolume(initialSettings.sfxVolume);
+  const soundscape = new AmbientSoundscape({
+    theme: 'coastal',
+    ambientVolume: initialSettings.ambientVolume,
+    musicVolume: initialSettings.musicVolume,
+  });
 
   // Authoritative 1:1 WebXR left/right hand controller tracker (survives VR exit/re-entry!)
   const xrControllers = new XrControllerTracker(sceneRenderer.renderer);
@@ -1173,6 +1179,7 @@ async function boot(): Promise<void> {
       course.environment.groundColor
     );
     sceneRenderer.scene.add(activeHole.renderGroup);
+    soundscape.setTheme(course.theme, course.environment);
     sceneRenderer.applyEnvironment(course.environment, activeHole.bounds);
 
     if (vrBoardRef) {
@@ -1611,9 +1618,8 @@ async function boot(): Promise<void> {
   const applyMultiplayerSnapshot = (snap: SyncedRoomSnapshot): void => {
     latestRoomSnapshot = snap;
     store.applyRoomSnapshot(snap);
-    if (spatialVoice) {
-      spatialVoice.setSpatialMode(snap.config.spatialVoiceMode);
-    }
+    // Spatial audio mode is strictly a per-player local setting (UserSettings.spatialVoiceMode),
+    // never overwritten by room-wide config!
     physics.ballCollisions = Boolean(
       snap.config.ballCollisions &&
         snap.config.mode === 'turn_based' &&
@@ -2911,6 +2917,7 @@ async function boot(): Promise<void> {
     },
 
     async toggleXr() {
+      soundscape.unlock();
       try {
         const presenting = await sceneRenderer.toggleXrSession();
         store.setXrStatus(true, presenting);
@@ -2974,6 +2981,8 @@ async function boot(): Promise<void> {
       const next = store.updateSettings(partial);
       sceneRenderer.applyShadowQuality(next.shadowQuality);
       sfx.setVolume(next.sfxVolume);
+      soundscape.setAmbientVolume(next.ambientVolume);
+      soundscape.setMusicVolume(next.musicVolume);
       ballVisual.setColor(next.ballColor);
       spatialVoice?.setMasterVolume(next.voiceMasterVolume);
       spatialVoice?.setSpatialMode(next.spatialVoiceMode);
@@ -3419,6 +3428,12 @@ async function boot(): Promise<void> {
 
     // 4. Broadcast local head & putter pose + update remote avatars, remote balls & spatial voice
     cameraRig.getListenerPose(listenerPose);
+    soundscape.updateListener(
+      timeMs,
+      listenerPose.position,
+      listenerPose.forward,
+      listenerPose.up
+    );
 
     // Track local turn activity (prevents host from skipping an active player!):
     // - Ball currently rolling

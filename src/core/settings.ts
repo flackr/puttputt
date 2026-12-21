@@ -23,6 +23,8 @@ export interface UserSettings {
   motionArmLength: number; // virtual pendulum length in meters (0.45 .. 0.9)
   motionSensitivity: number; // 0.5 .. 2.0
   sfxVolume: number; // 0 .. 1
+  ambientVolume: number; // 0 .. 1
+  musicVolume: number; // 0 .. 1
   voiceMasterVolume: number; // 0 .. 2
   spatialVoiceMode: SpatialVoiceMode;
   ballColor: string;
@@ -60,6 +62,8 @@ export const DEFAULT_SETTINGS: UserSettings = {
   motionArmLength: 0.65,
   motionSensitivity: 1.0,
   sfxVolume: 0.8,
+  ambientVolume: 0.45,
+  musicVolume: 0.35,
   voiceMasterVolume: 1.0,
   spatialVoiceMode: 'spatial',
   ballColor: '#ffffff',
@@ -130,6 +134,14 @@ export function sanitizeSettings(raw: unknown): UserSettings {
       typeof obj.sfxVolume === 'number' && Number.isFinite(obj.sfxVolume)
         ? clamp(obj.sfxVolume, 0, 1)
         : DEFAULT_SETTINGS.sfxVolume,
+    ambientVolume:
+      typeof obj.ambientVolume === 'number' && Number.isFinite(obj.ambientVolume)
+        ? clamp(obj.ambientVolume, 0, 1)
+        : DEFAULT_SETTINGS.ambientVolume,
+    musicVolume:
+      typeof obj.musicVolume === 'number' && Number.isFinite(obj.musicVolume)
+        ? clamp(obj.musicVolume, 0, 1)
+        : DEFAULT_SETTINGS.musicVolume,
     voiceMasterVolume:
       typeof obj.voiceMasterVolume === 'number' &&
       Number.isFinite(obj.voiceMasterVolume)

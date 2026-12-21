@@ -98,6 +98,7 @@ export class VrWristMenu {
 
   private menuOpen = false;
   private menuPage: FloatingMenuPage = 'main';
+  private settingsSubtab: 'controls' | 'audio' = 'controls';
   private playersPageOffset = 0;
   private buttons: MenuButton[] = [];
   private hoveredButtonId: string | null = null;
@@ -801,9 +802,9 @@ export class VrWristMenu {
       {
         id: 'p-spatial',
         label:
-          state.voice.spatialMode === 'spatial'
-            ? 'Audio: 3D Spatial'
-            : 'Audio: Global',
+          state.settings.spatialVoiceMode === 'spatial'
+            ? 'My Audio: Spatial'
+            : 'My Audio: Global',
         x: 264,
         y: 96,
         w: 228,
@@ -811,9 +812,10 @@ export class VrWristMenu {
         accent: '#6366f1',
         onClick: () => {
           const next =
-            state.voice.spatialMode === 'spatial' ? 'global' : 'spatial';
+            state.settings.spatialVoiceMode === 'spatial'
+              ? 'global'
+              : 'spatial';
           h.updateSettings?.({ spatialVoiceMode: next });
-          void h.updateRoomConfig?.({ spatialVoiceMode: next });
         },
       },
       {
@@ -952,7 +954,7 @@ export class VrWristMenu {
     const nextShadow =
       shadowCycle[(shadowCycle.indexOf(s.shadowQuality) + 1) % shadowCycle.length];
 
-    return [
+    const headerButtons: MenuButton[] = [
       {
         id: 's-back',
         label: '← Back',
@@ -979,15 +981,163 @@ export class VrWristMenu {
         },
       },
       {
+        id: 's-tab-controls',
+        label: '🎮 Controls',
+        x: 26,
+        y: 96,
+        w: 348,
+        h: 56,
+        accent: this.settingsSubtab === 'controls' ? '#22c55e' : '#475569',
+        onClick: () => {
+          this.settingsSubtab = 'controls';
+          this.hoveredButtonId = null;
+        },
+      },
+      {
+        id: 's-tab-audio',
+        label: '🔊 Audio & Music',
+        x: 394,
+        y: 96,
+        w: 348,
+        h: 56,
+        accent: this.settingsSubtab === 'audio' ? '#22c55e' : '#475569',
+        onClick: () => {
+          this.settingsSubtab = 'audio';
+          this.hoveredButtonId = null;
+        },
+      },
+    ];
+
+    if (this.settingsSubtab === 'audio') {
+      return [
+        ...headerButtons,
+        // Game SFX Volume row (y = 176)
+        {
+          id: 's-sfx-down',
+          label: '−',
+          x: 432,
+          y: 176,
+          w: 76,
+          h: 64,
+          accent: '#10b981',
+          onClick: () =>
+            h.updateSettings?.({
+              sfxVolume: Math.max(0, Number((s.sfxVolume - 0.1).toFixed(2))),
+            }),
+        },
+        {
+          id: 's-sfx-up',
+          label: '+',
+          x: 666,
+          y: 176,
+          w: 76,
+          h: 64,
+          accent: '#10b981',
+          onClick: () =>
+            h.updateSettings?.({
+              sfxVolume: Math.min(1, Number((s.sfxVolume + 0.1).toFixed(2))),
+            }),
+        },
+        // Ambient Volume row (y = 258)
+        {
+          id: 's-ambient-down',
+          label: '−',
+          x: 432,
+          y: 258,
+          w: 76,
+          h: 64,
+          accent: '#38bdf8',
+          onClick: () =>
+            h.updateSettings?.({
+              ambientVolume: Math.max(
+                0,
+                Number((s.ambientVolume - 0.1).toFixed(2))
+              ),
+            }),
+        },
+        {
+          id: 's-ambient-up',
+          label: '+',
+          x: 666,
+          y: 258,
+          w: 76,
+          h: 64,
+          accent: '#38bdf8',
+          onClick: () =>
+            h.updateSettings?.({
+              ambientVolume: Math.min(
+                1,
+                Number((s.ambientVolume + 0.1).toFixed(2))
+              ),
+            }),
+        },
+        // Music Volume row (y = 340)
+        {
+          id: 's-music-down',
+          label: '−',
+          x: 432,
+          y: 340,
+          w: 76,
+          h: 64,
+          accent: '#a855f7',
+          onClick: () =>
+            h.updateSettings?.({
+              musicVolume: Math.max(
+                0,
+                Number((s.musicVolume - 0.1).toFixed(2))
+              ),
+            }),
+        },
+        {
+          id: 's-music-up',
+          label: '+',
+          x: 666,
+          y: 340,
+          w: 76,
+          h: 64,
+          accent: '#a855f7',
+          onClick: () =>
+            h.updateSettings?.({
+              musicVolume: Math.min(
+                1,
+                Number((s.musicVolume + 0.1).toFixed(2))
+              ),
+            }),
+        },
+        // Personal Spatial Voice toggle (y = 426)
+        {
+          id: 's-spatial-voice',
+          label:
+            s.spatialVoiceMode === 'spatial'
+              ? 'My Voice Audio: 3D Spatial'
+              : 'My Voice Audio: Global (Non-Spatial)',
+          sublabel: 'Personal setting — only affects how you hear players',
+          x: 26,
+          y: 426,
+          w: 716,
+          h: 82,
+          accent: '#6366f1',
+          onClick: () =>
+            h.updateSettings?.({
+              spatialVoiceMode:
+                s.spatialVoiceMode === 'spatial' ? 'global' : 'spatial',
+            }),
+        },
+      ];
+    }
+
+    return [
+      ...headerButtons,
+      {
         id: 's-grip-putt',
         label: s.gripToPutt ? 'Grip to Putt: ON' : 'Grip to Putt: OFF',
         sublabel: s.gripToPutt
           ? 'Hold grip to show & swing putter'
           : 'Putter always visible & ready',
         x: 26,
-        y: 106,
+        y: 170,
         w: 716,
-        h: 82,
+        h: 74,
         accent: s.gripToPutt ? '#22c55e' : '#06b6d4',
         onClick: () => h.updateSettings?.({ gripToPutt: !s.gripToPutt }),
       },
@@ -999,9 +1149,9 @@ export class VrWristMenu {
             : 'Movement: Teleport',
         sublabel: 'Forward on either stick',
         x: 26,
-        y: 204,
+        y: 258,
         w: 348,
-        h: 80,
+        h: 74,
         accent: '#a855f7',
         onClick: () =>
           h.updateSettings?.({
@@ -1014,9 +1164,9 @@ export class VrWristMenu {
         label: s.turnMode === 'snap' ? 'Turn: Snap' : 'Turn: Smooth',
         sublabel: 'Left / right on either stick',
         x: 394,
-        y: 204,
+        y: 258,
         w: 348,
-        h: 80,
+        h: 74,
         accent: '#f59e0b',
         onClick: () =>
           h.updateSettings?.({
@@ -1027,9 +1177,9 @@ export class VrWristMenu {
         id: 's-snap-deg',
         label: `Snap Angle: ${s.snapTurnDeg}°`,
         x: 26,
-        y: 300,
+        y: 346,
         w: 348,
-        h: 72,
+        h: 66,
         accent: '#f59e0b',
         onClick: () =>
           h.updateSettings?.({
@@ -1040,9 +1190,9 @@ export class VrWristMenu {
         id: 's-shadows',
         label: `Shadows: ${s.shadowQuality.toUpperCase()}`,
         x: 394,
-        y: 300,
+        y: 346,
         w: 348,
-        h: 72,
+        h: 66,
         accent: '#38bdf8',
         onClick: () => h.updateSettings?.({ shadowQuality: nextShadow }),
       },
@@ -1051,8 +1201,8 @@ export class VrWristMenu {
         id: 's-speed-down',
         label: '−',
         x: 26,
-        y: 394,
-        w: 76,
+        y: 428,
+        w: 96,
         h: 66,
         accent: '#a855f7',
         onClick: () =>
@@ -1063,41 +1213,14 @@ export class VrWristMenu {
       {
         id: 's-speed-up',
         label: '+',
-        x: 298,
-        y: 394,
-        w: 76,
+        x: 646,
+        y: 428,
+        w: 96,
         h: 66,
         accent: '#a855f7',
         onClick: () =>
           h.updateSettings?.({
             walkSpeed: Math.min(4.5, Number((s.walkSpeed + 0.3).toFixed(1))),
-          }),
-      },
-      // SFX Volume row
-      {
-        id: 's-sfx-down',
-        label: '−',
-        x: 394,
-        y: 394,
-        w: 76,
-        h: 66,
-        accent: '#10b981',
-        onClick: () =>
-          h.updateSettings?.({
-            sfxVolume: Math.max(0, Number((s.sfxVolume - 0.1).toFixed(2))),
-          }),
-      },
-      {
-        id: 's-sfx-up',
-        label: '+',
-        x: 666,
-        y: 394,
-        w: 76,
-        h: 66,
-        accent: '#10b981',
-        onClick: () =>
-          h.updateSettings?.({
-            sfxVolume: Math.min(1, Number((s.sfxVolume + 0.1).toFixed(2))),
           }),
       },
     ];
@@ -1163,10 +1286,12 @@ export class VrWristMenu {
     const remotePlayers = this.getRemotePlayersWithAudio(state);
     const sig = [
       this.menuPage,
+      this.settingsSubtab,
       this.playersPageOffset,
       this.hoveredButtonId ?? '',
       state.putting.strokes,
       state.putting.sunk ? '1' : '0',
+      state.putting.canResetBall ? '1' : '0',
       m.phase,
       m.holeIndex,
       m.holeCount,
@@ -1181,6 +1306,9 @@ export class VrWristMenu {
       state.settings.snapTurnDeg,
       state.settings.walkSpeed.toFixed(1),
       state.settings.sfxVolume.toFixed(2),
+      state.settings.ambientVolume.toFixed(2),
+      state.settings.musicVolume.toFixed(2),
+      state.settings.spatialVoiceMode,
       state.settings.voiceMasterVolume.toFixed(2),
       state.settings.shadowQuality,
       state.activeRoom ? `${state.activeRoom.players.length}:${state.activeRoom.isBroadcaster ? 1 : 0}` : '0',
@@ -1301,21 +1429,62 @@ export class VrWristMenu {
         });
       }
     } else if (this.menuPage === 'settings') {
-      // Walk speed & SFX center labels between - and + buttons
-      ctx.fillStyle = '#e2e8f0';
-      ctx.font = 'bold 20px system-ui, sans-serif';
-      ctx.textAlign = 'center';
-      ctx.textBaseline = 'middle';
-      ctx.fillText(
-        `Speed ${state.settings.walkSpeed.toFixed(1)} m/s`,
-        200,
-        427
-      );
-      ctx.fillText(
-        `SFX ${Math.round(state.settings.sfxVolume * 100)}%`,
-        568,
-        427
-      );
+      if (this.settingsSubtab === 'audio') {
+        const rows: Array<{ label: string; sub: string; pct: number; y: number }> = [
+          {
+            label: '⛳ Game Sound Volume',
+            sub: 'Putts, bounces, cups, alerts',
+            pct: Math.round(state.settings.sfxVolume * 100),
+            y: 176,
+          },
+          {
+            label: '🌿 Ambient Sound Volume',
+            sub: 'Ocean breeze, wind, birds, crickets',
+            pct: Math.round(state.settings.ambientVolume * 100),
+            y: 258,
+          },
+          {
+            label: '🎵 Music Volume',
+            sub: 'Subtle relaxing course tracks',
+            pct: Math.round(state.settings.musicVolume * 100),
+            y: 340,
+          },
+        ];
+        for (const r of rows) {
+          ctx.fillStyle = 'rgba(255, 255, 255, 0.06)';
+          drawRoundRect(ctx, 26, r.y, 392, 64, 12);
+          ctx.fill();
+          ctx.strokeStyle = 'rgba(255, 255, 255, 0.14)';
+          ctx.lineWidth = 1.5;
+          ctx.stroke();
+
+          ctx.fillStyle = '#f8fafc';
+          ctx.font = 'bold 21px system-ui, sans-serif';
+          ctx.textAlign = 'left';
+          ctx.textBaseline = 'middle';
+          ctx.fillText(r.label, 42, r.y + 24);
+
+          ctx.fillStyle = '#94a3b8';
+          ctx.font = '15px system-ui, sans-serif';
+          ctx.fillText(r.sub, 42, r.y + 47);
+
+          ctx.fillStyle = '#bae6fd';
+          ctx.font = 'bold 24px system-ui, sans-serif';
+          ctx.textAlign = 'center';
+          ctx.fillText(`${r.pct}%`, 587, r.y + 32);
+        }
+      } else {
+        // Walk speed center label between - and + buttons
+        ctx.fillStyle = '#e2e8f0';
+        ctx.font = 'bold 23px system-ui, sans-serif';
+        ctx.textAlign = 'center';
+        ctx.textBaseline = 'middle';
+        ctx.fillText(
+          `Walk Speed: ${state.settings.walkSpeed.toFixed(1)} m/s`,
+          MENU_CANVAS_W * 0.5,
+          461
+        );
+      }
     }
 
     // Draw all interactive buttons

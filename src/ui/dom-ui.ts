@@ -980,8 +980,8 @@ export class DomUiController {
                 <button class="secondary-btn" data-action="voice-mute">
                   ${voice.receiveOnly ? 'Listen-Only' : voice.muted ? 'Unmute Mic' : 'Mute Mic'}
                 </button>
-                <button class="secondary-btn" data-action="voice-spatial-toggle">
-                  Audio: ${voice.spatialMode === 'spatial' ? '3D Spatial' : 'Global Radio'}
+                <button class="secondary-btn" data-action="voice-spatial-toggle" title="Personal spatial audio preference (only affects how you hear others)">
+                  My Audio: ${state.settings.spatialVoiceMode === 'spatial' ? '3D Spatial' : 'Global'}
                 </button>
                 <button class="text-btn" data-action="voice-leave">Disconnect</button>
               `
@@ -1057,6 +1057,33 @@ export class DomUiController {
     const s = state.settings;
     return `
       <div class="section stack-sm">
+        <h2 class="panel-subtitle">Audio & Soundscape</h2>
+
+        <label class="field-row">
+          <span>Game Sound Volume (${Math.round(s.sfxVolume * 100)}%)</span>
+          <input id="setting-sfx-vol" type="range" min="0" max="1" step="0.05" value="${s.sfxVolume}" />
+        </label>
+
+        <label class="field-row">
+          <span>Ambient Sound Volume (${Math.round(s.ambientVolume * 100)}%)</span>
+          <input id="setting-ambient-vol" type="range" min="0" max="1" step="0.05" value="${s.ambientVolume}" />
+        </label>
+
+        <label class="field-row">
+          <span>Music Volume (${Math.round(s.musicVolume * 100)}%)</span>
+          <input id="setting-music-vol" type="range" min="0" max="1" step="0.05" value="${s.musicVolume}" />
+        </label>
+
+        <label class="field-row">
+          <span>Voice Spatial Audio (Personal)</span>
+          <select id="setting-spatial-voice" class="select-input">
+            <option value="spatial" ${s.spatialVoiceMode === 'spatial' ? 'selected' : ''}>3D Spatial (Directional)</option>
+            <option value="global" ${s.spatialVoiceMode === 'global' ? 'selected' : ''}>Global (Non-Spatial)</option>
+          </select>
+        </label>
+
+        <div class="divider"></div>
+
         <h2 class="panel-subtitle">Controls & Comfort Settings</h2>
 
         <label class="field-row">
@@ -1353,9 +1380,8 @@ export class DomUiController {
         return;
       case 'voice-spatial-toggle': {
         const next =
-          state.voice.spatialMode === 'spatial' ? 'global' : 'spatial';
+          state.settings.spatialVoiceMode === 'spatial' ? 'global' : 'spatial';
         handlers.updateSettings?.({ spatialVoiceMode: next });
-        void handlers.updateRoomConfig?.({ spatialVoiceMode: next });
         return;
       }
       case 'start-room-match':
@@ -1410,6 +1436,24 @@ export class DomUiController {
         el.dataset.peerVol,
         Number((el as HTMLInputElement).value) / 100
       );
+      return;
+    }
+    if (el.id === 'setting-sfx-vol') {
+      handlers.updateSettings?.({
+        sfxVolume: Number((el as HTMLInputElement).value),
+      });
+      return;
+    }
+    if (el.id === 'setting-ambient-vol') {
+      handlers.updateSettings?.({
+        ambientVolume: Number((el as HTMLInputElement).value),
+      });
+      return;
+    }
+    if (el.id === 'setting-music-vol') {
+      handlers.updateSettings?.({
+        musicVolume: Number((el as HTMLInputElement).value),
+      });
       return;
     }
     if (el.id === 'setting-walk-speed') {
@@ -1482,6 +1526,13 @@ export class DomUiController {
       case 'active-room-collisions':
         void handlers.updateRoomConfig?.({
           ballCollisions: (el as HTMLInputElement).checked,
+        });
+        return;
+      case 'setting-spatial-voice':
+        handlers.updateSettings?.({
+          spatialVoiceMode: (el as HTMLSelectElement).value as
+            | 'spatial'
+            | 'global',
         });
         return;
       case 'setting-shadows':

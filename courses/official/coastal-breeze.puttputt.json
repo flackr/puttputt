@@ -1396,7 +1396,63 @@
           "bumperFront": true
         }
       ],
-      "splines": [],
+      "splines": [
+        {
+          "id": "h7-walkway",
+          "profile": "walkway",
+          "surface": "wood_bumper",
+          "bumperMaterial": "wood_bumper",
+          "samplesPerSegment": 10,
+          "startCapBumper": false,
+          "endCapBumper": false,
+          "walkwaySupports": true,
+          "walkwayRailings": true,
+          "walkwayStairs": true,
+          "walkwayGroundBorder": "rock_wall",
+          "points": [
+            {
+              "position": [
+                -1.8,
+                -0.05,
+                3.6
+              ],
+              "width": 1.1,
+              "leftBumper": true,
+              "rightBumper": true
+            },
+            {
+              "position": [
+                -2.5,
+                0.38,
+                1.4
+              ],
+              "width": 1.1,
+              "leftBumper": true,
+              "rightBumper": true
+            },
+            {
+              "position": [
+                -2.5,
+                0.38,
+                -0.7
+              ],
+              "width": 1.1,
+              "leftBumper": true,
+              "rightBumper": true
+            },
+            {
+              "position": [
+                -1.8,
+                -0.05,
+                -2.7
+              ],
+              "width": 1.1,
+              "leftBumper": true,
+              "rightBumper": true
+            }
+          ]
+        }
+      ],
       "polygons": [
         {
           "id": "h7-south-islet",

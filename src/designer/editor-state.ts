@@ -709,7 +709,11 @@ export class CourseDesignerEngine {
       const created = createSplineAt(pt, this.splineProfile, {
         entryHole: this.splineEntryHole,
       });
-      if (this.socketSnap && !this.splineEntryHole) {
+      if (
+        this.socketSnap &&
+        !this.splineEntryHole &&
+        this.splineProfile !== 'walkway'
+      ) {
         const match = findNearestSocket(hole, [worldPos[0], worldPos[2]], 1.45);
         if (match) {
           snapSplineStartToSocket(created, match, hole);
@@ -1413,9 +1417,27 @@ export class CourseDesignerEngine {
             profile === 'flat' ||
             profile === 'half_pipe' ||
             profile === 'tube' ||
-            profile === 'cliff_ledge'
+            profile === 'cliff_ledge' ||
+            profile === 'walkway'
           ) {
             sp.profile = profile;
+            if (profile === 'walkway' && !sp.surface) {
+              sp.surface = 'wood_bumper';
+            }
+          }
+          const walkwaySupports = bool('walkwaySupports');
+          if (walkwaySupports !== undefined) sp.walkwaySupports = walkwaySupports;
+          const walkwayRailings = bool('walkwayRailings');
+          if (walkwayRailings !== undefined) sp.walkwayRailings = walkwayRailings;
+          const walkwayStairs = bool('walkwayStairs');
+          if (walkwayStairs !== undefined) sp.walkwayStairs = walkwayStairs;
+          const walkwayGroundBorder = str('walkwayGroundBorder');
+          if (
+            walkwayGroundBorder === 'none' ||
+            walkwayGroundBorder === 'bumper' ||
+            walkwayGroundBorder === 'rock_wall'
+          ) {
+            sp.walkwayGroundBorder = walkwayGroundBorder;
           }
           const entryHole = bool('entryHole');
           if (entryHole !== undefined) {

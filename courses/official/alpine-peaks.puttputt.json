@@ -597,6 +597,71 @@
               "width": 1.25
             }
           ]
+        },
+        {
+          "id": "ap-h3-walkway",
+          "profile": "walkway",
+          "surface": "wood_bumper",
+          "bumperMaterial": "wood_bumper",
+          "samplesPerSegment": 10,
+          "startCapBumper": false,
+          "endCapBumper": false,
+          "walkwaySupports": true,
+          "walkwayRailings": true,
+          "walkwayStairs": true,
+          "walkwayGroundBorder": "rock_wall",
+          "points": [
+            {
+              "position": [
+                -1,
+                1.6,
+                3.7
+              ],
+              "width": 1.1,
+              "leftBumper": true,
+              "rightBumper": true
+            },
+            {
+              "position": [
+                0.8,
+                1.05,
+                2.2
+              ],
+              "width": 1.1,
+              "leftBumper": true,
+              "rightBumper": true
+            },
+            {
+              "position": [
+                2.6,
+                0.35,
+                0.2
+              ],
+              "width": 1.1,
+              "leftBumper": true,
+              "rightBumper": true
+            },
+            {
+              "position": [
+                4.2,
+                -0.06,
+                -1.7
+              ],
+              "width": 1.1,
+              "leftBumper": true,
+              "rightBumper": true
+            },
+            {
+              "position": [
+                4.7,
+                -0.06,
+                -3.6
+              ],
+              "width": 1.1,
+              "leftBumper": true,
+              "rightBumper": true
+            }
+          ]
         }
       ],
       "polygons": [
@@ -1191,6 +1256,71 @@
                 -2.2
               ],
               "width": 0.4
+            }
+          ]
+        },
+        {
+          "id": "ap-h5-walkway",
+          "profile": "walkway",
+          "surface": "wood_bumper",
+          "bumperMaterial": "wood_bumper",
+          "samplesPerSegment": 10,
+          "startCapBumper": false,
+          "endCapBumper": false,
+          "walkwaySupports": true,
+          "walkwayRailings": true,
+          "walkwayStairs": true,
+          "walkwayGroundBorder": "rock_wall",
+          "points": [
+            {
+              "position": [
+                -1.7,
+                1.5,
+                3.5
+              ],
+              "width": 1.1,
+              "leftBumper": true,
+              "rightBumper": true
+            },
+            {
+              "position": [
+                -2.5,
+                0.9,
+                1.3
+              ],
+              "width": 1.1,
+              "leftBumper": true,
+              "rightBumper": true
+            },
+            {
+              "position": [
+                -2.2,
+                0.25,
+                -1
+              ],
+              "width": 1.1,
+              "leftBumper": true,
+              "rightBumper": true
+            },
+            {
+              "position": [
+                -1.4,
+                -0.06,
+                -2.7
+              ],
+              "width": 1.1,
+              "leftBumper": true,
+              "rightBumper": true
+            },
+            {
+              "position": [
+                -0.7,
+                -0.06,
+                -3.8
+              ],
+              "width": 1.1,
+              "leftBumper": true,
+              "rightBumper": true
             }
           ]
         }
@@ -2330,6 +2460,71 @@
                 -2.6
               ],
               "width": 1.25
+            }
+          ]
+        },
+        {
+          "id": "ap-h9-walkway",
+          "profile": "walkway",
+          "surface": "wood_bumper",
+          "bumperMaterial": "wood_bumper",
+          "samplesPerSegment": 10,
+          "startCapBumper": false,
+          "endCapBumper": false,
+          "walkwaySupports": true,
+          "walkwayRailings": true,
+          "walkwayStairs": true,
+          "walkwayGroundBorder": "rock_wall",
+          "points": [
+            {
+              "position": [
+                -0.8,
+                1.8,
+                4.1
+              ],
+              "width": 1.1,
+              "leftBumper": true,
+              "rightBumper": true
+            },
+            {
+              "position": [
+                1.6,
+                1.2,
+                2.5
+              ],
+              "width": 1.1,
+              "leftBumper": true,
+              "rightBumper": true
+            },
+            {
+              "position": [
+                3.6,
+                0.45,
+                0.3
+              ],
+              "width": 1.1,
+              "leftBumper": true,
+              "rightBumper": true
+            },
+            {
+              "position": [
+                4.7,
+                -0.06,
+                -1.9
+              ],
+              "width": 1.1,
+              "leftBumper": true,
+              "rightBumper": true
+            },
+            {
+              "position": [
+                5.1,
+                -0.06,
+                -4.1
+              ],
+              "width": 1.1,
+              "leftBumper": true,
+              "rightBumper": true
             }
           ]
         }

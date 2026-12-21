@@ -1498,8 +1498,15 @@ export function compileHole(
   }
 
   const shapedPipeSplineIds = new Set<string>();
+  const walkwaySplines: HoleDefinition['splines'][number][] = [];
   for (const spline of hole.splines) {
     const profile = spline.profile ?? 'flat';
+    if (profile === 'walkway') {
+      // Compile pedestrian walkways after sculpted terrain & greens are built so they
+      // auto-detect ground level (draping flush paths/landings) and seat supports on real terrain!
+      walkwaySplines.push(spline);
+      continue;
+    }
     if (profile === 'half_pipe' || profile === 'tube') {
       shapedPipeSplineIds.add(spline.id);
     }
@@ -1772,6 +1779,71 @@ export function compileHole(
       } else {
         workTriangles.push(...fallback.surfaceTriangles);
       }
+    }
+  }
+
+  // 5b. Compile terrain-aware pedestrian Walkway splines (automatic ground paths & landings,
+  //     stairs on steep grades, side railings, decorative ground borders, and ground-seated supports!)
+  if (walkwaySplines.length > 0) {
+    // Cache upward-facing terrain/course triangles for fast ground-clearance sampling
+    const groundTris = workTriangles.filter(
+      (t) =>
+        t.normal[1] >= 0.45 &&
+        (t.material === 'rough' ||
+          t.material === 'fairway' ||
+          t.material === 'sand' ||
+          t.material === 'ice' ||
+          t.material === 'stone')
+    );
+    const sampleGroundY = (
+      x: number,
+      z: number,
+      maxY: number
+    ): number | null => {
+      let bestY = -Infinity;
+      let found = false;
+      for (let i = 0; i < groundTris.length; i++) {
+        const tri = groundTris[i];
+        const minX = Math.min(tri.a[0], tri.b[0], tri.c[0]);
+        if (x < minX - 1e-4) continue;
+        const maxX = Math.max(tri.a[0], tri.b[0], tri.c[0]);
+        if (x > maxX + 1e-4) continue;
+        const minZ = Math.min(tri.a[2], tri.b[2], tri.c[2]);
+        if (z < minZ - 1e-4) continue;
+        const maxZ = Math.max(tri.a[2], tri.b[2], tri.c[2]);
+        if (z > maxZ + 1e-4) continue;
+
+        const ax = tri.a[0];
+        const az = tri.a[2];
+        const bx = tri.b[0];
+        const bz = tri.b[2];
+        const cx = tri.c[0];
+        const cz = tri.c[2];
+        const denom = (bz - cz) * (ax - cx) + (cx - bx) * (az - cz);
+        if (Math.abs(denom) < 1e-8) continue;
+        const w1 = ((bz - cz) * (x - cx) + (cx - bx) * (z - cz)) / denom;
+        const w2 = ((cz - az) * (x - cx) + (ax - cx) * (z - cz)) / denom;
+        const w3 = 1 - w1 - w2;
+        if (w1 >= -1e-4 && w2 >= -1e-4 && w3 >= -1e-4) {
+          const y = w1 * tri.a[1] + w2 * tri.b[1] + w3 * tri.c[1];
+          if (y <= maxY && y > bestY) {
+            bestY = y;
+            found = true;
+          }
+        }
+      }
+      return found ? bestY : null;
+    };
+
+    const fallbackFloorY = (hole.oobMinY ?? -4.5) - 0.5;
+    for (const wsp of walkwaySplines) {
+      const built = buildSplineTrack(wsp, {
+        deferCurbs: true,
+        sampleGroundY,
+        defaultSupportFloorY: fallbackFloorY,
+      });
+      workTriangles.push(...built.surfaceTriangles);
+      skirtTriangles.push(...built.skirtTriangles);
     }
   }
 

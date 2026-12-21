@@ -87,7 +87,14 @@ export interface SplineControlPoint {
   surface?: SurfaceMaterialId;
 }
 
-export type SplineProfileKind = 'flat' | 'half_pipe' | 'tube' | 'cliff_ledge';
+export type SplineProfileKind =
+  | 'flat'
+  | 'half_pipe'
+  | 'tube'
+  | 'cliff_ledge'
+  | 'walkway';
+
+export type WalkwayGroundBorderKind = 'none' | 'bumper' | 'rock_wall';
 
 export interface SplineTrack {
   id: string;
@@ -107,6 +114,14 @@ export interface SplineTrack {
   entryHole?: boolean;
   /** Optional floor entry hole radius in meters (default: 0.075 m) */
   entryHoleRadius?: number;
+  /** For `profile: 'walkway'`: vertical support posts down to ground/water (default: true) */
+  walkwaySupports?: boolean;
+  /** For `profile: 'walkway'`: waist-high pedestrian side railings on elevated spans (default: true) */
+  walkwayRailings?: boolean;
+  /** For `profile: 'walkway'`: automatic stair treads & risers on steep grades (default: true) */
+  walkwayStairs?: boolean;
+  /** For `profile: 'walkway'`: decorative edge style on ground-level path spans (default: 'rock_wall') */
+  walkwayGroundBorder?: WalkwayGroundBorderKind;
   points: SplineControlPoint[];
 }
 

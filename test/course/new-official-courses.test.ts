@@ -19,6 +19,7 @@ import {
 import { CourseDesignerEngine } from '../../src/designer/editor-state.ts';
 import { SoloMatchSession } from '../../src/game/match-controller.ts';
 import { SURFACE_PHYSICS } from '../../src/physics/constants.ts';
+import { WalkableCollider } from '../../src/physics/walkable.ts';
 import { PhysicsWorld } from '../../src/physics/world.ts';
 import type { PhysicsTriangle } from '../../src/core/types.ts';
 
@@ -437,6 +438,123 @@ describe('Alpine Peaks & Sunset Canyon official courses and new Designer feature
     expect(mesa?.surface).toBe('rough');
     expect(mesa?.position[1]).toBeGreaterThanOrEqual(1.4);
     expect(mesa?.thickness).toBeGreaterThanOrEqual(4.0);
+  });
+
+  it('builds walkable Walkway splines with auto stairs, railings, ground supports, and flush ground paths', () => {
+    const walkwayHole: HoleDefinition = {
+      id: 'walkway-test',
+      name: 'Walkway Test',
+      par: 3,
+      tee: { position: [0, 0, 4], yawDeg: 0 },
+      cups: [{ id: 'c1', position: [0, 1.8, -4] }],
+      pieces: [],
+      polygons: [
+        {
+          id: 'ground',
+          position: [0, 0, 0],
+          surface: 'rough',
+          thickness: 2.5,
+          vertices: [
+            { x: -6, z: 6 },
+            { x: 6, z: 6 },
+            { x: 6, z: -6 },
+            { x: -6, z: -6 },
+          ],
+        },
+      ],
+      splines: [
+        {
+          id: 'wk-1',
+          profile: 'walkway',
+          surface: 'wood_bumper',
+          bumperMaterial: 'wood_bumper',
+          samplesPerSegment: 8,
+          walkwaySupports: true,
+          walkwayRailings: true,
+          walkwayStairs: true,
+          walkwayGroundBorder: 'rock_wall',
+          points: [
+            { position: [0, 0.0, 4.0], width: 1.1, leftBumper: true, rightBumper: true },
+            { position: [0, 0.0, 2.0], width: 1.1, leftBumper: true, rightBumper: true },
+            { position: [0, 1.8, -2.5], width: 1.1, leftBumper: true, rightBumper: true },
+            { position: [0, 1.8, -4.5], width: 1.1, leftBumper: true, rightBumper: true },
+          ],
+        },
+      ],
+      obstacles: [],
+      props: [],
+    };
+
+    const compiled = compileHole(walkwayHole);
+    // 1. Ground-level span (z in [2.2, 4.0]) emits low rock wall border ('stone'), no 0.88m railings!
+    const groundStone = compiled.staticTriangles.filter(
+      (t) =>
+        t.material === 'stone' &&
+        Math.min(t.a[2], t.b[2], t.c[2]) > 2.4 &&
+        Math.max(t.a[1], t.b[1], t.c[1]) < 0.35
+    );
+    expect(groundStone.length).toBeGreaterThan(0);
+
+    // 2. Elevated span (z < 1.0) emits waist-high railings (y > 2.4) & ground-seated support posts!
+    const railingTris = compiled.staticTriangles.filter(
+      (t) =>
+        t.material === 'wood_bumper' &&
+        Math.max(t.a[1], t.b[1], t.c[1]) > 2.45
+    );
+    expect(railingTris.length).toBeGreaterThan(0);
+
+    const supportTris = compiled.staticTriangles.filter(
+      (t) =>
+        t.material === 'wood_bumper' &&
+        Math.min(t.a[1], t.b[1], t.c[1]) < -0.1 &&
+        Math.max(t.a[1], t.b[1], t.c[1]) > 0.6
+    );
+    expect(supportTris.length).toBeGreaterThan(0);
+
+    // 3. Steep grade generates dead-level horizontal stair treads (normal.y > 0.99)
+    const stairTreads = compiled.staticTriangles.filter(
+      (t) =>
+        t.material === 'wood_bumper' &&
+        t.normal[1] > 0.99 &&
+        t.a[1] > 0.2 &&
+        t.a[1] < 1.75
+    );
+    expect(stairTreads.length).toBeGreaterThan(6);
+
+    // 4. WalkableCollider walks smoothly up the stairs from z=3.5 (y=0) all the way to z=-3.5 (y=1.8)!
+    const walkable = new WalkableCollider(compiled.staticTriangles);
+    let footX = 0;
+    let footY = 0;
+    let footZ = 3.5;
+    const stepOut = { x: 0, y: 0, z: 0, supported: true };
+    for (let i = 0; i < 40; i++) {
+      walkable.resolveWalkMove(footX, footY, footZ, 0, footZ - 0.18, stepOut);
+      footX = stepOut.x;
+      footY = stepOut.y;
+      footZ = stepOut.z;
+    }
+    expect(footZ).toBeLessThan(-3.0);
+    expect(footY).toBeGreaterThan(1.65);
+
+    // 5. Designer engine exposes Walkway profile + options
+    const engine = new CourseDesignerEngine();
+    engine.setSplineProfile('walkway');
+    const wkId = engine.placeOrExtendSplineAt([0, 0, 0]);
+    const wk = engine.getActiveHole().splines.find((s) => s.id === wkId);
+    expect(wk?.profile).toBe('walkway');
+    expect(wk?.walkwaySupports).toBe(true);
+    expect(wk?.walkwayRailings).toBe(true);
+    expect(wk?.walkwayStairs).toBe(true);
+    expect(wk?.walkwayGroundBorder).toBe('rock_wall');
+    engine.setSelection({ kind: 'spline', id: wkId });
+    engine.updateSelected({
+      walkwaySupports: false,
+      walkwayGroundBorder: 'bumper',
+    });
+    expect(wk?.walkwaySupports).toBe(false);
+    expect(wk?.walkwayGroundBorder).toBe('bumper');
+
+    compiled.dispose();
   });
 
   it('exposes spline profiles, sculpt targets, polygon basin fill, and weather in CourseDesignerEngine', () => {

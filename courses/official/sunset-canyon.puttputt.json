@@ -302,7 +302,73 @@
         }
       ],
       "pieces": [],
-      "splines": [],
+      "splines": [
+        {
+          "id": "sc-h2-walkway",
+          "profile": "walkway",
+          "surface": "stone",
+          "bumperMaterial": "wood_bumper",
+          "samplesPerSegment": 10,
+          "startCapBumper": false,
+          "endCapBumper": false,
+          "walkwaySupports": true,
+          "walkwayRailings": true,
+          "walkwayStairs": true,
+          "walkwayGroundBorder": "rock_wall",
+          "points": [
+            {
+              "position": [
+                2,
+                2.8,
+                4.4
+              ],
+              "width": 1.1,
+              "leftBumper": true,
+              "rightBumper": true
+            },
+            {
+              "position": [
+                2.9,
+                2.1,
+                2.5
+              ],
+              "width": 1.1,
+              "leftBumper": true,
+              "rightBumper": true
+            },
+            {
+              "position": [
+                2.6,
+                1.4,
+                0.6
+              ],
+              "width": 1.1,
+              "leftBumper": true,
+              "rightBumper": true
+            },
+            {
+              "position": [
+                3.1,
+                0.65,
+                -1.7
+              ],
+              "width": 1.1,
+              "leftBumper": true,
+              "rightBumper": true
+            },
+            {
+              "position": [
+                2.9,
+                -0.15,
+                -3.9
+              ],
+              "width": 1.1,
+              "leftBumper": true,
+              "rightBumper": true
+            }
+          ]
+        }
+      ],
       "polygons": [
         {
           "id": "sc-h2-island",
@@ -1289,6 +1355,71 @@
               "width": 1.3
             }
           ]
+        },
+        {
+          "id": "sc-h5-walkway",
+          "profile": "walkway",
+          "surface": "stone",
+          "bumperMaterial": "wood_bumper",
+          "samplesPerSegment": 10,
+          "startCapBumper": false,
+          "endCapBumper": false,
+          "walkwaySupports": true,
+          "walkwayRailings": true,
+          "walkwayStairs": true,
+          "walkwayGroundBorder": "rock_wall",
+          "points": [
+            {
+              "position": [
+                1,
+                2.4,
+                4.2
+              ],
+              "width": 1.1,
+              "leftBumper": true,
+              "rightBumper": true
+            },
+            {
+              "position": [
+                -1.5,
+                1.65,
+                2.7
+              ],
+              "width": 1.1,
+              "leftBumper": true,
+              "rightBumper": true
+            },
+            {
+              "position": [
+                -3.7,
+                0.75,
+                0.2
+              ],
+              "width": 1.1,
+              "leftBumper": true,
+              "rightBumper": true
+            },
+            {
+              "position": [
+                -4.6,
+                -0.08,
+                -2.1
+              ],
+              "width": 1.1,
+              "leftBumper": true,
+              "rightBumper": true
+            },
+            {
+              "position": [
+                -4.9,
+                -0.08,
+                -4
+              ],
+              "width": 1.1,
+              "leftBumper": true,
+              "rightBumper": true
+            }
+          ]
         }
       ],
       "polygons": [
@@ -1640,6 +1771,71 @@
                 -2.5
               ],
               "width": 0.7
+            }
+          ]
+        },
+        {
+          "id": "sc-h6-walkway",
+          "profile": "walkway",
+          "surface": "wood_bumper",
+          "bumperMaterial": "wood_bumper",
+          "samplesPerSegment": 10,
+          "startCapBumper": false,
+          "endCapBumper": false,
+          "walkwaySupports": true,
+          "walkwayRailings": true,
+          "walkwayStairs": true,
+          "walkwayGroundBorder": "bumper",
+          "points": [
+            {
+              "position": [
+                1.9,
+                1.8,
+                4
+              ],
+              "width": 1.1,
+              "leftBumper": true,
+              "rightBumper": true
+            },
+            {
+              "position": [
+                2.6,
+                1.15,
+                1.5
+              ],
+              "width": 1.1,
+              "leftBumper": true,
+              "rightBumper": true
+            },
+            {
+              "position": [
+                2.3,
+                0.4,
+                -0.9
+              ],
+              "width": 1.1,
+              "leftBumper": true,
+              "rightBumper": true
+            },
+            {
+              "position": [
+                1.7,
+                -0.08,
+                -3
+              ],
+              "width": 1.1,
+              "leftBumper": true,
+              "rightBumper": true
+            },
+            {
+              "position": [
+                1.1,
+                -0.08,
+                -4.3
+              ],
+              "width": 1.1,
+              "leftBumper": true,
+              "rightBumper": true
             }
           ]
         }
@@ -2051,6 +2247,61 @@
               "width": 1.35
             }
           ]
+        },
+        {
+          "id": "sc-h7-walkway",
+          "profile": "walkway",
+          "surface": "wood_bumper",
+          "bumperMaterial": "wood_bumper",
+          "samplesPerSegment": 10,
+          "startCapBumper": false,
+          "endCapBumper": false,
+          "walkwaySupports": true,
+          "walkwayRailings": true,
+          "walkwayStairs": true,
+          "walkwayGroundBorder": "rock_wall",
+          "points": [
+            {
+              "position": [
+                -2.1,
+                2.4,
+                4
+              ],
+              "width": 1.1,
+              "leftBumper": true,
+              "rightBumper": true
+            },
+            {
+              "position": [
+                -3.4,
+                2,
+                1.4
+              ],
+              "width": 1.1,
+              "leftBumper": true,
+              "rightBumper": true
+            },
+            {
+              "position": [
+                -3.4,
+                1.45,
+                -1.2
+              ],
+              "width": 1.1,
+              "leftBumper": true,
+              "rightBumper": true
+            },
+            {
+              "position": [
+                -2.3,
+                1,
+                -3.6
+              ],
+              "width": 1.1,
+              "leftBumper": true,
+              "rightBumper": true
+            }
+          ]
         }
       ],
       "polygons": [
@@ -2395,7 +2646,63 @@
         }
       ],
       "pieces": [],
-      "splines": [],
+      "splines": [
+        {
+          "id": "sc-h8-walkway",
+          "profile": "walkway",
+          "surface": "stone",
+          "bumperMaterial": "wood_bumper",
+          "samplesPerSegment": 10,
+          "startCapBumper": false,
+          "endCapBumper": false,
+          "walkwaySupports": true,
+          "walkwayRailings": true,
+          "walkwayStairs": true,
+          "walkwayGroundBorder": "rock_wall",
+          "points": [
+            {
+              "position": [
+                -2.1,
+                1.6,
+                0.2
+              ],
+              "width": 1.1,
+              "leftBumper": true,
+              "rightBumper": true
+            },
+            {
+              "position": [
+                -3.1,
+                0.8,
+                -1.6
+              ],
+              "width": 1.1,
+              "leftBumper": true,
+              "rightBumper": true
+            },
+            {
+              "position": [
+                -3,
+                -0.12,
+                -3.5
+              ],
+              "width": 1.1,
+              "leftBumper": true,
+              "rightBumper": true
+            },
+            {
+              "position": [
+                -2.9,
+                -0.12,
+                -4.8
+              ],
+              "width": 1.1,
+              "leftBumper": true,
+              "rightBumper": true
+            }
+          ]
+        }
+      ],
       "polygons": [
         {
           "id": "sc-h8-island",
@@ -2784,6 +3091,81 @@
                 -2.8
               ],
               "width": 1.35
+            }
+          ]
+        },
+        {
+          "id": "sc-h9-walkway",
+          "profile": "walkway",
+          "surface": "stone",
+          "bumperMaterial": "wood_bumper",
+          "samplesPerSegment": 10,
+          "startCapBumper": false,
+          "endCapBumper": false,
+          "walkwaySupports": true,
+          "walkwayRailings": true,
+          "walkwayStairs": true,
+          "walkwayGroundBorder": "rock_wall",
+          "points": [
+            {
+              "position": [
+                -4.5,
+                3.6,
+                4.8
+              ],
+              "width": 1.1,
+              "leftBumper": true,
+              "rightBumper": true
+            },
+            {
+              "position": [
+                -5.1,
+                2.9,
+                3.2
+              ],
+              "width": 1.1,
+              "leftBumper": true,
+              "rightBumper": true
+            },
+            {
+              "position": [
+                -4.6,
+                2.2,
+                1.6
+              ],
+              "width": 1.1,
+              "leftBumper": true,
+              "rightBumper": true
+            },
+            {
+              "position": [
+                -4.3,
+                1.15,
+                -1.2
+              ],
+              "width": 1.1,
+              "leftBumper": true,
+              "rightBumper": true
+            },
+            {
+              "position": [
+                -1.9,
+                0.25,
+                -3.2
+              ],
+              "width": 1.1,
+              "leftBumper": true,
+              "rightBumper": true
+            },
+            {
+              "position": [
+                -0.5,
+                -0.15,
+                -4.8
+              ],
+              "width": 1.1,
+              "leftBumper": true,
+              "rightBumper": true
             }
           ]
         }

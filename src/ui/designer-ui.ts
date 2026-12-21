@@ -80,6 +80,7 @@ const SPLINE_PROFILES: Array<{ id: SplineProfileKind; label: string }> = [
   { id: 'half_pipe', label: 'Half-Pipe' },
   { id: 'tube', label: 'Pipe / Tube' },
   { id: 'cliff_ledge', label: 'Cliff Ledge' },
+  { id: 'walkway', label: '🪜 Walkway' },
 ];
 
 export function renderDesignerLibraryTab(state: AppUiState): string {
@@ -514,12 +515,32 @@ function renderSelectionInspector(state: AppUiState): string {
           <span>Surface</span>
           <select class="select-input compact" data-sel-str="surface">
             <option value="fairway" ${(sp.surface ?? 'fairway') === 'fairway' ? 'selected' : ''}>Green Fairway</option>
+            <option value="wood_bumper" ${sp.surface === 'wood_bumper' ? 'selected' : ''}>Wood Boardwalk</option>
+            <option value="stone" ${sp.surface === 'stone' ? 'selected' : ''}>Stone Path</option>
+            <option value="sand" ${sp.surface === 'sand' ? 'selected' : ''}>Sand Path</option>
             <option value="ice" ${sp.surface === 'ice' ? 'selected' : ''}>Glacier Ice</option>
-            <option value="stone" ${sp.surface === 'stone' ? 'selected' : ''}>Stone</option>
-            <option value="sand" ${sp.surface === 'sand' ? 'selected' : ''}>Sand</option>
             <option value="boost" ${sp.surface === 'boost' ? 'selected' : ''}>Boost</option>
           </select>
         </label>
+        ${
+          sp.profile === 'walkway'
+            ? `
+          <div class="des-check-grid">
+            ${checkField('Supports', 'walkwaySupports', sp.walkwaySupports !== false)}
+            ${checkField('Railings', 'walkwayRailings', sp.walkwayRailings !== false)}
+            ${checkField('Auto Stairs', 'walkwayStairs', sp.walkwayStairs !== false)}
+          </div>
+          <label class="des-inline-field">
+            <span>Ground Edge</span>
+            <select class="select-input compact" data-sel-str="walkwayGroundBorder">
+              <option value="rock_wall" ${(sp.walkwayGroundBorder ?? 'rock_wall') === 'rock_wall' ? 'selected' : ''}>Low Rock Wall</option>
+              <option value="bumper" ${sp.walkwayGroundBorder === 'bumper' ? 'selected' : ''}>Low Wood Curb</option>
+              <option value="none" ${sp.walkwayGroundBorder === 'none' ? 'selected' : ''}>None (Flush Path)</option>
+            </select>
+          </label>
+        `
+            : ''
+        }
         ${
           sp.profile === 'tube'
             ? `

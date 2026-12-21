@@ -42,19 +42,36 @@ export function createSplineAt(
   const isTube = profile === 'tube';
   const isHalfPipe = profile === 'half_pipe';
   const isCliff = profile === 'cliff_ledge';
+  const isWalkway = profile === 'walkway';
   const isPipeHole = isTube && Boolean(options.entryHole);
-  const defaultW = isPipeHole ? 0.28 : isTube ? 0.56 : isHalfPipe ? 1.15 : 1.85;
-  const isGuided = isTube || isHalfPipe;
+  const defaultW = isPipeHole
+    ? 0.28
+    : isTube
+      ? 0.56
+      : isHalfPipe
+        ? 1.15
+        : isWalkway
+          ? 1.15
+          : 1.85;
+  const isGuided = isTube || isHalfPipe || isWalkway;
   return {
     id,
     profile,
-    surface: isTube ? 'stone' : 'fairway',
+    surface: isTube ? 'stone' : isWalkway ? 'wood_bumper' : 'fairway',
     bumperMaterial: isCliff || isTube ? 'stone' : 'wood_bumper',
-    samplesPerSegment: 14,
+    samplesPerSegment: isWalkway ? 10 : 14,
     thickness: isCliff ? 3.6 : 0.35,
     startCapBumper: !isGuided,
     endCapBumper: !isGuided,
     ...(isPipeHole ? { entryHole: true, entryHoleRadius: 0.078 } : {}),
+    ...(isWalkway
+      ? {
+          walkwaySupports: true,
+          walkwayRailings: true,
+          walkwayStairs: true,
+          walkwayGroundBorder: 'rock_wall' as const,
+        }
+      : {}),
     points: [
       {
         position: isPipeHole ? [x, y, z] : [x, y, z + 2.2],
@@ -66,7 +83,13 @@ export function createSplineAt(
       {
         position: [
           x + (isPipeHole ? 0 : 1.1),
-          isPipeHole ? y - 0.55 : isGuided ? y - 0.35 : y + 0.08,
+          isPipeHole
+            ? y - 0.55
+            : isWalkway
+              ? y + 0.65
+              : isGuided
+                ? y - 0.35
+                : y + 0.08,
           isPipeHole ? z - 1.8 : z,
         ],
         width: defaultW,
@@ -77,7 +100,13 @@ export function createSplineAt(
       {
         position: [
           x,
-          isPipeHole ? y - 1.1 : isGuided ? y - 0.7 : y + 0.16,
+          isPipeHole
+            ? y - 1.1
+            : isWalkway
+              ? y + 1.35
+              : isGuided
+                ? y - 0.7
+                : y + 0.16,
           isPipeHole ? z - 3.6 : z - 2.4,
         ],
         width: isGuided ? defaultW : 2.0,

@@ -281,13 +281,84 @@ interface SampledFrame {
   surface: SurfaceMaterialId;
 }
 
+export interface SplineBuildOptions extends CurbBuildOptions {
+  /** Optional terrain height sampler returning the highest ground surface <= maxY at (x, z) */
+  sampleGroundY?: (x: number, z: number, maxY: number) => number | null;
+  /** Fallback floor Y for elevated walkway support pilings over open water (default: -3.6) */
+  defaultSupportFloorY?: number;
+}
+
+function pushVerticalPost(
+  out: PhysicsTriangle[],
+  cx: number,
+  yBot: number,
+  yTop: number,
+  cz: number,
+  hw: number,
+  mat: SurfaceMaterialId
+): void {
+  if (yTop <= yBot + 1e-4) return;
+  const x0 = cx - hw;
+  const x1 = cx + hw;
+  const z0 = cz - hw;
+  const z1 = cz + hw;
+  const b00: Vec3Tuple = [x0, yBot, z0];
+  const b10: Vec3Tuple = [x1, yBot, z0];
+  const b11: Vec3Tuple = [x1, yBot, z1];
+  const b01: Vec3Tuple = [x0, yBot, z1];
+  const t00: Vec3Tuple = [x0, yTop, z0];
+  const t10: Vec3Tuple = [x1, yTop, z0];
+  const t11: Vec3Tuple = [x1, yTop, z1];
+  const t01: Vec3Tuple = [x0, yTop, z1];
+  // 4 outward sides + top + bottom caps
+  pushQuad(out, b01, b11, t11, t01, mat, false); // +Z
+  pushQuad(out, b10, b00, t00, t10, mat, false); // -Z
+  pushQuad(out, b11, b10, t10, t11, mat, false); // +X
+  pushQuad(out, b00, b01, t01, t00, mat, false); // -X
+  pushQuad(out, t01, t11, t10, t00, mat, false); // +Y
+  pushQuad(out, b00, b10, b11, b01, mat, false); // -Y
+}
+
+function pushBeam3D(
+  out: PhysicsTriangle[],
+  a: Vec3Tuple,
+  b: Vec3Tuple,
+  halfW: number,
+  halfH: number,
+  mat: SurfaceMaterialId
+): void {
+  const dx = b[0] - a[0];
+  const dz = b[2] - a[2];
+  const hLen = Math.hypot(dx, dz);
+  if (hLen < 1e-4 && Math.abs(b[1] - a[1]) < 1e-4) return;
+  const rx = hLen > 1e-4 ? -dz / hLen : 1;
+  const rz = hLen > 1e-4 ? dx / hLen : 0;
+
+  const aTL: Vec3Tuple = [a[0] - rx * halfW, a[1] + halfH, a[2] - rz * halfW];
+  const aTR: Vec3Tuple = [a[0] + rx * halfW, a[1] + halfH, a[2] + rz * halfW];
+  const aBR: Vec3Tuple = [a[0] + rx * halfW, a[1] - halfH, a[2] + rz * halfW];
+  const aBL: Vec3Tuple = [a[0] - rx * halfW, a[1] - halfH, a[2] - rz * halfW];
+
+  const bTL: Vec3Tuple = [b[0] - rx * halfW, b[1] + halfH, b[2] - rz * halfW];
+  const bTR: Vec3Tuple = [b[0] + rx * halfW, b[1] + halfH, b[2] + rz * halfW];
+  const bBR: Vec3Tuple = [b[0] + rx * halfW, b[1] - halfH, b[2] + rz * halfW];
+  const bBL: Vec3Tuple = [b[0] - rx * halfW, b[1] - halfH, b[2] - rz * halfW];
+
+  pushQuad(out, aTL, aTR, bTR, bTL, mat, false); // +Y top
+  pushQuad(out, aBL, bBL, bBR, aBR, mat, false); // -Y bottom
+  pushQuad(out, aBR, bBR, bTR, aTR, mat, false); // +right
+  pushQuad(out, aTL, bTL, bBL, aBL, mat, false); // -right
+  pushQuad(out, aBL, aBR, aTR, aTL, mat, false); // start cap
+  pushQuad(out, bBR, bBL, bTL, bTR, mat, false); // end cap
+}
+
 /**
  * Compiles an arbitrary Catmull-Rom curved fairway with per-point width,
  * elevation, banking, and left/right bumper toggles.
  */
 export function buildSplineTrack(
   track: SplineTrack,
-  options?: CurbBuildOptions
+  options?: SplineBuildOptions
 ): GeneratedFreeformGeometry {
   const surfaceTriangles: PhysicsTriangle[] = [];
   const skirtTriangles: PhysicsTriangle[] = [];
@@ -395,6 +466,322 @@ export function buildSplineTrack(
       right: [rx, 0, rz],
     };
   });
+
+  // Specialized architectural pedestrian walkway profile (`profile === 'walkway'`):
+  // - Automatically drapes as a flush ground path & widened landing pad where near terrain
+  // - Optional low decorative rock wall / wooden curb on ground-level spans (step-overable!)
+  // - Automatic horizontal stair treads & risers wherever grade is steep (> ~9 deg)
+  // - Waist-high side railings (posts + handrail + mid-rail) on elevated spans
+  // - Sturdy paired support pillars + cross-braces running cleanly down to ground/water!
+  if (profile === 'walkway') {
+    const deckMat: SurfaceMaterialId = track.surface ?? 'wood_bumper';
+    const railMat: SurfaceMaterialId = track.bumperMaterial ?? 'wood_bumper';
+    const useSupports = track.walkwaySupports !== false;
+    const useRailings = track.walkwayRailings !== false;
+    const useStairs = track.walkwayStairs !== false;
+    const groundBorder = track.walkwayGroundBorder ?? 'rock_wall';
+    const sampleGroundY = options?.sampleGroundY;
+    const fallbackFloorY = options?.defaultSupportFloorY ?? -3.6;
+
+    const n = frames.length;
+    const quadCount = closed ? n : n - 1;
+    const groundYs: Array<number | null> = new Array(n);
+    const isGround: boolean[] = new Array(n);
+
+    for (let k = 0; k < n; k++) {
+      const f = frames[k];
+      const gY = sampleGroundY
+        ? sampleGroundY(f.pos[0], f.pos[2], f.pos[1] + 0.35)
+        : null;
+      groundYs[k] = gY;
+      const clearance = gY !== null ? f.pos[1] - gY : Infinity;
+      isGround[k] = gY !== null && clearance <= 0.28 && clearance >= -0.45;
+    }
+
+    // Build per-frame left/right edge points (flaring slightly into welcoming landings
+    // wherever a walkway touches down at ground level!)
+    const wLeft: Vec3Tuple[] = new Array(n);
+    const wRight: Vec3Tuple[] = new Array(n);
+    const wCenterY: number[] = new Array(n);
+
+    for (let k = 0; k < n; k++) {
+      const f = frames[k];
+      const touchesElevated =
+        isGround[k] &&
+        ((k > 0 && !isGround[k - 1]) ||
+          (k + 1 < n && !isGround[k + 1]) ||
+          (!closed && (k === 0 || k === n - 1)));
+      const hw = Math.max(0.42, f.width * 0.5) * (touchesElevated ? 1.16 : 1.0);
+      const lx = f.pos[0] - f.right[0] * hw;
+      const lz = f.pos[2] - f.right[2] * hw;
+      const rx = f.pos[0] + f.right[0] * hw;
+      const rz = f.pos[2] + f.right[2] * hw;
+
+      if (isGround[k]) {
+        const cGround = groundYs[k] ?? f.pos[1];
+        const lGround = sampleGroundY
+          ? (sampleGroundY(lx, lz, f.pos[1] + 0.4) ?? cGround)
+          : cGround;
+        const rGround = sampleGroundY
+          ? (sampleGroundY(rx, rz, f.pos[1] + 0.4) ?? cGround)
+          : cGround;
+        wCenterY[k] = cGround + 0.014;
+        wLeft[k] = [lx, lGround + 0.014, lz];
+        wRight[k] = [rx, rGround + 0.014, rz];
+      } else {
+        wCenterY[k] = f.pos[1];
+        wLeft[k] = [lx, f.pos[1], lz];
+        wRight[k] = [rx, f.pos[1], rz];
+      }
+    }
+
+    // Track cumulative horizontal distance for evenly spaced baluster posts & support piers
+    let distSincePost = 999;
+    let distSinceSupport = 999;
+    const deckThick = 0.14;
+    const railTopH = 0.88;
+    const railMidH = 0.48;
+
+    for (let i = 0; i < quadCount; i++) {
+      const j = (i + 1) % n;
+      const f = frames[i];
+      const l0 = wLeft[i];
+      const r0 = wRight[i];
+      const l1 = wLeft[j];
+      const r1 = wRight[j];
+      const segRun = Math.hypot(
+        frames[j].pos[0] - f.pos[0],
+        frames[j].pos[2] - f.pos[2]
+      );
+      if (segRun < 1e-4) continue;
+
+      const segGround = isGround[i] && isGround[j];
+
+      if (segGround) {
+        // Ground-level path & landing: flush draped path ribbon + subtle chamfered edges
+        pushQuad(surfaceTriangles, l0, r0, r1, l1, deckMat, true);
+        // Thin beveled skirts down into terrain so sloped hillsides never show air gaps
+        const l0b: Vec3Tuple = [l0[0], l0[1] - 0.05, l0[2]];
+        const l1b: Vec3Tuple = [l1[0], l1[1] - 0.05, l1[2]];
+        const r0b: Vec3Tuple = [r0[0], r0[1] - 0.05, r0[2]];
+        const r1b: Vec3Tuple = [r1[0], r1[1] - 0.05, r1[2]];
+        pushQuad(surfaceTriangles, l1, l1b, l0b, l0, railMat, false);
+        pushQuad(surfaceTriangles, r0, r0b, r1b, r1, railMat, false);
+
+        // Decorative low ground border (easy to step across!) when selected
+        if (groundBorder !== 'none') {
+          const isRock = groundBorder === 'rock_wall';
+          const borderMat: SurfaceMaterialId = isRock ? 'stone' : railMat;
+          const borderHalfW = isRock ? 0.085 : 0.042;
+          const borderHalfH = isRock
+            ? 0.08 + 0.018 * Math.sin(i * 2.1 + 0.3)
+            : 0.05;
+          if (f.leftBumper) {
+            pushBeam3D(
+              surfaceTriangles,
+              [l0[0], l0[1] + borderHalfH * 0.85, l0[2]],
+              [l1[0], l1[1] + borderHalfH * 0.85, l1[2]],
+              borderHalfW,
+              borderHalfH,
+              borderMat
+            );
+          }
+          if (f.rightBumper) {
+            pushBeam3D(
+              surfaceTriangles,
+              [r0[0], r0[1] + borderHalfH * 0.85, r0[2]],
+              [r1[0], r1[1] + borderHalfH * 0.85, r1[2]],
+              borderHalfW,
+              borderHalfH,
+              borderMat
+            );
+          }
+        }
+        distSincePost = 999;
+        distSinceSupport = 999;
+        continue;
+      }
+
+      // Elevated span: automatic stair treads on steep grades OR solid bridge deck slab!
+      const dy = wCenterY[j] - wCenterY[i];
+      const grade = Math.abs(dy) / Math.max(0.05, segRun);
+      const makeStairs = useStairs && grade > 0.16 && Math.abs(dy) > 0.035;
+
+      if (makeStairs) {
+        const nSteps = Math.max(1, Math.min(8, Math.round(Math.abs(dy) / 0.17)));
+        for (let s = 0; s < nSteps; s++) {
+          const t0 = s / nSteps;
+          const t1 = (s + 1) / nSteps;
+          const lerpP = (a: Vec3Tuple, b: Vec3Tuple, t: number, y: number): Vec3Tuple => [
+            a[0] + (b[0] - a[0]) * t,
+            y,
+            a[2] + (b[2] - a[2]) * t,
+          ];
+          const yLow = wCenterY[i] + dy * (dy > 0 ? t0 : t1);
+          const yTread = wCenterY[i] + dy * (dy > 0 ? t1 : t0);
+          const aL = lerpP(l0, l1, t0, yTread);
+          const aR = lerpP(r0, r1, t0, yTread);
+          const bL = lerpP(l0, l1, t1, yTread);
+          const bR = lerpP(r0, r1, t1, yTread);
+          // Dead-level walkable stair tread (+Y)
+          pushQuad(surfaceTriangles, aL, aR, bR, bL, deckMat, false);
+
+          // Crisp vertical riser connecting adjacent treads
+          if (dy > 0) {
+            const rBL = lerpP(l0, l1, t0, yLow);
+            const rBR = lerpP(r0, r1, t0, yLow);
+            pushQuad(surfaceTriangles, rBL, rBR, aR, aL, railMat, false);
+          } else {
+            const rBL = lerpP(l0, l1, t1, yLow);
+            const rBR = lerpP(r0, r1, t1, yLow);
+            pushQuad(surfaceTriangles, bR, bL, rBL, rBR, railMat, false);
+          }
+
+          // Solid side cheek fascia & underside soffit under each step
+          const aLb: Vec3Tuple = [aL[0], Math.min(yLow, yTread) - deckThick, aL[2]];
+          const aRb: Vec3Tuple = [aR[0], Math.min(yLow, yTread) - deckThick, aR[2]];
+          const bLb: Vec3Tuple = [bL[0], Math.min(yLow, yTread) - deckThick, bL[2]];
+          const bRb: Vec3Tuple = [bR[0], Math.min(yLow, yTread) - deckThick, bR[2]];
+          pushQuad(surfaceTriangles, bL, bLb, aLb, aL, railMat, false);
+          pushQuad(surfaceTriangles, aR, aRb, bRb, bR, railMat, false);
+          pushQuad(surfaceTriangles, aLb, bLb, bRb, aRb, railMat, false);
+        }
+      } else {
+        // Solid elevated bridge/boardwalk deck slab (top + sides + underside cap)
+        pushQuad(surfaceTriangles, l0, r0, r1, l1, deckMat, true);
+        const l0b: Vec3Tuple = [l0[0], l0[1] - deckThick, l0[2]];
+        const r0b: Vec3Tuple = [r0[0], r0[1] - deckThick, r0[2]];
+        const r1b: Vec3Tuple = [r1[0], r1[1] - deckThick, r1[2]];
+        const l1b: Vec3Tuple = [l1[0], l1[1] - deckThick, l1[2]];
+        pushQuad(surfaceTriangles, l1, l1b, l0b, l0, railMat, false);
+        pushQuad(surfaceTriangles, r0, r0b, r1b, r1, railMat, false);
+        pushQuad(surfaceTriangles, l0b, l1b, r1b, r0b, railMat, false);
+      }
+
+      // Pedestrian waist-high side railings (top handrail + mid-bar + baluster posts)
+      if (useRailings) {
+        if (f.leftBumper) {
+          pushBeam3D(
+            surfaceTriangles,
+            [l0[0], l0[1] + railTopH, l0[2]],
+            [l1[0], l1[1] + railTopH, l1[2]],
+            0.036,
+            0.032,
+            railMat
+          );
+          pushBeam3D(
+            surfaceTriangles,
+            [l0[0], l0[1] + railMidH, l0[2]],
+            [l1[0], l1[1] + railMidH, l1[2]],
+            0.024,
+            0.022,
+            railMat
+          );
+        }
+        if (f.rightBumper) {
+          pushBeam3D(
+            surfaceTriangles,
+            [r0[0], r0[1] + railTopH, r0[2]],
+            [r1[0], r1[1] + railTopH, r1[2]],
+            0.036,
+            0.032,
+            railMat
+          );
+          pushBeam3D(
+            surfaceTriangles,
+            [r0[0], r0[1] + railMidH, r0[2]],
+            [r1[0], r1[1] + railMidH, r1[2]],
+            0.024,
+            0.022,
+            railMat
+          );
+        }
+
+        const isSpanEnd =
+          (!closed && i === quadCount - 1) || (j < n && isGround[j]);
+        if (distSincePost >= 1.25 || isSpanEnd) {
+          const postL = isSpanEnd ? l1 : l0;
+          const postR = isSpanEnd ? r1 : r0;
+          if (f.leftBumper) {
+            pushVerticalPost(
+              surfaceTriangles,
+              postL[0],
+              postL[1] - deckThick * 0.5,
+              postL[1] + railTopH + 0.04,
+              postL[2],
+              0.036,
+              railMat
+            );
+          }
+          if (f.rightBumper) {
+            pushVerticalPost(
+              surfaceTriangles,
+              postR[0],
+              postR[1] - deckThick * 0.5,
+              postR[1] + railTopH + 0.04,
+              postR[2],
+              0.036,
+              railMat
+            );
+          }
+          distSincePost = 0;
+        }
+      }
+
+      // Sturdy paired support pillars down to the ground (or sea bed over water)
+      if (useSupports && distSinceSupport >= 2.45) {
+        const inset = 0.14;
+        const pLx = l0[0] + (r0[0] - l0[0]) * inset;
+        const pLz = l0[2] + (r0[2] - l0[2]) * inset;
+        const pRx = r0[0] + (l0[0] - r0[0]) * inset;
+        const pRz = r0[2] + (l0[2] - r0[2]) * inset;
+        const topY = wCenterY[i] - deckThick + 0.02;
+        const gL = sampleGroundY
+          ? sampleGroundY(pLx, pLz, topY - 0.05)
+          : null;
+        const gR = sampleGroundY
+          ? sampleGroundY(pRx, pRz, topY - 0.05)
+          : null;
+        const botL = (gL ?? fallbackFloorY) - 0.25;
+        const botR = (gR ?? fallbackFloorY) - 0.25;
+        if (topY - botL > 0.35 || topY - botR > 0.35) {
+          pushVerticalPost(
+            surfaceTriangles,
+            pLx,
+            botL,
+            topY,
+            pLz,
+            0.068,
+            railMat
+          );
+          pushVerticalPost(
+            surfaceTriangles,
+            pRx,
+            botR,
+            topY,
+            pRz,
+            0.068,
+            railMat
+          );
+          // Cross-beam tie right under the deck connecting the pair of piers
+          pushBeam3D(
+            surfaceTriangles,
+            [pLx, topY - 0.08, pLz],
+            [pRx, topY - 0.08, pRz],
+            0.055,
+            0.055,
+            railMat
+          );
+          distSinceSupport = 0;
+        }
+      }
+
+      distSincePost += segRun;
+      distSinceSupport += segRun;
+    }
+
+    return { surfaceTriangles, skirtTriangles, curbSegments };
+  }
 
   // Specialized 3D cross-section spline profiles: guided `half_pipe` chute & enclosed `tube`!
   if (profile === 'half_pipe' || profile === 'tube') {

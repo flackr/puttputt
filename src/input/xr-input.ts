@@ -25,8 +25,17 @@ export type GroundHeightSampler = (
 
 export interface XrPutterUpdateResult {
   snapToBall: boolean;
+  /** Non-null when the player pulls the trigger on a hand to make it the active putting hand */
+  switchedHand: 'left' | 'right' | null;
   /** Non-null on the frame the player releases a grabbed over-the-shoulder ball */
   dropBallPosition: Vec3Tuple | null;
+}
+
+export interface XrPutterUpdateOptions {
+  /** Suppresses putter-ball collisions (e.g. while walking/turning with joystick, snapping, or using VR UI) */
+  suppressCollision?: boolean;
+  /** Prevents trigger pull from switching putting hand while clicking a VR UI panel */
+  blockTriggerSwitch?: boolean;
 }
 
 /**
@@ -51,6 +60,8 @@ export class XrPutterInput {
   private offHandGamepad: Gamepad | null = null;
   private prevSnapPressed = false;
   private prevOffTriggerPressed = false;
+  private prevLeftTriggerPressed = false;
+  private prevRightTriggerPressed = false;
   private holdingDropBall = false;
   private wasTracking = false;
   private lastHandedness: 'left' | 'right' | null = null;
@@ -102,6 +113,15 @@ export class XrPutterInput {
     return this.shaftLength;
   }
 
+  /**
+   * Clears velocity ring & previous pose anchor so snapping or teleporting
+   * never causes a phantom swept collision between old and new positions.
+   */
+  resetTracking(): void {
+    this.wasTracking = false;
+    this.ringCount = 0;
+  }
+
   private pulseGamepad(gp: Gamepad | null, intensity: number, durationMs: number): void {
     if (!gp) return;
     const hapticGp = gp as Gamepad & {
@@ -144,7 +164,8 @@ export class XrPutterInput {
     settings: UserSettings,
     elapsedSec: number,
     camera: THREE.PerspectiveCamera,
-    sampleGroundHeight?: GroundHeightSampler
+    sampleGroundHeight?: GroundHeightSampler,
+    options: XrPutterUpdateOptions = {}
   ): XrPutterUpdateResult {
     const session = this.renderer.xr.getSession();
     if (!this.renderer.xr.isPresenting || !session) {
@@ -156,21 +177,93 @@ export class XrPutterInput {
       this.ringCount = 0;
       this.activeGamepad = null;
       this.offHandGamepad = null;
-      return { snapToBall: false, dropBallPosition: null };
+      this.prevLeftTriggerPressed = false;
+      this.prevRightTriggerPressed = false;
+      return {
+        snapToBall: false,
+        switchedHand: null,
+        dropBallPosition: null,
+      };
     }
 
-    if (this.lastHandedness !== settings.handedness) {
+    const leftTracked = this.controllers.getHand('left');
+    const rightTracked = this.controllers.getHand('right');
+    const leftTriggerNow = Boolean(
+      leftTracked?.inputSource.gamepad?.buttons[0]?.pressed
+    );
+    const rightTriggerNow = Boolean(
+      rightTracked?.inputSource.gamepad?.buttons[0]?.pressed
+    );
+    const leftTriggerRising = leftTriggerNow && !this.prevLeftTriggerPressed;
+    const rightTriggerRising = rightTriggerNow && !this.prevRightTriggerPressed;
+    this.prevLeftTriggerPressed = leftTriggerNow;
+    this.prevRightTriggerPressed = rightTriggerNow;
+
+    let activeHand: 'left' | 'right' = settings.handedness;
+    let switchedHand: 'left' | 'right' | null = null;
+
+    // Single-controller auto-fallback if only one controller is currently tracked
+    if (activeHand === 'right' && !rightTracked && leftTracked) {
+      activeHand = 'left';
+      switchedHand = 'left';
+    } else if (activeHand === 'left' && !leftTracked && rightTracked) {
+      activeHand = 'right';
+      switchedHand = 'right';
+    }
+
+    // Check whether off-hand trigger is reaching behind shoulder for practice ball grab
+    const currentOffHandSide = activeHand === 'right' ? 'left' : 'right';
+    const currentOffTracked =
+      currentOffHandSide === 'left' ? leftTracked : rightTracked;
+    let offHandNearShoulder = false;
+    if (currentOffTracked) {
+      currentOffTracked.controller.getWorldPosition(this.offCtrlPos);
+      camera.getWorldPosition(this.headPos);
+      camera.getWorldDirection(this.headFwd);
+      this.toOffHand.subVectors(this.offCtrlPos, this.headPos);
+      const distHead = this.toOffHand.length();
+      const forwardDot = this.toOffHand.dot(this.headFwd);
+      offHandNearShoulder =
+        distHead < 0.58 &&
+        this.offCtrlPos.y > this.headPos.y - 0.35 &&
+        forwardDot < 0.18;
+    }
+
+    // Pulling the trigger on EITHER controller makes that controller the putting hand!
+    if (!options.blockTriggerSwitch && !this.holdingDropBall) {
+      if (
+        leftTriggerRising &&
+        leftTracked &&
+        activeHand !== 'left' &&
+        !(currentOffHandSide === 'left' && offHandNearShoulder)
+      ) {
+        activeHand = 'left';
+        switchedHand = 'left';
+        this.pulseGamepad(leftTracked.inputSource.gamepad ?? null, 0.35, 35);
+      } else if (
+        rightTriggerRising &&
+        rightTracked &&
+        activeHand !== 'right' &&
+        !(currentOffHandSide === 'right' && offHandNearShoulder)
+      ) {
+        activeHand = 'right';
+        switchedHand = 'right';
+        this.pulseGamepad(rightTracked.inputSource.gamepad ?? null, 0.35, 35);
+      }
+    }
+
+    if (this.lastHandedness !== activeHand) {
       // Reset tracking ring when player swaps dominant putter hand so no phantom swing jump fires
-      this.lastHandedness = settings.handedness;
+      this.lastHandedness = activeHand;
       this.wasTracking = false;
       this.ringCount = 0;
       this.holdingDropBall = false;
       this.heldBallMesh.visible = false;
     }
 
-    const offHandSide = settings.handedness === 'right' ? 'left' : 'right';
-    const domTracked = this.controllers.getHand(settings.handedness);
-    const offTracked = this.controllers.getHand(offHandSide);
+    const offHandSide = activeHand === 'right' ? 'left' : 'right';
+    const domTracked = activeHand === 'right' ? rightTracked : leftTracked;
+    const offTracked = offHandSide === 'right' ? rightTracked : leftTracked;
 
     this.activeGamepad = domTracked?.inputSource.gamepad ?? null;
     this.offHandGamepad = offTracked?.inputSource.gamepad ?? null;
@@ -180,7 +273,8 @@ export class XrPutterInput {
     if (offTracked?.inputSource.gamepad?.buttons[0]?.pressed) {
       offTriggerNow = true;
     }
-    for (const h of [domTracked, offTracked]) {
+    // Primary button (A / X) on EITHER controller snaps player next to ball!
+    for (const h of [leftTracked, rightTracked]) {
       const gp = h?.inputSource.gamepad;
       if (gp && gp.buttons.length > 4 && gp.buttons[4].pressed) {
         snapButtonNow = true;
@@ -189,6 +283,9 @@ export class XrPutterInput {
 
     const snapTriggered = snapButtonNow && !this.prevSnapPressed;
     this.prevSnapPressed = snapButtonNow;
+    if (snapTriggered) {
+      this.resetTracking();
+    }
 
     // Over-the-shoulder ball grab & drop using off-hand trigger
     let dropBallPosition: Vec3Tuple | null = null;
@@ -205,7 +302,12 @@ export class XrPutterInput {
         this.offCtrlPos.y > this.headPos.y - 0.35 &&
         forwardDot < 0.18;
 
-      if (!this.holdingDropBall && offTriggerNow && !this.prevOffTriggerPressed && nearShoulder) {
+      if (
+        !this.holdingDropBall &&
+        offTriggerNow &&
+        !this.prevOffTriggerPressed &&
+        nearShoulder
+      ) {
         this.holdingDropBall = true;
         this.pulseGamepad(this.offHandGamepad, 0.35, 35);
       } else if (this.holdingDropBall && !offTriggerNow) {
@@ -231,7 +333,19 @@ export class XrPutterInput {
       putterOut.active = false;
       putterOut.visible = false;
       this.wasTracking = false;
-      return { snapToBall: snapTriggered, dropBallPosition };
+      return { snapToBall: snapTriggered, switchedHand, dropBallPosition };
+    }
+
+    // Optional Grip-to-Putt safety setting: putter only appears & collides while holding grip!
+    const gripPressed = Boolean(
+      domTracked.inputSource.gamepad?.buttons[1]?.pressed
+    );
+    if (settings.gripToPutt && !gripPressed) {
+      putterOut.active = false;
+      putterOut.visible = false;
+      this.wasTracking = false;
+      this.ringCount = 0;
+      return { snapToBall: snapTriggered, switchedHand, dropBallPosition };
     }
 
     const controller = domTracked.controller;
@@ -281,7 +395,7 @@ export class XrPutterInput {
     this.upAxis.copy(this.shaftDir).negate();
 
     // Striking face normal derived from controller grip axis, orthogonalized to shaft
-    const strikeSign = settings.handedness === 'right' ? -1 : 1;
+    const strikeSign = activeHand === 'right' ? -1 : 1;
     this.faceNormal.set(strikeSign, 0, 0).applyQuaternion(this.ctrlQuat);
     const dotUp = this.faceNormal.dot(this.upAxis);
     this.faceNormal.addScaledVector(this.upAxis, -dotUp);
@@ -381,9 +495,19 @@ export class XrPutterInput {
     putterOut.orientation[2] = this.putterQuat.z;
     putterOut.orientation[3] = this.putterQuat.w;
 
+    // Suppress putter-ball collisions while moving/turning with joystick, snapping,
+    // or interacting with a floating VR menu (also reset tracking so no jump-sweep fires!)
+    if (options.suppressCollision || snapTriggered) {
+      putterOut.active = false;
+      putterOut.visible = true;
+      this.wasTracking = false;
+      this.ringCount = 0;
+      return { snapToBall: snapTriggered, switchedHand, dropBallPosition };
+    }
+
     putterOut.active = true;
     putterOut.visible = true;
 
-    return { snapToBall: snapTriggered, dropBallPosition };
+    return { snapToBall: snapTriggered, switchedHand, dropBallPosition };
   }
 }

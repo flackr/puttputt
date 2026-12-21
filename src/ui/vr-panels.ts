@@ -84,6 +84,10 @@ export class ClubhouseVrBoard {
   private hoveredButtonId: string | null = null;
   private lastDrawSignature = '';
 
+  isHovered(): boolean {
+    return this.mesh.visible && this.hoveredButtonId !== null;
+  }
+
   constructor(
     store: AppStore,
     position: THREE.Vector3,
@@ -212,20 +216,19 @@ export class ClubhouseVrBoard {
       courses.findIndex((c) => c.id === state.selectedSoloCourseId)
     );
     const soloCourse = courses[soloIdx] ?? state.courses[0];
-    const isRight = state.settings.handedness === 'right';
 
-    // Top Header Controls: Handedness Swap + Exit VR
+    // Top Header Controls: Grip-to-Putt toggle + Exit VR
     list.push({
-      id: 'btn-hand',
-      label: isRight ? 'Putter: Right' : 'Putter: Left',
-      x: 780,
+      id: 'btn-grip-putt',
+      label: state.settings.gripToPutt ? 'Grip Putt: ON' : 'Grip Putt: OFF',
+      x: 760,
       y: 34,
-      w: 230,
+      w: 250,
       h: 64,
-      accent: '#06b6d4',
+      accent: state.settings.gripToPutt ? '#22c55e' : '#06b6d4',
       onClick: () =>
         handlers.updateSettings?.({
-          handedness: isRight ? 'left' : 'right',
+          gripToPutt: !state.settings.gripToPutt,
         }),
     });
 
@@ -602,7 +605,7 @@ export class ClubhouseVrBoard {
       state.courses.length,
       state.rooms.map((rm) => rm.id).join(','),
       state.roomsLoading ? '1' : '0',
-      state.settings.handedness,
+      state.settings.gripToPutt ? '1' : '0',
       state.settings.locomotionMode,
       state.settings.turnMode,
       state.settings.ballColor,

@@ -47,6 +47,7 @@ describe('Core loop and user settings', () => {
         mobileSwingMode: 'motion',
         motionArmLength: 0.72,
         shadowQuality: 'low',
+        gripToPutt: true,
       },
       storage
     );
@@ -58,16 +59,19 @@ describe('Core loop and user settings', () => {
     expect(loaded.mobileSwingMode).toBe('motion');
     expect(loaded.motionArmLength).toBeCloseTo(0.72, 5);
     expect(loaded.shadowQuality).toBe('low');
+    expect(loaded.gripToPutt).toBe(true);
   });
 
   it('falls back safely on corrupted settings payloads', () => {
     const cleaned = sanitizeSettings({
       handedness: 'invalid',
+      gripToPutt: 'yes',
       walkSpeed: Number.NaN,
       ballColor: 'not-a-color',
       shadowQuality: 'ultra',
     });
     expect(cleaned.handedness).toBe('right');
+    expect(cleaned.gripToPutt).toBe(false);
     expect(cleaned.walkSpeed).toBe(DEFAULT_SETTINGS.walkSpeed);
     expect(cleaned.ballColor).toBe(DEFAULT_SETTINGS.ballColor);
     expect(cleaned.shadowQuality).toBe(DEFAULT_SETTINGS.shadowQuality);

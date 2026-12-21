@@ -1205,6 +1205,7 @@ async function boot(): Promise<void> {
           aimYawRad,
           store.getState().settings.handedness
         );
+        xrPutter.resetTracking();
       }
     }
     attachPhysicsEvents();
@@ -1362,6 +1363,7 @@ async function boot(): Promise<void> {
           aimYawRad,
           store.getState().settings.handedness
         );
+        xrPutter.resetTracking();
       },
       spectateActivePlayer: () => {
         const m = store.getState().match;
@@ -3072,14 +3074,40 @@ async function boot(): Promise<void> {
     // 1. Update active physical putter driver (VR, Desktop Mouse, Mobile Touch, or Magic Window Motion)
     let shaftLengthMeters = 0.88;
     if (presenting) {
+      // Update VR locomotion & VR floating menus FIRST on the same frame so joystick movement
+      // and UI raycasts immediately suppress putter collisions & trigger hand-swaps!
+      cameraRig.update(dt, currentState.settings);
+      vrBoard.updateXrPointer(sceneRenderer.renderer);
+      vrWristMenu.update(sceneRenderer.renderer, sceneRenderer.camera, dt);
+      vrScorecard.update(sceneRenderer.renderer, sceneRenderer.camera);
+
+      const uiBlockingTrigger =
+        vrWristMenu.isPointerOverMenu() ||
+        vrScorecard.isHovered() ||
+        vrBoard.isHovered();
+      const suppressPuttCollision =
+        vrWristMenu.isMenuOpen() ||
+        vrScorecard.isHovered() ||
+        vrBoard.isHovered() ||
+        cameraRig.isXrLocomotionSuppressingPutt();
+
       const xrRes = xrPutter.update(
         putterState,
         localBall.position,
         currentState.settings,
         elapsedSec,
         sceneRenderer.camera,
-        sampleGround
+        sampleGround,
+        {
+          suppressCollision: suppressPuttCollision,
+          blockTriggerSwitch: uiBlockingTrigger,
+        }
       );
+      if (xrRes.switchedHand) {
+        store.getHandlers().updateSettings?.({
+          handedness: xrRes.switchedHand,
+        });
+      }
       if (!canPuttRightNow) {
         putterState.active = false;
       }
@@ -3089,8 +3117,10 @@ async function boot(): Promise<void> {
         cameraRig.snapXrRigToBall(
           localBall.position,
           aimYawRad,
-          currentState.settings.handedness
+          xrRes.switchedHand ?? currentState.settings.handedness
         );
+        xrPutter.resetTracking();
+        putterState.active = false;
       }
       if (
         xrRes.dropBallPosition &&
@@ -3324,7 +3354,9 @@ async function boot(): Promise<void> {
         );
       }
     } else {
-      cameraRig.update(dt, currentState.settings);
+      if (!presenting) {
+        cameraRig.update(dt, currentState.settings);
+      }
       if (
         presenting ||
         !currentState.settings.occlusionFade ||
@@ -3344,9 +3376,11 @@ async function boot(): Promise<void> {
     }
 
     sceneRenderer.updateWater(elapsedSec);
-    vrBoard.updateXrPointer(sceneRenderer.renderer);
-    vrWristMenu.update(sceneRenderer.renderer, sceneRenderer.camera, dt);
-    vrScorecard.update(sceneRenderer.renderer, sceneRenderer.camera);
+    if (!presenting) {
+      vrBoard.updateXrPointer(sceneRenderer.renderer);
+      vrWristMenu.update(sceneRenderer.renderer, sceneRenderer.camera, dt);
+      vrScorecard.update(sceneRenderer.renderer, sceneRenderer.camera);
+    }
 
     // 4. Broadcast local head & putter pose + update remote avatars, remote balls & spatial voice
     cameraRig.getListenerPose(listenerPose);

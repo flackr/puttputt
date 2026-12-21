@@ -10,6 +10,7 @@ export type ShadowQuality = 'off' | 'low' | 'high';
 
 export interface UserSettings {
   handedness: Handedness;
+  gripToPutt: boolean;
   locomotionMode: LocomotionMode;
   turnMode: TurnMode;
   walkSpeed: number; // m/s for smooth walk (1.5 .. 4.5)
@@ -46,6 +47,7 @@ export const BALL_COLOR_PRESETS: readonly BallColorPreset[] = [
 
 export const DEFAULT_SETTINGS: UserSettings = {
   handedness: 'right',
+  gripToPutt: false,
   locomotionMode: 'smooth_walk',
   turnMode: 'snap',
   walkSpeed: 2.6,
@@ -82,6 +84,10 @@ export function sanitizeSettings(raw: unknown): UserSettings {
   const obj = raw as Record<string, unknown>;
   return {
     handedness: obj.handedness === 'left' ? 'left' : 'right',
+    gripToPutt:
+      typeof obj.gripToPutt === 'boolean'
+        ? obj.gripToPutt
+        : DEFAULT_SETTINGS.gripToPutt,
     locomotionMode:
       obj.locomotionMode === 'teleport' ? 'teleport' : 'smooth_walk',
     turnMode: obj.turnMode === 'smooth' ? 'smooth' : 'snap',

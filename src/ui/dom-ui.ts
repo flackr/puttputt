@@ -1087,12 +1087,9 @@ export class DomUiController {
           <input id="setting-walk-speed" type="range" min="1.5" max="4.5" step="0.1" value="${s.walkSpeed}" />
         </label>
 
-        <label class="field-row">
-          <span>Putter Handedness</span>
-          <select id="setting-hand" class="select-input">
-            <option value="right" ${s.handedness === 'right' ? 'selected' : ''}>Right-Handed</option>
-            <option value="left" ${s.handedness === 'left' ? 'selected' : ''}>Left-Handed</option>
-          </select>
+        <label class="checkbox-row">
+          <input id="setting-grip-to-putt" type="checkbox" ${s.gripToPutt ? 'checked' : ''} />
+          <span>VR: Hold Grip button to putt (hides club when released)</span>
         </label>
 
         <label class="field-row">
@@ -1505,9 +1502,9 @@ export class DomUiController {
           turnMode: (el as HTMLSelectElement).value as 'snap' | 'smooth',
         });
         return;
-      case 'setting-hand':
+      case 'setting-grip-to-putt':
         handlers.updateSettings?.({
-          handedness: (el as HTMLSelectElement).value as 'right' | 'left',
+          gripToPutt: (el as HTMLInputElement).checked,
         });
         return;
       case 'setting-mobile-swing':

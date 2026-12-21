@@ -67,6 +67,10 @@ export class VrScorecardPanel {
   private buttons: PanelButton[] = [];
   private hoveredButtonId: string | null = null;
   private lastDrawSignature = '';
+
+  isHovered(): boolean {
+    return this.group.visible && this.hoveredButtonId !== null;
+  }
   private wasVisible = false;
   private lastAnchorPhase = '';
   private lastAnchorHole = -99;

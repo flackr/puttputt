@@ -125,6 +125,7 @@ export class CameraRigController {
 
   // WebXR locomotion state
   private snapTurnCooldown = 0;
+  private xrLocomotionCooldown = 0;
   private teleportArcMesh: THREE.Line;
   private teleportTargetRing: THREE.Mesh;
   private teleportActive = false;
@@ -336,6 +337,15 @@ export class CameraRigController {
     return this.renderer.xr.isPresenting ? this.xrHovering : this.fpHovering;
   }
 
+  /**
+   * True while the VR player is actively moving/turning with a joystick,
+   * teleporting, hovering, or immediately after snapping next to the ball —
+   * used to suppress accidental putter-ball collisions during locomotion!
+   */
+  isXrLocomotionSuppressingPutt(): boolean {
+    return this.xrLocomotionCooldown > 0 || this.xrHovering || this.teleportActive;
+  }
+
   isAerialPreview(): boolean {
     return this.puttAerialPreview;
   }
@@ -365,9 +375,38 @@ export class CameraRigController {
   }
 
   /**
+   * Computes the headset's current local horizontal yaw inside `xrRig` so
+   * teleports and ball snaps always orient the player's actual gaze toward
+   * the target even when they have physically turned in roomscale play.
+   */
+  private getXrHeadLocalYaw(): number {
+    if (!this.renderer.xr.isPresenting) return 0;
+    this.scratchForward.set(0, 0, -1).applyQuaternion(this.camera.quaternion);
+    if (
+      this.scratchForward.x * this.scratchForward.x +
+        this.scratchForward.z * this.scratchForward.z >
+      1e-4
+    ) {
+      return Math.atan2(-this.scratchForward.x, -this.scratchForward.z);
+    }
+    // Fallback when looking nearly straight down or straight up
+    const sign = this.scratchForward.y < 0 ? 1 : -1;
+    this.scratchForward.set(0, sign, 0).applyQuaternion(this.camera.quaternion);
+    if (
+      this.scratchForward.x * this.scratchForward.x +
+        this.scratchForward.z * this.scratchForward.z >
+      1e-6
+    ) {
+      return Math.atan2(-this.scratchForward.x, -this.scratchForward.z);
+    }
+    return 0;
+  }
+
+  /**
    * Snaps the WebXR rig so the player's actual headset XZ lands cleanly beside
-   * the golf ball in a natural putting stance facing the aim line (compensating
-   * for any roomscale physical offset inside the guardian boundary!).
+   * the golf ball in a natural putting stance facing directly toward the ball
+   * (hole to the left for right-hand putting, hole to the right for left-hand),
+   * compensating for both roomscale XZ offset and physical headset yaw!
    */
   snapXrRigToBall(
     ballPos: Vec3Tuple,
@@ -379,6 +418,8 @@ export class CameraRigController {
     const rightX = cosY;
     const rightZ = -sinY;
     // Right-handed player stands to the left of the aim line (-right), facing +right
+    // (directly toward the ball, with the hole to their left).
+    // Left-handed player stands to the right (+right), facing -right (hole to their right).
     const side = handedness === 'right' ? -0.52 : 0.52;
     const standX = ballPos[0] + rightX * side;
     const standZ = ballPos[2] + rightZ * side;
@@ -389,11 +430,14 @@ export class CameraRigController {
     );
     const standY = sampledY ?? Math.max(-0.05, ballPos[1] - 0.02);
 
-    const rigYaw =
+    const desiredWorldYaw =
       aimYawRad + (handedness === 'right' ? -Math.PI / 2 : Math.PI / 2);
+    const rigYaw = desiredWorldYaw - this.getXrHeadLocalYaw();
     this.xrRig.rotation.y = rigYaw;
     this.xrHovering = false;
     this.xrHoverHoldSec = 0;
+    // Brief safety lockout so snapping next to the ball never triggers a phantom putt!
+    this.xrLocomotionCooldown = Math.max(this.xrLocomotionCooldown, 0.45);
 
     // Compensate for roomscale headset XZ offset inside xrRig
     const localX = this.renderer.xr.isPresenting ? this.camera.position.x : 0;
@@ -431,10 +475,11 @@ export class CameraRigController {
     );
     const standY = sampledY ?? Math.max(-0.05, targetBallPos[1]);
 
-    // Face the midpoint between ball and cup
+    // Face the midpoint between ball and cup (compensating for roomscale head yaw)
     const lookX = targetBallPos[0] + dirX * Math.min(2.0, dist * 0.45) - standX;
     const lookZ = targetBallPos[2] + dirZ * Math.min(2.0, dist * 0.45) - standZ;
-    const rigYaw = Math.atan2(-lookX, -lookZ);
+    const desiredWorldYaw = Math.atan2(-lookX, -lookZ);
+    const rigYaw = desiredWorldYaw - this.getXrHeadLocalYaw();
     this.xrRig.rotation.y = rigYaw;
 
     const localX = this.renderer.xr.isPresenting ? this.camera.position.x : 0;
@@ -942,46 +987,55 @@ export class CameraRigController {
     if (!session) return;
 
     this.snapTurnCooldown = Math.max(0, this.snapTurnCooldown - dt);
+    this.xrLocomotionCooldown = Math.max(0, this.xrLocomotionCooldown - dt);
 
-    let moveX = 0;
+    // Single-controller friendly locomotion:
+    // - Pushing forward/back on EITHER joystick moves forward/back along look direction
+    // - Pushing left/right on EITHER joystick rotates the viewport (Snap or Smooth)
     let moveZ = 0;
     let turnAxis = 0;
     let teleportController: THREE.Group | null = null;
 
+    const readStick = (
+      gp: Gamepad | null | undefined,
+      ctrl: THREE.Group | null
+    ): THREE.Group | null => {
+      if (!gp || gp.axes.length < 2) return null;
+      const axX = gp.axes.length >= 4 ? gp.axes[2] : gp.axes[0];
+      const axY = gp.axes.length >= 4 ? gp.axes[3] : gp.axes[1];
+      if (Math.abs(axY) > 0.15) {
+        if (Math.abs(axY) > Math.abs(moveZ)) moveZ = axY;
+      }
+      if (Math.abs(axX) > 0.25) {
+        if (Math.abs(axX) > Math.abs(turnAxis)) turnAxis = axX;
+      }
+      if (axY < -0.55 && ctrl) {
+        return ctrl;
+      }
+      return null;
+    };
+
     if (this.xrControllers) {
       const left = this.xrControllers.getHand('left');
       const right = this.xrControllers.getHand('right');
-      const leftGp = left?.inputSource.gamepad;
-      if (leftGp && leftGp.axes.length >= 2) {
-        const axX = leftGp.axes.length >= 4 ? leftGp.axes[2] : leftGp.axes[0];
-        const axY = leftGp.axes.length >= 4 ? leftGp.axes[3] : leftGp.axes[1];
-        if (Math.abs(axX) > 0.15) moveX += axX;
-        if (Math.abs(axY) > 0.15) moveZ += axY;
-        if (axY < -0.55 && left) teleportController = left.controller;
-      }
-      const rightGp = right?.inputSource.gamepad;
-      if (rightGp && rightGp.axes.length >= 2) {
-        const axX = rightGp.axes.length >= 4 ? rightGp.axes[2] : rightGp.axes[0];
-        if (Math.abs(axX) > 0.25) turnAxis = axX;
-      }
+      teleportController =
+        readStick(left?.inputSource.gamepad, left?.controller ?? null) ??
+        teleportController;
+      teleportController =
+        readStick(right?.inputSource.gamepad, right?.controller ?? null) ??
+        teleportController;
     } else {
       const sources = session.inputSources;
       for (let i = 0; i < sources.length; i++) {
-        const src = sources[i];
-        const gp = src.gamepad;
-        if (!gp || gp.axes.length < 2) continue;
-
-        const axX = gp.axes.length >= 4 ? gp.axes[2] : gp.axes[0];
-        const axY = gp.axes.length >= 4 ? gp.axes[3] : gp.axes[1];
-
-        if (src.handedness === 'left') {
-          if (Math.abs(axX) > 0.15) moveX += axX;
-          if (Math.abs(axY) > 0.15) moveZ += axY;
-          if (axY < -0.55) teleportController = this.renderer.xr.getController(i);
-        } else if (src.handedness === 'right') {
-          if (Math.abs(axX) > 0.25) turnAxis = axX;
-        }
+        teleportController =
+          readStick(sources[i].gamepad, this.renderer.xr.getController(i)) ??
+          teleportController;
       }
+    }
+
+    // Suppress accidental putter-ball strikes whenever moving or turning with joystick
+    if (Math.abs(moveZ) > 0.15 || Math.abs(turnAxis) > 0.25) {
+      this.xrLocomotionCooldown = Math.max(this.xrLocomotionCooldown, 0.22);
     }
 
     // Turning: snap or smooth based on settings.turnMode
@@ -1024,20 +1078,11 @@ export class CameraRigController {
 
       if (this.xrHovering) {
         const flySpeed = settings.walkSpeed * 1.4;
-        if (Math.abs(moveX) > 0.01 || Math.abs(moveZ) > 0.01) {
-          this.scratchRight
-            .crossVectors(this.scratchForward, this.scratchUp)
-            .normalize();
+        if (Math.abs(moveZ) > 0.01) {
           const fwdAmt = -moveZ;
-          this.xrRig.position.x +=
-            (this.scratchForward.x * fwdAmt + this.scratchRight.x * moveX) *
-            flySpeed *
-            dt;
+          this.xrRig.position.x += this.scratchForward.x * fwdAmt * flySpeed * dt;
           this.xrRig.position.y += this.scratchForward.y * fwdAmt * flySpeed * dt;
-          this.xrRig.position.z +=
-            (this.scratchForward.z * fwdAmt + this.scratchRight.z * moveX) *
-            flySpeed *
-            dt;
+          this.xrRig.position.z += this.scratchForward.z * fwdAmt * flySpeed * dt;
           this.xrRig.position.y = Math.max(-4.5, Math.min(28, this.xrRig.position.y));
           this.clampToIslandWalkable(this.xrRig.position);
         }
@@ -1061,7 +1106,7 @@ export class CameraRigController {
           }
         }
       } else {
-        if (Math.abs(moveX) > 0.01 || Math.abs(moveZ) > 0.01) {
+        if (Math.abs(moveZ) > 0.01) {
           // `this.camera` is parented to `this.xrRig` and holds local headset rotation,
           // so `this.camera.getWorldDirection()` includes BOTH xrRig snap/smooth turn
           // AND physical head rotation without double-rotating!
@@ -1073,19 +1118,10 @@ export class CameraRigController {
             this.scratchForward.y = 0;
             this.scratchForward.normalize();
           }
-          this.scratchRight
-            .crossVectors(this.scratchForward, this.scratchUp)
-            .normalize();
 
           const speed = settings.walkSpeed;
-          const dx =
-            (this.scratchForward.x * -moveZ + this.scratchRight.x * moveX) *
-            speed *
-            dt;
-          const dz =
-            (this.scratchForward.z * -moveZ + this.scratchRight.z * moveX) *
-            speed *
-            dt;
+          const dx = this.scratchForward.x * -moveZ * speed * dt;
+          const dz = this.scratchForward.z * -moveZ * speed * dt;
 
           if (this.walkable) {
             this.camera.getWorldPosition(this.scratchWorldPos);
@@ -1125,8 +1161,9 @@ export class CameraRigController {
         }
       }
     } else {
-      // Teleport arc mode
+      // Teleport arc mode (either controller pushing forward aims teleport arc!)
       if (teleportController) {
+        this.xrLocomotionCooldown = Math.max(this.xrLocomotionCooldown, 0.25);
         const controller = teleportController;
         controller.getWorldPosition(this.scratchControllerPos);
         this.scratchRayMat.extractRotation(controller.matrixWorld);
@@ -1191,6 +1228,7 @@ export class CameraRigController {
           );
           this.targetXrFootY = this.teleportDestination.y;
           this.teleportActive = false;
+          this.xrLocomotionCooldown = Math.max(this.xrLocomotionCooldown, 0.38);
         }
         this.teleportArcMesh.visible = false;
         this.teleportTargetRing.visible = false;

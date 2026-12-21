@@ -391,7 +391,7 @@ describe('Lobby client, room state sync & 3D spatial voice', () => {
     spatial.dispose();
   });
 
-  it('streams live balls on transient tier without spamming UI and commits scores & turns on ordered tier', async () => {
+  it('publishes deterministic puttEvents on ordered tier without spamming UI and commits scores & turns', async () => {
     const { room } = createMockRoom();
     const sync = new RoomStateSync(room);
     await sync.waitUntilReady();
@@ -427,20 +427,36 @@ describe('Lobby client, room state sync & 3D spatial voice', () => {
     const unsub = sync.subscribe(() => {
       uiNotifies++;
     });
-    const beforeLive = uiNotifies;
+    let puttEventCalls = 0;
+    const unsubPutts = sync.onPuttEvents(() => {
+      puttEventCalls++;
+    });
+    const beforePutt = uiNotifies;
 
-    // 25 Hz transient ball streaming should throttle < 40 ms unless forced, and never trigger UI snapshots
-    expect(
-      sync.publishLiveBall(0, [0, 0.02, 2.5], [0, 0, -2], true, false, 100)
-    ).toBe(true);
-    expect(
-      sync.publishLiveBall(0, [0, 0.02, 2.4], [0, 0, -2], true, false, 115)
-    ).toBe(false);
-    expect(
-      sync.publishLiveBall(0, [0, 0.02, 2.0], [0, 0, -1], true, false, 120, true)
-    ).toBe(true);
-    expect(uiNotifies).toBe(beforeLive);
-    expect(sync.getLiveBalls()['client-alice'].pos).toEqual([0, 0.02, 2.0]);
+    // Emitting a deterministic puttEvent notifies putt listeners directly without triggering DOM UI re-renders!
+    const emitted = sync.publishPuttEvent({
+      holeIndex: 0,
+      kind: 'putt',
+      hitTimeMs: 12345,
+      obstacleTimeSec: 2.345,
+      position: [0, 0.022, 3],
+      velocity: [0, 0, -2.5],
+      lastSafePosition: [0, 0.022, 3],
+      impactSpeed: 2.1,
+      sweetSpot: 0.96,
+      strokeCount: 1,
+      otherBalls: [
+        { clientId: 'client-bob', position: [0.2, 0.022, 1.5], sunk: false },
+      ],
+    });
+    expect(uiNotifies).toBe(beforePutt);
+    expect(puttEventCalls).toBe(1);
+    const stored = sync.getPuttEvents()['client-alice'];
+    expect(stored.strokeId).toBe(emitted.strokeId);
+    expect(stored.hitTimeMs).toBe(12345);
+    expect(stored.obstacleTimeSec).toBeCloseTo(2.345, 5);
+    expect(stored.velocity).toEqual([0, 0, -2.5]);
+    expect(stored.otherBalls?.[0].clientId).toBe('client-bob');
 
     // Authoritative ordered commit updates committedBalls, scores, disturbedBalls, and advances active turn
     await sync.commitBallAndScore({
@@ -449,6 +465,7 @@ describe('Lobby client, room state sync & 3D spatial voice', () => {
       atRest: true,
       sunk: true,
       strokeCount: 2,
+      strokeId: emitted.strokeId,
       recordScore: true,
       nextTurnClientId: 'client-bob',
       disturbedBalls: [
@@ -458,11 +475,13 @@ describe('Lobby client, room state sync & 3D spatial voice', () => {
 
     const snap = sync.getSnapshot();
     expect(snap.committedBalls['client-alice'].sunk).toBe(true);
+    expect(snap.committedBalls['client-alice'].lastStrokeId).toBe(emitted.strokeId);
     expect(snap.committedBalls['client-bob'].position).toEqual([0.4, 0.02, 1.0]);
     expect(snap.scores['client-alice'].strokesByHole[0]).toBe(2);
     expect(snap.scores['client-alice'].sunkByHole[0]).toBe(true);
     expect(snap.match.activeTurnClientId).toBe('client-bob');
 
+    unsubPutts();
     unsub();
     sync.dispose();
   });
@@ -633,27 +652,23 @@ describe('Lobby client, room state sync & 3D spatial voice', () => {
     sync.dispose();
   });
 
-  it('broadcasts transient ball sound events (putt, bounce, sink) with monotonic seq numbers', async () => {
+  it('enforces ballCollisions=false whenever mode is simultaneous', async () => {
     const { room } = createMockRoom();
     const sync = new RoomStateSync(room);
     await sync.waitUntilReady();
 
-    sync.publishBallSoundEvent('putt', 2.4, undefined, [0, 0, 2]);
-    let ev = sync.getBallEvents()['client-alice'];
-    expect(ev.seq).toBe(1);
-    expect(ev.type).toBe('putt');
-    expect(ev.speed).toBeCloseTo(2.4, 2);
+    // Turning on collisions in Turn-Based succeeds
+    await sync.updateConfig({ mode: 'turn_based', ballCollisions: true });
+    expect(sync.getSnapshot().config.ballCollisions).toBe(true);
 
-    sync.publishBallSoundEvent('bounce', 1.8, 'wood_bumper', [1, 0, 0]);
-    ev = sync.getBallEvents()['client-alice'];
-    expect(ev.seq).toBe(2);
-    expect(ev.type).toBe('bounce');
-    expect(ev.material).toBe('wood_bumper');
+    // Switching to Simultaneous forces ballCollisions off!
+    await sync.updateConfig({ mode: 'simultaneous' });
+    expect(sync.getSnapshot().config.mode).toBe('simultaneous');
+    expect(sync.getSnapshot().config.ballCollisions).toBe(false);
 
-    sync.publishBallSoundEvent('sunk', 1, undefined, [0, 0, -2]);
-    ev = sync.getBallEvents()['client-alice'];
-    expect(ev.seq).toBe(3);
-    expect(ev.type).toBe('sunk');
+    // Explicitly passing ballCollisions=true while in Simultaneous is still forced false
+    await sync.updateConfig({ mode: 'simultaneous', ballCollisions: true });
+    expect(sync.getSnapshot().config.ballCollisions).toBe(false);
 
     sync.dispose();
   });

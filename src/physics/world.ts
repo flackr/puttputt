@@ -56,6 +56,7 @@ export interface BallState {
   /** Cumulative active boost duration (sec) used during the current shot; fades to 0% so balls always settle */
   boostTimeUsed: number;
   strikeCooldown: number;
+  rimSoundCooldown: number;
   strokes: number;
 }
 
@@ -79,6 +80,8 @@ export type PhysicsEvent =
 
 export interface PhysicsWorldConfig {
   triangles: readonly PhysicsTriangle[];
+  /** Optional pre-built read-only BVH to share across isolated remote simulations with zero rebuild cost */
+  bvh?: TriangleBVH;
   cups: readonly PhysicsCupTarget[];
   oobMinY: number;
   waterLevel?: number;
@@ -124,16 +127,20 @@ export class PhysicsWorld {
     contactZ: 0,
   };
   private readonly scratchCollisionEvents: BallCollisionPairEvent[] = [];
+  private readonly scratchBallList: BallState[] = [];
   private readonly eventListeners = new Set<(ev: PhysicsEvent) => void>();
-  private rimSoundCooldown = 0;
 
   constructor(config: PhysicsWorldConfig) {
-    this.bvh = new TriangleBVH(config.triangles);
+    this.bvh = config.bvh ?? new TriangleBVH(config.triangles);
     this.cups = config.cups;
     this.oobMinY = config.oobMinY;
     this.waterLevel = config.waterLevel;
     this.ballCollisions = Boolean(config.ballCollisions);
     this.resetWhenStoppedOffGreen = config.resetWhenStoppedOffGreen ?? true;
+  }
+
+  getBVH(): TriangleBVH {
+    return this.bvh;
   }
 
   onEvent(listener: (ev: PhysicsEvent) => void): () => void {
@@ -173,6 +180,7 @@ export class PhysicsWorld {
       stuckTimer: 0,
       boostTimeUsed: 0,
       strikeCooldown: 0,
+      rimSoundCooldown: 0,
       strokes: 0,
     };
     this.balls.set(id, ball);
@@ -208,6 +216,7 @@ export class PhysicsWorld {
     ball.stuckTimer = 0;
     ball.boostTimeUsed = 0;
     ball.strikeCooldown = 0.2;
+    ball.rimSoundCooldown = 0;
     if (resetStrokes) {
       ball.strokes = 0;
     }
@@ -243,6 +252,121 @@ export class PhysicsWorld {
     ball.stuckTimer = 0;
     ball.boostTimeUsed = 0;
     ball.strikeCooldown = 0.25;
+    ball.rimSoundCooldown = 0;
+  }
+
+  /**
+   * Launches a ball from a deterministic multiplayer `PuttEvent` (exact post-impact
+   * position, velocity, and lastSafePosition) so every peer reproduces the exact
+   * same trajectory and local audio events.
+   */
+  launchBallFromEvent(
+    id: string,
+    params: {
+      position: Vec3Tuple;
+      velocity: Vec3Tuple;
+      lastSafePosition: Vec3Tuple;
+      strokeCount: number;
+      emitPuttEvent?: { speed: number; sweetSpot: number };
+    }
+  ): BallState {
+    let ball = this.balls.get(id);
+    if (!ball) {
+      ball = this.spawnBall(id, [
+        params.position[0],
+        params.position[1] - BALL_RADIUS - 0.001,
+        params.position[2],
+      ]);
+    }
+    ball.position[0] = params.position[0];
+    ball.position[1] = params.position[1];
+    ball.position[2] = params.position[2];
+    ball.velocity[0] = params.velocity[0];
+    ball.velocity[1] = params.velocity[1];
+    ball.velocity[2] = params.velocity[2];
+    ball.lastSafePosition[0] = params.lastSafePosition[0];
+    ball.lastSafePosition[1] = params.lastSafePosition[1];
+    ball.lastSafePosition[2] = params.lastSafePosition[2];
+    ball.atRest = false;
+    ball.sunk = false;
+    ball.sunkCupId = null;
+    ball.grounded = false;
+    ball.groundNormal[0] = 0;
+    ball.groundNormal[1] = 1;
+    ball.groundNormal[2] = 0;
+    ball.groundMaterial = 'fairway';
+    ball.sleepTimer = 0;
+    ball.slowSettleTimer = 0;
+    ball.cupSettleTimer = 0;
+    ball.stuckAnchorPos[0] = params.position[0];
+    ball.stuckAnchorPos[1] = params.position[1];
+    ball.stuckAnchorPos[2] = params.position[2];
+    ball.stuckTimer = 0;
+    ball.boostTimeUsed = 0;
+    ball.strikeCooldown = 0.28;
+    ball.rimSoundCooldown = 0;
+    ball.strokes = params.strokeCount;
+
+    if (params.emitPuttEvent) {
+      this.emit({
+        type: 'putt',
+        ballId: ball.id,
+        speed: params.emitPuttEvent.speed,
+        sweetSpot: params.emitPuttEvent.sweetSpot,
+      });
+    }
+    return ball;
+  }
+
+  /**
+   * Sets a ball directly to a deterministic resting/sunk state (without adding BALL_RADIUS),
+   * resetting all velocity and sleep timers cleanly.
+   */
+  setBallRestingState(
+    id: string,
+    position: Vec3Tuple,
+    sunk: boolean,
+    strokeCount?: number
+  ): BallState {
+    let ball = this.balls.get(id);
+    if (!ball) {
+      ball = this.spawnBall(id, [
+        position[0],
+        position[1] - BALL_RADIUS - 0.001,
+        position[2],
+      ]);
+    }
+    ball.position[0] = position[0];
+    ball.position[1] = position[1];
+    ball.position[2] = position[2];
+    ball.lastSafePosition[0] = position[0];
+    ball.lastSafePosition[1] = position[1];
+    ball.lastSafePosition[2] = position[2];
+    ball.velocity[0] = 0;
+    ball.velocity[1] = 0;
+    ball.velocity[2] = 0;
+    ball.atRest = true;
+    ball.sunk = sunk;
+    ball.sunkCupId = null;
+    ball.grounded = true;
+    ball.groundNormal[0] = 0;
+    ball.groundNormal[1] = 1;
+    ball.groundNormal[2] = 0;
+    ball.groundMaterial = 'fairway';
+    ball.sleepTimer = 0;
+    ball.slowSettleTimer = 0;
+    ball.cupSettleTimer = 0;
+    ball.stuckAnchorPos[0] = position[0];
+    ball.stuckAnchorPos[1] = position[1];
+    ball.stuckAnchorPos[2] = position[2];
+    ball.stuckTimer = 0;
+    ball.boostTimeUsed = 0;
+    ball.strikeCooldown = 0;
+    ball.rimSoundCooldown = 0;
+    if (typeof strokeCount === 'number') {
+      ball.strokes = strokeCount;
+    }
+    return ball;
   }
 
   setDynamicTriangles(triangles: readonly PhysicsTriangle[]): void {
@@ -287,6 +411,15 @@ export class PhysicsWorld {
     return Array.from(this.balls.values());
   }
 
+  hasMovingBalls(): boolean {
+    for (const ball of this.balls.values()) {
+      if (!ball.atRest && !ball.sunk) {
+        return true;
+      }
+    }
+    return false;
+  }
+
   /**
    * Directly launches a ball (useful in deterministic tests and scripted strokes).
    */
@@ -309,6 +442,7 @@ export class PhysicsWorld {
     ball.stuckAnchorPos[2] = ball.position[2];
     ball.stuckTimer = 0;
     ball.boostTimeUsed = 0;
+    ball.rimSoundCooldown = 0;
     if (countStroke) {
       ball.strokes++;
     }
@@ -342,6 +476,7 @@ export class PhysicsWorld {
     ball.stuckAnchorPos[2] = ball.position[2];
     ball.stuckTimer = 0;
     ball.boostTimeUsed = 0;
+    ball.rimSoundCooldown = 0;
 
     this.emit({
       type: 'putt',
@@ -356,11 +491,12 @@ export class PhysicsWorld {
    * Steps the entire physics world forward by one fixed substep `dt` (typically 1/240 s).
    */
   step(dt: number): void {
-    this.rimSoundCooldown = Math.max(0, this.rimSoundCooldown - dt);
-
     for (const ball of this.balls.values()) {
       if (ball.strikeCooldown > 0) {
         ball.strikeCooldown = Math.max(0, ball.strikeCooldown - dt);
+      }
+      if (ball.rimSoundCooldown > 0) {
+        ball.rimSoundCooldown = Math.max(0, ball.rimSoundCooldown - dt);
       }
       if (ball.sunk || ball.atRest) continue;
       this.stepSingleBall(ball, dt);
@@ -368,8 +504,11 @@ export class PhysicsWorld {
 
     if (this.ballCollisions && this.balls.size > 1) {
       this.scratchCollisionEvents.length = 0;
-      const list = Array.from(this.balls.values());
-      resolveBallCollisions(list, this.scratchCollisionEvents);
+      this.scratchBallList.length = 0;
+      for (const ball of this.balls.values()) {
+        this.scratchBallList.push(ball);
+      }
+      resolveBallCollisions(this.scratchBallList, this.scratchCollisionEvents);
       for (const pair of this.scratchCollisionEvents) {
         this.emit({ type: 'ball_hit', pair });
       }
@@ -958,8 +1097,8 @@ export class PhysicsWorld {
             if (relY > -BALL_RADIUS && impactSpd < 2.2) {
               ball.velocity[1] -= impactSpd * 0.28;
             }
-            if (impactSpd > 0.25 && this.rimSoundCooldown <= 0) {
-              this.rimSoundCooldown = 0.14;
+            if (impactSpd > 0.25 && ball.rimSoundCooldown <= 0) {
+              ball.rimSoundCooldown = 0.14;
               this.emit({
                 type: 'rim',
                 ballId: ball.id,

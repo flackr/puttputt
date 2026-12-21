@@ -58,15 +58,22 @@ import {
   parseRoomCodeFromSearch,
 } from './multiplayer/lobby-client.ts';
 import type { LobbyRoomLike } from './multiplayer/lobby-types.ts';
+import { MultiplayerPuttSimulator } from './multiplayer/putt-simulator.ts';
 import { SpatialVoiceController } from './multiplayer/spatial-voice.ts';
 import {
   RoomStateSync,
+  type PuttEventBallSnapshot,
+  type PuttEventKind,
   type SyncedRoomSnapshot,
 } from './multiplayer/state-sync.ts';
 import { FIXED_PHYSICS_DT } from './physics/constants.ts';
 import { createDefaultPutterState } from './physics/putter-impact.ts';
 import { WalkableCollider } from './physics/walkable.ts';
-import { PhysicsWorld, type BallState } from './physics/world.ts';
+import {
+  PhysicsWorld,
+  type BallState,
+  type PhysicsEvent,
+} from './physics/world.ts';
 import { AvatarManager, type RemoteAvatarInput } from './scene/avatars.ts';
 import { BallVisual } from './scene/ball-visuals.ts';
 import {
@@ -168,6 +175,8 @@ async function boot(): Promise<void> {
   const remoteBalls = new RemoteBallManager();
   sceneRenderer.scene.add(remoteBalls.group);
 
+  const puttSim = new MultiplayerPuttSimulator();
+
   const putterState = createDefaultPutterState();
   const putterVisual = new PutterVisual();
   sceneRenderer.scene.add(putterVisual.group);
@@ -214,6 +223,9 @@ async function boot(): Promise<void> {
   let soloSession: SoloMatchSession | null = null;
   let activeMatchStartTimeMs = Date.now();
   let lastSyncedCommittedStrokeId: string | null = null;
+  let lastLocalStrokeId: string | undefined;
+  let pendingLocalCommit: { sunk: boolean; hitCap: boolean } | null = null;
+  let pendingTurnNotifyAfterPlayback = false;
   let latestRoomSnapshot: SyncedRoomSnapshot | null = null;
   let vrBoardRef: ClubhouseVrBoard | null = null;
 
@@ -353,17 +365,178 @@ async function boot(): Promise<void> {
   // Forward declarations initialized below (needed by mountHole & physics callbacks)
   let stateSync: RoomStateSync | null = null;
 
-  const broadcastLocalBallNow = (): void => {
+  const getLiveObstacleSec = (): number => {
+    const nowMs = stateSync ? stateSync.getRoomNowMs() : Date.now();
+    return Math.max(0, (nowMs - activeMatchStartTimeMs) * 0.001);
+  };
+
+  const playPhysicsEventSfx = (ev: PhysicsEvent): void => {
+    if (ev.type === 'putt') {
+      sfx.playPutt(ev.speed);
+    } else if (ev.type === 'bounce') {
+      sfx.playBounce(ev.speed, ev.material);
+    } else if (ev.type === 'rim') {
+      sfx.playRimRattle(ev.speed);
+    } else if (ev.type === 'sunk') {
+      sfx.playCupDrop();
+    } else if (ev.type === 'oob') {
+      if (ev.reason === 'water') {
+        sfx.playSplash();
+      } else {
+        sfx.playRimRattle(0.4);
+      }
+    } else if (ev.type === 'ball_hit') {
+      sfx.playPutt(Math.min(2.5, ev.pair.impactSpeed * 0.8));
+    }
+  };
+
+  const triggerLocalTurnStart = (): void => {
+    sfx.playYourTurn();
+    xrPutter.triggerTurnHaptic();
+    vrWristMenu.showTurnNotification(3.2);
+    alignAimToNearestCup();
+    cameraRig.resetSpectateOrbit();
+    if (!sceneRenderer.isInXr()) {
+      store.updatePutting({ active: true });
+      syncPuttingDrivers(true);
+    }
+    if (turnNotifyTimer !== null) {
+      window.clearTimeout(turnNotifyTimer);
+    }
+    store.updateMatch({ turnNotification: true });
+    turnNotifyTimer = window.setTimeout(() => {
+      turnNotifyTimer = null;
+      store.updateMatch({ turnNotification: false });
+    }, 3200);
+  };
+
+  const emitLocalPuttEvent = (
+    kind: PuttEventKind,
+    impactSpeed: number,
+    sweetSpot = 1
+  ): void => {
+    const hitTimeMs = stateSync ? stateSync.getRoomNowMs() : Date.now();
+    const obstacleTimeSec =
+      puttSim.getClockMode() === 'catch_up'
+        ? puttSim.getVisualObstacleSec()
+        : Math.max(0, (hitTimeMs - activeMatchStartTimeMs) * 0.001);
+
+    if (kind === 'putt' || kind === 'drop') {
+      puttSim.notifyLocalShotStarted(obstacleTimeSec, fixedLoop);
+    }
+
     if (!stateSync) return;
-    stateSync.publishLiveBall(
-      activeHoleIndex,
-      localBall.position,
-      localBall.velocity,
-      !localBall.atRest && !localBall.sunk,
-      localBall.sunk,
-      performance.now(),
-      true
-    );
+
+    let otherBalls: PuttEventBallSnapshot[] | undefined;
+    if (
+      kind === 'putt' &&
+      latestRoomSnapshot?.config.mode === 'turn_based' &&
+      latestRoomSnapshot.config.ballCollisions &&
+      activeHoleIndex >= 0
+    ) {
+      otherBalls = [];
+      for (const b of physics.getAllBalls()) {
+        if (b.id === LOCAL_BALL_ID) continue;
+        otherBalls.push({
+          clientId: b.id,
+          position: [b.position[0], b.position[1], b.position[2]],
+          sunk: b.sunk,
+        });
+      }
+    }
+
+    const ev = stateSync.publishPuttEvent({
+      holeIndex: activeHoleIndex,
+      kind,
+      hitTimeMs,
+      obstacleTimeSec,
+      position: localBall.position,
+      velocity: localBall.velocity,
+      lastSafePosition: localBall.lastSafePosition,
+      impactSpeed,
+      sweetSpot,
+      strokeCount: localBall.strokes,
+      otherBalls,
+    });
+    lastLocalStrokeId = ev.strokeId;
+  };
+
+  const configurePuttSimForActiveHole = (
+    holeDef: CourseDefinition['holes'][number],
+    course: CourseDefinition
+  ): void => {
+    puttSim.configureHole({
+      mainPhysics: physics,
+      localBallId: LOCAL_BALL_ID,
+      holeIndex: activeHoleIndex,
+      cups: activeHole.cups.map((c) => ({
+        id: c.id,
+        position: c.position,
+        normal: c.normal,
+      })),
+      oobMinY: holeDef.oobMinY,
+      waterLevel: course.environment.waterLevel,
+      obstacleSampler: activeHole.movingObstacles.hasObstacles()
+        ? activeHole.movingObstacles.createPhysicsSampler()
+        : null,
+      updateVisualObstacles: (sec) => {
+        if (activeHole.movingObstacles.hasObstacles()) {
+          activeHole.movingObstacles.update(sec);
+        }
+      },
+      onRemotePhysicsEvent: (ev) => {
+        playPhysicsEventSfx(ev);
+      },
+      onTurnPlaybackComplete: () => {
+        // Reconcile any authoritative disturbed-ball lie that arrived while playback was finishing
+        if (latestRoomSnapshot) {
+          const myCommitted =
+            latestRoomSnapshot.committedBalls[latestRoomSnapshot.localClientId];
+          if (
+            myCommitted &&
+            myCommitted.holeIndex === activeHoleIndex &&
+            myCommitted.lastStrokeId &&
+            myCommitted.lastStrokeId !== lastSyncedCommittedStrokeId &&
+            !myCommitted.lastStrokeId.startsWith(
+              `${latestRoomSnapshot.localClientId}-`
+            )
+          ) {
+            lastSyncedCommittedStrokeId = myCommitted.lastStrokeId;
+            localBall.position[0] = myCommitted.position[0];
+            localBall.position[1] = myCommitted.position[1];
+            localBall.position[2] = myCommitted.position[2];
+            localBall.lastSafePosition[0] = myCommitted.position[0];
+            localBall.lastSafePosition[1] = myCommitted.position[1];
+            localBall.lastSafePosition[2] = myCommitted.position[2];
+            localBall.velocity[0] = 0;
+            localBall.velocity[1] = 0;
+            localBall.velocity[2] = 0;
+            localBall.atRest = true;
+            if (myCommitted.sunk && !localBall.sunk) {
+              localBall.sunk = true;
+              store.updatePutting({ sunk: true, ballAtRest: true });
+            }
+          }
+        }
+        if (pendingTurnNotifyAfterPlayback) {
+          pendingTurnNotifyAfterPlayback = false;
+          if (
+            store.getState().match.phase === 'playing' &&
+            store.getState().match.isLocalTurn &&
+            !localBall.sunk
+          ) {
+            triggerLocalTurnStart();
+          }
+        }
+      },
+    });
+    if (latestRoomSnapshot) {
+      puttSim.setMatchConfig(
+        latestRoomSnapshot.config.mode,
+        latestRoomSnapshot.config.ballCollisions,
+        latestRoomSnapshot.localClientId
+      );
+    }
   };
 
   const refreshSoloMatchHud = (): void => {
@@ -453,6 +626,7 @@ async function boot(): Promise<void> {
         atRest: true,
         sunk,
         strokeCount: localBall.strokes,
+        strokeId: lastLocalStrokeId,
         recordScore: false,
       });
       return;
@@ -523,26 +697,61 @@ async function boot(): Promise<void> {
       atRest: true,
       sunk: finished,
       strokeCount: finalStrokes,
+      strokeId: lastLocalStrokeId,
       recordScore: true,
       nextTurnClientId,
       disturbedBalls,
     });
   };
 
+  const commitOrDeferLocalBall = (sunk: boolean, hitCap: boolean): void => {
+    if (!stateSync) return;
+    // In Turn-Based + Collisions, wait until any disturbed remote balls finish
+    // rolling too before committing all final resting positions & handing off turn!
+    if (physics.hasMovingBalls()) {
+      pendingLocalCommit = { sunk, hitCap };
+      return;
+    }
+    pendingLocalCommit = null;
+    puttSim.notifyLocalShotFinished();
+    void commitLocalBallToRoom(sunk, hitCap);
+  };
+
   const attachPhysicsEvents = (): void => {
     unsubPhysics?.();
     unsubPhysics = physics.onEvent((ev) => {
-      if (ev.type === 'ball_hit') {
-        const hitSpd = Math.min(2.5, ev.pair.impactSpeed * 0.8);
-        sfx.playPutt(hitSpd);
-        stateSync?.publishBallSoundEvent('ball_hit', hitSpd);
+      // During Turn-Based remote playback, mainPhysics is simulating a remote
+      // player's shot (and any bumped balls including ours). Play local SFX only!
+      if (puttSim.isTurnBasedPlaybackActive()) {
+        playPhysicsEventSfx(ev);
         return;
       }
-      if (ev.ballId !== LOCAL_BALL_ID) return;
+
+      if (ev.type === 'ball_hit') {
+        playPhysicsEventSfx(ev);
+        return;
+      }
+
+      // Remote ball moving inside mainPhysics during our local Turn-Based + Collisions shot
+      if (ev.ballId !== LOCAL_BALL_ID) {
+        if (ev.type !== 'rest') {
+          playPhysicsEventSfx(ev);
+        }
+        if (
+          (ev.type === 'rest' || ev.type === 'sunk' || ev.type === 'oob') &&
+          pendingLocalCommit &&
+          !physics.hasMovingBalls()
+        ) {
+          const pending = pendingLocalCommit;
+          pendingLocalCommit = null;
+          puttSim.notifyLocalShotFinished();
+          void commitLocalBallToRoom(pending.sunk, pending.hitCap);
+        }
+        return;
+      }
 
       if (ev.type === 'putt') {
         sfx.playPutt(ev.speed);
-        stateSync?.publishBallSoundEvent('putt', ev.speed, undefined, localBall.position);
         xrPutter.triggerImpactHaptic(ev.speed);
         mouseSwing.notifyBallStruck();
         touchSwing.notifyBallStruck();
@@ -557,17 +766,13 @@ async function boot(): Promise<void> {
           soloSession.recordLiveStrokes(localBall.strokes);
           refreshSoloMatchHud();
         }
-        broadcastLocalBallNow();
+        emitLocalPuttEvent('putt', ev.speed, ev.sweetSpot);
       } else if (ev.type === 'bounce') {
         sfx.playBounce(ev.speed, ev.material);
-        stateSync?.publishBallSoundEvent('bounce', ev.speed, ev.material, localBall.position);
-        broadcastLocalBallNow();
       } else if (ev.type === 'rim') {
         sfx.playRimRattle(ev.speed);
-        stateSync?.publishBallSoundEvent('rim', ev.speed, undefined, localBall.position);
       } else if (ev.type === 'sunk') {
         sfx.playCupDrop();
-        stateSync?.publishBallSoundEvent('sunk', 1, undefined, localBall.position);
         const cup = activeHole.cups.find((c) => c.id === ev.cupId);
         const par =
           activeHoleIndex >= 0
@@ -582,21 +787,19 @@ async function boot(): Promise<void> {
           ballAtRest: true,
         });
         store.updateMatch({ lastHoleCallout: callout });
-        broadcastLocalBallNow();
 
         if (soloSession) {
+          puttSim.notifyLocalShotFinished();
           soloSession.completeCurrentHole(ev.strokes, false);
           refreshSoloMatchHud();
         } else if (stateSync) {
-          void commitLocalBallToRoom(true, false);
+          commitOrDeferLocalBall(true, false);
         }
       } else if (ev.type === 'oob') {
         if (ev.reason === 'water') {
           sfx.playSplash();
-          stateSync?.publishBallSoundEvent('splash', 1, 'water', localBall.position);
         } else {
           sfx.playRimRattle(0.4);
-          stateSync?.publishBallSoundEvent('oob', 0.4, undefined, localBall.position);
         }
         ballVisual.clearTrail();
         if (
@@ -618,7 +821,9 @@ async function boot(): Promise<void> {
                 ? 'Ball stopped off the green (+1 stroke) — reset onto the green.'
                 : 'Out of bounds (+1 stroke) — ball returned to last safe lie.',
         });
-        broadcastLocalBallNow();
+        if (ev.reason === 'manual') {
+          emitLocalPuttEvent('reset', 0.4, 1);
+        }
 
         // Check stroke cap after OOB penalty
         const m = store.getState().match;
@@ -626,16 +831,18 @@ async function boot(): Promise<void> {
           localBall.sunk = true;
           store.updatePutting({ sunk: true, ballAtRest: true });
           if (soloSession) {
+            puttSim.notifyLocalShotFinished();
             soloSession.completeCurrentHole(localBall.strokes, true);
             refreshSoloMatchHud();
           } else if (stateSync) {
-            void commitLocalBallToRoom(true, true);
+            commitOrDeferLocalBall(true, true);
           }
         } else if (soloSession) {
+          puttSim.notifyLocalShotFinished();
           soloSession.recordLiveStrokes(localBall.strokes);
           refreshSoloMatchHud();
         } else if (stateSync) {
-          void commitLocalBallToRoom(false, false);
+          commitOrDeferLocalBall(false, false);
         }
       } else if (ev.type === 'rest') {
         // In Turn-Based mode, don't jerk aim/camera back onto our ball if the turn is handing off
@@ -643,24 +850,27 @@ async function boot(): Promise<void> {
           alignAimToNearestCup();
         }
         store.updatePutting({ ballAtRest: true });
-        broadcastLocalBallNow();
 
         const m = store.getState().match;
         if (m.phase === 'playing' && localBall.strokes >= m.strokeCap) {
           localBall.sunk = true;
           store.updatePutting({ sunk: true, ballAtRest: true });
           if (soloSession) {
+            puttSim.notifyLocalShotFinished();
             soloSession.completeCurrentHole(localBall.strokes, true);
             refreshSoloMatchHud();
           } else if (stateSync) {
-            void commitLocalBallToRoom(true, true);
+            commitOrDeferLocalBall(true, true);
           }
         } else if (stateSync) {
-          void commitLocalBallToRoom(false, false);
+          commitOrDeferLocalBall(false, false);
+        } else {
+          puttSim.notifyLocalShotFinished();
         }
       }
     });
   };
+  configurePuttSimForActiveHole(clubhouseCourse.holes[0], clubhouseCourse);
   attachPhysicsEvents();
 
   /**
@@ -697,6 +907,7 @@ async function boot(): Promise<void> {
 
     const ballCollisions = Boolean(
       latestRoomSnapshot?.config.ballCollisions &&
+        latestRoomSnapshot.config.mode === 'turn_based' &&
         !isClubhouse &&
         options.customHoleIndexTag === undefined
     );
@@ -714,6 +925,10 @@ async function boot(): Promise<void> {
     physics.setDynamicTriangles(activeHole.movingObstacles.dynamicTriangles);
     localBall = physics.spawnBall(LOCAL_BALL_ID, activeHole.tee.position);
     lastSyncedCommittedStrokeId = null;
+    lastLocalStrokeId = undefined;
+    pendingLocalCommit = null;
+    pendingTurnNotifyAfterPlayback = false;
+    configurePuttSimForActiveHole(holeDef, course);
 
     cameraRig.setWalkableCollider(
       new WalkableCollider(activeHole.staticTriangles)
@@ -741,8 +956,6 @@ async function boot(): Promise<void> {
       armed: false,
       placingBall: false,
     });
-
-    broadcastLocalBallNow();
   };
 
   // --- Course Designer Live Mount, Quality Check & Collaborative Sync ---
@@ -954,8 +1167,8 @@ async function boot(): Promise<void> {
     });
     syncPuttingDrivers(true);
     sfx.playPutt(0.3);
-    broadcastLocalBallNow();
     if (store.getState().mode !== 'designer') {
+      emitLocalPuttEvent('reset', 0.3, 1);
       void commitLocalBallToRoom(false, false);
     }
   };
@@ -1078,6 +1291,7 @@ async function boot(): Promise<void> {
   const lobby = new LobbyAdapter();
   let spatialVoice: SpatialVoiceController | null = null;
   let unsubSync: (() => void) | null = null;
+  let unsubPuttEvents: (() => void) | null = null;
   let unsubVoice: (() => void) | null = null;
   let unsubVoiceSpeaking: (() => void) | null = null;
 
@@ -1099,7 +1313,16 @@ async function boot(): Promise<void> {
     if (spatialVoice) {
       spatialVoice.setSpatialMode(snap.config.spatialVoiceMode);
     }
-    physics.ballCollisions = snap.config.ballCollisions;
+    physics.ballCollisions = Boolean(
+      snap.config.ballCollisions &&
+        snap.config.mode === 'turn_based' &&
+        activeHoleIndex >= 0
+    );
+    puttSim.setMatchConfig(
+      snap.config.mode,
+      snap.config.ballCollisions,
+      snap.localClientId
+    );
 
     // Collaborative Course Designer live sync
     if (snap.designer?.active) {
@@ -1200,6 +1423,7 @@ async function boot(): Promise<void> {
     }
 
     // Reconcile local ball if another player disturbed it in Turn-Based + Collisions mode
+    // (skip while Turn-Based rollback playback is actively rolling our bumped ball!)
     const myCommitted = snap.committedBalls[snap.localClientId];
     if (
       myCommitted &&
@@ -1207,7 +1431,8 @@ async function boot(): Promise<void> {
       myCommitted.lastStrokeId &&
       myCommitted.lastStrokeId !== lastSyncedCommittedStrokeId &&
       !myCommitted.lastStrokeId.startsWith(`${snap.localClientId}-`) &&
-      localBall.atRest
+      localBall.atRest &&
+      !puttSim.isTurnBasedPlaybackActive()
     ) {
       lastSyncedCommittedStrokeId = myCommitted.lastStrokeId;
       localBall.position[0] = myCommitted.position[0];
@@ -1305,22 +1530,13 @@ async function boot(): Promise<void> {
         prevMatch.holeIndex !== holeIdx);
 
     if (becameLocalTurn) {
-      sfx.playYourTurn();
-      xrPutter.triggerTurnHaptic();
-      vrWristMenu.showTurnNotification(3.2);
-      alignAimToNearestCup();
-      cameraRig.resetSpectateOrbit();
-      if (!sceneRenderer.isInXr()) {
-        store.updatePutting({ active: true });
-        syncPuttingDrivers(true);
+      if (puttSim.isTurnBasedPlaybackActive()) {
+        // Wait the remaining ~50-100ms for the previous player's smooth rollback
+        // shot to finish rolling before chiming & swinging the camera to our ball!
+        pendingTurnNotifyAfterPlayback = true;
+      } else {
+        triggerLocalTurnStart();
       }
-      if (turnNotifyTimer !== null) {
-        window.clearTimeout(turnNotifyTimer);
-      }
-      turnNotifyTimer = window.setTimeout(() => {
-        turnNotifyTimer = null;
-        store.updateMatch({ turnNotification: false });
-      }, 3200);
     }
 
     let spectateTargetClientId: string | null = null;
@@ -1370,11 +1586,12 @@ async function boot(): Promise<void> {
       activeTurnAlias,
       isLocalTurn: isLocalTurnNow,
       canPutt: canPuttNow,
-      turnNotification: becameLocalTurn
-        ? true
-        : isLocalTurnNow
-          ? prevMatch.turnNotification
-          : false,
+      turnNotification:
+        becameLocalTurn && !pendingTurnNotifyAfterPlayback
+          ? true
+          : isLocalTurnNow
+            ? prevMatch.turnNotification
+            : false,
       scorecardOpen:
         needsMount || matchPhase !== 'playing' ? false : prevMatch.scorecardOpen,
       holePars,
@@ -1415,7 +1632,6 @@ async function boot(): Promise<void> {
     }
   };
 
-  const lastSeenSoundSeq = new Map<string, number>();
   let turnNotifyTimer: number | null = null;
   let trackedTurnClientId: string | null = null;
   let trackedTurnHoleIndex = -1;
@@ -1429,6 +1645,8 @@ async function boot(): Promise<void> {
   const cleanupRoomSession = (): void => {
     unsubSync?.();
     unsubSync = null;
+    unsubPuttEvents?.();
+    unsubPuttEvents = null;
     unsubVoice?.();
     unsubVoice = null;
     unsubVoiceSpeaking?.();
@@ -1438,7 +1656,9 @@ async function boot(): Promise<void> {
     stateSync?.dispose();
     stateSync = null;
     latestRoomSnapshot = null;
-    lastSeenSoundSeq.clear();
+    pendingLocalCommit = null;
+    pendingTurnNotifyAfterPlayback = false;
+    puttSim.resetAll();
     if (turnNotifyTimer !== null) {
       window.clearTimeout(turnNotifyTimer);
       turnNotifyTimer = null;
@@ -1472,6 +1692,19 @@ async function boot(): Promise<void> {
 
     await stateSync.waitUntilReady();
 
+    // Seed already-present putt events so joining mid-hole never replays old shots,
+    // then subscribe to live deterministic putt events for smooth 240 Hz local replay!
+    puttSim.seedConsumedEvents(stateSync.getPuttEvents());
+    unsubPuttEvents = stateSync.onPuttEvents((events) => {
+      if (!stateSync) return;
+      puttSim.ingestPuttEvents(
+        events,
+        stateSync.getRoomNowMs(),
+        getLiveObstacleSec(),
+        fixedLoop
+      );
+    });
+
     const st = store.getState();
     const localAlias = st.authUser?.alias ?? 'Player';
 
@@ -1498,10 +1731,9 @@ async function boot(): Promise<void> {
       voiceJoined: false,
     });
 
-    // Only broadcast default Clubhouse ball if the room is still in the Clubhouse
+    // Only publish default Clubhouse ball if the room is still in the Clubhouse
     // (don't clobber an active course match's committed ball when rejoining mid-hole!).
     if (stateSync.getSnapshot().match.phase === 'clubhouse') {
-      broadcastLocalBallNow();
       void commitLocalBallToRoom(localBall.sunk, false);
     } else {
       // Ensure we reconcile onto the live match hole immediately after reclaiming scores
@@ -1856,7 +2088,7 @@ async function boot(): Promise<void> {
         placingBall: false,
       });
       syncPuttingDrivers(store.getState().putting.active);
-      broadcastLocalBallNow();
+      emitLocalPuttEvent('reset', 0.25, 1);
       void commitLocalBallToRoom(false, false);
     },
 
@@ -2469,18 +2701,19 @@ async function boot(): Promise<void> {
       syncPuttingDrivers(currentState.putting.active);
     }
 
-    // 0. Update deterministic moving obstacles from synchronized match clock
-    if (activeHole.movingObstacles.hasObstacles()) {
-      const nowMs = stateSync ? stateSync.getRoomNowMs() : Date.now();
-      const matchElapsedSec = Math.max(
-        0,
-        (nowMs - activeMatchStartTimeMs) * 0.001
-      );
-      activeHole.movingObstacles.update(matchElapsedSec);
+    // 0. Compute live synchronized match obstacle clock (driven by puttSim for
+    //    exact 240 Hz substeps, Turn-Based rollback/catch-up, & Simultaneous sims)
+    const liveObstacleSec = getLiveObstacleSec();
+    if (
+      puttSim.getClockMode() === 'live' &&
+      activeHole.movingObstacles.hasObstacles()
+    ) {
+      activeHole.movingObstacles.update(liveObstacleSec);
     }
 
     const canPuttRightNow =
-      currentState.match.phase === 'clubhouse' || currentState.match.canPutt;
+      !puttSim.isTurnBasedPlaybackActive() &&
+      (currentState.match.phase === 'clubhouse' || currentState.match.canPutt);
 
     // 1. Update active physical putter driver (VR, Desktop Mouse, Mobile Touch, or Magic Window Motion)
     let shaftLengthMeters = 0.88;
@@ -2518,7 +2751,7 @@ async function boot(): Promise<void> {
           sunkCupLabel: null,
         });
         sfx.playPutt(0.25);
-        broadcastLocalBallNow();
+        emitLocalPuttEvent('drop', 0.25, 1);
       }
     } else if (
       currentState.putting.active &&
@@ -2586,13 +2819,11 @@ async function boot(): Promise<void> {
       putterState.visible = false;
     }
 
-    // 2. Step deterministic 240 Hz physics + test unified putter-ball impact
+    // 2. Test unified putter-ball impact & step deterministic 240 Hz local + remote simulations
     if (putterState.active && canPuttRightNow) {
       physics.applyPutterStrike(LOCAL_BALL_ID, putterState);
     }
-    fixedLoop.advance(dt, (subDt) => {
-      physics.step(subDt);
-    });
+    puttSim.step(dt, liveObstacleSec, fixedLoop);
 
     // 3. Sync 3D Ball, Putter & Camera visuals
     ballVisual.update(
@@ -2611,13 +2842,15 @@ async function boot(): Promise<void> {
     // Show full shaft + grip in VR (held in hand); show clean unobstructed putter head only on flat screens
     putterVisual.sync(putterState, shaftLengthMeters, !presenting);
 
+    const turnPlaybackActive = puttSim.isTurnBasedPlaybackActive();
     const canSpectateNow =
       !presenting &&
       currentState.match.phase === 'playing' &&
-      currentState.match.unfinishedPlayers.length > 0 &&
-      (localBall.sunk ||
-        (currentState.match.mode === 'turn_based' &&
-          !currentState.match.isLocalTurn));
+      (turnPlaybackActive ||
+        (currentState.match.unfinishedPlayers.length > 0 &&
+          (localBall.sunk ||
+            (currentState.match.mode === 'turn_based' &&
+              !currentState.match.isLocalTurn))));
 
     // Only drive the broadcast spectate camera when the player hasn't switched
     // into Desktop Free Walk or Hole Orbit view. Keeping Tab held to peek at the
@@ -2640,8 +2873,12 @@ async function boot(): Promise<void> {
     }
 
     if (spectatingActive) {
+      const spectateId = turnPlaybackActive
+        ? (puttSim.getTurnPlaybackShooterId() ??
+          currentState.match.spectateTargetClientId)
+        : currentState.match.spectateTargetClientId;
       const targetPos = resolveSpectatedBallPosition(
-        currentState.match.spectateTargetClientId,
+        spectateId,
         spectateBallScratch
       );
       const cupPos = activeHole.cups[0]?.position ?? activeHole.tee.position;
@@ -2701,32 +2938,7 @@ async function boot(): Promise<void> {
     vrWristMenu.update(sceneRenderer.renderer, sceneRenderer.camera, dt);
     vrScorecard.update(sceneRenderer.renderer, sceneRenderer.camera);
 
-    // Play synced putt, wall-bounce, rim-rattle, cup-drop & splash sounds from remote players!
-    if (stateSync && latestRoomSnapshot) {
-      const roomNowMs = stateSync.getRoomNowMs();
-      const events = stateSync.getBallEvents();
-      for (const [cid, ev] of Object.entries(events)) {
-        if (!ev || cid === latestRoomSnapshot.localClientId) continue;
-        const prevSeq = lastSeenSoundSeq.get(cid) ?? 0;
-        if (ev.seq <= prevSeq) continue;
-        lastSeenSoundSeq.set(cid, ev.seq);
-        // Ignore stale events from before we joined
-        if (Math.abs(roomNowMs - ev.t) > 2000) continue;
-        if (ev.type === 'putt' || ev.type === 'ball_hit') {
-          sfx.playPutt(ev.speed);
-        } else if (ev.type === 'bounce') {
-          sfx.playBounce(ev.speed, ev.material ?? 'wood_bumper');
-        } else if (ev.type === 'rim' || ev.type === 'oob') {
-          sfx.playRimRattle(ev.speed);
-        } else if (ev.type === 'sunk') {
-          sfx.playCupDrop();
-        } else if (ev.type === 'splash') {
-          sfx.playSplash();
-        }
-      }
-    }
-
-    // 4. Broadcast local head, putter & live ball + update remote avatars, remote balls & spatial voice
+    // 4. Broadcast local head & putter pose + update remote avatars, remote balls & spatial voice
     cameraRig.getListenerPose(listenerPose);
 
     // Track local turn activity (prevents host from skipping an active player!):
@@ -2806,12 +3018,11 @@ async function boot(): Promise<void> {
         lastSkipEvalTimeMs = timeMs;
         const activeId = currentState.match.activeTurnClientId;
         const activePose = stateSync.getPoses()[activeId];
-        const activeLiveBall = stateSync.getLiveBalls()[activeId];
         const elig = evaluateSkipTurnEligibility({
           nowMs: roomNowMs,
           turnStartedAtMs: activeTurnStartedAtMs,
           lastActivityAtMs: activePose?.activeAtMs ?? null,
-          ballMoving: Boolean(activeLiveBall?.moving),
+          ballMoving: puttSim.isRemoteBallMoving(activeId),
         });
         if (
           elig.canSkip !== currentState.match.canSkipTurn ||
@@ -2824,54 +3035,35 @@ async function boot(): Promise<void> {
         }
       }
 
-      // Stream local ball at 25 Hz while rolling (and periodic heartbeat at rest)
-      stateSync.publishLiveBall(
-        activeHoleIndex,
-        localBall.position,
-        localBall.velocity,
-        !localBall.atRest && !localBall.sunk,
-        localBall.sunk,
-        timeMs,
-        false
-      );
-
-      // Stream disturbed remote balls too during Turn-Based + Collisions shots
-      if (
-        latestRoomSnapshot?.config.ballCollisions &&
-        latestRoomSnapshot.config.mode === 'turn_based' &&
-        !localBall.atRest
-      ) {
-        for (const b of physics.getAllBalls()) {
-          if (b.id === LOCAL_BALL_ID || b.atRest) continue;
-          stateSync.publishLiveBall(
-            activeHoleIndex,
-            b.position,
-            b.velocity,
-            true,
-            b.sunk,
-            timeMs,
-            false,
-            b.id
-          );
-        }
-      }
-
-      // Smooth 60-90 Hz visual rendering of all remote peers' golf balls (Clubhouse & course!)
+      // Smooth 60-90 Hz visual rendering of all remote peers' golf balls directly
+      // from local 240 Hz deterministic simulations + authoritative resting states!
       if (latestRoomSnapshot) {
-        const liveBalls = stateSync.getLiveBalls();
         remoteBalls.sync({
           localClientId: latestRoomSnapshot.localClientId,
           activeHoleIndex,
           activeTurnClientId: latestRoomSnapshot.match.activeTurnClientId,
           players: latestRoomSnapshot.players,
-          liveBalls,
+          simulatedBalls: puttSim.getSimulatedBalls(),
           committedBalls: latestRoomSnapshot.committedBalls,
           dt,
           elapsedSec,
         });
 
-        // Sync resting remote balls into PhysicsWorld when Ball Collisions is enabled
-        if (latestRoomSnapshot.config.ballCollisions && localBall.atRest) {
+        // Sync resting remote balls into PhysicsWorld ONLY in Turn-Based + Ball Collisions
+        // while idle (not mid-rollback playback), and prune departed peers!
+        if (
+          latestRoomSnapshot.config.mode === 'turn_based' &&
+          latestRoomSnapshot.config.ballCollisions &&
+          localBall.atRest &&
+          !puttSim.isTurnBasedPlaybackActive()
+        ) {
+          const present = latestRoomSnapshot.players;
+          for (const b of physics.getAllBalls()) {
+            if (b.id !== LOCAL_BALL_ID && !present[b.id]) {
+              physics.removeBall(b.id);
+              puttSim.removePeer(b.id);
+            }
+          }
           for (const [cid, info] of remoteBalls.getRemoteBallPositions()) {
             physics.syncExternalBall(
               cid,

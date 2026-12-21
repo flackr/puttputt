@@ -4,7 +4,6 @@ import type {
   PlatformKind,
   QuatTuple,
   SpatialVoiceMode,
-  SurfaceMaterialId,
   Vec3Tuple,
 } from '../core/types.ts';
 import type { CourseDefinition } from '../course/schema.ts';
@@ -56,31 +55,40 @@ export interface CommittedBallState {
   alias?: string;
 }
 
-export type SyncedBallSoundType =
-  | 'putt'
-  | 'bounce'
-  | 'rim'
-  | 'sunk'
-  | 'splash'
-  | 'oob'
-  | 'ball_hit';
-
-export interface TransientBallSoundEvent {
-  seq: number;
-  t: number; // Sender room.now() timestamp (ms)
-  type: SyncedBallSoundType;
-  speed: number;
-  material?: SurfaceMaterialId;
-  pos?: Vec3Tuple;
+export interface PuttEventBallSnapshot {
+  clientId: string;
+  position: Vec3Tuple;
+  sunk: boolean;
 }
 
-export interface TransientBallState {
-  t: number; // Sender room.now() timestamp (ms)
+export type PuttEventKind = 'putt' | 'drop' | 'reset';
+
+/**
+ * Authoritative deterministic putt event emitted on `state.ordered.puttEvents`
+ * at the exact instant of impact (or air drop / manual reset). Every peer uses
+ * this single event to simulate the full trajectory & local sound effects at
+ * 240 Hz locally without relying on high-frequency network position updates!
+ */
+export interface PuttEvent {
+  strokeId: string;
+  seq: number;
+  clientId: string;
   holeIndex: number; // -1 = Clubhouse practice green, 0..N-1 = course hole
-  pos: Vec3Tuple;
-  vel: Vec3Tuple;
-  moving: boolean;
-  sunk: boolean;
+  kind: PuttEventKind;
+  /** Precise room.now() timestamp (ms) when the hit occurred */
+  hitTimeMs: number;
+  /** Exact moving-obstacle clock (sec) = (hitTimeMs - match.startTimeMs) * 0.001 at impact */
+  obstacleTimeSec: number;
+  /** Exact post-impact ball center position & velocity */
+  position: Vec3Tuple;
+  velocity: Vec3Tuple;
+  /** Exact pre-shot safe position so OOB resets match identically on every peer */
+  lastSafePosition: Vec3Tuple;
+  impactSpeed: number;
+  sweetSpot: number;
+  strokeCount: number;
+  /** Snapshot of other resting balls on the hole at strike time (Turn-Based + Collisions only) */
+  otherBalls?: PuttEventBallSnapshot[];
 }
 
 export interface RoomPlayerProfile {
@@ -123,9 +131,9 @@ export interface SyncedRoomSnapshot {
   designer: SharedDesignerState | null;
   scores: Record<string, PlayerHoleScores>;
   committedBalls: Record<string, CommittedBallState>;
+  puttEvents: Record<string, PuttEvent>;
   players: Record<string, RoomPlayerProfile>;
   poses: Record<string, TransientAvatarPose>;
-  liveBalls: Record<string, TransientBallState>;
   isBroadcaster: boolean;
   localClientId: string;
 }
@@ -151,22 +159,22 @@ export const DEFAULT_MATCH_STATE: RoomMatchState = {
 /**
  * Headless-testable Lobby shared-state synchronization manager.
  * Enforces Lobby's consistency discipline:
- *  - ordered: config, selected course, match flow, authoritative scores & committed resting balls
+ *  - ordered: config, selected course, match flow, authoritative scores, committed resting balls & deterministic puttEvents
  *  - eventual: player roster & customization
- *  - transient: high-frequency 3D avatar head/putter poses & rolling liveBalls (~25 Hz)
+ *  - transient: high-frequency 3D avatar head/putter poses (~20 Hz)
  */
 export class RoomStateSync {
   private readonly room: LobbyRoomLike;
   private readonly state: RoomSharedStateLike;
   private readonly unsubs: Array<() => void> = [];
   private readonly listeners = new Set<(snap: SyncedRoomSnapshot) => void>();
+  private readonly puttEventListeners = new Set<
+    (events: Record<string, PuttEvent>) => void
+  >();
 
   private lastPoseSentMs = 0;
   private readonly poseIntervalMs = 50; // 20 Hz transient pose streaming
-  private lastBallSentMs = 0;
-  private readonly ballMovingIntervalMs = 40; // 25 Hz while rolling
-  private readonly ballRestIntervalMs = 450; // lightweight heartbeat when resting
-  private soundEventSeq = 0;
+  private puttSeq = 0;
 
   constructor(room: LobbyRoomLike) {
     this.room = room;
@@ -179,15 +187,15 @@ export class RoomStateSync {
             designer: null,
             scores: {},
             committedBalls: {},
+            puttEvents: {},
             players: {},
             poses: {},
-            liveBalls: {},
-            ballEvents: {},
           })
         : room.state;
 
     const notify = () => this.emitSnapshot();
-    // Subscribe UI/match updates to durable state only (never 25 Hz transient poses/liveBalls,
+    const notifyPuttEvents = () => this.emitPuttEvents();
+    // Subscribe UI/match updates to durable state only (never 20 Hz transient poses,
     // which are read directly inside the 3D render loop with zero UI re-renders!)
     this.unsubs.push(
       this.state.at('config').on(notify),
@@ -196,7 +204,8 @@ export class RoomStateSync {
       this.state.at('designer').on(notify),
       this.state.at('scores').on(notify),
       this.state.at('committedBalls').on(notify),
-      this.state.at('players').on(notify)
+      this.state.at('players').on(notify),
+      this.state.at('puttEvents').on(notifyPuttEvents)
     );
 
     if (typeof room.onBroadcasterChange === 'function') {
@@ -237,7 +246,7 @@ export class RoomStateSync {
       try {
         void this.state.eventual.at('players').at(leftClientId).delete();
         void this.state.transient.at('poses').at(leftClientId).delete();
-        void this.state.transient.at('liveBalls').at(leftClientId).delete();
+        void this.state.ordered.at('puttEvents').at(leftClientId).delete();
       } catch {
         // Ignore if room is closing
       }
@@ -268,7 +277,7 @@ export class RoomStateSync {
         if (!connectedIds.has(cid)) {
           void this.state.eventual.at('players').at(cid).delete();
           void this.state.transient.at('poses').at(cid).delete();
-          void this.state.transient.at('liveBalls').at(cid).delete();
+          void this.state.ordered.at('puttEvents').at(cid).delete();
         }
       }
     } catch {
@@ -303,52 +312,160 @@ export class RoomStateSync {
   }
 
   /**
-   * Lightweight live ball read for the 3D animation loop (~60 Hz visual sync).
+   * Subscribes to deterministic `ordered.puttEvents` updates without triggering
+   * unnecessary UI snapshots.
    */
-  getLiveBalls(): Record<string, TransientBallState> {
-    return (this.state
-      .at<Record<string, TransientBallState>>('liveBalls')
-      .get() ?? {}) as Record<string, TransientBallState>;
+  onPuttEvents(
+    listener: (events: Record<string, PuttEvent>) => void
+  ): () => void {
+    this.puttEventListeners.add(listener);
+    return () => {
+      this.puttEventListeners.delete(listener);
+    };
+  }
+
+  private emitPuttEvents(): void {
+    if (this.puttEventListeners.size === 0) return;
+    const events = this.getPuttEvents();
+    for (const listener of this.puttEventListeners) {
+      listener(events);
+    }
   }
 
   /**
-   * Lightweight transient ball sound-event read for the 3D animation loop
-   * so all players hear remote peers' putts, bounces, rim rattles, sinks, and splashes!
+   * Reads the latest deterministic putt events keyed by shooter `clientId`.
    */
-  getBallEvents(): Record<string, TransientBallSoundEvent> {
-    return (this.state
-      .at<Record<string, TransientBallSoundEvent>>('ballEvents')
-      .get() ?? {}) as Record<string, TransientBallSoundEvent>;
+  getPuttEvents(): Record<string, PuttEvent> {
+    const raw =
+      (this.state.at<Record<string, Partial<PuttEvent>>>('puttEvents').get() ??
+        {}) as Record<string, Partial<PuttEvent>>;
+    const out: Record<string, PuttEvent> = {};
+    for (const [cid, ev] of Object.entries(raw)) {
+      if (
+        !ev ||
+        typeof ev !== 'object' ||
+        typeof ev.strokeId !== 'string' ||
+        !Array.isArray(ev.position) ||
+        !Array.isArray(ev.velocity)
+      ) {
+        continue;
+      }
+      const lastSafe = Array.isArray(ev.lastSafePosition)
+        ? ev.lastSafePosition
+        : ev.position;
+      const otherBalls: PuttEventBallSnapshot[] | undefined = Array.isArray(
+        ev.otherBalls
+      )
+        ? ev.otherBalls
+            .filter(
+              (b): b is PuttEventBallSnapshot =>
+                Boolean(b) &&
+                typeof b.clientId === 'string' &&
+                Array.isArray(b.position)
+            )
+            .map((b) => ({
+              clientId: b.clientId,
+              position: [
+                Number(b.position[0]) || 0,
+                Number(b.position[1]) || 0,
+                Number(b.position[2]) || 0,
+              ],
+              sunk: Boolean(b.sunk),
+            }))
+        : undefined;
+
+      out[cid] = {
+        strokeId: ev.strokeId,
+        seq: typeof ev.seq === 'number' ? ev.seq : 0,
+        clientId: typeof ev.clientId === 'string' ? ev.clientId : cid,
+        holeIndex: typeof ev.holeIndex === 'number' ? ev.holeIndex : -1,
+        kind:
+          ev.kind === 'drop' || ev.kind === 'reset' ? ev.kind : 'putt',
+        hitTimeMs: typeof ev.hitTimeMs === 'number' ? ev.hitTimeMs : 0,
+        obstacleTimeSec:
+          typeof ev.obstacleTimeSec === 'number' ? ev.obstacleTimeSec : 0,
+        position: [
+          Number(ev.position[0]) || 0,
+          Number(ev.position[1]) || 0,
+          Number(ev.position[2]) || 0,
+        ],
+        velocity: [
+          Number(ev.velocity[0]) || 0,
+          Number(ev.velocity[1]) || 0,
+          Number(ev.velocity[2]) || 0,
+        ],
+        lastSafePosition: [
+          Number(lastSafe[0]) || 0,
+          Number(lastSafe[1]) || 0,
+          Number(lastSafe[2]) || 0,
+        ],
+        impactSpeed: typeof ev.impactSpeed === 'number' ? ev.impactSpeed : 0,
+        sweetSpot: typeof ev.sweetSpot === 'number' ? ev.sweetSpot : 1,
+        strokeCount: typeof ev.strokeCount === 'number' ? ev.strokeCount : 0,
+        ...(otherBalls ? { otherBalls } : {}),
+      };
+    }
+    return out;
   }
 
   /**
-   * Broadcasts a compact transient sound event (putt, wall bounce, rim rattle,
-   * cup drop, water splash, or ball-ball hit) so every peer in the room hears it.
+   * Ordered tier: emits a deterministic putt/drop/reset event containing exact
+   * hit timestamp, obstacle clock, initial ball state, and optional other-ball
+   * snapshot (for Turn-Based + Collisions) so every peer simulates the shot and
+   * generates all sounds locally at 240 Hz!
    */
-  publishBallSoundEvent(
-    type: SyncedBallSoundType,
-    speed: number,
-    material?: SurfaceMaterialId,
-    pos?: Vec3Tuple
-  ): void {
-    this.soundEventSeq++;
-    const payload: TransientBallSoundEvent = {
-      seq: this.soundEventSeq,
-      t: this.getRoomNowMs(),
-      type,
-      speed: Number(speed.toFixed(3)),
-      ...(material ? { material } : {}),
-      ...(pos
+  publishPuttEvent(params: {
+    holeIndex: number;
+    kind: PuttEventKind;
+    hitTimeMs: number;
+    obstacleTimeSec: number;
+    position: Vec3Tuple;
+    velocity: Vec3Tuple;
+    lastSafePosition: Vec3Tuple;
+    impactSpeed: number;
+    sweetSpot: number;
+    strokeCount: number;
+    otherBalls?: PuttEventBallSnapshot[];
+  }): PuttEvent {
+    this.puttSeq++;
+    const cid = this.room.clientId;
+    const strokeId = `${cid}-${params.holeIndex}-${this.puttSeq}-${Math.round(params.hitTimeMs)}`;
+    const payload: PuttEvent = {
+      strokeId,
+      seq: this.puttSeq,
+      clientId: cid,
+      holeIndex: params.holeIndex,
+      kind: params.kind,
+      hitTimeMs: params.hitTimeMs,
+      obstacleTimeSec: params.obstacleTimeSec,
+      position: [params.position[0], params.position[1], params.position[2]],
+      velocity: [params.velocity[0], params.velocity[1], params.velocity[2]],
+      lastSafePosition: [
+        params.lastSafePosition[0],
+        params.lastSafePosition[1],
+        params.lastSafePosition[2],
+      ],
+      impactSpeed: params.impactSpeed,
+      sweetSpot: params.sweetSpot,
+      strokeCount: params.strokeCount,
+      ...(params.otherBalls && params.otherBalls.length > 0
         ? {
-            pos: [
-              Number(pos[0].toFixed(2)),
-              Number(pos[1].toFixed(2)),
-              Number(pos[2].toFixed(2)),
-            ],
+            otherBalls: params.otherBalls
+              .map((b) => ({
+                clientId: b.clientId,
+                position: [
+                  b.position[0],
+                  b.position[1],
+                  b.position[2],
+                ] as Vec3Tuple,
+                sunk: b.sunk,
+              }))
+              .sort((a, b) => a.clientId.localeCompare(b.clientId)),
           }
         : {}),
     };
-    void this.state.transient.at('ballEvents').at(this.room.clientId).set(payload);
+    void this.state.ordered.at('puttEvents').at(cid).set(payload);
+    return payload;
   }
 
   /**
@@ -540,15 +657,18 @@ export class RoomStateSync {
     const rawPoses =
       (this.state.at<Record<string, TransientAvatarPose>>('poses').get() ??
         {}) as Record<string, TransientAvatarPose>;
-    const rawLiveBalls =
-      (this.state.at<Record<string, TransientBallState>>('liveBalls').get() ??
-        {}) as Record<string, TransientBallState>;
+    const mergedConfig: RoomMatchConfig = {
+      ...DEFAULT_ROOM_CONFIG,
+      ...rawConfig,
+    };
+    // Simultaneous mode cannot support ball-to-ball collisions because each
+    // concurrent putt simulates independently against its exact hit timestamp.
+    if (mergedConfig.mode !== 'turn_based') {
+      mergedConfig.ballCollisions = false;
+    }
 
     return {
-      config: {
-        ...DEFAULT_ROOM_CONFIG,
-        ...rawConfig,
-      },
+      config: mergedConfig,
       course: rawCourse,
       match: {
         ...DEFAULT_MATCH_STATE,
@@ -557,9 +677,9 @@ export class RoomStateSync {
       designer: rawDesigner,
       scores,
       committedBalls,
+      puttEvents: this.getPuttEvents(),
       players,
       poses: rawPoses,
-      liveBalls: rawLiveBalls,
       isBroadcaster: this.room.isBroadcaster,
       localClientId: this.room.clientId,
     };
@@ -608,10 +728,14 @@ export class RoomStateSync {
 
   /**
    * Ordered tier: update room rules (Turn-Based vs. Simultaneous, Ball Collisions, etc.).
+   * Enforces `ballCollisions = false` in Simultaneous mode.
    */
   async updateConfig(partial: Partial<RoomMatchConfig>): Promise<void> {
     const current = this.getSnapshot().config;
     const next: RoomMatchConfig = { ...current, ...partial };
+    if (next.mode !== 'turn_based') {
+      next.ballCollisions = false;
+    }
     await this.state.ordered.at('config').set(next);
     if (this.room.description) {
       const snap = this.getSnapshot();
@@ -726,6 +850,7 @@ export class RoomStateSync {
         };
       }
       await this.state.ordered.at('committedBalls').set(nextCommitted);
+      await this.state.ordered.at('puttEvents').set({});
     }
 
     await this.state.ordered.at('match').set(nextMatch);
@@ -889,44 +1014,6 @@ export class RoomStateSync {
     return true;
   }
 
-  /**
-   * Transient tier: stream local ball position & velocity over unreliable WebRTC
-   * (~25 Hz while rolling, immediate when `force = true` on putt/bounce/rest/sunk).
-   * Works in BOTH the Clubhouse (`holeIndex = -1`) and active course holes (`0..N-1`)!
-   */
-  publishLiveBall(
-    holeIndex: number,
-    pos: Vec3Tuple,
-    vel: Vec3Tuple,
-    moving: boolean,
-    sunk: boolean,
-    nowMs: number,
-    force = false,
-    targetClientId?: string
-  ): boolean {
-    const minInterval = moving
-      ? this.ballMovingIntervalMs
-      : this.ballRestIntervalMs;
-    if (!force && nowMs - this.lastBallSentMs < minInterval) {
-      return false;
-    }
-    if (!targetClientId || targetClientId === this.room.clientId) {
-      this.lastBallSentMs = nowMs;
-    }
-
-    const cid = targetClientId ?? this.room.clientId;
-    const payload: TransientBallState = {
-      t: this.getRoomNowMs(),
-      holeIndex,
-      pos: [pos[0], pos[1], pos[2]],
-      vel: [vel[0], vel[1], vel[2]],
-      moving,
-      sunk,
-    };
-    void this.state.transient.at('liveBalls').at(cid).set(payload);
-    return true;
-  }
-
   dispose(): void {
     try {
       void this.state.eventual
@@ -934,8 +1021,7 @@ export class RoomStateSync {
         .at(this.room.clientId)
         .delete();
       void this.state.transient.at('poses').at(this.room.clientId).delete();
-      void this.state.transient.at('liveBalls').at(this.room.clientId).delete();
-      void this.state.transient.at('ballEvents').at(this.room.clientId).delete();
+      void this.state.ordered.at('puttEvents').at(this.room.clientId).delete();
     } catch {
       // Room may already be closed
     }
@@ -944,5 +1030,6 @@ export class RoomStateSync {
     }
     this.unsubs.length = 0;
     this.listeners.clear();
+    this.puttEventListeners.clear();
   }
 }

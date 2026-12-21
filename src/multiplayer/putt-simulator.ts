@@ -1,0 +1,702 @@
+import { FixedStepLoop } from '../core/loop.ts';
+import type { GameRoundMode, Vec3Tuple } from '../core/types.ts';
+import { FIXED_PHYSICS_DT } from '../physics/constants.ts';
+import type { MovingObstaclePhysics } from '../physics/moving-obstacles.ts';
+import {
+  PhysicsWorld,
+  type PhysicsCupTarget,
+  type PhysicsEvent,
+} from '../physics/world.ts';
+import type { PuttEvent } from './state-sync.ts';
+
+export type ObstacleClockMode =
+  | 'live'
+  | 'local_shot'
+  | 'remote_playback'
+  | 'catch_up';
+
+export interface SimulatedBallSnapshot {
+  clientId: string;
+  strokeId: string;
+  holeIndex: number;
+  position: Vec3Tuple;
+  velocity: Vec3Tuple;
+  moving: boolean;
+  sunk: boolean;
+}
+
+interface SimultaneousRemoteSim {
+  clientId: string;
+  strokeId: string;
+  world: PhysicsWorld;
+  unsub: () => void;
+  fixedLoop: FixedStepLoop;
+  clockSec: number;
+  elapsedSec: number;
+  active: boolean;
+  suppressAudio: boolean;
+}
+
+export interface PuttSimulatorHoleConfig {
+  mainPhysics: PhysicsWorld;
+  localBallId: string;
+  holeIndex: number;
+  cups: readonly PhysicsCupTarget[];
+  oobMinY: number;
+  waterLevel?: number;
+  obstacleSampler: MovingObstaclePhysics | null;
+  updateVisualObstacles: (elapsedSec: number) => void;
+  onRemotePhysicsEvent: (ev: PhysicsEvent, shooterClientId: string) => void;
+  onTurnPlaybackComplete?: (shooterClientId: string) => void;
+}
+
+const CATCH_UP_RATE = 2.4; // Smoothly catches rolled-back Turn-Based clock up to live time
+const MAX_PLAYBACK_SEC = 30.0;
+const STALE_EVENT_AGE_MS = 10_000;
+const SIMULTANEOUS_LAG_SKIP_THRESHOLD_SEC = 1.5;
+const SIMULTANEOUS_MAX_FASTFORWARD_SUBSTEPS = 1200;
+
+/**
+ * Headless-testable deterministic multiplayer putt simulator.
+ *
+ * - **Turn-Based Mode:**
+ *   The shooter watches their shot progress normally in real time. Remote peers
+ *   receive the shooter's `PuttEvent` slightly delayed, roll the rendered moving
+ *   obstacles back to the exact `obstacleTimeSec` when the strike happened,
+ *   simulate the shot (including ball-to-ball collisions if enabled!) locally at
+ *   240 Hz with local SFX, and smoothly catch the obstacle clock back up to
+ *   live room time once the shot settles.
+ *
+ * - **Simultaneous Mode (and Clubhouse):**
+ *   Ball-to-ball collisions are disabled so every concurrent remote putt
+ *   simulates independently at 240 Hz against its own exact `obstacleTimeSec`
+ *   (via a shared headless `MovingObstaclePhysics` sampler & shared static BVH)
+ *   without rolling back rendered obstacles or disrupting the local player.
+ */
+export class MultiplayerPuttSimulator {
+  private mainPhysics!: PhysicsWorld;
+  private localBallId = 'local-player';
+  private holeIndex = -1;
+  private cups: readonly PhysicsCupTarget[] = [];
+  private oobMinY = -5;
+  private waterLevel: number | undefined;
+  private obstacleSampler: MovingObstaclePhysics | null = null;
+  private updateVisualObstacles: (elapsedSec: number) => void = () => {};
+  private onRemotePhysicsEvent: (
+    ev: PhysicsEvent,
+    shooterClientId: string
+  ) => void = () => {};
+  private onTurnPlaybackComplete?: (shooterClientId: string) => void;
+
+  private mode: GameRoundMode = 'simultaneous';
+  private ballCollisions = false;
+  private localClientId = '';
+
+  private clockMode: ObstacleClockMode = 'live';
+  private visualObstacleSec = 0;
+
+  // Turn-Based rollback playback tracking
+  private turnPlaybackShooterId: string | null = null;
+  private turnPlaybackStrokeId: string | null = null;
+  private turnPlaybackElapsedSec = 0;
+  private readonly turnPlaybackBallIds = new Set<string>();
+  private readonly turnPlaybackRemoteIds: string[] = [];
+
+  // Simultaneous per-peer isolated simulations (reuse mainPhysics read-only BVH)
+  private readonly simRemoteSims = new Map<string, SimultaneousRemoteSim>();
+
+  // Latest simulated snapshots (reused in-place for zero per-frame allocations)
+  private readonly snapshots = new Map<string, SimulatedBallSnapshot>();
+
+  // Monotonic consumed stroke IDs so putts play exactly once
+  private readonly consumedStrokeIds = new Set<string>();
+
+  configureHole(config: PuttSimulatorHoleConfig): void {
+    this.clearSimulations();
+    this.mainPhysics = config.mainPhysics;
+    this.localBallId = config.localBallId;
+    this.holeIndex = config.holeIndex;
+    this.cups = config.cups;
+    this.oobMinY = config.oobMinY;
+    this.waterLevel = config.waterLevel;
+    this.obstacleSampler = config.obstacleSampler;
+    this.updateVisualObstacles = config.updateVisualObstacles;
+    this.onRemotePhysicsEvent = config.onRemotePhysicsEvent;
+    this.onTurnPlaybackComplete = config.onTurnPlaybackComplete;
+    this.clockMode = 'live';
+  }
+
+  setMatchConfig(
+    mode: GameRoundMode,
+    ballCollisions: boolean,
+    localClientId: string
+  ): void {
+    this.mode = mode;
+    // Enforce invariant: Simultaneous mode never allows ball-to-ball collisions
+    this.ballCollisions = mode === 'turn_based' ? Boolean(ballCollisions) : false;
+    this.localClientId = localClientId;
+  }
+
+  private isTurnBasedActive(): boolean {
+    return this.mode === 'turn_based' && this.holeIndex >= 0;
+  }
+
+  getClockMode(): ObstacleClockMode {
+    return this.clockMode;
+  }
+
+  getVisualObstacleSec(): number {
+    return this.visualObstacleSec;
+  }
+
+  isTurnBasedPlaybackActive(): boolean {
+    return (
+      this.clockMode === 'remote_playback' &&
+      this.turnPlaybackShooterId !== null
+    );
+  }
+
+  getTurnPlaybackShooterId(): string | null {
+    return this.turnPlaybackShooterId;
+  }
+
+  isRemoteBallMoving(clientId: string): boolean {
+    const snap = this.snapshots.get(clientId);
+    return Boolean(snap?.moving);
+  }
+
+  getSimulatedBalls(): ReadonlyMap<string, SimulatedBallSnapshot> {
+    return this.snapshots;
+  }
+
+  /**
+   * Marks existing room putt events as already seen when joining mid-match so
+   * old strokes from earlier in the hole are not replayed on join.
+   */
+  seedConsumedEvents(events: Readonly<Record<string, PuttEvent>>): void {
+    for (const ev of Object.values(events)) {
+      if (ev?.strokeId) {
+        this.consumedStrokeIds.add(ev.strokeId);
+      }
+    }
+  }
+
+  /**
+   * Called immediately when the local player strikes or drops their ball so
+   * moving obstacles step deterministically in `1/240 s` substeps from the exact
+   * `obstacleTimeSec` emitted in the local `PuttEvent`.
+   */
+  notifyLocalShotStarted(
+    obstacleTimeSec: number,
+    mainFixedLoop: FixedStepLoop
+  ): void {
+    this.visualObstacleSec = Math.max(0, obstacleTimeSec);
+    this.clockMode = 'local_shot';
+    mainFixedLoop.reset();
+    this.updateVisualObstacles(this.visualObstacleSec);
+  }
+
+  /**
+   * Called when the local player's shot finishes (all local-owned balls at rest/sunk).
+   */
+  notifyLocalShotFinished(): void {
+    if (this.clockMode === 'local_shot') {
+      this.clockMode = 'catch_up';
+    }
+  }
+
+  /**
+   * Ingests room `puttEvents` (idempotent per `strokeId`), launching either a
+   * Turn-Based rollback playback or an isolated Simultaneous remote simulation.
+   */
+  ingestPuttEvents(
+    events: Readonly<Record<string, PuttEvent>>,
+    roomNowMs: number,
+    liveObstacleSec: number,
+    mainFixedLoop: FixedStepLoop
+  ): void {
+    for (const ev of Object.values(events)) {
+      if (!ev || !ev.strokeId) continue;
+      if (ev.clientId === this.localClientId) {
+        this.consumedStrokeIds.add(ev.strokeId);
+        continue;
+      }
+      if (this.consumedStrokeIds.has(ev.strokeId)) continue;
+      if (ev.holeIndex !== this.holeIndex) continue;
+
+      this.consumedStrokeIds.add(ev.strokeId);
+
+      // Ignore ancient stale events (e.g. lingering from long before we mounted)
+      if (
+        ev.kind !== 'reset' &&
+        ev.hitTimeMs > 0 &&
+        roomNowMs - ev.hitTimeMs > STALE_EVENT_AGE_MS
+      ) {
+        continue;
+      }
+
+      if (this.isTurnBasedActive()) {
+        this.startTurnBasedPlayback(ev, mainFixedLoop);
+      } else {
+        this.startSimultaneousPlayback(ev, liveObstacleSec);
+      }
+    }
+  }
+
+  private upsertSnapshot(
+    clientId: string,
+    strokeId: string,
+    position: Vec3Tuple,
+    velocity: Vec3Tuple,
+    moving: boolean,
+    sunk: boolean
+  ): void {
+    let snap = this.snapshots.get(clientId);
+    if (!snap) {
+      snap = {
+        clientId,
+        strokeId,
+        holeIndex: this.holeIndex,
+        position: [position[0], position[1], position[2]],
+        velocity: [velocity[0], velocity[1], velocity[2]],
+        moving,
+        sunk,
+      };
+      this.snapshots.set(clientId, snap);
+    } else {
+      snap.strokeId = strokeId;
+      snap.holeIndex = this.holeIndex;
+      snap.position[0] = position[0];
+      snap.position[1] = position[1];
+      snap.position[2] = position[2];
+      snap.velocity[0] = velocity[0];
+      snap.velocity[1] = velocity[1];
+      snap.velocity[2] = velocity[2];
+      snap.moving = moving;
+      snap.sunk = sunk;
+    }
+  }
+
+  private startTurnBasedPlayback(
+    ev: PuttEvent,
+    mainFixedLoop: FixedStepLoop
+  ): void {
+    // Handle manual reset immediately without rolling back obstacles
+    if (ev.kind === 'reset') {
+      if (this.turnPlaybackShooterId === ev.clientId) {
+        this.finishTurnBasedPlayback();
+      }
+      this.upsertSnapshot(
+        ev.clientId,
+        ev.strokeId,
+        ev.position,
+        [0, 0, 0],
+        false,
+        false
+      );
+      this.onRemotePhysicsEvent(
+        { type: 'oob', ballId: ev.clientId, reason: 'manual' },
+        ev.clientId
+      );
+      return;
+    }
+
+    // If a previous remote playback was still winding down, finalize it cleanly
+    if (this.turnPlaybackShooterId !== null) {
+      this.finishTurnBasedPlayback();
+    }
+
+    // Remove previous remote balls from mainPhysics (keep local ball!)
+    for (const oldRemoteId of this.turnPlaybackRemoteIds) {
+      this.mainPhysics.removeBall(oldRemoteId);
+    }
+    this.turnPlaybackRemoteIds.length = 0;
+    this.turnPlaybackBallIds.clear();
+
+    // Roll back rendered moving obstacles to the EXACT timestamp when the shooter struck!
+    this.visualObstacleSec = Math.max(0, ev.obstacleTimeSec);
+    this.clockMode = 'remote_playback';
+    this.turnPlaybackShooterId = ev.clientId;
+    this.turnPlaybackStrokeId = ev.strokeId;
+    this.turnPlaybackElapsedSec = 0;
+    mainFixedLoop.reset();
+    this.updateVisualObstacles(this.visualObstacleSec);
+
+    // Launch the shooter's ball FIRST (matching canonical insertion order)
+    this.mainPhysics.launchBallFromEvent(ev.clientId, {
+      position: ev.position,
+      velocity: ev.velocity,
+      lastSafePosition: ev.lastSafePosition,
+      strokeCount: ev.strokeCount,
+      emitPuttEvent:
+        ev.kind === 'putt'
+          ? { speed: ev.impactSpeed, sweetSpot: ev.sweetSpot }
+          : undefined,
+    });
+    this.turnPlaybackBallIds.add(ev.clientId);
+    this.turnPlaybackRemoteIds.push(ev.clientId);
+
+    if (ev.kind === 'drop') {
+      this.onRemotePhysicsEvent(
+        {
+          type: 'putt',
+          ballId: ev.clientId,
+          speed: ev.impactSpeed || 0.25,
+          sweetSpot: 1,
+        },
+        ev.clientId
+      );
+    }
+
+    // When Ball Collisions is enabled in Turn-Based mode, place all other balls at
+    // their exact pre-shot resting snapshot so caroms match identically!
+    if (this.ballCollisions && ev.otherBalls && ev.otherBalls.length > 0) {
+      for (const other of ev.otherBalls) {
+        const physicsBallId =
+          other.clientId === this.localClientId
+            ? this.localBallId
+            : other.clientId;
+        this.mainPhysics.setBallRestingState(
+          physicsBallId,
+          other.position,
+          other.sunk
+        );
+        this.turnPlaybackBallIds.add(physicsBallId);
+        if (physicsBallId !== this.localBallId) {
+          this.turnPlaybackRemoteIds.push(physicsBallId);
+          this.upsertSnapshot(
+            other.clientId,
+            ev.strokeId,
+            other.position,
+            [0, 0, 0],
+            false,
+            other.sunk
+          );
+        }
+      }
+    }
+
+    this.upsertSnapshot(
+      ev.clientId,
+      ev.strokeId,
+      ev.position,
+      ev.velocity,
+      true,
+      false
+    );
+  }
+
+  private finishTurnBasedPlayback(): void {
+    const finishedShooter = this.turnPlaybackShooterId;
+    const strokeId = this.turnPlaybackStrokeId ?? '';
+
+    for (const remoteId of this.turnPlaybackRemoteIds) {
+      const b = this.mainPhysics.getBall(remoteId);
+      if (b) {
+        this.upsertSnapshot(
+          remoteId,
+          strokeId,
+          b.position,
+          [0, 0, 0],
+          false,
+          b.sunk
+        );
+      }
+    }
+
+    this.turnPlaybackShooterId = null;
+    this.turnPlaybackStrokeId = null;
+    this.turnPlaybackElapsedSec = 0;
+    this.turnPlaybackBallIds.clear();
+    this.clockMode = 'catch_up';
+
+    if (finishedShooter) {
+      this.onTurnPlaybackComplete?.(finishedShooter);
+    }
+  }
+
+  private getOrCreateSimultaneousSim(clientId: string): SimultaneousRemoteSim {
+    const existing = this.simRemoteSims.get(clientId);
+    if (existing) return existing;
+
+    const world = new PhysicsWorld({
+      triangles: [],
+      bvh: this.mainPhysics.getBVH(),
+      cups: this.cups,
+      oobMinY: this.oobMinY,
+      waterLevel: this.waterLevel,
+      ballCollisions: false,
+    });
+
+    const entry: SimultaneousRemoteSim = {
+      clientId,
+      strokeId: '',
+      world,
+      unsub: () => {},
+      fixedLoop: new FixedStepLoop(FIXED_PHYSICS_DT, 12, 0.05),
+      clockSec: 0,
+      elapsedSec: 0,
+      active: false,
+      suppressAudio: false,
+    };
+
+    entry.unsub = world.onEvent((ev) => {
+      if (!entry.suppressAudio) {
+        this.onRemotePhysicsEvent(ev, clientId);
+      }
+    });
+
+    this.simRemoteSims.set(clientId, entry);
+    return entry;
+  }
+
+  private startSimultaneousPlayback(
+    ev: PuttEvent,
+    liveObstacleSec: number
+  ): void {
+    if (ev.kind === 'reset') {
+      const existing = this.simRemoteSims.get(ev.clientId);
+      if (existing) {
+        existing.active = false;
+        existing.world.setBallRestingState(ev.clientId, ev.position, false, ev.strokeCount);
+      }
+      this.upsertSnapshot(
+        ev.clientId,
+        ev.strokeId,
+        ev.position,
+        [0, 0, 0],
+        false,
+        false
+      );
+      this.onRemotePhysicsEvent(
+        { type: 'oob', ballId: ev.clientId, reason: 'manual' },
+        ev.clientId
+      );
+      return;
+    }
+
+    const sim = this.getOrCreateSimultaneousSim(ev.clientId);
+    sim.strokeId = ev.strokeId;
+    sim.clockSec = Math.max(0, ev.obstacleTimeSec);
+    sim.elapsedSec = 0;
+    sim.active = true;
+    sim.fixedLoop.reset();
+
+    const lagSec = liveObstacleSec - sim.clockSec;
+    const needsLagCatchup = lagSec > SIMULTANEOUS_LAG_SKIP_THRESHOLD_SEC;
+
+    sim.suppressAudio = needsLagCatchup;
+    sim.world.launchBallFromEvent(ev.clientId, {
+      position: ev.position,
+      velocity: ev.velocity,
+      lastSafePosition: ev.lastSafePosition,
+      strokeCount: ev.strokeCount,
+      emitPuttEvent:
+        ev.kind === 'putt'
+          ? { speed: ev.impactSpeed, sweetSpot: ev.sweetSpot }
+          : undefined,
+    });
+    if (ev.kind === 'drop' && !needsLagCatchup) {
+      this.onRemotePhysicsEvent(
+        {
+          type: 'putt',
+          ballId: ev.clientId,
+          speed: ev.impactSpeed || 0.25,
+          sweetSpot: 1,
+        },
+        ev.clientId
+      );
+    }
+
+    // If a large network stall (> 1.5s) delayed arrival, silently fast-forward the
+    // excess lag using exact `1/240 s` obstacle substeps so the ball isn't seconds late!
+    if (needsLagCatchup) {
+      const targetFastForwardSec = Math.max(0, lagSec - 0.15);
+      const substeps = Math.min(
+        SIMULTANEOUS_MAX_FASTFORWARD_SUBSTEPS,
+        Math.floor(targetFastForwardSec / FIXED_PHYSICS_DT)
+      );
+      for (let i = 0; i < substeps; i++) {
+        if (this.obstacleSampler?.hasObstacles()) {
+          this.obstacleSampler.update(sim.clockSec);
+          sim.world.setDynamicTriangles(this.obstacleSampler.dynamicTriangles);
+        }
+        sim.world.step(FIXED_PHYSICS_DT);
+        sim.clockSec += FIXED_PHYSICS_DT;
+        sim.elapsedSec += FIXED_PHYSICS_DT;
+        const b = sim.world.getBall(ev.clientId);
+        if (!b || b.atRest || b.sunk) {
+          sim.active = false;
+          break;
+        }
+      }
+      sim.suppressAudio = false;
+    }
+
+    const ball = sim.world.getBall(ev.clientId);
+    if (ball) {
+      this.upsertSnapshot(
+        ev.clientId,
+        ev.strokeId,
+        ball.position,
+        ball.velocity,
+        sim.active && !ball.atRest && !ball.sunk,
+        ball.sunk
+      );
+    }
+  }
+
+  /**
+   * Advances both the main physics world (local shots OR Turn-Based rollback
+   * playback) and any concurrent Simultaneous remote ball simulations!
+   */
+  step(
+    dt: number,
+    liveObstacleSec: number,
+    mainFixedLoop: FixedStepLoop
+  ): void {
+    // 1. Step main PhysicsWorld + visual moving-obstacle clock
+    if (this.clockMode === 'remote_playback') {
+      this.turnPlaybackElapsedSec += dt;
+      mainFixedLoop.advance(dt, (subDt) => {
+        this.updateVisualObstacles(this.visualObstacleSec);
+        this.mainPhysics.step(subDt);
+        this.visualObstacleSec += subDt;
+      });
+      // Ensure rendered visuals match latest substep clock
+      this.updateVisualObstacles(this.visualObstacleSec);
+
+      let anyMoving = false;
+      for (const bid of this.turnPlaybackBallIds) {
+        const b = this.mainPhysics.getBall(bid);
+        if (!b) continue;
+        const moving = !b.atRest && !b.sunk;
+        if (moving) anyMoving = true;
+        if (bid !== this.localBallId) {
+          this.upsertSnapshot(
+            bid,
+            this.turnPlaybackStrokeId ?? '',
+            b.position,
+            b.velocity,
+            moving,
+            b.sunk
+          );
+        }
+      }
+
+      if (!anyMoving || this.turnPlaybackElapsedSec >= MAX_PLAYBACK_SEC) {
+        this.finishTurnBasedPlayback();
+      }
+    } else if (this.clockMode === 'local_shot') {
+      mainFixedLoop.advance(dt, (subDt) => {
+        this.updateVisualObstacles(this.visualObstacleSec);
+        this.mainPhysics.step(subDt);
+        this.visualObstacleSec += subDt;
+      });
+      this.updateVisualObstacles(this.visualObstacleSec);
+
+      // Check if all balls in mainPhysics have settled
+      if (!this.mainPhysics.hasMovingBalls()) {
+        this.clockMode = 'catch_up';
+      }
+    } else if (this.clockMode === 'catch_up') {
+      const gap = liveObstacleSec - this.visualObstacleSec;
+      if (gap <= 0.002) {
+        this.visualObstacleSec = liveObstacleSec;
+        this.clockMode = 'live';
+      } else {
+        this.visualObstacleSec = Math.min(
+          liveObstacleSec,
+          this.visualObstacleSec + dt * CATCH_UP_RATE
+        );
+        if (liveObstacleSec - this.visualObstacleSec <= 0.002) {
+          this.visualObstacleSec = liveObstacleSec;
+          this.clockMode = 'live';
+        }
+      }
+      this.updateVisualObstacles(this.visualObstacleSec);
+      mainFixedLoop.advance(dt, (subDt) => {
+        this.mainPhysics.step(subDt);
+      });
+    } else {
+      // 'live' mode: track synchronized room obstacle clock directly
+      this.visualObstacleSec = liveObstacleSec;
+      this.updateVisualObstacles(this.visualObstacleSec);
+      mainFixedLoop.advance(dt, (subDt) => {
+        this.mainPhysics.step(subDt);
+      });
+    }
+
+    // 2. Step independent Simultaneous-mode remote simulations (at their own exact hit times!)
+    if (this.simRemoteSims.size > 0) {
+      const hasObstacles = Boolean(this.obstacleSampler?.hasObstacles());
+      for (const sim of this.simRemoteSims.values()) {
+        if (!sim.active) continue;
+        sim.elapsedSec += dt;
+        sim.fixedLoop.advance(dt, (subDt) => {
+          if (hasObstacles && this.obstacleSampler) {
+            this.obstacleSampler.update(sim.clockSec);
+            sim.world.setDynamicTriangles(
+              this.obstacleSampler.dynamicTriangles
+            );
+          }
+          sim.world.step(subDt);
+          sim.clockSec += subDt;
+        });
+
+        const ball = sim.world.getBall(sim.clientId);
+        if (!ball) {
+          sim.active = false;
+          continue;
+        }
+        const stillMoving =
+          !ball.atRest && !ball.sunk && sim.elapsedSec < MAX_PLAYBACK_SEC;
+        if (!stillMoving) {
+          sim.active = false;
+        }
+        this.upsertSnapshot(
+          sim.clientId,
+          sim.strokeId,
+          ball.position,
+          stillMoving ? ball.velocity : [0, 0, 0],
+          stillMoving,
+          ball.sunk
+        );
+      }
+    }
+  }
+
+  /**
+   * Removes a disconnected peer's remote simulation & snapshot.
+   */
+  removePeer(clientId: string): void {
+    const sim = this.simRemoteSims.get(clientId);
+    if (sim) {
+      sim.unsub();
+      this.simRemoteSims.delete(clientId);
+    }
+    if (this.turnPlaybackShooterId === clientId) {
+      this.finishTurnBasedPlayback();
+    }
+    this.snapshots.delete(clientId);
+  }
+
+  clearSimulations(): void {
+    for (const sim of this.simRemoteSims.values()) {
+      sim.unsub();
+    }
+    this.simRemoteSims.clear();
+    this.snapshots.clear();
+    this.turnPlaybackShooterId = null;
+    this.turnPlaybackStrokeId = null;
+    this.turnPlaybackElapsedSec = 0;
+    this.turnPlaybackBallIds.clear();
+    this.turnPlaybackRemoteIds.length = 0;
+    this.clockMode = 'live';
+  }
+
+  resetAll(): void {
+    this.clearSimulations();
+    this.consumedStrokeIds.clear();
+  }
+}

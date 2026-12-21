@@ -14,6 +14,7 @@ interface BoardButton {
   primary?: boolean;
   swatchColor?: string;
   selected?: boolean;
+  disabled?: boolean;
   onClick: () => void;
 }
 
@@ -515,19 +516,28 @@ export class ClubhouseVrBoard {
         },
         {
           id: 'btn-room-coll',
-          label: room.config.ballCollisions
-            ? 'Collisions: On'
-            : 'Collisions: Off',
-          sublabel: 'Ball-to-ball physics',
+          label:
+            room.config.mode !== 'turn_based'
+              ? 'Collisions: Off'
+              : room.config.ballCollisions
+                ? 'Collisions: On'
+                : 'Collisions: Off',
+          sublabel:
+            room.config.mode !== 'turn_based'
+              ? 'Turn-Based mode only'
+              : 'Ball-to-ball physics',
           x: 950,
           y: 390,
           w: 288,
           h: 84,
-          accent: '#f59e0b',
-          onClick: () =>
+          accent: room.config.mode === 'turn_based' ? '#f59e0b' : '#475569',
+          disabled: room.config.mode !== 'turn_based',
+          onClick: () => {
+            if (room.config.mode !== 'turn_based') return;
             void handlers.updateRoomConfig?.({
               ballCollisions: !room.config.ballCollisions,
-            }),
+            });
+          },
         },
         {
           id: 'btn-voice',
@@ -689,7 +699,7 @@ export class ClubhouseVrBoard {
 
     // Draw all interactive buttons
     for (const btn of this.buttons) {
-      const hovered = this.hoveredButtonId === btn.id;
+      const hovered = !btn.disabled && this.hoveredButtonId === btn.id;
       if (btn.swatchColor) {
         const cx = btn.x + btn.w * 0.5;
         const cy = btn.y + btn.h * 0.5;
@@ -705,11 +715,13 @@ export class ClubhouseVrBoard {
         continue;
       }
 
-      ctx.fillStyle = hovered
-        ? 'rgba(255, 255, 255, 0.22)'
-        : btn.primary
-          ? 'rgba(34, 197, 94, 0.22)'
-          : 'rgba(255, 255, 255, 0.08)';
+      ctx.fillStyle = btn.disabled
+        ? 'rgba(15, 23, 42, 0.35)'
+        : hovered
+          ? 'rgba(255, 255, 255, 0.22)'
+          : btn.primary
+            ? 'rgba(34, 197, 94, 0.22)'
+            : 'rgba(255, 255, 255, 0.08)';
       drawRoundRectPath(ctx, btn.x, btn.y, btn.w, btn.h, 14);
       ctx.fill();
 

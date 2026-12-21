@@ -1,9 +1,9 @@
 import * as THREE from 'three';
 import type { Vec3Tuple } from '../core/types.ts';
+import type { SimulatedBallSnapshot } from '../multiplayer/putt-simulator.ts';
 import type {
   CommittedBallState,
   RoomPlayerProfile,
-  TransientBallState,
 } from '../multiplayer/state-sync.ts';
 import { BALL_RADIUS } from '../physics/constants.ts';
 
@@ -18,7 +18,6 @@ interface RemoteBallVisual {
   currentPos: THREE.Vector3;
   targetPos: THREE.Vector3;
   targetVel: THREE.Vector3;
-  lastServerT: number;
   moving: boolean;
   sunk: boolean;
   colorHex: string;
@@ -26,8 +25,9 @@ interface RemoteBallVisual {
 
 /**
  * Renders every remote multiplayer peer's golf ball on the active hole (including
- * the 3D Clubhouse practice green!) with smooth velocity-blended interpolation,
- * realistic rolling rotation, grounded contact shadow, and active-turn halo.
+ * the 3D Clubhouse practice green!) directly from local 240 Hz deterministic
+ * putt simulation snapshots (`simulatedBalls`) + authoritative `committedBalls`
+ * resting states, with realistic rolling rotation, contact shadow, and turn halo.
  *
  * Uses shared geometry & reusable scratch vectors for zero per-frame allocations.
  */
@@ -120,7 +120,6 @@ export class RemoteBallManager {
       currentPos: new THREE.Vector3(initialPos[0], initialPos[1], initialPos[2]),
       targetPos: new THREE.Vector3(initialPos[0], initialPos[1], initialPos[2]),
       targetVel: new THREE.Vector3(0, 0, 0),
-      lastServerT: 0,
       moving: false,
       sunk: false,
       colorHex,
@@ -130,66 +129,68 @@ export class RemoteBallManager {
   }
 
   /**
-   * Updates all remote balls from Lobby `transient.liveBalls` + `ordered.committedBalls`.
-   * Returns a read-only map of live remote positions for optional ball-ball physics sync.
+   * Updates all remote balls directly from local deterministic `simulatedBalls`
+   * (smooth 60–90+ fps with zero network jitter!) and `ordered.committedBalls`.
    */
   sync(params: {
     localClientId: string;
     activeHoleIndex: number; // -1 for Clubhouse, 0..N-1 for course holes
     activeTurnClientId: string | null;
     players: Readonly<Record<string, RoomPlayerProfile>>;
-    liveBalls: Readonly<Record<string, TransientBallState>>;
+    simulatedBalls: ReadonlyMap<string, SimulatedBallSnapshot>;
     committedBalls: Readonly<Record<string, CommittedBallState>>;
     dt: number;
     elapsedSec: number;
   }): void {
     this.activeIds.clear();
 
-    // Collect every remote peer present in liveBalls or committedBalls for the active hole
     for (const [cid, profile] of Object.entries(params.players)) {
       if (cid === params.localClientId) continue;
 
-      const live = params.liveBalls[cid];
+      const sim = params.simulatedBalls.get(cid);
       const committed = params.committedBalls[cid];
-      const liveMatches = live && live.holeIndex === params.activeHoleIndex;
-      const committedMatches =
-        committed && committed.holeIndex === params.activeHoleIndex;
+      const simMatches = Boolean(sim && sim.holeIndex === params.activeHoleIndex);
+      const committedMatches = Boolean(
+        committed && committed.holeIndex === params.activeHoleIndex
+      );
 
-      if (!liveMatches && !committedMatches) continue;
+      if (!simMatches && !committedMatches) continue;
 
-      const pos: Vec3Tuple = liveMatches ? live.pos : committed!.position;
-      const vel: Vec3Tuple = liveMatches ? live.vel : [0, 0, 0];
-      const moving = liveMatches ? live.moving : !committed!.atRest;
-      const sunk = liveMatches ? live.sunk : committed!.sunk;
+      // Prefer local deterministic simulation whenever the ball is actively moving,
+      // OR after it finishes while waiting for the matching authoritative commit!
+      // Once the matching authoritative commit arrives (`lastStrokeId === sim.strokeId`),
+      // seamlessly settle to `committed`.
+      const useSim =
+        simMatches &&
+        (sim!.moving ||
+          !committedMatches ||
+          committed!.lastStrokeId !== sim!.strokeId);
+
+      const pos: Vec3Tuple = useSim ? sim!.position : committed!.position;
+      const vel: Vec3Tuple = useSim ? sim!.velocity : [0, 0, 0];
+      const moving = useSim ? sim!.moving : false;
+      const sunk = useSim ? sim!.sunk : committed!.sunk;
       const color = profile.ballColor || profile.avatarColor || '#38bdf8';
 
       this.activeIds.add(cid);
       const vis = this.getOrCreate(cid, color, pos);
 
-      if (liveMatches && live.t !== vis.lastServerT) {
-        vis.lastServerT = live.t;
-        vis.targetPos.set(pos[0], pos[1], pos[2]);
-        vis.targetVel.set(vel[0], vel[1], vel[2]);
-      } else if (!liveMatches && committedMatches) {
-        vis.targetPos.set(pos[0], pos[1], pos[2]);
-        vis.targetVel.set(0, 0, 0);
-      } else if (moving) {
-        // Gentle velocity dead-reckoning between 25 Hz transient packets (damped so it never overshoots)
-        vis.targetPos.addScaledVector(vis.targetVel, params.dt * 0.65);
-        vis.targetVel.multiplyScalar(Math.exp(-2.0 * params.dt));
-      }
-
+      vis.targetPos.set(pos[0], pos[1], pos[2]);
+      vis.targetVel.set(vel[0], vel[1], vel[2]);
       vis.moving = moving;
       vis.sunk = sunk;
 
-      // Snap if teleported/reset to new tee (> 1.5 m jump), otherwise interpolate smoothly
       this.scratchPrev.copy(vis.currentPos);
-      const jumpDistSq = vis.currentPos.distanceToSquared(vis.targetPos);
-      if (jumpDistSq > 2.25) {
+      if (moving) {
+        // Direct 1:1 tracking of local 240 Hz physics (silky smooth, zero lag!)
         vis.currentPos.copy(vis.targetPos);
       } else {
-        const lerpRate = moving ? 18 : 12;
-        vis.currentPos.lerp(vis.targetPos, 1 - Math.exp(-lerpRate * params.dt));
+        const jumpDistSq = vis.currentPos.distanceToSquared(vis.targetPos);
+        if (jumpDistSq > 2.25 || jumpDistSq < 1e-8) {
+          vis.currentPos.copy(vis.targetPos);
+        } else {
+          vis.currentPos.lerp(vis.targetPos, 1 - Math.exp(-16 * params.dt));
+        }
       }
 
       // Visual rolling spin proportional to horizontal motion

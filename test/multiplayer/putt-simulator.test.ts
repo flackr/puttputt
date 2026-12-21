@@ -1,0 +1,481 @@
+import { describe, expect, it } from '@jest/globals';
+import { FixedStepLoop } from '../../src/core/loop.ts';
+import type { PhysicsTriangle, Vec3Tuple } from '../../src/core/types.ts';
+import type { ObstacleInstance } from '../../src/course/schema.ts';
+import { MultiplayerPuttSimulator } from '../../src/multiplayer/putt-simulator.ts';
+import type { PuttEvent } from '../../src/multiplayer/state-sync.ts';
+import { BALL_RADIUS, FIXED_PHYSICS_DT } from '../../src/physics/constants.ts';
+import { MovingObstaclePhysics } from '../../src/physics/moving-obstacles.ts';
+import { PhysicsWorld, type PhysicsEvent } from '../../src/physics/world.ts';
+
+function makeFlatGreenWithBackWall(): PhysicsTriangle[] {
+  const tris: PhysicsTriangle[] = [];
+  // Flat fairway from x=[-3..3], z=[-6..4] at y=0
+  tris.push(
+    {
+      a: [-3, 0, 4],
+      b: [3, 0, 4],
+      c: [3, 0, -6],
+      normal: [0, 1, 0],
+      material: 'fairway',
+      smoothSeam: true,
+    },
+    {
+      a: [-3, 0, 4],
+      b: [3, 0, -6],
+      c: [-3, 0, -6],
+      normal: [0, 1, 0],
+      material: 'fairway',
+      smoothSeam: true,
+    }
+  );
+  // Back wood bumper at z = -6 facing +Z
+  tris.push(
+    {
+      a: [-3, 0, -6],
+      b: [3, 0, -6],
+      c: [3, 0.3, -6],
+      normal: [0, 0, 1],
+      material: 'wood_bumper',
+      smoothSeam: false,
+    },
+    {
+      a: [-3, 0, -6],
+      b: [3, 0.3, -6],
+      c: [-3, 0.3, -6],
+      normal: [0, 0, 1],
+      material: 'wood_bumper',
+      smoothSeam: false,
+    }
+  );
+  return tris;
+}
+
+function makeSlidingGateObstacle(): ObstacleInstance {
+  return {
+    id: 'gate-1',
+    kind: 'sliding_gate',
+    position: [0, 0, 0],
+    yawDeg: 0,
+    pointA: [-1.4, 0, 0],
+    pointB: [1.4, 0, 0],
+    gateProportion: 0.45,
+    speed: 2.0,
+    phaseOffset: 0,
+    material: 'wood_bumper',
+  };
+}
+
+describe('Deterministic local multiplayer putt simulation (Turn-Based rollback & Simultaneous)', () => {
+  it('reproduces identical trajectories across 90 Hz shooter and delayed 60 Hz Turn-Based spectator with moving obstacle rollback & catch-up', () => {
+    const tris = makeFlatGreenWithBackWall();
+    const obstacles = [makeSlidingGateObstacle()];
+
+    // --- Shooter (90 Hz VR) ---
+    const shooterObstacles = new MovingObstaclePhysics(obstacles);
+    const shooterWorld = new PhysicsWorld({
+      triangles: tris,
+      cups: [],
+      oobMinY: -4,
+      ballCollisions: false,
+    });
+    shooterWorld.setDynamicTriangles(shooterObstacles.dynamicTriangles);
+    const shooterBall = shooterWorld.spawnBall('local-player', [0, 0, 2.0]);
+    const shooterLoop = new FixedStepLoop(FIXED_PHYSICS_DT, 8, 0.05);
+    const shooterSim = new MultiplayerPuttSimulator();
+    shooterSim.configureHole({
+      mainPhysics: shooterWorld,
+      localBallId: 'local-player',
+      holeIndex: 0,
+      cups: [],
+      oobMinY: -4,
+      obstacleSampler: new MovingObstaclePhysics(obstacles),
+      updateVisualObstacles: (sec) => shooterObstacles.update(sec),
+      onRemotePhysicsEvent: () => {},
+    });
+    shooterSim.setMatchConfig('turn_based', false, 'alice');
+
+    const hitObstacleSec = 5.0;
+    const shooterEvents: PhysicsEvent[] = [];
+    shooterWorld.onEvent((ev) => shooterEvents.push(ev));
+
+    // Launch Alice's ball toward the moving sliding gate at t = 5.00 s
+    shooterWorld.applyBallImpulse('local-player', [0, 0, -3.4], true);
+    shooterSim.notifyLocalShotStarted(hitObstacleSec, shooterLoop);
+
+    const emittedEvent: PuttEvent = {
+      strokeId: 'alice-0-1-5000',
+      seq: 1,
+      clientId: 'alice',
+      holeIndex: 0,
+      kind: 'putt',
+      hitTimeMs: 15000,
+      obstacleTimeSec: hitObstacleSec,
+      position: [...shooterBall.position] as Vec3Tuple,
+      velocity: [...shooterBall.velocity] as Vec3Tuple,
+      lastSafePosition: [...shooterBall.lastSafePosition] as Vec3Tuple,
+      impactSpeed: 3.4,
+      sweetSpot: 1,
+      strokeCount: 1,
+    };
+
+    // Step Shooter at 90 Hz until settled
+    let shooterLiveSec = hitObstacleSec;
+    const dt90 = 1 / 90;
+    for (let f = 0; f < 900 && !shooterBall.atRest; f++) {
+      shooterLiveSec += dt90;
+      shooterSim.step(dt90, shooterLiveSec, shooterLoop);
+    }
+    expect(shooterBall.atRest).toBe(true);
+
+    // --- Spectator Bob (60 Hz Desktop, receives PuttEvent 180ms late at live time 5.18s!) ---
+    const bobObstacles = new MovingObstaclePhysics(obstacles);
+    const bobWorld = new PhysicsWorld({
+      triangles: tris,
+      cups: [],
+      oobMinY: -4,
+      ballCollisions: false,
+    });
+    bobWorld.setDynamicTriangles(bobObstacles.dynamicTriangles);
+    bobWorld.spawnBall('local-player', [1.5, 0, 2.0]);
+    const bobLoop = new FixedStepLoop(FIXED_PHYSICS_DT, 8, 0.05);
+    const bobSim = new MultiplayerPuttSimulator();
+    const bobVisualClockLog: number[] = [];
+    const bobRemoteEvents: PhysicsEvent[] = [];
+    let playbackCompleted = false;
+
+    bobWorld.onEvent((ev) => {
+      if (bobSim.isTurnBasedPlaybackActive()) {
+        bobRemoteEvents.push(ev);
+      }
+    });
+    bobSim.configureHole({
+      mainPhysics: bobWorld,
+      localBallId: 'local-player',
+      holeIndex: 0,
+      cups: [],
+      oobMinY: -4,
+      obstacleSampler: new MovingObstaclePhysics(obstacles),
+      updateVisualObstacles: (sec) => {
+        bobObstacles.update(sec);
+        bobVisualClockLog.push(sec);
+      },
+      onRemotePhysicsEvent: (ev) => bobRemoteEvents.push(ev),
+      onTurnPlaybackComplete: () => {
+        playbackCompleted = true;
+      },
+    });
+    bobSim.setMatchConfig('turn_based', false, 'bob');
+
+    // Before event arrives, Bob is at live time 5.18 s
+    let bobLiveSec = 5.18;
+    bobSim.step(1 / 60, bobLiveSec, bobLoop);
+    expect(bobSim.getClockMode()).toBe('live');
+    expect(bobSim.getVisualObstacleSec()).toBeCloseTo(5.18, 5);
+
+    // Alice's PuttEvent arrives 180 ms late -> Bob rolls rendered obstacle clock BACK to 5.00 s!
+    bobSim.ingestPuttEvents(
+      { alice: emittedEvent },
+      15180,
+      bobLiveSec,
+      bobLoop
+    );
+    expect(bobSim.getClockMode()).toBe('remote_playback');
+    expect(bobSim.isTurnBasedPlaybackActive()).toBe(true);
+    expect(bobSim.getVisualObstacleSec()).toBeCloseTo(hitObstacleSec, 6);
+    expect(bobSim.isRemoteBallMoving('alice')).toBe(true);
+    // Local 'putt' audio event fired immediately on arrival!
+    expect(bobRemoteEvents.some((e) => e.type === 'putt')).toBe(true);
+
+    // Step Bob at 60 Hz until playback completes
+    const dt60 = 1 / 60;
+    for (let f = 0; f < 600 && bobSim.isTurnBasedPlaybackActive(); f++) {
+      bobLiveSec += dt60;
+      bobSim.step(dt60, bobLiveSec, bobLoop);
+    }
+
+    expect(playbackCompleted).toBe(true);
+    expect(bobSim.getClockMode()).toBe('catch_up');
+    expect(bobSim.isRemoteBallMoving('alice')).toBe(false);
+
+    // Final resting ball position on 60 Hz Bob MUST match 90 Hz Alice to sub-millimeter precision!
+    const bobAliceSnap = bobSim.getSimulatedBalls().get('alice')!;
+    expect(bobAliceSnap.position[0]).toBeCloseTo(shooterBall.position[0], 4);
+    expect(bobAliceSnap.position[1]).toBeCloseTo(shooterBall.position[1], 4);
+    expect(bobAliceSnap.position[2]).toBeCloseTo(shooterBall.position[2], 4);
+
+    // Bob generated local bounce events matching Alice's trajectory
+    const shooterBounces = shooterEvents.filter((e) => e.type === 'bounce').length;
+    const bobBounces = bobRemoteEvents.filter((e) => e.type === 'bounce').length;
+    expect(bobBounces).toBe(shooterBounces);
+
+    // After playback finishes, Bob smoothly catches the rendered obstacle clock back up to live time!
+    for (let f = 0; f < 30 && bobSim.getClockMode() === 'catch_up'; f++) {
+      bobLiveSec += dt60;
+      bobSim.step(dt60, bobLiveSec, bobLoop);
+    }
+    expect(bobSim.getClockMode()).toBe('live');
+    expect(bobSim.getVisualObstacleSec()).toBeCloseTo(bobLiveSec, 4);
+    expect(bobVisualClockLog.length).toBeGreaterThan(10);
+  });
+
+  it('simulates Turn-Based ball-to-ball caroms locally including moving the spectator local ball', () => {
+    const tris = makeFlatGreenWithBackWall();
+    const bobWorld = new PhysicsWorld({
+      triangles: tris,
+      cups: [],
+      oobMinY: -4,
+      ballCollisions: true,
+    });
+    const bobLocalBall = bobWorld.spawnBall('local-player', [0, 0, 0.5]);
+    const bobLoop = new FixedStepLoop(FIXED_PHYSICS_DT, 8, 0.05);
+    const bobSim = new MultiplayerPuttSimulator();
+    const remoteAudioEvents: PhysicsEvent[] = [];
+
+    bobWorld.onEvent((ev) => {
+      if (bobSim.isTurnBasedPlaybackActive()) {
+        remoteAudioEvents.push(ev);
+      }
+    });
+    bobSim.configureHole({
+      mainPhysics: bobWorld,
+      localBallId: 'local-player',
+      holeIndex: 0,
+      cups: [],
+      oobMinY: -4,
+      obstacleSampler: null,
+      updateVisualObstacles: () => {},
+      onRemotePhysicsEvent: (ev) => remoteAudioEvents.push(ev),
+    });
+    bobSim.setMatchConfig('turn_based', true, 'bob');
+
+    // Alice shoots straight at Bob's resting ball at (0, BALL_RADIUS+0.001, 0.5)
+    const puttEv: PuttEvent = {
+      strokeId: 'alice-0-1-2000',
+      seq: 1,
+      clientId: 'alice',
+      holeIndex: 0,
+      kind: 'putt',
+      hitTimeMs: 2000,
+      obstacleTimeSec: 1.0,
+      position: [0, BALL_RADIUS + 0.001, 2.0],
+      velocity: [0, 0, -2.6],
+      lastSafePosition: [0, BALL_RADIUS + 0.001, 2.0],
+      impactSpeed: 2.6,
+      sweetSpot: 1,
+      strokeCount: 1,
+      otherBalls: [
+        {
+          clientId: 'bob',
+          position: [0, BALL_RADIUS + 0.001, 0.5],
+          sunk: false,
+        },
+      ],
+    };
+
+    bobSim.ingestPuttEvents({ alice: puttEv }, 2080, 1.08, bobLoop);
+    let liveSec = 1.08;
+    for (let f = 0; f < 400 && bobSim.isTurnBasedPlaybackActive(); f++) {
+      liveSec += 1 / 60;
+      bobSim.step(1 / 60, liveSec, bobLoop);
+    }
+
+    // Bob's OWN local ball should have been knocked forward toward -Z & generated a local ball_hit sound!
+    expect(remoteAudioEvents.some((e) => e.type === 'ball_hit')).toBe(true);
+    expect(bobLocalBall.position[2]).toBeLessThan(-0.5);
+    expect(bobLocalBall.atRest).toBe(true);
+  });
+
+  it('simulates Simultaneous remote putts at their own exact hit timestamps WITHOUT rolling back rendered obstacles', () => {
+    const tris = makeFlatGreenWithBackWall();
+    // Gate at z=0: at phase=0 (t=0) center x=0 (BLOCKS x=0!);
+    // at phase=PI/2 (t=PI/4 ≈ 0.785s) center x=+amplitude (OPEN at x=0!)
+    const gate: ObstacleInstance = {
+      id: 'gate-sim',
+      kind: 'sliding_gate',
+      position: [0, 0, 0],
+      yawDeg: 0,
+      pointA: [-1.6, 0, 0],
+      pointB: [1.6, 0, 0],
+      gateProportion: 0.35,
+      speed: 2.0,
+      phaseOffset: 0,
+      material: 'wood_bumper',
+    };
+
+    const visualObstacles = new MovingObstaclePhysics([gate]);
+    const mainWorld = new PhysicsWorld({
+      triangles: tris,
+      cups: [],
+      oobMinY: -4,
+      ballCollisions: false,
+    });
+    mainWorld.setDynamicTriangles(visualObstacles.dynamicTriangles);
+    mainWorld.spawnBall('local-player', [2.0, 0, 2.0]);
+    const mainLoop = new FixedStepLoop(FIXED_PHYSICS_DT, 8, 0.05);
+
+    const sim = new MultiplayerPuttSimulator();
+    const remoteSounds: Array<{ ev: PhysicsEvent; cid: string }> = [];
+    sim.configureHole({
+      mainPhysics: mainWorld,
+      localBallId: 'local-player',
+      holeIndex: 0,
+      cups: [],
+      oobMinY: -4,
+      obstacleSampler: new MovingObstaclePhysics([gate]),
+      updateVisualObstacles: (sec) => visualObstacles.update(sec),
+      onRemotePhysicsEvent: (ev, cid) => remoteSounds.push({ ev, cid }),
+    });
+    // Even if ballCollisions=true is passed, Simultaneous mode enforces false
+    sim.setMatchConfig('simultaneous', true, 'alice');
+
+    // Compute exact hit timestamps so Bob's ball arrives at z=0 when gate is BLOCKING (t ≈ PI/2 * 2 = 3.14s -> sin(2*t)=0),
+    // while Charlie's ball arrives at z=0 when gate is WIDE OPEN (t ≈ 3.927s -> sin(2*t)=+1)!
+    // At speed 3.0 m/s from z=1.5 to z=0 takes ~0.52s.
+    const tHitBob = 2.62; // reaches z=0 around t=3.14s -> sin(6.28)=0 -> gate right at x=0 (BLOCKS!)
+    const tHitCharlie = 3.41; // reaches z=0 around t=3.93s -> sin(7.85)=+1 -> gate slid away to +X (PASSES!)
+
+    // Live clock is at 3.55 s when both events arrive!
+    let liveSec = 3.55;
+    sim.step(1 / 60, liveSec, mainLoop);
+    expect(sim.getVisualObstacleSec()).toBeCloseTo(3.55, 5);
+
+    const bobEv: PuttEvent = {
+      strokeId: 'bob-0-1',
+      seq: 1,
+      clientId: 'bob',
+      holeIndex: 0,
+      kind: 'putt',
+      hitTimeMs: 10000 + tHitBob * 1000,
+      obstacleTimeSec: tHitBob,
+      position: [0, BALL_RADIUS + 0.001, 1.5],
+      velocity: [0, 0, -3.0],
+      lastSafePosition: [0, BALL_RADIUS + 0.001, 1.5],
+      impactSpeed: 3.0,
+      sweetSpot: 1,
+      strokeCount: 1,
+    };
+    const charlieEv: PuttEvent = {
+      strokeId: 'charlie-0-1',
+      seq: 1,
+      clientId: 'charlie',
+      holeIndex: 0,
+      kind: 'putt',
+      hitTimeMs: 10000 + tHitCharlie * 1000,
+      obstacleTimeSec: tHitCharlie,
+      position: [0, BALL_RADIUS + 0.001, 1.5],
+      velocity: [0, 0, -3.0],
+      lastSafePosition: [0, BALL_RADIUS + 0.001, 1.5],
+      impactSpeed: 3.0,
+      sweetSpot: 1,
+      strokeCount: 1,
+    };
+
+    sim.ingestPuttEvents(
+      { bob: bobEv, charlie: charlieEv },
+      10000 + liveSec * 1000,
+      liveSec,
+      mainLoop
+    );
+
+    // Rendered obstacle clock MUST NOT roll back in Simultaneous mode!
+    expect(sim.getClockMode()).toBe('live');
+    expect(sim.getVisualObstacleSec()).toBeCloseTo(3.55, 5);
+
+    for (let f = 0; f < 450; f++) {
+      liveSec += 1 / 60;
+      sim.step(1 / 60, liveSec, mainLoop);
+      // Rendered obstacles stay monotonically locked to live time throughout!
+      expect(sim.getVisualObstacleSec()).toBeCloseTo(liveSec, 5);
+    }
+
+    const bobFinal = sim.getSimulatedBalls().get('bob')!;
+    const charlieFinal = sim.getSimulatedBalls().get('charlie')!;
+
+    // Bob's ball bounced BACK off the closed gate (stays on +Z side!)
+    expect(bobFinal.position[2]).toBeGreaterThan(0.1);
+    // Charlie's ball rolled cleanly THROUGH the open gate onto the -Z side!
+    expect(charlieFinal.position[2]).toBeLessThan(-1.5);
+
+    // Local SFX were generated for both remote players without network sound events!
+    expect(
+      remoteSounds.some((s) => s.cid === 'bob' && s.ev.type === 'putt')
+    ).toBe(true);
+    expect(
+      remoteSounds.some((s) => s.cid === 'bob' && s.ev.type === 'bounce')
+    ).toBe(true);
+    expect(
+      remoteSounds.some((s) => s.cid === 'charlie' && s.ev.type === 'putt')
+    ).toBe(true);
+  });
+
+  it('ignores seeded pre-existing putt events on room join and handles manual reset events', () => {
+    const tris = makeFlatGreenWithBackWall();
+    const world = new PhysicsWorld({
+      triangles: tris,
+      cups: [],
+      oobMinY: -4,
+      ballCollisions: false,
+    });
+    world.spawnBall('local-player', [0, 0, 2]);
+    const loop = new FixedStepLoop(FIXED_PHYSICS_DT, 8, 0.05);
+    const sim = new MultiplayerPuttSimulator();
+    const events: PhysicsEvent[] = [];
+
+    sim.configureHole({
+      mainPhysics: world,
+      localBallId: 'local-player',
+      holeIndex: 0,
+      cups: [],
+      oobMinY: -4,
+      obstacleSampler: null,
+      updateVisualObstacles: () => {},
+      onRemotePhysicsEvent: (ev) => events.push(ev),
+    });
+    sim.setMatchConfig('simultaneous', false, 'alice');
+
+    const oldEv: PuttEvent = {
+      strokeId: 'bob-0-old',
+      seq: 1,
+      clientId: 'bob',
+      holeIndex: 0,
+      kind: 'putt',
+      hitTimeMs: 5000,
+      obstacleTimeSec: 1.0,
+      position: [0, BALL_RADIUS + 0.001, 2],
+      velocity: [0, 0, -2],
+      lastSafePosition: [0, BALL_RADIUS + 0.001, 2],
+      impactSpeed: 2,
+      sweetSpot: 1,
+      strokeCount: 1,
+    };
+
+    // Seeding prevents replaying strokes that already existed before we joined
+    sim.seedConsumedEvents({ bob: oldEv });
+    sim.ingestPuttEvents({ bob: oldEv }, 5100, 1.1, loop);
+    expect(sim.getSimulatedBalls().size).toBe(0);
+    expect(events.length).toBe(0);
+
+    // Manual reset event snaps remote ball cleanly and emits local OOB audio cue
+    const resetEv: PuttEvent = {
+      strokeId: 'bob-0-reset',
+      seq: 2,
+      clientId: 'bob',
+      holeIndex: 0,
+      kind: 'reset',
+      hitTimeMs: 6000,
+      obstacleTimeSec: 2.0,
+      position: [0.5, BALL_RADIUS + 0.001, 1.0],
+      velocity: [0, 0, 0],
+      lastSafePosition: [0.5, BALL_RADIUS + 0.001, 1.0],
+      impactSpeed: 0.4,
+      sweetSpot: 1,
+      strokeCount: 2,
+    };
+    sim.ingestPuttEvents({ bob: resetEv }, 6050, 2.05, loop);
+    const snap = sim.getSimulatedBalls().get('bob')!;
+    expect(snap.moving).toBe(false);
+    expect(snap.position[0]).toBeCloseTo(0.5, 4);
+    expect(events.some((e) => e.type === 'oob')).toBe(true);
+  });
+});

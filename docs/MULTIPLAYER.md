@@ -92,6 +92,29 @@ export interface SharedRoomState {
       lastStrokeId: string | null;
     }
   >;
+  puttEvents: Record<
+    string, // clientId
+    {
+      strokeId: string;
+      seq: number;
+      clientId: string;
+      holeIndex: number;
+      kind: 'putt' | 'drop' | 'reset';
+      hitTimeMs: number;          // Exact room.now() timestamp when strike occurred
+      obstacleTimeSec: number;    // Exact moving-obstacle clock (sec) at strike
+      position: [number, number, number];
+      velocity: [number, number, number];
+      lastSafePosition: [number, number, number];
+      impactSpeed: number;
+      sweetSpot: number;
+      strokeCount: number;
+      otherBalls?: Array<{
+        clientId: string;
+        position: [number, number, number];
+        sunk: boolean;
+      }>;
+    }
+  >;
   designer: {
     active: boolean;               // Collaborative Course Designer session active in room
     course: CourseDefinition;      // Live shared course draft
@@ -117,7 +140,7 @@ export interface SharedRoomState {
     }
   >;
 
-  // --- TRANSIENT TIER (unreliable WebRTC channel, ~20-30 Hz, never persisted) ---
+  // --- TRANSIENT TIER (unreliable WebRTC channel, ~20 Hz, never persisted) ---
   poses: Record<
     string, // clientId
     {
@@ -127,44 +150,36 @@ export interface SharedRoomState {
       putterPos?: [number, number, number];
       putterQuat?: [number, number, number, number];
       puttingActive: boolean;
-    }
-  >;
-  liveBalls: Record<
-    string, // clientId
-    {
-      t: number;
-      holeIndex: number;
-      pos: [number, number, number];
-      vel: [number, number, number];
-      moving: boolean;
+      activeAtMs?: number;
     }
   >;
 }
 ```
 
 ### Why This Mapping Works Cleanly
-- **Scores, turns, rules, and custom course payloads** live in `ordered` so every peer agrees on exact turn order, hole transitions, and final scores, with automatic broadcaster failover if the host disconnects (`room.onBroadcasterChange`).
+- **Scores, turns, rules, deterministic putt events, and custom course payloads** live in `ordered` so every peer agrees on exact turn order, hole transitions, stroke initial conditions, and final scores, with automatic broadcaster failover if the host disconnects (`room.onBroadcasterChange`).
 - **Player roster & customization** live in `eventual` (using `.at(clientId).patch(...)` so players never clobber each other's profiles).
-- **Avatar poses & rolling balls** stream over `transient` (`maxRetransmits: 0`) at 20–30 Hz with client-side dead-reckoning / interpolation—zero head-of-line blocking and minimal bandwidth.
+- **Avatar poses** stream over `transient` (`maxRetransmits: 0`) at 20 Hz with client-side interpolation—zero head-of-line blocking and minimal bandwidth. Rolling balls are NOT streamed over the network; every peer simulates every putt locally at 240 Hz from a single `PuttEvent`!
 
 ---
 
-## 4. Ball Synchronization & Collision Authority
+## 4. Deterministic Local Putt Simulation & Collision Rules
 
-### Mode A: `ballCollisions: false` (Default in Simultaneous, Optional in Turn-Based)
-- **Local Authority (Zero Input Lag):** Each player simulates their own ball locally with deterministic physics immediately on putter strike.
-- While the ball is moving, the player streams `state.transient.liveBalls.at(myClientId)` at ~25 Hz (plus immediate send on strike and bumper bounce).
-- Remote peers render remote balls smoothly using a small interpolation buffer (~60 ms) blended with local physics extrapolation.
-- When the ball comes to rest or drops in the cup, the player commits the authoritative resting position & stroke increment via `state.ordered.transaction(...)` updating both `committedBalls` and `scores`.
-- In **Turn-Based** mode, once the active player's ball settles, the broadcaster (or active player via `ordered` transaction with `{ ifUnmodified: true }`) advances `activeTurnClientId` to the player furthest from the cup who has not yet sunk (classic mini-golf honor order!).
+Instead of streaming 25 Hz ball positions or sound events over the network, the striking player emits a single authoritative `PuttEvent` (`state.ordered.puttEvents[clientId]`) containing the exact `hitTimeMs`, `obstacleTimeSec`, post-impact ball `position`/`velocity`/`lastSafePosition`, and (in Turn-Based + Collisions mode) a snapshot of `otherBalls`. Every peer simulates the putt locally at 240 Hz (`MultiplayerPuttSimulator`) and generates all putt, bounce, rim rattle, cup drop, splash, and ball-hit SFX locally for buttery-smooth 60–90+ fps visuals and audio!
 
-### Mode B: `ballCollisions: true`
-- **In Turn-Based Mode:** Only one player strikes at a time, so the striking player's local deterministic physics simulates both their ball and any resting balls it collides with! While moving, it streams `liveBalls` for every disturbed ball; once all balls come to rest, it commits all updated resting positions in one atomic `state.ordered.transaction(...)`.
-- **In Simultaneous + Collisions Mode:** The current Lobby broadcaster runs the authoritative multi-ball collision step whenever two live balls approach within `0.5 m` (or handles collision impulses authoritatively and publishes updated ball trajectories), while clients predict locally and smoothly reconcile over ~80 ms.
+### Mode A: Turn-Based Mode (Optional `ballCollisions: true | false`)
+- **Shooter (Zero Input Lag):** Immediately simulates their own putt locally in real time, advancing moving obstacles by exact `1/240 s` substeps from `obstacleTimeSec`.
+- **Spectators (Exact Rollback + Smooth Catch-Up):** When a remote peer receives the shooter's `PuttEvent` slightly delayed by network latency, `MultiplayerPuttSimulator` rolls the rendered moving obstacles back to `event.obstacleTimeSec` so windmills, sliding gates, and pendulums match the exact positions seen by the shooter! All balls (including bumped balls when `ballCollisions: true`) simulate locally at 240 Hz with local SFX. Once the shot settles, the visual obstacle clock smoothly catches back up to live `room.now()` time (`catch_up` → `live`).
+- When all balls in the shot come to rest or drop in the cup, the shooter commits authoritative resting positions (`committedBalls`, including any `disturbedBalls`), updates `scores`, and advances `activeTurnClientId` to the unfinished player furthest from the cup (honor order).
+
+### Mode B: Simultaneous Mode (and Clubhouse Practice Green — `ballCollisions` Always `false`)
+- Because multiple players can putt concurrently at different `hitTimeMs` values, the rendered moving obstacles cannot roll back without being inconsistent for other active putts—and therefore **ball-to-ball collisions are disallowed in Simultaneous mode** (enforced in `RoomStateSync`, `PhysicsWorld`, 2D UI, and 3D VR Board).
+- Each remote peer's putt runs in an isolated per-peer `PhysicsWorld` (reusing the hole's read-only static `TriangleBVH` and a shared headless `MovingObstaclePhysics` sampler) stepped at `1/240 s` starting from that putt's exact `event.obstacleTimeSec`, while the rendered moving obstacles stay smoothly locked to live time for the local player.
+- When each player's own ball settles or sinks, they commit their own `committedBalls` & `scores` entry.
 
 ### Deterministic Moving Obstacles
-- All animated obstacles (windmills, sliding gates, pendulums) compute their transform purely as a deterministic function of `room.now() - match.startTimeMs`.
-- No per-frame obstacle network traffic is needed, and every player sees the windmill blades in the exact same orientation!
+- All animated obstacles (windmills, sliding gates, pendulums) compute their transform and collider triangles purely as a deterministic function of `elapsedSec = (roomNowMs - match.startTimeMs) * 0.001` via headless `MovingObstaclePhysics`.
+- No per-frame obstacle network traffic is needed, and advancing `elapsedSec` per `1/240 s` physics substep makes trajectories bit-for-bit identical across 60 Hz desktop and 90 Hz VR headsets!
 
 ---
 

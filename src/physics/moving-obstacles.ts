@@ -24,15 +24,25 @@ interface BoxPart {
   triangles: PhysicsTriangle[];
 }
 
-interface AnimatedObstacleEntry {
-  obstacle: ObstacleInstance;
+interface PhysicsObstacleEntry {
+  kind: 'rotating_windmill' | 'sliding_gate' | 'pendulum_blocker';
+  speed: number;
+  phaseOffset: number;
+  amplitude: number;
+  pivotBasePos: Vec3Tuple;
+  rootMat: THREE.Matrix4;
+  pivotMat: THREE.Matrix4;
+  worldMat: THREE.Matrix4;
+  parts: BoxPart[];
+}
+
+interface AnimatedObstacleVisualEntry {
   root: THREE.Group;
   movingPivot: THREE.Group;
   kind: 'rotating_windmill' | 'sliding_gate' | 'pendulum_blocker';
   speed: number;
   phaseOffset: number;
   amplitude: number;
-  parts: BoxPart[];
 }
 
 // 6 faces of an axis-aligned box in local coordinates (outward CCW)
@@ -121,19 +131,16 @@ function createBoxPart(
 }
 
 /**
- * Deterministic animated course obstacles (`rotating_windmill`, `sliding_gate`,
- * `pendulum_blocker`) driven purely by `elapsedSec = (roomNowMs - matchStartTimeMs) * 0.001`.
- *
- * Updates both Three.js visuals and pre-allocated world-space `PhysicsTriangle[]`
- * buffers with ZERO per-frame heap allocations!
+ * Pure headless deterministic collider evaluator for animated obstacles
+ * (`rotating_windmill`, `sliding_gate`, `pendulum_blocker`).
+ * Creates ZERO Three.js meshes/materials and allocates ZERO objects per `update()`,
+ * so both the rendered scene AND independent Simultaneous-mode per-putt simulations
+ * can evaluate exact world-space collider triangles at any timestamp `elapsedSec`.
  */
-export class MovingObstacleController {
-  readonly group = new THREE.Group();
+export class MovingObstaclePhysics {
   readonly dynamicTriangles: PhysicsTriangle[] = [];
-  private readonly entries: AnimatedObstacleEntry[] = [];
-  private readonly disposables: Array<{ dispose(): void }> = [];
+  private readonly entries: PhysicsObstacleEntry[] = [];
 
-  // Reusable scratch math (zero per-frame allocations)
   private readonly scratchCorners: THREE.Vector3[] = Array.from(
     { length: 4 },
     () => new THREE.Vector3()
@@ -143,7 +150,183 @@ export class MovingObstacleController {
   private readonly scratchN = new THREE.Vector3();
 
   constructor(obstacles: readonly ObstacleInstance[]) {
+    for (const obs of obstacles) {
+      if (
+        obs.kind !== 'rotating_windmill' &&
+        obs.kind !== 'sliding_gate' &&
+        obs.kind !== 'pendulum_blocker'
+      ) {
+        continue;
+      }
+
+      const gateSpec =
+        obs.kind === 'sliding_gate' ? resolveSlidingGateSpec(obs) : null;
+      const rootPos: Vec3Tuple = gateSpec
+        ? [gateSpec.center[0], gateSpec.center[1], gateSpec.center[2]]
+        : [obs.position[0], obs.position[1], obs.position[2]];
+      const rootYawRad = ((gateSpec ? gateSpec.yawDeg : obs.yawDeg) * Math.PI) / 180;
+      const rootMat = new THREE.Matrix4()
+        .makeRotationY(rootYawRad)
+        .setPosition(rootPos[0], rootPos[1], rootPos[2]);
+
+      const speed = obs.speed ?? (obs.kind === 'rotating_windmill' ? 1.15 : 1.6);
+      const phaseOffset = obs.phaseOffset ?? 0;
+      const amplitude = gateSpec
+        ? gateSpec.amplitude
+        : (obs.amplitude ?? (obs.kind === 'sliding_gate' ? 0.52 : 0.72));
+      const matId: SurfaceMaterialId = obs.material ?? 'wood_bumper';
+
+      const parts: BoxPart[] = [];
+      let pivotBasePos: Vec3Tuple = [0, 0, 0];
+
+      if (obs.kind === 'rotating_windmill') {
+        const sideD = 0.36;
+        pivotBasePos = [0, 0.86, sideD * 0.5 + 0.1];
+        const armLen = 0.74;
+        const bladeW = 0.16;
+        const bladeD = 0.065;
+        const fullBladeSpan = (0.095 + armLen) * 2;
+        parts.push(
+          createBoxPart(fullBladeSpan, bladeW, bladeD, 0, 0, 0, matId),
+          createBoxPart(bladeW, fullBladeSpan, bladeD, 0, 0, 0, matId)
+        );
+      } else if (obs.kind === 'sliding_gate' && gateSpec) {
+        parts.push(
+          createBoxPart(
+            gateSpec.bladeWidth,
+            gateSpec.bladeHeight,
+            gateSpec.bladeDepth,
+            0,
+            gateSpec.bladeHeight * 0.5,
+            0,
+            matId
+          )
+        );
+      } else if (obs.kind === 'pendulum_blocker') {
+        const pivotH = 1.15;
+        pivotBasePos = [0, pivotH, 0];
+        const [bx, by, bz] = obs.size ?? [0.42, 0.18, 0.16];
+        const bobY = -(pivotH - by * 0.5 - 0.02);
+        parts.push(createBoxPart(bx, by, bz, 0, bobY, 0, matId));
+      }
+
+      for (const part of parts) {
+        for (const tri of part.triangles) {
+          this.dynamicTriangles.push(tri);
+        }
+      }
+
+      this.entries.push({
+        kind: obs.kind,
+        speed,
+        phaseOffset,
+        amplitude,
+        pivotBasePos,
+        rootMat,
+        pivotMat: new THREE.Matrix4(),
+        worldMat: new THREE.Matrix4(),
+        parts,
+      });
+    }
+
+    this.update(0);
+  }
+
+  hasObstacles(): boolean {
+    return this.entries.length > 0;
+  }
+
+  update(elapsedSec: number): void {
+    if (this.entries.length === 0) return;
+
+    for (let eIdx = 0; eIdx < this.entries.length; eIdx++) {
+      const entry = this.entries[eIdx];
+      const phase = elapsedSec * entry.speed + entry.phaseOffset;
+
+      if (entry.kind === 'rotating_windmill') {
+        entry.pivotMat
+          .makeRotationZ(phase)
+          .setPosition(
+            entry.pivotBasePos[0],
+            entry.pivotBasePos[1],
+            entry.pivotBasePos[2]
+          );
+      } else if (entry.kind === 'sliding_gate') {
+        entry.pivotMat.makeTranslation(Math.sin(phase) * entry.amplitude, 0, 0);
+      } else if (entry.kind === 'pendulum_blocker') {
+        entry.pivotMat
+          .makeRotationZ(Math.sin(phase) * entry.amplitude)
+          .setPosition(
+            entry.pivotBasePos[0],
+            entry.pivotBasePos[1],
+            entry.pivotBasePos[2]
+          );
+      }
+
+      entry.worldMat.multiplyMatrices(entry.rootMat, entry.pivotMat);
+
+      for (let pIdx = 0; pIdx < entry.parts.length; pIdx++) {
+        const part = entry.parts[pIdx];
+        let triCursor = 0;
+
+        for (let f = 0; f < BOX_FACES.length; f++) {
+          const face = BOX_FACES[f];
+          for (let c = 0; c < 4; c++) {
+            this.scratchCorners[c]
+              .set(
+                part.ox + face[c][0] * part.hx,
+                part.oy + face[c][1] * part.hy,
+                part.oz + face[c][2] * part.hz
+              )
+              .applyMatrix4(entry.worldMat);
+          }
+
+          const c0 = this.scratchCorners[0];
+          const c1 = this.scratchCorners[1];
+          const c2 = this.scratchCorners[2];
+          const c3 = this.scratchCorners[3];
+
+          this.scratchAB.subVectors(c1, c0);
+          this.scratchAC.subVectors(c2, c0);
+          this.scratchN.crossVectors(this.scratchAB, this.scratchAC).normalize();
+
+          const t1 = part.triangles[triCursor++];
+          writeVec(t1.a, c0);
+          writeVec(t1.b, c1);
+          writeVec(t1.c, c2);
+          writeVec(t1.normal, this.scratchN);
+
+          const t2 = part.triangles[triCursor++];
+          writeVec(t2.a, c0);
+          writeVec(t2.b, c2);
+          writeVec(t2.c, c3);
+          writeVec(t2.normal, this.scratchN);
+        }
+      }
+    }
+  }
+}
+
+/**
+ * Deterministic animated course obstacles (`rotating_windmill`, `sliding_gate`,
+ * `pendulum_blocker`) driven purely by `elapsedSec = (roomNowMs - matchStartTimeMs) * 0.001`.
+ *
+ * Updates both Three.js visuals and pre-allocated world-space `PhysicsTriangle[]`
+ * buffers (via `MovingObstaclePhysics`) with ZERO per-frame heap allocations!
+ */
+export class MovingObstacleController {
+  readonly group = new THREE.Group();
+  readonly physics: MovingObstaclePhysics;
+  readonly dynamicTriangles: PhysicsTriangle[];
+  private readonly obstacles: readonly ObstacleInstance[];
+  private readonly entries: AnimatedObstacleVisualEntry[] = [];
+  private readonly disposables: Array<{ dispose(): void }> = [];
+
+  constructor(obstacles: readonly ObstacleInstance[]) {
     this.group.name = 'moving-obstacles';
+    this.obstacles = obstacles;
+    this.physics = new MovingObstaclePhysics(obstacles);
+    this.dynamicTriangles = this.physics.dynamicTriangles;
 
     const woodMat = applyCameraOcclusionFade(
       new THREE.MeshLambertMaterial({
@@ -197,13 +380,11 @@ export class MovingObstacleController {
       }
 
       const movingPivot = new THREE.Group();
-      const parts: BoxPart[] = [];
       const speed = obs.speed ?? (obs.kind === 'rotating_windmill' ? 1.15 : 1.6);
       const phaseOffset = obs.phaseOffset ?? 0;
       const amplitude = gateSpec
         ? gateSpec.amplitude
         : (obs.amplitude ?? (obs.kind === 'sliding_gate' ? 0.52 : 0.72));
-      const matId: SurfaceMaterialId = obs.material ?? 'wood_bumper';
 
       if (obs.kind === 'rotating_windmill') {
         // Stylized coastal mini-golf windmill:
@@ -260,11 +441,6 @@ export class MovingObstacleController {
         armDown.castShadow = true;
         movingPivot.add(armRight, armLeft, armUp, armDown);
 
-        const fullBladeSpan = (0.095 + armLen) * 2;
-        parts.push(
-          createBoxPart(fullBladeSpan, bladeW, bladeD, 0, 0, 0, matId),
-          createBoxPart(bladeW, fullBladeSpan, bladeD, 0, 0, 0, matId)
-        );
         this.disposables.push(lintelGeo, capGeo, hubGeo, armHGeo, armVGeo);
       } else if (obs.kind === 'sliding_gate' && gateSpec) {
         const sx = gateSpec.bladeWidth;
@@ -285,7 +461,6 @@ export class MovingObstacleController {
         postR.position.set(gateSpec.postOffset, 0.12, 0);
         root.add(postL, postR);
 
-        parts.push(createBoxPart(sx, sy, sz, 0, sy * 0.5, 0, matId));
         this.disposables.push(gateGeo, postGeo);
       } else if (obs.kind === 'pendulum_blocker') {
         const pivotH = 1.15;
@@ -314,28 +489,19 @@ export class MovingObstacleController {
         bob.castShadow = true;
         movingPivot.add(bob);
 
-        parts.push(createBoxPart(bx, by, bz, 0, bobY, 0, matId));
         this.disposables.push(postGeo, beamGeo, rodGeo, bobGeo);
       }
 
       root.add(movingPivot);
       this.group.add(root);
 
-      for (const part of parts) {
-        for (const tri of part.triangles) {
-          this.dynamicTriangles.push(tri);
-        }
-      }
-
       this.entries.push({
-        obstacle: obs,
         root,
         movingPivot,
         kind: obs.kind,
         speed,
         phaseOffset,
         amplitude,
-        parts,
       });
     }
 
@@ -348,10 +514,20 @@ export class MovingObstacleController {
   }
 
   /**
+   * Creates a lightweight headless `MovingObstaclePhysics` evaluator with identical
+   * geometry & timing for independent Simultaneous-mode remote putt simulations.
+   */
+  createPhysicsSampler(): MovingObstaclePhysics {
+    return new MovingObstaclePhysics(this.obstacles);
+  }
+
+  /**
    * Deterministic transform & dynamic collider update from synchronized match time.
    */
   update(elapsedSec: number): void {
     if (this.entries.length === 0) return;
+
+    this.physics.update(elapsedSec);
 
     for (let eIdx = 0; eIdx < this.entries.length; eIdx++) {
       const entry = this.entries[eIdx];
@@ -363,48 +539,6 @@ export class MovingObstacleController {
         entry.movingPivot.position.x = Math.sin(phase) * entry.amplitude;
       } else if (entry.kind === 'pendulum_blocker') {
         entry.movingPivot.rotation.z = Math.sin(phase) * entry.amplitude;
-      }
-
-      entry.root.updateMatrixWorld(true);
-      const matWorld = entry.movingPivot.matrixWorld;
-
-      for (let pIdx = 0; pIdx < entry.parts.length; pIdx++) {
-        const part = entry.parts[pIdx];
-        let triCursor = 0;
-
-        for (let f = 0; f < BOX_FACES.length; f++) {
-          const face = BOX_FACES[f];
-          for (let c = 0; c < 4; c++) {
-            this.scratchCorners[c]
-              .set(
-                part.ox + face[c][0] * part.hx,
-                part.oy + face[c][1] * part.hy,
-                part.oz + face[c][2] * part.hz
-              )
-              .applyMatrix4(matWorld);
-          }
-
-          const c0 = this.scratchCorners[0];
-          const c1 = this.scratchCorners[1];
-          const c2 = this.scratchCorners[2];
-          const c3 = this.scratchCorners[3];
-
-          this.scratchAB.subVectors(c1, c0);
-          this.scratchAC.subVectors(c2, c0);
-          this.scratchN.crossVectors(this.scratchAB, this.scratchAC).normalize();
-
-          const t1 = part.triangles[triCursor++];
-          writeVec(t1.a, c0);
-          writeVec(t1.b, c1);
-          writeVec(t1.c, c2);
-          writeVec(t1.normal, this.scratchN);
-
-          const t2 = part.triangles[triCursor++];
-          writeVec(t2.a, c0);
-          writeVec(t2.b, c2);
-          writeVec(t2.c, c3);
-          writeVec(t2.normal, this.scratchN);
-        }
       }
     }
   }

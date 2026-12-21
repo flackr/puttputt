@@ -85,9 +85,9 @@ describe('Shared AppStore for 2D DOM & 3D VR panels', () => {
       designer: null,
       scores: {},
       committedBalls: {},
+      puttEvents: {},
       players: {},
       poses: {},
-      liveBalls: {},
       isBroadcaster: false,
       localClientId: 'alice',
     });
@@ -119,9 +119,9 @@ describe('Shared AppStore for 2D DOM & 3D VR panels', () => {
       designer: null,
       scores: {},
       committedBalls: {},
+      puttEvents: {},
       players: {},
       poses: {},
-      liveBalls: {},
       isBroadcaster: false,
       localClientId: 'alice',
     });

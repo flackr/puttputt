@@ -95,8 +95,22 @@ function buildBufferGeometryFromTriangles(
     `${Math.round(v[0] * 500)},${Math.round(v[1] * 500)},${Math.round(v[2] * 500)}`;
 
   if (normalAccum) {
+    // Area-weighted smooth vertex normals so tiny boundary triangles never pull or
+    // distort normals across sculpted mounds, bowls, and curved spline transitions.
     for (let i = 0; i < triangles.length; i++) {
       const t = triangles[i];
+      const abx = t.b[0] - t.a[0];
+      const aby = t.b[1] - t.a[1];
+      const abz = t.b[2] - t.a[2];
+      const acx = t.c[0] - t.a[0];
+      const acy = t.c[1] - t.a[1];
+      const acz = t.c[2] - t.a[2];
+      const area2 = Math.hypot(
+        aby * acz - abz * acy,
+        abz * acx - abx * acz,
+        abx * acy - aby * acx
+      );
+      const weight = Math.max(1e-6, area2);
       for (const v of [t.a, t.b, t.c]) {
         const k = vKey(v);
         let acc = normalAccum.get(k);
@@ -104,9 +118,9 @@ function buildBufferGeometryFromTriangles(
           acc = [0, 0, 0];
           normalAccum.set(k, acc);
         }
-        acc[0] += t.normal[0];
-        acc[1] += t.normal[1];
-        acc[2] += t.normal[2];
+        acc[0] += t.normal[0] * weight;
+        acc[1] += t.normal[1] * weight;
+        acc[2] += t.normal[2] * weight;
       }
     }
     for (const acc of normalAccum.values()) {
@@ -155,8 +169,8 @@ function buildBufferGeometryFromTriangles(
         let b = 0.105;
 
         // Bold directional hill-shading so sunlit slopes glow warm bright green
-        // and shaded downhill faces deepen clearly into cool forest emerald!
-        const slopeMag = Math.hypot(n[0], n[2]);
+        // and shaded downhill faces deepen clearly into cool forest emerald
+        // without high-frequency per-vertex contour aliasing ripples on deep mounds/bowls!
         const slopeSun = n[0] * sunX + n[2] * sunZ;
 
         // Crest brightening + valley darkening + strong directional sun/shadow relief
@@ -164,16 +178,9 @@ function buildBufferGeometryFromTriangles(
         const slopeTint = slopeSun * 1.15;
         const slopeShade = slopeSun < 0 ? Math.abs(slopeSun) * 0.48 : 0;
 
-        // Subtle smooth elevation contour bands every 6 cm on sloped turf (no noisy arrows)
-        const contourStrength = Math.max(0, Math.min(1, (slopeMag - 0.04) * 8));
-        const contourLine =
-          Math.pow(0.5 + 0.5 * Math.cos((v[1] / 0.06) * Math.PI * 2), 12) *
-          0.075 *
-          contourStrength;
-
-        r += elevLift * 0.72 + slopeTint * 0.65 - slopeShade * 0.14 + contourLine * 0.75;
-        g += elevLift * 0.58 + slopeTint * 0.55 - slopeShade * 0.34 + contourLine;
-        b += -elevLift * 0.08 - slopeTint * 0.1 + slopeShade * 0.18 + contourLine * 0.4;
+        r += elevLift * 0.72 + slopeTint * 0.65 - slopeShade * 0.14;
+        g += elevLift * 0.58 + slopeTint * 0.55 - slopeShade * 0.34;
+        b += -elevLift * 0.08 - slopeTint * 0.1 + slopeShade * 0.18;
 
         colors[off] = Math.max(0.012, Math.min(0.95, r));
         colors[off + 1] = Math.max(0.06, Math.min(0.96, g));
@@ -1107,7 +1114,9 @@ export function compileHole(
     surface: SurfaceMaterialId,
     bumperMaterial: SurfaceMaterialId,
     thickness: number,
-    isFlat: boolean
+    isFlat: boolean,
+    bumperWidth = 0.08,
+    bumperHeight = 0.12
   ): OpenTrackEnd => {
     const hw = width * 0.5;
     const lx = outDir[1];
@@ -1123,8 +1132,8 @@ export function compileHole(
       hasRightWall,
       surface,
       bumperMaterial,
-      bumperWidth: 0.11,
-      bumperHeight: 0.13,
+      bumperWidth,
+      bumperHeight,
       thickness,
       isFlat,
     };
@@ -1143,7 +1152,9 @@ export function compileHole(
     if (piece.kind !== 'green_pad') {
       const surface = piece.surface ?? 'fairway';
       const bumperMat = piece.bumperMaterial ?? 'wood_bumper';
-      const thickness = piece.thickness ?? 0.25;
+      const bumperWidth = piece.bumperWidth ?? 0.08;
+      const bumperHeight = piece.bumperHeight ?? 0.12;
+      const thickness = piece.thickness ?? 0.35;
       const isCurve = piece.kind === 'curve';
       const isFlat =
         piece.kind === 'straight' ||
@@ -1178,7 +1189,9 @@ export function compileHole(
               surface,
               bumperMat,
               thickness,
-              isFlat
+              isFlat,
+              bumperWidth,
+              bumperHeight
             )
           );
         } else if (s.name === 'exit' && !piece.bumperFront) {
@@ -1193,7 +1206,9 @@ export function compileHole(
               surface,
               bumperMat,
               thickness,
-              isFlat
+              isFlat,
+              bumperWidth,
+              bumperHeight
             )
           );
         }
@@ -1213,7 +1228,9 @@ export function compileHole(
     if (!spline.closed && spline.points.length >= 2) {
       const surface = spline.surface ?? 'fairway';
       const bumperMat = spline.bumperMaterial ?? 'wood_bumper';
-      const thickness = spline.thickness ?? 0.25;
+      const bumperWidth = spline.bumperWidth ?? 0.08;
+      const bumperHeight = spline.bumperHeight ?? 0.12;
+      const thickness = spline.thickness ?? 0.35;
       const p0 = spline.points[0];
       const p1 = spline.points[1];
       const pPrev = spline.points[spline.points.length - 2];
@@ -1237,7 +1254,9 @@ export function compileHole(
             surface,
             bumperMat,
             thickness,
-            startFlat
+            startFlat,
+            bumperWidth,
+            bumperHeight
           )
         );
       }
@@ -1259,7 +1278,9 @@ export function compileHole(
             surface,
             bumperMat,
             thickness,
-            endFlat
+            endFlat,
+            bumperWidth,
+            bumperHeight
           )
         );
       }
@@ -1288,6 +1309,7 @@ export function compileHole(
   //    (so exact boundary vertices are created right ON the mating plane dPlane = 0!).
   let clippedCurbs: CurbSegment[] = allCurbSegments;
   for (const clip of junctionRes.groundClips) {
+    const clipMaxDeltaY = clip.maxDeltaY ?? 0.85;
     const tris = ownerTriangles.get(clip.ownerId);
     if (tris) {
       ownerTriangles.set(
@@ -1300,7 +1322,9 @@ export function compileHole(
           clip.nz,
           clip.center,
           clip.radius,
-          false
+          false,
+          clipMaxDeltaY,
+          clip.convexPlanes
         )
       );
     }
@@ -1316,7 +1340,9 @@ export function compileHole(
           clip.nz,
           clip.center,
           clip.radius,
-          true
+          true,
+          clipMaxDeltaY,
+          clip.convexPlanes
         )
       );
     }
@@ -1324,12 +1350,14 @@ export function compileHole(
   }
 
   // 2. Height-match sloped/raised joining segments AFTER clipping so EVERY clipped boundary
-  //    vertex right at dPlane = 0 sits at EXACT targetY (0.000 mm vertical step in floor & bumper!).
+  //    vertex right at dPlane = 0 sits at EXACT parent elevation (0.000 mm vertical step in floor & bumper!).
   for (const blend of junctionRes.heightBlends) {
     const tris = ownerTriangles.get(blend.ownerId);
     const skirts = ownerSkirts.get(blend.ownerId);
     if (tris && skirts) {
-      applyHeightBlendsToOwner(tris, skirts, clippedCurbs, [blend]);
+      clippedCurbs = applyHeightBlendsToOwner(tris, skirts, clippedCurbs, [
+        blend,
+      ]);
     }
   }
 
@@ -1341,12 +1369,29 @@ export function compileHole(
     );
   }
 
-  // 4. Apply hole-wide elevation sculpt nodes across ALL existing modular pieces, splines & polygons!
+  // Include junction bridge surfaces/skirts/curbs BEFORE elevation sculpting so sculpted
+  // hills deform bridged junctions in lockstep with adjacent tracks!
+  if (junctionRes.addedSurfaceTriangles.length > 0) {
+    ownerTriangles.set('__junction_bridges__', [
+      ...junctionRes.addedSurfaceTriangles,
+    ]);
+  }
+  if (junctionRes.addedSkirtTriangles.length > 0) {
+    ownerSkirts.set('__junction_bridges__', [
+      ...junctionRes.addedSkirtTriangles,
+    ]);
+  }
+  let mergedCurbs = [
+    ...applyCurbCutouts(clippedCurbs, junctionRes.cutouts),
+    ...junctionRes.addedCurbs,
+  ];
+
+  // 4. Apply hole-wide elevation sculpt nodes across ALL existing modular pieces, splines, polygons & bridges!
   if (hole.elevationNodes && hole.elevationNodes.length > 0) {
-    clippedCurbs = applyHoleElevationSculpt(
+    mergedCurbs = applyHoleElevationSculpt(
       ownerTriangles,
       ownerSkirts,
-      clippedCurbs,
+      mergedCurbs,
       hole.elevationNodes
     );
   }
@@ -1357,13 +1402,6 @@ export function compileHole(
   for (const skirts of ownerSkirts.values()) {
     skirtTriangles.push(...skirts);
   }
-  staticTriangles.push(...junctionRes.addedSurfaceTriangles);
-  skirtTriangles.push(...junctionRes.addedSkirtTriangles);
-
-  const mergedCurbs = [
-    ...applyCurbCutouts(clippedCurbs, junctionRes.cutouts),
-    ...junctionRes.addedCurbs,
-  ];
 
   // Apply explicit two-point perimeter wall openings (from Course Designer Remove Wall tool)
   const finalCurbs =

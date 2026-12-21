@@ -46,6 +46,162 @@ function catmullRom(
   );
 }
 
+function intersectSegsXZ(
+  a0: Vec3Tuple,
+  a1: Vec3Tuple,
+  b0: Vec3Tuple,
+  b1: Vec3Tuple
+): { x: number; z: number; tA: number; tB: number; yA: number; yB: number } | null {
+  const dax = a1[0] - a0[0];
+  const daz = a1[2] - a0[2];
+  const dbx = b1[0] - b0[0];
+  const dbz = b1[2] - b0[2];
+  const det = dax * dbz - daz * dbx;
+  if (Math.abs(det) < 1e-8) return null;
+  const rx = b0[0] - a0[0];
+  const rz = b0[2] - a0[2];
+  const tA = (rx * dbz - rz * dbx) / det;
+  const tB = (rx * daz - rz * dax) / det;
+  if (tA < -1e-4 || tA > 1 + 1e-4 || tB < -1e-4 || tB > 1 + 1e-4) return null;
+  const ca = Math.max(0, Math.min(1, tA));
+  const cb = Math.max(0, Math.min(1, tB));
+  return {
+    x: a0[0] + dax * ca,
+    z: a0[2] + daz * ca,
+    tA: ca,
+    tB: cb,
+    yA: a0[1] + (a1[1] - a0[1]) * ca,
+    yB: b0[1] + (b1[1] - b0[1]) * cb,
+  };
+}
+
+/**
+ * Detects and collapses sharp-corner inner-edge swallowtail self-intersections on a
+ * spline offset polyline (`leftPts` or `rightPts`). When a spline turns tighter than
+ * its half-width, the inner offset curve reverses against the spline's forward direction
+ * and crosses itself. Snapping the inner loop vertices onto the exact intersection point
+ * lets the incoming/outgoing rails, stone skirts, and green floor pivot cleanly at the
+ * corner with zero overlap and zero inverted triangles.
+ */
+function collapseInnerEdgeCusps(
+  edgePts: Vec3Tuple[],
+  fwdDirs: ReadonlyArray<[number, number]>,
+  closed: boolean
+): void {
+  const n = edgePts.length;
+  if (n < 4) return;
+  const segCount = closed ? n : n - 1;
+  const maxSpan = closed ? Math.floor(n * 0.45) : Math.max(16, n - 2);
+
+  for (let pass = 0; pass < 16; pass++) {
+    let best: {
+      startIdx: number;
+      span: number;
+      tA: number;
+      tB: number;
+      pt: Vec3Tuple;
+    } | null = null;
+
+    for (let i = 0; i < segCount; i++) {
+      const iNext = (i + 1) % n;
+      const a0 = edgePts[i];
+      const a1 = edgePts[iNext];
+      if (Math.hypot(a1[0] - a0[0], a1[2] - a0[2]) < 1e-4) continue;
+
+      const maxJ = closed ? i + maxSpan : Math.min(segCount - 1, i + maxSpan);
+      for (let jRaw = i + 2; jRaw <= maxJ; jRaw++) {
+        const j = jRaw % n;
+        if (closed && (j === i || (j + 1) % n === i)) continue;
+        const jNext = (j + 1) % n;
+        const b0 = edgePts[j];
+        const b1 = edgePts[jNext];
+        if (Math.hypot(b1[0] - b0[0], b1[2] - b0[2]) < 1e-4) continue;
+
+        const hit = intersectSegsXZ(a0, a1, b0, b1);
+        if (!hit) continue;
+        // Skip figure-8 overpasses with large vertical separation
+        if (Math.abs(hit.yA - hit.yB) > 0.65) continue;
+
+        // Confirm this is a genuine inner-bend cusp where the offset edge reversed
+        // direction relative to the spline centerline inside the loop (i+1 .. j).
+        let hasReversal = false;
+        const span = jRaw - i;
+        for (let step = 1; step < span; step++) {
+          const k = (i + step) % n;
+          const kNext = (k + 1) % n;
+          const dx = edgePts[kNext][0] - edgePts[k][0];
+          const dz = edgePts[kNext][2] - edgePts[k][2];
+          if (dx * fwdDirs[k][0] + dz * fwdDirs[k][1] < -1e-4) {
+            hasReversal = true;
+            break;
+          }
+        }
+        if (!hasReversal) continue;
+
+        // Prefer the outermost enclosing swallowtail loop
+        if (!best || span > best.span) {
+          best = {
+            startIdx: i,
+            span,
+            tA: hit.tA,
+            tB: hit.tB,
+            pt: [hit.x, (hit.yA + hit.yB) * 0.5, hit.z],
+          };
+        }
+      }
+    }
+
+    if (!best) break;
+
+    // Snap micro-stubs within 6 cm of the intersection directly onto the corner vertex
+    // so mitered curbs never emit sub-centimeter kinks next to the corner.
+    const distToStart = Math.hypot(
+      edgePts[best.startIdx][0] - best.pt[0],
+      edgePts[best.startIdx][2] - best.pt[2]
+    );
+    const endSegNextIdx = (best.startIdx + best.span + 1) % n;
+    const distToEnd = Math.hypot(
+      edgePts[endSegNextIdx][0] - best.pt[0],
+      edgePts[endSegNextIdx][2] - best.pt[2]
+    );
+    const firstSnap = best.tA < 0.03 || distToStart < 0.06 ? 0 : 1;
+    const lastSnap =
+      best.tB > 0.97 || distToEnd < 0.06 ? best.span + 1 : best.span;
+    for (let step = firstSnap; step <= lastSnap; step++) {
+      const idx = (best.startIdx + step) % n;
+      edgePts[idx] = [best.pt[0], best.pt[1], best.pt[2]];
+    }
+
+    // Smoothly ease the inner edge elevation on both approaches (up to 3 samples / ~0.9 m)
+    // into best.pt[1] so sloped splines glide seamlessly around the collapsed corner!
+    const easeSteps = 3;
+    for (let k = 1; k <= easeSteps; k++) {
+      const idxBefore = best.startIdx + firstSnap - k;
+      if (closed || idxBefore >= 0) {
+        const idx = ((idxBefore % n) + n) % n;
+        const t = k / (easeSteps + 1);
+        const s = t * t * (3 - 2 * t);
+        edgePts[idx] = [
+          edgePts[idx][0],
+          best.pt[1] + (edgePts[idx][1] - best.pt[1]) * s,
+          edgePts[idx][2],
+        ];
+      }
+      const idxAfter = best.startIdx + lastSnap + k;
+      if (closed || idxAfter < n) {
+        const idx = ((idxAfter % n) + n) % n;
+        const t = k / (easeSteps + 1);
+        const s = t * t * (3 - 2 * t);
+        edgePts[idx] = [
+          edgePts[idx][0],
+          best.pt[1] + (edgePts[idx][1] - best.pt[1]) * s,
+          edgePts[idx][2],
+        ];
+      }
+    }
+  }
+}
+
 interface SampledFrame {
   pos: Vec3Tuple;
   right: Vec3Tuple;
@@ -169,6 +325,7 @@ export function buildSplineTrack(
 
   const leftPts: Vec3Tuple[] = [];
   const rightPts: Vec3Tuple[] = [];
+  const fwdDirs: Array<[number, number]> = [];
   for (const f of frames) {
     const hw = f.width * 0.5;
     const cosB = Math.cos(f.bankRad);
@@ -183,9 +340,35 @@ export function buildSplineTrack(
       f.pos[1] + hw * sinB,
       f.pos[2] + f.right[2] * hw * cosB,
     ]);
+    // right = (-fwdZ, 0, fwdX) => fwd = (rightZ, -rightX)
+    fwdDirs.push([f.right[2], -f.right[0]]);
   }
 
+  // Collapse inner-bend swallowtail self-intersections on sharp turns so the green
+  // floor, mitered bumper rails, and skirts meet cleanly at the exact corner intersection!
+  collapseInnerEdgeCusps(leftPts, fwdDirs, closed);
+  collapseInnerEdgeCusps(rightPts, fwdDirs, closed);
+
   const quadCount = closed ? frames.length : frames.length - 1;
+  const maxTrackWidth = frames.reduce((m, f) => Math.max(m, f.width), 0);
+  const widthCols = Math.max(2, Math.min(8, Math.ceil(maxTrackWidth / 0.45)));
+  const rowVerts: Vec3Tuple[][] = frames.map((_, i) => {
+    const l = leftPts[i];
+    const r = rightPts[i];
+    const row: Vec3Tuple[] = new Array(widthCols + 1);
+    row[0] = l;
+    row[widthCols] = r;
+    for (let c = 1; c < widthCols; c++) {
+      const t = c / widthCols;
+      row[c] = [
+        l[0] + (r[0] - l[0]) * t,
+        l[1] + (r[1] - l[1]) * t,
+        l[2] + (r[2] - l[2]) * t,
+      ];
+    }
+    return row;
+  });
+
   const leftSegOuts: Array<[number, number]> = [];
   const rightSegOuts: Array<[number, number]> = [];
   const leftOn: boolean[] = [];
@@ -199,28 +382,62 @@ export function buildSplineTrack(
     const r1 = rightPts[j];
     const l1 = leftPts[j];
 
-    pushQuad(surfaceTriangles, l0, r0, r1, l1, f.surface, true);
+    // Emit regular alternating-diagonal grid across spline width so banked curves,
+    // side-joined height blends, and sculpted mounds/bowls roll & shade ripple-free!
+    // At collapsed sharp inner corners (a0 === b0 or a1 === b1), emit a single clean fan triangle.
+    const rA = rowVerts[i];
+    const rB = rowVerts[j];
+    for (let c = 0; c < widthCols; c++) {
+      const a0 = rA[c];
+      const a1 = rA[c + 1];
+      const b1 = rB[c + 1];
+      const b0 = rB[c];
+      const degenLeft = Math.hypot(a0[0] - b0[0], a0[2] - b0[2]) < 1e-4;
+      const degenRight = Math.hypot(a1[0] - b1[0], a1[2] - b1[2]) < 1e-4;
+      if (degenLeft && degenRight) continue;
+      if (degenLeft) {
+        pushTri(surfaceTriangles, a0, a1, b1, f.surface, true);
+      } else if (degenRight) {
+        pushTri(surfaceTriangles, a0, a1, b0, f.surface, true);
+      } else if (((i + c) & 1) === 0) {
+        pushTri(surfaceTriangles, a0, a1, b1, f.surface, true);
+        pushTri(surfaceTriangles, a0, b1, b0, f.surface, true);
+      } else {
+        pushTri(surfaceTriangles, a0, a1, b0, f.surface, true);
+        pushTri(surfaceTriangles, a1, b1, b0, f.surface, true);
+      }
+    }
 
     // Exact perpendicular outward normal of each rail segment in XZ (eliminates spline gaps!)
     const ldx = l1[0] - l0[0];
     const ldz = l1[2] - l0[2];
-    const lLen = Math.hypot(ldx, ldz) || 1;
+    const lLen = Math.hypot(ldx, ldz);
+    const hasLeftSeg = lLen >= 1e-3;
     // Left outward normal = cross(up, fwd) = (ldz, -ldx)
-    const lOut: [number, number] = [ldz / lLen, -ldx / lLen];
+    const lOut: [number, number] = hasLeftSeg
+      ? [ldz / lLen, -ldx / lLen]
+      : [0, 0];
 
     const rdx = r1[0] - r0[0];
     const rdz = r1[2] - r0[2];
-    const rLen = Math.hypot(rdx, rdz) || 1;
+    const rLen = Math.hypot(rdx, rdz);
+    const hasRightSeg = rLen >= 1e-3;
     // Right outward normal = cross(fwd, up) = (-rdz, rdx)
-    const rOut: [number, number] = [-rdz / rLen, rdx / rLen];
+    const rOut: [number, number] = hasRightSeg
+      ? [-rdz / rLen, rdx / rLen]
+      : [0, 0];
 
     leftSegOuts.push(lOut);
     rightSegOuts.push(rOut);
-    leftOn.push(f.leftBumper);
-    rightOn.push(f.rightBumper);
+    leftOn.push(f.leftBumper && hasLeftSeg);
+    rightOn.push(f.rightBumper && hasRightSeg);
 
-    addEdgeSkirt(skirtTriangles, l1, l0, lOut[0], lOut[1], thickness);
-    addEdgeSkirt(skirtTriangles, r0, r1, rOut[0], rOut[1], thickness);
+    if (hasLeftSeg) {
+      addEdgeSkirt(skirtTriangles, l1, l0, lOut[0], lOut[1], thickness);
+    }
+    if (hasRightSeg) {
+      addEdgeSkirt(skirtTriangles, r0, r1, rOut[0], rOut[1], thickness);
+    }
   }
 
   // Emit canonical curb segments along all active spline edges so compileHole can
@@ -349,7 +566,9 @@ export function pointInPolygon2D(
   return inside;
 }
 
-function polygonSignedAreaXZ(verts: Array<{ x: number; z: number }>): number {
+function polygonSignedAreaXZ(
+  verts: readonly { x: number; z: number }[]
+): number {
   let area = 0;
   for (let i = 0; i < verts.length; i++) {
     const a = verts[i];
@@ -377,12 +596,614 @@ function isPointInTriangle2D(
   return !(hasNeg && hasPos);
 }
 
+function pushUpwardGridTri(
+  out: PhysicsTriangle[],
+  a: Vec3Tuple,
+  b: Vec3Tuple,
+  c: Vec3Tuple,
+  material: SurfaceMaterialId,
+  smoothSeam: boolean,
+  boostDirection?: Vec3Tuple
+): void {
+  // cross(b - a, c - a).y = (b.z - a.z)*(c.x - a.x) - (b.x - a.x)*(c.z - a.z)
+  const crossY =
+    (b[2] - a[2]) * (c[0] - a[0]) - (b[0] - a[0]) * (c[2] - a[2]);
+  if (Math.abs(crossY) < 1e-7) return;
+  const idx = out.length;
+  if (crossY > 0) {
+    pushTri(out, a, b, c, material, smoothSeam);
+  } else {
+    pushTri(out, a, c, b, material, smoothSeam);
+  }
+  if (boostDirection && out[idx]) {
+    out[idx].boostDirection = boostDirection;
+  }
+}
+
+interface GridPoint2D {
+  x: number;
+  z: number;
+}
+
+function clipPolyHalfPlane2D(
+  poly: readonly GridPoint2D[],
+  isInside: (p: GridPoint2D) => boolean,
+  intersect: (a: GridPoint2D, b: GridPoint2D) => GridPoint2D
+): GridPoint2D[] {
+  if (poly.length === 0) return [];
+  const out: GridPoint2D[] = [];
+  for (let i = 0; i < poly.length; i++) {
+    const a = poly[i];
+    const b = poly[(i + 1) % poly.length];
+    const aIn = isInside(a);
+    const bIn = isInside(b);
+    if (aIn) out.push(a);
+    if (aIn !== bIn) {
+      out.push(intersect(a, b));
+    }
+  }
+  return out;
+}
+
+function clipPoly2DToCell(
+  poly: readonly GridPoint2D[],
+  x0: number,
+  x1: number,
+  z0: number,
+  z1: number
+): GridPoint2D[] {
+  const eps = 1e-7;
+  let pts = clipPolyHalfPlane2D(
+    poly,
+    (p) => p.x >= x0 - eps,
+    (a, b) => {
+      const dx = b.x - a.x;
+      const t = Math.abs(dx) > 1e-12 ? (x0 - a.x) / dx : 0.5;
+      return { x: x0, z: a.z + (b.z - a.z) * t };
+    }
+  );
+  pts = clipPolyHalfPlane2D(
+    pts,
+    (p) => p.x <= x1 + eps,
+    (a, b) => {
+      const dx = b.x - a.x;
+      const t = Math.abs(dx) > 1e-12 ? (x1 - a.x) / dx : 0.5;
+      return { x: x1, z: a.z + (b.z - a.z) * t };
+    }
+  );
+  pts = clipPolyHalfPlane2D(
+    pts,
+    (p) => p.z >= z0 - eps,
+    (a, b) => {
+      const dz = b.z - a.z;
+      const t = Math.abs(dz) > 1e-12 ? (z0 - a.z) / dz : 0.5;
+      return { x: a.x + (b.x - a.x) * t, z: z0 };
+    }
+  );
+  pts = clipPolyHalfPlane2D(
+    pts,
+    (p) => p.z <= z1 + eps,
+    (a, b) => {
+      const dz = b.z - a.z;
+      const t = Math.abs(dz) > 1e-12 ? (z1 - a.z) / dz : 0.5;
+      return { x: a.x + (b.x - a.x) * t, z: z1 };
+    }
+  );
+
+  // Snap near-boundary coordinates cleanly to exact grid lines and deduplicate
+  const cleaned: GridPoint2D[] = [];
+  for (const p of pts) {
+    const sx =
+      Math.abs(p.x - x0) < 1e-5 ? x0 : Math.abs(p.x - x1) < 1e-5 ? x1 : p.x;
+    const sz =
+      Math.abs(p.z - z0) < 1e-5 ? z0 : Math.abs(p.z - z1) < 1e-5 ? z1 : p.z;
+    const prev = cleaned[cleaned.length - 1];
+    if (!prev || Math.hypot(sx - prev.x, sz - prev.z) > 1e-5) {
+      cleaned.push({ x: sx, z: sz });
+    }
+  }
+  while (
+    cleaned.length >= 2 &&
+    Math.hypot(
+      cleaned[0].x - cleaned[cleaned.length - 1].x,
+      cleaned[0].z - cleaned[cleaned.length - 1].z
+    ) <= 1e-5
+  ) {
+    cleaned.pop();
+  }
+  return cleaned;
+}
+
+/**
+ * Splits every edge of a 2D/3D polygon perimeter at every regular grid line
+ * `x = gx0 + ix * h` and `z = gz0 + iz * h` so perimeter skirts, curbs, and
+ * boundary grid cells share bit-identical boundary vertices (0.000 mm cracks!).
+ */
+function splitPerimeterAtGridLines<T extends { x: number; z: number; y: number }>(
+  perimeter: readonly T[],
+  gx0: number,
+  gz0: number,
+  h: number
+): T[] {
+  const out: T[] = [];
+  const n = perimeter.length;
+  for (let i = 0; i < n; i++) {
+    const a = perimeter[i];
+    const b = perimeter[(i + 1) % n];
+    const dx = b.x - a.x;
+    const dz = b.z - a.z;
+    const cuts: Array<{ t: number; snapX?: number; snapZ?: number }> = [];
+
+    if (Math.abs(dx) > 1e-6) {
+      const ixMin = Math.ceil((Math.min(a.x, b.x) - gx0) / h - 1e-6);
+      const ixMax = Math.floor((Math.max(a.x, b.x) - gx0) / h + 1e-6);
+      for (let ix = ixMin; ix <= ixMax; ix++) {
+        const gx = gx0 + ix * h;
+        const t = (gx - a.x) / dx;
+        if (t > 1e-4 && t < 1 - 1e-4) {
+          cuts.push({ t, snapX: gx });
+        }
+      }
+    }
+    if (Math.abs(dz) > 1e-6) {
+      const izMin = Math.ceil((Math.min(a.z, b.z) - gz0) / h - 1e-6);
+      const izMax = Math.floor((Math.max(a.z, b.z) - gz0) / h + 1e-6);
+      for (let iz = izMin; iz <= izMax; iz++) {
+        const gz = gz0 + iz * h;
+        const t = (gz - a.z) / dz;
+        if (t > 1e-4 && t < 1 - 1e-4) {
+          cuts.push({ t, snapZ: gz });
+        }
+      }
+    }
+
+    cuts.sort((u, v) => u.t - v.t);
+    out.push(a);
+
+    let lastT = 0;
+    for (let k = 0; k < cuts.length; k++) {
+      const c = cuts[k];
+      if (c.t - lastT < 1e-4) {
+        // Merge simultaneous X & Z grid-corner crossing onto the previous pushed point
+        const prev = out[out.length - 1];
+        if (c.snapX !== undefined) prev.x = c.snapX;
+        if (c.snapZ !== undefined) prev.z = c.snapZ;
+        continue;
+      }
+      lastT = c.t;
+      const nx = c.snapX !== undefined ? c.snapX : a.x + dx * c.t;
+      const nz = c.snapZ !== undefined ? c.snapZ : a.z + dz * c.t;
+      const ny = a.y + (b.y - a.y) * c.t;
+      out.push({ ...a, x: nx, z: nz, y: ny });
+    }
+  }
+  return out;
+}
+
+interface RegularGridRemeshResult<T extends { x: number; z: number; y: number }> {
+  triangles: PhysicsTriangle[];
+  splitPerimeter: T[];
+  spacing: number;
+}
+
+/**
+ * Remeshes an arbitrary 2D/3D polygon onto an isotropic alternating-diagonal
+ * ("Union Jack" checkerboard) regular grid with exact boundary cell clipping.
+ * Eliminates ear-clipped sliver triangles, diagonal ridges, and T-junctions so
+ * large deep sculpted mounds & bowls roll and shade smoothly with zero ripples!
+ */
+export function remeshPolygonOnRegularGrid<
+  T extends { x: number; z: number; y: number },
+>(
+  perimeter: readonly T[],
+  evalWorldVert: (x: number, z: number, baseY: number) => Vec3Tuple,
+  material: SurfaceMaterialId,
+  options: {
+    spacing: number;
+    maxCells: number;
+    smoothSeam: boolean;
+    boostDirection?: Vec3Tuple;
+    forcedBasePlane?: { ax: number; az: number; c: number };
+  }
+): RegularGridRemeshResult<T> {
+  if (perimeter.length < 3) {
+    return { triangles: [], splitPerimeter: [...perimeter], spacing: options.spacing };
+  }
+
+  let minX = Infinity;
+  let maxX = -Infinity;
+  let minZ = Infinity;
+  let maxZ = -Infinity;
+  let minY = Infinity;
+  let maxY = -Infinity;
+  for (const v of perimeter) {
+    if (v.x < minX) minX = v.x;
+    if (v.x > maxX) maxX = v.x;
+    if (v.z < minZ) minZ = v.z;
+    if (v.z > maxZ) maxZ = v.z;
+    if (v.y < minY) minY = v.y;
+    if (v.y > maxY) maxY = v.y;
+  }
+
+  const bboxW = Math.max(1e-3, maxX - minX);
+  const bboxD = Math.max(1e-3, maxZ - minZ);
+  const h = Math.max(
+    options.spacing,
+    Math.sqrt((bboxW * bboxD) / Math.max(16, options.maxCells))
+  );
+
+  const gx0 = Math.floor(minX / h) * h;
+  const gz0 = Math.floor(minZ / h) * h;
+  const nx = Math.max(1, Math.ceil((maxX - gx0) / h + 1e-6));
+  const nz = Math.max(1, Math.ceil((maxZ - gz0) / h + 1e-6));
+
+  const splitPerimeter = splitPerimeterAtGridLines(perimeter, gx0, gz0, h);
+  const poly2D: GridPoint2D[] = splitPerimeter.map((v) => ({ x: v.x, z: v.z }));
+
+  // Build O(1) planar base-Y evaluator when possible (fallback to ear-clipped barycentric)
+  let baseTrisCache: Array<[number, number, number]> | null = null;
+  let evalBaseY: (x: number, z: number) => number;
+  if (options.forcedBasePlane) {
+    const { ax, az, c } = options.forcedBasePlane;
+    evalBaseY = (x, z) => ax * x + az * z + c;
+  } else if (maxY - minY < 1e-4) {
+    const flatY = (minY + maxY) * 0.5;
+    evalBaseY = () => flatY;
+  } else {
+    baseTrisCache = triangulatePolygonXZ(perimeter);
+    evalBaseY = (x, z) => {
+      if (baseTrisCache) {
+        for (const [ia, ib, ic] of baseTrisCache) {
+          const a = perimeter[ia];
+          const b = perimeter[ib];
+          const c = perimeter[ic];
+          if (isPointInTriangle2D(x, z, a.x, a.z, b.x, b.z, c.x, c.z)) {
+            const det = (b.z - c.z) * (a.x - c.x) + (c.x - b.x) * (a.z - c.z);
+            if (Math.abs(det) > 1e-9) {
+              const wA = ((b.z - c.z) * (x - c.x) + (c.x - b.x) * (z - c.z)) / det;
+              const wB = ((c.z - a.z) * (x - c.x) + (a.x - c.x) * (z - c.z)) / det;
+              const wC = 1 - wA - wB;
+              return a.y * wA + b.y * wB + c.y * wC;
+            }
+          }
+        }
+      }
+      return (minY + maxY) * 0.5;
+    };
+  }
+
+  // Mark which grid cells are touched by any perimeter edge
+  const cellHasEdge = new Uint8Array(nx * nz);
+  for (let i = 0; i < splitPerimeter.length; i++) {
+    const a = splitPerimeter[i];
+    const b = splitPerimeter[(i + 1) % splitPerimeter.length];
+    const eMinX = Math.min(a.x, b.x) - 1e-4;
+    const eMaxX = Math.max(a.x, b.x) + 1e-4;
+    const eMinZ = Math.min(a.z, b.z) - 1e-4;
+    const eMaxZ = Math.max(a.z, b.z) + 1e-4;
+    const ix0 = Math.max(0, Math.floor((eMinX - gx0) / h));
+    const ix1 = Math.min(nx - 1, Math.floor((eMaxX - gx0) / h));
+    const iz0 = Math.max(0, Math.floor((eMinZ - gz0) / h));
+    const iz1 = Math.min(nz - 1, Math.floor((eMaxZ - gz0) / h));
+    for (let iz = iz0; iz <= iz1; iz++) {
+      for (let ix = ix0; ix <= ix1; ix++) {
+        cellHasEdge[iz * nx + ix] = 1;
+      }
+    }
+  }
+
+  // Precompute grid corner inside-polygon mask & lazy 3D vertex cache
+  const stride = nx + 1;
+  const cornerInside = new Uint8Array(stride * (nz + 1));
+  const cornerVerts: Array<Vec3Tuple | undefined> = new Array(
+    stride * (nz + 1)
+  );
+  for (let iz = 0; iz <= nz; iz++) {
+    const z = gz0 + iz * h;
+    for (let ix = 0; ix <= nx; ix++) {
+      const x = gx0 + ix * h;
+      if (pointInPolygon2D(x, z, poly2D)) {
+        cornerInside[iz * stride + ix] = 1;
+      }
+    }
+  }
+
+  const getGridCorner = (ix: number, iz: number): Vec3Tuple => {
+    const idx = iz * stride + ix;
+    let v = cornerVerts[idx];
+    if (!v) {
+      const x = gx0 + ix * h;
+      const z = gz0 + iz * h;
+      v = evalWorldVert(x, z, evalBaseY(x, z));
+      cornerVerts[idx] = v;
+    }
+    return v;
+  };
+
+  const out: PhysicsTriangle[] = [];
+  const { smoothSeam, boostDirection } = options;
+
+  for (let iz = 0; iz < nz; iz++) {
+    const z0 = gz0 + iz * h;
+    const z1 = z0 + h;
+    for (let ix = 0; ix < nx; ix++) {
+      const hasEdge = cellHasEdge[iz * nx + ix] === 1;
+      const in00 = cornerInside[iz * stride + ix] === 1;
+      const in10 = cornerInside[iz * stride + ix + 1] === 1;
+      const in11 = cornerInside[(iz + 1) * stride + ix + 1] === 1;
+      const in01 = cornerInside[(iz + 1) * stride + ix] === 1;
+
+      // Fast path 1: pure exterior cell
+      if (!hasEdge && !in00 && !in10 && !in11 && !in01) continue;
+
+      // Fast path 2: pure interior cell -> 2 isotropic alternating-diagonal triangles!
+      if (!hasEdge && in00 && in10 && in11 && in01) {
+        const p00 = getGridCorner(ix, iz);
+        const p10 = getGridCorner(ix + 1, iz);
+        const p11 = getGridCorner(ix + 1, iz + 1);
+        const p01 = getGridCorner(ix, iz + 1);
+        if (((ix + iz) & 1) === 0) {
+          pushUpwardGridTri(out, p00, p10, p11, material, smoothSeam, boostDirection);
+          pushUpwardGridTri(out, p00, p11, p01, material, smoothSeam, boostDirection);
+        } else {
+          pushUpwardGridTri(out, p00, p10, p01, material, smoothSeam, boostDirection);
+          pushUpwardGridTri(out, p10, p11, p01, material, smoothSeam, boostDirection);
+        }
+        continue;
+      }
+
+      // Boundary cell: clip polygon cleanly to exact cell box [x0, x1] x [z0, z1]
+      const x0 = gx0 + ix * h;
+      const x1 = x0 + h;
+      const clipped = clipPoly2DToCell(poly2D, x0, x1, z0, z1);
+      if (clipped.length < 3) continue;
+
+      const clippedArea = Math.abs(polygonSignedAreaXZ(clipped));
+      if (clippedArea < 1e-6) continue;
+
+      // Check for rare concave double-entry (repeated vertex / bridge edge inside one cell)
+      let hasRepeatedVert = false;
+      for (let a = 0; a < clipped.length && !hasRepeatedVert; a++) {
+        for (let b = a + 2; b < clipped.length; b++) {
+          if (
+            Math.hypot(clipped[a].x - clipped[b].x, clipped[a].z - clipped[b].z) <
+            1e-4
+          ) {
+            hasRepeatedVert = true;
+            break;
+          }
+        }
+      }
+
+      const cellTris = !hasRepeatedVert ? triangulatePolygonXZ(clipped) : [];
+      let triAreaSum = 0;
+      for (const [ia, ib, ic] of cellTris) {
+        const a = clipped[ia];
+        const b = clipped[ib];
+        const c = clipped[ic];
+        triAreaSum +=
+          0.5 * Math.abs((b.x - a.x) * (c.z - a.z) - (b.z - a.z) * (c.x - a.x));
+      }
+
+      if (
+        !hasRepeatedVert &&
+        cellTris.length > 0 &&
+        Math.abs(triAreaSum - clippedArea) <= Math.max(1e-4, clippedArea * 0.03)
+      ) {
+        const verts3D: Vec3Tuple[] = clipped.map((p) =>
+          evalWorldVert(p.x, p.z, evalBaseY(p.x, p.z))
+        );
+        for (const [ia, ib, ic] of cellTris) {
+          pushUpwardGridTri(
+            out,
+            verts3D[ia],
+            verts3D[ib],
+            verts3D[ic],
+            material,
+            smoothSeam,
+            boostDirection
+          );
+        }
+      } else {
+        // Bulletproof fallback for concave double-entry cell: clip ear-clipped base triangles
+        if (!baseTrisCache) {
+          baseTrisCache = triangulatePolygonXZ(perimeter);
+        }
+        for (const [ia, ib, ic] of baseTrisCache) {
+          const va = perimeter[ia];
+          const vb = perimeter[ib];
+          const vc = perimeter[ic];
+          if (
+            Math.max(va.x, vb.x, vc.x) < x0 - 1e-4 ||
+            Math.min(va.x, vb.x, vc.x) > x1 + 1e-4 ||
+            Math.max(va.z, vb.z, vc.z) < z0 - 1e-4 ||
+            Math.min(va.z, vb.z, vc.z) > z1 + 1e-4
+          ) {
+            continue;
+          }
+          const sub = clipPoly2DToCell(
+            [
+              { x: va.x, z: va.z },
+              { x: vb.x, z: vb.z },
+              { x: vc.x, z: vc.z },
+            ],
+            x0,
+            x1,
+            z0,
+            z1
+          );
+          if (sub.length < 3) continue;
+          const sub3D = sub.map((p) =>
+            evalWorldVert(p.x, p.z, evalBaseY(p.x, p.z))
+          );
+          for (let k = 1; k + 1 < sub3D.length; k++) {
+            pushUpwardGridTri(
+              out,
+              sub3D[0],
+              sub3D[k],
+              sub3D[k + 1],
+              material,
+              smoothSeam,
+              boostDirection
+            );
+          }
+        }
+      }
+    }
+  }
+
+  return { triangles: out, splitPerimeter, spacing: h };
+}
+
+/**
+ * Extracts a single outer boundary loop and exact fitted plane from a coplanar set
+ * of upward-facing triangles (e.g. a modular piece, polygon, or island lawn) so
+ * `applyHoleElevationSculpt` can remesh it onto a regular alternating-diagonal grid!
+ */
+function extractPlanarBoundaryLoop(tris: readonly PhysicsTriangle[]): {
+  loop: Array<{ x: number; z: number; y: number }>;
+  plane: { ax: number; az: number; c: number };
+  material: SurfaceMaterialId;
+  boostDirection?: Vec3Tuple;
+} | null {
+  if (tris.length === 0) return null;
+  const material = tris[0].material;
+  const boostDirection = tris[0].boostDirection;
+
+  // Pick largest XZ-area triangle to fit exact plane y = ax*x + az*z + c
+  let bestTri = tris[0];
+  let bestArea2 = -1;
+  let totalArea = 0;
+
+  for (const t of tris) {
+    if (t.normal[1] <= 0.35 || t.material !== material) return null;
+    if (
+      Boolean(t.boostDirection) !== Boolean(boostDirection) ||
+      (boostDirection &&
+        t.boostDirection &&
+        (Math.abs(t.boostDirection[0] - boostDirection[0]) > 1e-4 ||
+          Math.abs(t.boostDirection[2] - boostDirection[2]) > 1e-4))
+    ) {
+      return null;
+    }
+    const a2 = Math.abs(
+      (t.b[0] - t.a[0]) * (t.c[2] - t.a[2]) -
+        (t.b[2] - t.a[2]) * (t.c[0] - t.a[0])
+    );
+    totalArea += a2 * 0.5;
+    if (a2 > bestArea2) {
+      bestArea2 = a2;
+      bestTri = t;
+    }
+  }
+  if (bestArea2 < 1e-6) return null;
+
+  // Plane from normal n = (nx, ny, nz) and point p0 = bestTri.a:
+  // nx*(x - x0) + ny*(y - y0) + nz*(z - z0) = 0  =>  y = -(nx/ny)*x - (nz/ny)*z + (n·p0)/ny
+  const n = bestTri.normal;
+  const ax = -n[0] / n[1];
+  const az = -n[2] / n[1];
+  const c =
+    bestTri.a[1] - ax * bestTri.a[0] - az * bestTri.a[2];
+
+  // Verify every triangle vertex lies cleanly on this plane (within 4 mm)
+  for (const t of tris) {
+    for (const v of [t.a, t.b, t.c]) {
+      const py = ax * v[0] + az * v[2] + c;
+      if (Math.abs(v[1] - py) > 0.004) return null;
+    }
+  }
+
+  // Half-edge cancellation to isolate outer boundary edges
+  const vertCoords = new Map<string, { x: number; z: number; y: number }>();
+  const vKey = (v: Vec3Tuple): string => {
+    const k = `${Math.round(v[0] * 2000)},${Math.round(v[2] * 2000)}`;
+    if (!vertCoords.has(k)) {
+      vertCoords.set(k, { x: v[0], z: v[2], y: v[1] });
+    }
+    return k;
+  };
+
+  const edgeCounts = new Map<string, { from: string; to: string; count: number }>();
+  const addHalfEdge = (u: string, v: string) => {
+    if (u === v) return;
+    const revKey = `${v}|${u}`;
+    const rev = edgeCounts.get(revKey);
+    if (rev && rev.count > 0) {
+      rev.count--;
+      if (rev.count === 0) edgeCounts.delete(revKey);
+      return;
+    }
+    const fwdKey = `${u}|${v}`;
+    const fwd = edgeCounts.get(fwdKey);
+    if (fwd) {
+      fwd.count++;
+    } else {
+      edgeCounts.set(fwdKey, { from: u, to: v, count: 1 });
+    }
+  };
+
+  for (const t of tris) {
+    const ka = vKey(t.a);
+    const kb = vKey(t.b);
+    const kc = vKey(t.c);
+    const cross2D =
+      (t.b[0] - t.a[0]) * (t.c[2] - t.a[2]) -
+      (t.b[2] - t.a[2]) * (t.c[0] - t.a[0]);
+    if (Math.abs(cross2D) < 1e-8) continue;
+    if (cross2D > 0) {
+      addHalfEdge(ka, kb);
+      addHalfEdge(kb, kc);
+      addHalfEdge(kc, ka);
+    } else {
+      addHalfEdge(ka, kc);
+      addHalfEdge(kc, kb);
+      addHalfEdge(kb, ka);
+    }
+  }
+
+  // Build adjacency for outer boundary loop(s)
+  const nextMap = new Map<string, string>();
+  for (const e of edgeCounts.values()) {
+    if (e.count !== 1) return null; // non-manifold boundary -> skip remesh
+    if (nextMap.has(e.from)) return null; // branching vertex (figure-8) -> skip remesh
+    nextMap.set(e.from, e.to);
+  }
+  if (nextMap.size < 3) return null;
+
+  const startKey = nextMap.keys().next().value;
+  if (!startKey) return null;
+
+  const loop: Array<{ x: number; z: number; y: number }> = [];
+  const visited = new Set<string>();
+  let curr: string | undefined = startKey;
+  while (curr && !visited.has(curr)) {
+    visited.add(curr);
+    const pt = vertCoords.get(curr);
+    if (!pt) return null;
+    loop.push(pt);
+    curr = nextMap.get(curr);
+  }
+
+  // Must consume ALL boundary edges in a single closed loop (no interior holes)
+  if (curr !== startKey || visited.size !== nextMap.size || loop.length < 3) {
+    return null;
+  }
+
+  const loopArea = Math.abs(polygonSignedAreaXZ(loop));
+  if (Math.abs(loopArea - totalArea) > Math.max(0.02, totalArea * 0.02)) {
+    return null;
+  }
+
+  return { loop, plane: { ax, az, c }, material, boostDirection };
+}
+
 /**
  * Simple ear-clipping triangulation for arbitrary simple 2D polygons in XZ.
  * Works for concave and convex putting greens without external dependencies.
  */
 export function triangulatePolygonXZ(
-  rawVerts: Array<{ x: number; z: number }>
+  rawVerts: readonly { x: number; z: number }[]
 ): Array<[number, number, number]> {
   const n = rawVerts.length;
   if (n < 3) return [];
@@ -617,47 +1438,36 @@ export function buildPolygonSurface(
     oz + z,
   ];
 
-  // If elevation nodes exist, subdivide triangulated interior into smooth sub-triangles
-  if (nodes.length > 0 && (poly.subdivisionSpacing ?? 0.6) > 0) {
-    const spacing = Math.max(0.3, poly.subdivisionSpacing ?? 0.6);
-    const baseTris = triangulatePolygonXZ(sampled);
-    for (const [ia, ib, ic] of baseTris) {
-      const va = sampled[ia];
-      const vb = sampled[ib];
-      const vc = sampled[ic];
-      const edgeMax = Math.max(
-        Math.hypot(vb.x - va.x, vb.z - va.z),
-        Math.hypot(vc.x - vb.x, vc.z - vb.z),
-        Math.hypot(va.x - vc.x, va.z - vc.z)
-      );
-      const steps = Math.max(1, Math.min(12, Math.ceil(edgeMax / spacing)));
-      const triGrid: Vec3Tuple[][] = [];
-      for (let r = 0; r <= steps; r++) {
-        const row: Vec3Tuple[] = [];
-        for (let c = 0; c <= steps - r; c++) {
-          const u = r / steps;
-          const v = c / steps;
-          const w = 1 - u - v;
-          const x = va.x * w + vb.x * u + vc.x * v;
-          const z = va.z * w + vb.z * u + vc.z * v;
-          const baseY = va.y * w + vb.y * u + vc.y * v;
-          row.push(worldVert(x, z, baseY));
-        }
-        triGrid.push(row);
+  // Detect self-touching edges on the original perimeter BEFORE any grid-line splits
+  const rawSelfTouching = findSelfTouchingEdgeIndices(sampled);
+  const taggedPerimeter = sampled.map((v, idx) => ({
+    ...v,
+    wallHeightToNext: rawSelfTouching.has(idx) ? 0 : v.wallHeightToNext,
+    skirtHeightToNext: rawSelfTouching.has(idx) ? 0 : v.skirtHeightToNext,
+  }));
+
+  let perimeterForEdges = taggedPerimeter;
+
+  // If elevation nodes exist, remesh onto a regular alternating-diagonal grid so
+  // large deep mounds & bowls are completely free of ear-clipped slivers and ripples!
+  if (nodes.length > 0 && (poly.subdivisionSpacing ?? 0.36) > 0) {
+    const isBackdrop = poly.surface === 'rough' || poly.surface === 'oob';
+    const targetSpacing = Math.max(
+      0.28,
+      Math.min(isBackdrop ? 0.65 : 0.42, poly.subdivisionSpacing ?? (isBackdrop ? 0.55 : 0.36))
+    );
+    const remeshed = remeshPolygonOnRegularGrid(
+      taggedPerimeter,
+      worldVert,
+      poly.surface,
+      {
+        spacing: targetSpacing,
+        maxCells: isBackdrop ? 1200 : 1800,
+        smoothSeam: true,
       }
-      for (let r = 0; r < steps; r++) {
-        for (let c = 0; c < steps - r; c++) {
-          const p00 = triGrid[r][c];
-          const p10 = triGrid[r + 1][c];
-          const p01 = triGrid[r][c + 1];
-          pushTri(surfaceTriangles, p00, p01, p10, poly.surface, true);
-          if (c + 1 < steps - r) {
-            const p11 = triGrid[r + 1][c + 1];
-            pushTri(surfaceTriangles, p10, p01, p11, poly.surface, true);
-          }
-        }
-      }
-    }
+    );
+    surfaceTriangles.push(...remeshed.triangles);
+    perimeterForEdges = remeshed.splitPerimeter;
   } else {
     const baseTris = triangulatePolygonXZ(sampled);
     for (const [ia, ib, ic] of baseTris) {
@@ -672,24 +1482,22 @@ export function buildPolygonSurface(
   }
 
   // Perimeter skirts and continuous seamless mitered curb rails (per-edge wall & skirt heights!)
-  const areaSign = polygonSignedAreaXZ(sampled) >= 0 ? 1 : -1;
-  const selfTouching = findSelfTouchingEdgeIndices(sampled);
+  const areaSign = polygonSignedAreaXZ(perimeterForEdges) >= 0 ? 1 : -1;
   const edgeOuts: Array<[number, number]> = [];
   const worldVerts: Vec3Tuple[] = [];
   const edgeWallHeights: number[] = [];
   const edgeSkirtHeights: number[] = [];
 
-  for (let i = 0; i < sampled.length; i++) {
-    const a = sampled[i];
-    const b = sampled[(i + 1) % sampled.length];
+  for (let i = 0; i < perimeterForEdges.length; i++) {
+    const a = perimeterForEdges[i];
+    const b = perimeterForEdges[(i + 1) % perimeterForEdges.length];
     worldVerts.push(worldVert(a.x, a.z, a.y));
     const ex = b.x - a.x;
     const ez = b.z - a.z;
     const len = Math.hypot(ex, ez) || 1;
     edgeOuts.push([(areaSign * ez) / len, (-areaSign * ex) / len]);
-    const suppressed = selfTouching.has(i);
-    edgeWallHeights.push(suppressed ? 0 : a.wallHeightToNext);
-    edgeSkirtHeights.push(suppressed ? 0 : a.skirtHeightToNext);
+    edgeWallHeights.push(a.wallHeightToNext);
+    edgeSkirtHeights.push(a.skirtHeightToNext);
   }
 
   const maxSkirtDepth = edgeSkirtHeights.reduce((acc, h) => Math.max(acc, h), 0);
@@ -699,7 +1507,7 @@ export function buildPolygonSurface(
     // Unified island rock: the green rough lawn IS the top surface of the brown
     // coastal cliff, flaring smoothly outward into the ocean with NO separate top-capped
     // cylinder underneath (so deep sculpted bowls never hit a brown rock cap!).
-    const n = sampled.length;
+    const n = perimeterForEdges.length;
     const topRing: Vec3Tuple[] = new Array(n);
     const midRing: Vec3Tuple[] = new Array(n);
     const botRing: Vec3Tuple[] = new Array(n);
@@ -785,8 +1593,8 @@ export function buildPolygonSurface(
       }
     }
   } else {
-    for (let i = 0; i < sampled.length; i++) {
-      const next = (i + 1) % sampled.length;
+    for (let i = 0; i < perimeterForEdges.length; i++) {
+      const next = (i + 1) % perimeterForEdges.length;
       if (edgeSkirtHeights[i] > 0.001) {
         addEdgeSkirt(
           skirtTriangles,
@@ -856,23 +1664,97 @@ export function applyHoleElevationSculpt(
   const roughOwnerIds = new Set<string>();
 
   for (const [ownerId, tris] of ownerTriangles.entries()) {
-    const out: PhysicsTriangle[] = [];
-    for (const t of tris) {
-      const minX = Math.min(t.a[0], t.b[0], t.c[0]);
-      const maxX = Math.max(t.a[0], t.b[0], t.c[0]);
-      const minZ = Math.min(t.a[2], t.b[2], t.c[2]);
-      const maxZ = Math.max(t.a[2], t.b[2], t.c[2]);
+    // Partition into playable upward-facing triangles vs non-playable/vertical triangles
+    const playableTris: PhysicsTriangle[] = [];
+    const otherTris: PhysicsTriangle[] = [];
+    let pMinX = Infinity;
+    let pMaxX = -Infinity;
+    let pMinZ = Infinity;
+    let pMaxZ = -Infinity;
+    let isRoughOwner = false;
 
-      const isGroundBackdrop = t.material === 'rough' || t.material === 'oob';
-      if (isGroundBackdrop) {
+    for (const t of tris) {
+      if (t.material === 'rough' || t.material === 'oob') {
+        isRoughOwner = true;
         roughOwnerIds.add(ownerId);
       }
       const isPlayableTop =
         t.normal[1] > 0.35 &&
         t.material !== 'wood_bumper' &&
         t.material !== 'stone';
+      if (isPlayableTop) {
+        playableTris.push(t);
+        pMinX = Math.min(pMinX, t.a[0], t.b[0], t.c[0]);
+        pMaxX = Math.max(pMaxX, t.a[0], t.b[0], t.c[0]);
+        pMinZ = Math.min(pMinZ, t.a[2], t.b[2], t.c[2]);
+        pMaxZ = Math.max(pMaxZ, t.a[2], t.b[2], t.c[2]);
+      } else {
+        otherTris.push(t);
+      }
+    }
 
-      if (!isPlayableTop || !overlapsAnyNode(minX, maxX, minZ, maxZ)) {
+    if (
+      playableTris.length === 0 ||
+      !overlapsAnyNode(pMinX, pMaxX, pMinZ, pMaxZ)
+    ) {
+      continue;
+    }
+
+    if (isRoughOwner) {
+      const hasLoweringNode = nodes.some(
+        (n) =>
+          n.deltaY < -1e-4 &&
+          pMaxX >= n.x - n.radius &&
+          pMinX <= n.x + n.radius &&
+          pMaxZ >= n.z - n.radius &&
+          pMinZ <= n.z + n.radius
+      );
+      if (!hasLoweringNode) {
+        continue;
+      }
+    }
+
+    // Fast, ripple-free path: if this owner's playable surface is a single planar
+    // region (all polygons, green pads, straight/curve/ramp pieces, island lawns),
+    // remesh it onto a regular alternating-diagonal grid BEFORE displacing heights!
+    const planar = extractPlanarBoundaryLoop(playableTris);
+    if (planar) {
+      const evalPlanarDelta = (x: number, z: number): number => {
+        const dy = evalElevation(x, z, nodes);
+        if (isRoughOwner) {
+          return dy < -1e-4 ? dy * 1.12 - Math.min(0.04, -dy * 0.35) : 0;
+        }
+        return dy;
+      };
+      const remeshed = remeshPolygonOnRegularGrid(
+        planar.loop,
+        (x, z, baseY) => [x, baseY + evalPlanarDelta(x, z), z],
+        planar.material,
+        {
+          spacing: isRoughOwner ? 0.52 : spacing,
+          maxCells: isRoughOwner ? 1200 : 1800,
+          smoothSeam: true,
+          boostDirection: planar.boostDirection,
+          forcedBasePlane: planar.plane,
+        }
+      );
+      if (remeshed.triangles.length > 0) {
+        ownerTriangles.set(ownerId, [...otherTris, ...remeshed.triangles]);
+        continue;
+      }
+    }
+
+    // Fallback for non-planar meshes (e.g. curved/banked splines, which already have
+    // regular width-subdivided alternating-diagonal grids!)
+    const out: PhysicsTriangle[] = [...otherTris];
+    for (const t of playableTris) {
+      const minX = Math.min(t.a[0], t.b[0], t.c[0]);
+      const maxX = Math.max(t.a[0], t.b[0], t.c[0]);
+      const minZ = Math.min(t.a[2], t.b[2], t.c[2]);
+      const maxZ = Math.max(t.a[2], t.b[2], t.c[2]);
+
+      const isGroundBackdrop = t.material === 'rough' || t.material === 'oob';
+      if (!overlapsAnyNode(minX, maxX, minZ, maxZ)) {
         out.push(t);
         continue;
       }
@@ -909,7 +1791,10 @@ export function applyHoleElevationSculpt(
         Math.hypot(t.a[0] - t.c[0], t.a[2] - t.c[2])
       );
       const maxSteps = isGroundBackdrop ? 32 : 12;
-      const steps = Math.max(1, Math.min(maxSteps, Math.ceil(edgeMax / spacing)));
+      const steps =
+        edgeMax > 0.55
+          ? Math.max(1, Math.min(maxSteps, Math.ceil(edgeMax / spacing)))
+          : 1;
       if (steps === 1) {
         const na: Vec3Tuple = [
           t.a[0],
@@ -1008,7 +1893,7 @@ export function applyHoleElevationSculpt(
         Math.hypot(s.c[0] - s.b[0], s.c[2] - s.b[2]),
         Math.hypot(s.a[0] - s.c[0], s.a[2] - s.c[2])
       );
-      const steps = Math.max(1, Math.min(16, Math.ceil(edgeXZ / 0.45)));
+      const steps = Math.max(1, Math.min(20, Math.ceil(edgeXZ / 0.36)));
       if (steps === 1) {
         pushTri(
           nextSkirts,
@@ -1064,7 +1949,7 @@ export function applyHoleElevationSculpt(
       continue;
     }
     const len = Math.hypot(seg.p1[0] - seg.p0[0], seg.p1[2] - seg.p0[2]);
-    const parts = Math.max(1, Math.min(12, Math.ceil(len / 0.45)));
+    const parts = Math.max(1, Math.min(16, Math.ceil(len / 0.36)));
     for (let k = 0; k < parts; k++) {
       const t0 = k / parts;
       const t1 = (k + 1) / parts;

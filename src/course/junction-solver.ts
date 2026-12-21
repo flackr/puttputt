@@ -41,6 +41,13 @@ export interface CurbCutout {
   y: number;
 }
 
+export interface HalfPlane2D {
+  px: number;
+  pz: number;
+  nx: number;
+  nz: number;
+}
+
 export interface PlaneClipZone {
   ownerId: string;
   px: number;
@@ -49,12 +56,22 @@ export interface PlaneClipZone {
   nz: number;
   center: Vec3Tuple;
   radius: number;
+  maxDeltaY?: number;
+  /**
+   * When clipping against a convex curved parent wall, holds each outward wall plane.
+   * Keeps the UNION of outward half-planes (`d_k >= 0` for at least one k) and removes
+   * only the interior convex region (`d_k < 0` for all k), preventing tangent planes
+   * from chopping away valid branch floor/curbs/skirts along curved edges!
+   */
+  convexPlanes?: HalfPlane2D[];
 }
 
 /**
  * Smoothly blends `ownerId`'s floor, curb base, and skirt top heights to `targetY`
- * right along the mating boundary plane `(x - px)*nx + (z - pz)*nz = 0`, ramping
- * back to `ownerId`'s natural sloped/raised height over `blendDist` meters.
+ * (or a spatially-varying `targetYFn(x, z)` along a sloped/curved parent wall)
+ * right along the mating boundary plane `(x - px)*nx + (z - pz)*nz = 0` (or
+ * `signedDistFn(x, z) = 0`), ramping back to `ownerId`'s natural height over
+ * `blendDist` meters.
  */
 export interface HeightBlendZone {
   ownerId: string;
@@ -63,6 +80,10 @@ export interface HeightBlendZone {
   nx: number;
   nz: number;
   targetY: number;
+  targetYFn?: (x: number, z: number) => number;
+  signedDistFn?: (x: number, z: number) => number;
+  /** Unit XZ direction moving inward along ownerId away from the junction (prevents artificial side-bank on angled joins). */
+  inwardDir?: [number, number];
   blendDist: number;
   center: Vec3Tuple;
   radius: number;
@@ -165,6 +186,329 @@ function projectPointToSegXZ(
 }
 
 /**
+ * Collects the ordered, contiguous polyline of curb segments along `bestWall`'s
+ * side of `bestWall.ownerId` within `maxRadius` of `center`, so sloped & curved
+ * parent splines can be sampled, intersected, cut out, and blended seamlessly.
+ */
+function collectWallChain(
+  bestWall: CurbSegment,
+  curbs: readonly CurbSegment[],
+  center: Vec3Tuple,
+  maxRadius: number
+): CurbSegment[] {
+  const maxRSq = maxRadius * maxRadius;
+  const candidates: CurbSegment[] = [];
+  for (const seg of curbs) {
+    if (seg.ownerId !== bestWall.ownerId) continue;
+    if (seg === bestWall) continue;
+    const dotOut = seg.out[0] * bestWall.out[0] + seg.out[1] * bestWall.out[1];
+    if (dotOut < 0.25) continue;
+    const mx = (seg.p0[0] + seg.p1[0]) * 0.5;
+    const mz = (seg.p0[2] + seg.p1[2]) * 0.5;
+    const dx = mx - center[0];
+    const dz = mz - center[2];
+    if (dx * dx + dz * dz > maxRSq) continue;
+    candidates.push(seg);
+  }
+
+  const used = new Set<CurbSegment>();
+  const chain: CurbSegment[] = [bestWall];
+
+  const ptMatch = (a: Vec3Tuple, b: Vec3Tuple): boolean => {
+    const dx = a[0] - b[0];
+    const dz = a[2] - b[2];
+    return dx * dx + dz * dz <= 0.08 * 0.08 && Math.abs(a[1] - b[1]) <= 0.35;
+  };
+
+  // Extend forward from chain[chain.length - 1].p1
+  while (chain.length < 32) {
+    const tail = chain[chain.length - 1];
+    let found: CurbSegment | null = null;
+    let flip = false;
+    for (const seg of candidates) {
+      if (used.has(seg)) continue;
+      if (ptMatch(tail.p1, seg.p0)) {
+        found = seg;
+        flip = false;
+        break;
+      }
+      if (ptMatch(tail.p1, seg.p1)) {
+        found = seg;
+        flip = true;
+        break;
+      }
+    }
+    if (!found) break;
+    used.add(found);
+    chain.push(flip ? { ...found, p0: found.p1, p1: found.p0 } : found);
+  }
+
+  // Extend backward from chain[0].p0
+  while (chain.length < 32) {
+    const head = chain[0];
+    let found: CurbSegment | null = null;
+    let flip = false;
+    for (const seg of candidates) {
+      if (used.has(seg)) continue;
+      if (ptMatch(head.p0, seg.p1)) {
+        found = seg;
+        flip = false;
+        break;
+      }
+      if (ptMatch(head.p0, seg.p0)) {
+        found = seg;
+        flip = true;
+        break;
+      }
+    }
+    if (!found) break;
+    used.add(found);
+    chain.unshift(flip ? { ...found, p0: found.p1, p1: found.p0 } : found);
+  }
+
+  return chain;
+}
+
+function buildWallChainEvaluator(chain: readonly CurbSegment[]): {
+  sampleY: (x: number, z: number) => number;
+  signedDist: (x: number, z: number) => number;
+} {
+  const sampleY = (x: number, z: number): number => {
+    let bestIdx = 0;
+    let bestT = 0;
+    let bestDistSq = Infinity;
+    for (let i = 0; i < chain.length; i++) {
+      const p = projectPointToSegXZ(x, z, chain[i].p0, chain[i].p1);
+      if (p.distSq < bestDistSq) {
+        bestDistSq = p.distSq;
+        bestIdx = i;
+        bestT = p.t;
+      }
+    }
+    const seg = chain[bestIdx];
+    let tEval = bestT;
+    if (
+      (bestIdx === 0 && bestT <= 1e-4) ||
+      (bestIdx === chain.length - 1 && bestT >= 1 - 1e-4)
+    ) {
+      const dx = seg.p1[0] - seg.p0[0];
+      const dz = seg.p1[2] - seg.p0[2];
+      const lenSq = dx * dx + dz * dz;
+      if (lenSq > 1e-9) {
+        const rawT = ((x - seg.p0[0]) * dx + (z - seg.p0[2]) * dz) / lenSq;
+        tEval = Math.max(-1.5, Math.min(2.5, rawT));
+      }
+    }
+    return seg.p0[1] + tEval * (seg.p1[1] - seg.p0[1]);
+  };
+
+  const signedDist = (x: number, z: number): number => {
+    let bestIdx = 0;
+    let bestT = 0;
+    let bestDistSq = Infinity;
+    let bestProj: Vec3Tuple = chain[0].p0;
+    for (let i = 0; i < chain.length; i++) {
+      const p = projectPointToSegXZ(x, z, chain[i].p0, chain[i].p1);
+      if (p.distSq < bestDistSq) {
+        bestDistSq = p.distSq;
+        bestIdx = i;
+        bestT = p.t;
+        bestProj = p.proj;
+      }
+    }
+    const seg = chain[bestIdx];
+    if (bestT > 1e-4 && bestT < 1 - 1e-4) {
+      return (x - seg.p0[0]) * seg.out[0] + (z - seg.p0[2]) * seg.out[1];
+    }
+    if (bestIdx === 0 && bestT <= 1e-4) {
+      return (x - seg.p0[0]) * seg.out[0] + (z - seg.p0[2]) * seg.out[1];
+    }
+    if (bestIdx === chain.length - 1 && bestT >= 1 - 1e-4) {
+      return (x - seg.p1[0]) * seg.out[0] + (z - seg.p1[2]) * seg.out[1];
+    }
+    // Internal joint vertex between two adjacent chain segments: use bisector normal
+    const neighbor =
+      bestT <= 1e-4 ? chain[bestIdx - 1] : chain[bestIdx + 1];
+    const ox = seg.out[0] + neighbor.out[0];
+    const oz = seg.out[1] + neighbor.out[1];
+    const dot = (x - bestProj[0]) * ox + (z - bestProj[2]) * oz;
+    const dist = Math.sqrt(bestDistSq);
+    return dot >= 0 ? dist : -dist;
+  };
+
+  return { sampleY, signedDist };
+}
+
+function intersectRayWithWallChain(
+  origin: Vec3Tuple,
+  dir: [number, number],
+  chain: readonly CurbSegment[],
+  fallbackSeg: CurbSegment,
+  sampleY: (x: number, z: number) => number,
+  maxExtend: number
+): { point: Vec3Tuple; tA: number; chainPos: number } | null {
+  let best: { point: Vec3Tuple; tA: number; chainPos: number } | null = null;
+
+  for (let i = 0; i < chain.length; i++) {
+    const seg = chain[i];
+    const dx = seg.p1[0] - seg.p0[0];
+    const dz = seg.p1[2] - seg.p0[2];
+    const segLen = Math.hypot(dx, dz);
+    if (segLen < 1e-5) continue;
+    const segDir: [number, number] = [dx / segLen, dz / segLen];
+    const hit = intersectLinesXZ(origin, dir, seg.p0, segDir);
+    if (!hit) continue;
+    const tSeg = hit.tB / segLen;
+    if (tSeg < -0.02 || tSeg > 1.02) continue;
+    if (Math.abs(hit.tA) > maxExtend) continue;
+    const tClamped = Math.max(0, Math.min(1, tSeg));
+    const y = seg.p0[1] + tClamped * (seg.p1[1] - seg.p0[1]);
+    if (!best || Math.abs(hit.tA) < Math.abs(best.tA)) {
+      best = {
+        point: [hit.point[0], y, hit.point[2]],
+        tA: hit.tA,
+        chainPos: i + tClamped,
+      };
+    }
+  }
+
+  if (best) return best;
+
+  // Fallback to extending the closest straight line (e.g. short single-segment modular wall)
+  const wDx = fallbackSeg.p1[0] - fallbackSeg.p0[0];
+  const wDz = fallbackSeg.p1[2] - fallbackSeg.p0[2];
+  const wLen = Math.hypot(wDx, wDz);
+  if (wLen < 1e-5) return null;
+  const hit = intersectLinesXZ(
+    origin,
+    dir,
+    fallbackSeg.p0,
+    [wDx / wLen, wDz / wLen]
+  );
+  if (!hit || Math.abs(hit.tA) > maxExtend) return null;
+  const fallbackIdx = Math.max(0, chain.indexOf(fallbackSeg));
+  const y = sampleY(hit.point[0], hit.point[2]);
+  return {
+    point: [hit.point[0], y, hit.point[2]],
+    tA: hit.tA,
+    chainPos: fallbackIdx + hit.tB / wLen,
+  };
+}
+
+function extractChainPolylineBetween(
+  chain: readonly CurbSegment[],
+  hitA: { point: Vec3Tuple; chainPos: number },
+  hitB: { point: Vec3Tuple; chainPos: number }
+): Vec3Tuple[] {
+  const pts: Vec3Tuple[] = [[...hitA.point]];
+  const forward = hitB.chainPos >= hitA.chainPos;
+  if (forward) {
+    const startIdx = Math.floor(hitA.chainPos) + 1;
+    const endIdx = Math.ceil(hitB.chainPos) - 1;
+    for (let k = Math.max(1, startIdx); k <= Math.min(chain.length - 1, endIdx); k++) {
+      const v = chain[k].p0;
+      const prev = pts[pts.length - 1];
+      if (Math.hypot(v[0] - prev[0], v[2] - prev[2]) > 0.015) {
+        pts.push([...v]);
+      }
+    }
+  } else {
+    const startIdx = Math.ceil(hitA.chainPos) - 1;
+    const endIdx = Math.floor(hitB.chainPos) + 1;
+    for (let k = Math.min(chain.length - 1, startIdx); k >= Math.max(1, endIdx); k--) {
+      const v = chain[k].p0;
+      const prev = pts[pts.length - 1];
+      if (Math.hypot(v[0] - prev[0], v[2] - prev[2]) > 0.015) {
+        pts.push([...v]);
+      }
+    }
+  }
+  const last = pts[pts.length - 1];
+  if (Math.hypot(hitB.point[0] - last[0], hitB.point[2] - last[2]) > 0.005) {
+    pts.push([...hitB.point]);
+  } else {
+    pts[pts.length - 1] = [...hitB.point];
+  }
+  return pts;
+}
+
+/**
+ * Finds exact XZ crossing points where straight segment `[segA, segB]` intersects
+ * the polyline `chainPts`, sorted along `[segA, segB]` (`tEdge in [0, 1]`).
+ */
+function findSegmentChainCrossings(
+  segA: Vec3Tuple,
+  segB: Vec3Tuple,
+  chainPts: readonly Vec3Tuple[]
+): Array<{ point: Vec3Tuple; tEdge: number; chainPos: number }> {
+  const edx = segB[0] - segA[0];
+  const edz = segB[2] - segA[2];
+  const eLen = Math.hypot(edx, edz);
+  if (eLen < 1e-5 || chainPts.length < 2) return [];
+  const eDir: [number, number] = [edx / eLen, edz / eLen];
+
+  const hits: Array<{ point: Vec3Tuple; tEdge: number; chainPos: number }> = [];
+  for (let k = 0; k + 1 < chainPts.length; k++) {
+    const c0 = chainPts[k];
+    const c1 = chainPts[k + 1];
+    const cdx = c1[0] - c0[0];
+    const cdz = c1[2] - c0[2];
+    const cLen = Math.hypot(cdx, cdz);
+    if (cLen < 1e-5) continue;
+    const hit = intersectLinesXZ(segA, eDir, c0, [cdx / cLen, cdz / cLen]);
+    if (!hit) continue;
+    const tEdge = hit.tA / eLen;
+    const tSeg = hit.tB / cLen;
+    if (tEdge < -1e-4 || tEdge > 1 + 1e-4 || tSeg < -1e-4 || tSeg > 1 + 1e-4) {
+      continue;
+    }
+    const tc = Math.max(0, Math.min(1, tSeg));
+    const y = c0[1] + tc * (c1[1] - c0[1]);
+    hits.push({
+      point: [hit.point[0], y, hit.point[2]],
+      tEdge: Math.max(0, Math.min(1, tEdge)),
+      chainPos: k + tc,
+    });
+  }
+
+  hits.sort((a, b) => a.tEdge - b.tEdge);
+  const deduped: typeof hits = [];
+  for (const h of hits) {
+    const prev = deduped[deduped.length - 1];
+    if (!prev || Math.abs(h.tEdge - prev.tEdge) > 1e-3) {
+      deduped.push(h);
+    }
+  }
+  return deduped;
+}
+
+function sliceChainPts(
+  chainPts: readonly Vec3Tuple[],
+  startPos: number,
+  startPt: Vec3Tuple,
+  endPos: number,
+  endPt: Vec3Tuple
+): Vec3Tuple[] {
+  const out: Vec3Tuple[] = [[...startPt]];
+  const lo = Math.floor(startPos) + 1;
+  const hi = Math.ceil(endPos) - 1;
+  for (let k = Math.max(1, lo); k <= Math.min(chainPts.length - 2, hi); k++) {
+    const v = chainPts[k];
+    const prev = out[out.length - 1];
+    if (Math.hypot(v[0] - prev[0], v[2] - prev[2]) > 0.01) {
+      out.push([...v]);
+    }
+  }
+  const last = out[out.length - 1];
+  if (Math.hypot(endPt[0] - last[0], endPt[2] - last[2]) > 0.005) {
+    out.push([...endPt]);
+  } else {
+    out[out.length - 1] = [...endPt];
+  }
+  return out;
+}
+
+/**
  * Resolves BOTH:
  *  1. Angled end-to-end joins (including raised/sloped angled splines joining flat segments):
  *     height-matches floor & bumper smoothly to the flat segment along the mating plane,
@@ -206,7 +550,7 @@ export function resolveHoleJunctions(
         rawA.center[2] - rawB.center[2]
       );
       const distY = Math.abs(rawA.center[1] - rawB.center[1]);
-      if (distXZ > 0.22 || distY > 0.38) continue;
+      if (distXZ > 0.25 || distY > 1.5) continue;
 
       matchedEndIndices.add(i);
       matchedEndIndices.add(j);
@@ -224,6 +568,10 @@ export function resolveHoleJunctions(
 
       // Even for near-straight joins, blend elevation if B is raised/sloped relative to flat A
       if (!endB.isFlat || distY > 0.005) {
+        const stage1BlendDist = Math.min(
+          6.0,
+          Math.max(1.6, endB.width * 0.9, distY * 2.6)
+        );
         heightBlends.push({
           ownerId: endB.ownerId,
           px: endA.center[0],
@@ -231,9 +579,10 @@ export function resolveHoleJunctions(
           nx: uA[0],
           nz: uA[1],
           targetY: flatY,
-          blendDist: Math.max(1.6, endB.width * 0.9),
+          inwardDir: vB,
+          blendDist: stage1BlendDist,
           center: [endA.center[0], flatY, endA.center[2]],
-          radius: Math.max(3.2, endB.width * 2.4),
+          radius: Math.max(stage1BlendDist + endB.width * 1.4, 3.6),
         });
       }
 
@@ -342,6 +691,7 @@ export function resolveHoleJunctions(
             nz: uA[1],
             center: flatCenterA,
             radius: Math.max(endA.width, endB.width) * 1.65,
+            maxDeltaY: Math.max(0.85, distY + 0.75),
           });
           // Bridge the non-overlapping outside-of-A corner wedge (ptA -> M -> crossOnA) at flatY
           const crossOnA = intersectLinesXZ(
@@ -415,10 +765,13 @@ export function resolveHoleJunctions(
     const endB = openEnds[i];
     const vB: [number, number] = [-endB.outDir[0], -endB.outDir[1]];
 
-    // Find closest curb segment belonging to a DIFFERENT owner where endB branches outward
+    // Find closest curb segment belonging to a DIFFERENT owner where endB branches outward.
+    // Supports joining onto sloped/elevated splines up to 2.5 m height difference while
+    // still preferring the vertically closest track when tracks stack.
     let bestWall: CurbSegment | null = null;
     let bestWallY = endB.center[1];
-    let bestDistSq = 0.28 * 0.28;
+    let bestScore = Infinity;
+    const maxXZDistSq = 0.34 * 0.34;
 
     for (const seg of curbs) {
       if (!seg.ownerId || seg.ownerId === endB.ownerId) continue;
@@ -428,13 +781,16 @@ export function resolveHoleJunctions(
         seg.p0,
         seg.p1
       );
-      if (Math.abs(proj.proj[1] - endB.center[1]) > 0.38) continue;
+      if (proj.distSq > maxXZDistSq) continue;
+      const dy = Math.abs(proj.proj[1] - endB.center[1]);
+      if (dy > 2.5) continue;
 
       const outDot = vB[0] * seg.out[0] + vB[1] * seg.out[1];
       if (outDot <= 0.22) continue;
 
-      if (proj.distSq < bestDistSq) {
-        bestDistSq = proj.distSq;
+      const score = proj.distSq + 0.04 * dy * dy;
+      if (score < bestScore) {
+        bestScore = score;
         bestWall = seg;
         bestWallY = proj.proj[1];
       }
@@ -442,54 +798,86 @@ export function resolveHoleJunctions(
 
     if (!bestWall || !bestWall.ownerId) continue;
 
-    const wDx = bestWall.p1[0] - bestWall.p0[0];
-    const wDz = bestWall.p1[2] - bestWall.p0[2];
-    const wLen = Math.hypot(wDx, wDz);
-    if (wLen < 1e-5) continue;
-    const wDir: [number, number] = [wDx / wLen, wDz / wLen];
-    const nW = bestWall.out;
+    // Collect the connected parent wall polyline so curved AND sloped parent splines
+    // match elevation continuously across the entire doorway width!
+    const wallChain = collectWallChain(
+      bestWall,
+      curbs,
+      endB.center,
+      Math.max(4.5, endB.width * 2.6)
+    );
+    const chainEval = buildWallChainEvaluator(wallChain);
 
     const leftOutB: [number, number] = [endB.outDir[1], -endB.outDir[0]];
     const rightOutB: [number, number] = [-endB.outDir[1], endB.outDir[0]];
+    const maxExtend = endB.width * 1.95;
 
-    const flatLeftB: Vec3Tuple = [endB.leftPt[0], bestWallY, endB.leftPt[2]];
-    const flatRightB: Vec3Tuple = [endB.rightPt[0], bestWallY, endB.rightPt[2]];
-
-    const hitLeft = intersectLinesXZ(flatLeftB, vB, bestWall.p0, wDir, bestWallY);
-    const hitRight = intersectLinesXZ(
-      flatRightB,
+    const hitLeft = intersectRayWithWallChain(
+      endB.leftPt,
       vB,
-      bestWall.p0,
-      wDir,
-      bestWallY
+      wallChain,
+      bestWall,
+      chainEval.sampleY,
+      maxExtend
+    );
+    const hitRight = intersectRayWithWallChain(
+      endB.rightPt,
+      vB,
+      wallChain,
+      bestWall,
+      chainEval.sampleY,
+      maxExtend
     );
     if (!hitLeft || !hitRight) continue;
 
-    const maxExtend = endB.width * 1.85;
-    if (
-      Math.abs(hitLeft.tA) > maxExtend ||
-      Math.abs(hitRight.tA) > maxExtend
-    ) {
-      continue;
+    const doorwayChain = extractChainPolylineBetween(
+      wallChain,
+      hitLeft,
+      hitRight
+    );
+
+    const chordDx = hitRight.point[0] - hitLeft.point[0];
+    const chordDz = hitRight.point[2] - hitLeft.point[2];
+    const chordLen = Math.hypot(chordDx, chordDz);
+    if (chordLen < 1e-4) continue;
+    let nChordX = -chordDz / chordLen;
+    let nChordZ = chordDx / chordLen;
+    if (nChordX * bestWall.out[0] + nChordZ * bestWall.out[1] < 0) {
+      nChordX = -nChordX;
+      nChordZ = -nChordZ;
     }
 
     const wallCenter: Vec3Tuple = [
       (hitLeft.point[0] + hitRight.point[0]) * 0.5,
-      bestWallY,
+      (hitLeft.point[1] + hitRight.point[1]) * 0.5,
       (hitLeft.point[2] + hitRight.point[2]) * 0.5,
     ];
 
-    // 1. Height-match B's floor, wooden rails, AND skirt top smoothly to `bestWallY` right at the wall plane!
+    const deltaY = Math.max(
+      Math.abs(hitLeft.point[1] - endB.leftPt[1]),
+      Math.abs(hitRight.point[1] - endB.rightPt[1]),
+      Math.abs(bestWallY - endB.center[1])
+    );
+    const branchBlendDist = Math.min(
+      6.0,
+      Math.max(1.6, endB.width * 0.9, deltaY * 2.6)
+    );
+
+    // 1. Height-match B's floor, wooden rails, AND skirt top smoothly to the parent
+    //    spline's exact spatially-varying elevation `chainEval.sampleY(x, z)`!
     const branchBlend: HeightBlendZone = {
       ownerId: endB.ownerId,
-      px: bestWall.p0[0],
-      pz: bestWall.p0[2],
-      nx: nW[0],
-      nz: nW[1],
-      targetY: bestWallY,
-      blendDist: Math.max(1.6, endB.width * 0.9),
+      px: hitLeft.point[0],
+      pz: hitLeft.point[2],
+      nx: nChordX,
+      nz: nChordZ,
+      targetY: wallCenter[1],
+      targetYFn: chainEval.sampleY,
+      signedDistFn: chainEval.signedDist,
+      inwardDir: vB,
+      blendDist: branchBlendDist,
       center: wallCenter,
-      radius: Math.max(3.4, endB.width * 2.5),
+      radius: Math.max(branchBlendDist + endB.width * 1.6, 3.8),
     };
     heightBlends.push(branchBlend);
 
@@ -511,66 +899,129 @@ export function resolveHoleJunctions(
       endB.rightPt[2],
     ];
 
-    // 2. Cut the exact doorway `[hitLeft.point, hitRight.point]` out of BOTH parent's curb AND parent's skirt!
-    cutouts.push({
-      ownerId: bestWall.ownerId,
-      a: hitLeft.point,
-      b: hitRight.point,
-      y: bestWallY,
-    });
+    // 2. Cut the exact doorway along EVERY spanned segment of the parent wall chain
+    //    so curved & sloped parent splines have zero leftover curb or skirt stubs!
+    for (let k = 0; k + 1 < doorwayChain.length; k++) {
+      const a = doorwayChain[k];
+      const b = doorwayChain[k + 1];
+      cutouts.push({
+        ownerId: bestWall.ownerId,
+        a,
+        b,
+        y: (a[1] + b[1]) * 0.5,
+      });
+    }
 
-    // 3. Exact bridge ground & wall extension on the obtuse side(s); trim acute side(s) cleanly at wall line!
-    // Find exact point where B's start edge [blendedLeftB, blendedRightB] crosses wall line
-    const dLeftWall =
-      (blendedLeftB[0] - bestWall.p0[0]) * nW[0] +
-      (blendedLeftB[2] - bestWall.p0[2]) * nW[1];
-    const dRightWall =
-      (blendedRightB[0] - bestWall.p0[0]) * nW[0] +
-      (blendedRightB[2] - bestWall.p0[2]) * nW[1];
+    // 3. Exact bridge ground & wall extension on the obtuse side(s); trim acute side(s) cleanly!
+    const dLeftWall = chainEval.signedDist(blendedLeftB[0], blendedLeftB[2]);
+    const dRightWall = chainEval.signedDist(blendedRightB[0], blendedRightB[2]);
+    const edgeCrossings = findSegmentChainCrossings(
+      blendedLeftB,
+      blendedRightB,
+      doorwayChain
+    );
 
-    if (dLeftWall >= -1e-4 && dRightWall >= -1e-4) {
-      // Entire start edge sits outside/on the wall -> fill clean quad to wall line
-      if (dLeftWall > 0.005 || dRightWall > 0.005) {
-        pushUpwardTri(
-          addedSurfaceTriangles,
-          blendedLeftB,
-          hitLeft.point,
-          hitRight.point,
-          endB.surface
-        );
-        pushUpwardTri(
-          addedSurfaceTriangles,
-          blendedLeftB,
-          hitRight.point,
-          blendedRightB,
-          endB.surface
-        );
+    if (edgeCrossings.length === 0) {
+      if (dLeftWall >= -1e-4 && dRightWall >= -1e-4) {
+        // Entire start edge sits outside/on the wall -> stitch cleanly to EVERY vertex of doorwayChain
+        if (dLeftWall > 0.005 || dRightWall > 0.005 || doorwayChain.length > 2) {
+          for (let k = 0; k + 1 < doorwayChain.length; k++) {
+            pushUpwardTri(
+              addedSurfaceTriangles,
+              blendedLeftB,
+              doorwayChain[k],
+              doorwayChain[k + 1],
+              endB.surface
+            );
+          }
+          pushUpwardTri(
+            addedSurfaceTriangles,
+            blendedLeftB,
+            doorwayChain[doorwayChain.length - 1],
+            blendedRightB,
+            endB.surface
+          );
+        }
       }
-    } else if (dLeftWall * dRightWall < 0) {
-      // Angled branch straddling the wall -> exact cross point P_cross on wall line!
-      const tCross = dLeftWall / (dLeftWall - dRightWall);
-      const pCross: Vec3Tuple = [
-        blendedLeftB[0] + (blendedRightB[0] - blendedLeftB[0]) * tCross,
-        bestWallY,
-        blendedLeftB[2] + (blendedRightB[2] - blendedLeftB[2]) * tCross,
-      ];
+    } else if (edgeCrossings.length === 1) {
+      // Single exact crossing on the straight or curved parent wall polyline!
+      const cross = edgeCrossings[0];
       if (dLeftWall > 0.005) {
-        pushUpwardTri(
-          addedSurfaceTriangles,
-          blendedLeftB,
-          hitLeft.point,
-          pCross,
-          endB.surface
+        const leftChain = sliceChainPts(
+          doorwayChain,
+          0,
+          doorwayChain[0],
+          cross.chainPos,
+          cross.point
         );
+        for (let k = 0; k + 1 < leftChain.length; k++) {
+          pushUpwardTri(
+            addedSurfaceTriangles,
+            blendedLeftB,
+            leftChain[k],
+            leftChain[k + 1],
+            endB.surface
+          );
+        }
       }
       if (dRightWall > 0.005) {
-        pushUpwardTri(
-          addedSurfaceTriangles,
-          blendedRightB,
-          hitRight.point,
-          pCross,
-          endB.surface
+        const rightChain = sliceChainPts(
+          doorwayChain,
+          cross.chainPos,
+          cross.point,
+          doorwayChain.length - 1,
+          doorwayChain[doorwayChain.length - 1]
         );
+        for (let k = 0; k + 1 < rightChain.length; k++) {
+          pushUpwardTri(
+            addedSurfaceTriangles,
+            blendedRightB,
+            rightChain[k + 1],
+            rightChain[k],
+            endB.surface
+          );
+        }
+      }
+    } else {
+      // Convex bulge poking through the middle of the branch start edge (2+ crossings):
+      // bridge each outside corner cleanly up to its exact crossing on doorwayChain!
+      const firstCross = edgeCrossings[0];
+      const lastCross = edgeCrossings[edgeCrossings.length - 1];
+      if (dLeftWall > 0.005) {
+        const leftChain = sliceChainPts(
+          doorwayChain,
+          0,
+          doorwayChain[0],
+          firstCross.chainPos,
+          firstCross.point
+        );
+        for (let k = 0; k + 1 < leftChain.length; k++) {
+          pushUpwardTri(
+            addedSurfaceTriangles,
+            blendedLeftB,
+            leftChain[k],
+            leftChain[k + 1],
+            endB.surface
+          );
+        }
+      }
+      if (dRightWall > 0.005) {
+        const rightChain = sliceChainPts(
+          doorwayChain,
+          lastCross.chainPos,
+          lastCross.point,
+          doorwayChain.length - 1,
+          doorwayChain[doorwayChain.length - 1]
+        );
+        for (let k = 0; k + 1 < rightChain.length; k++) {
+          pushUpwardTri(
+            addedSurfaceTriangles,
+            blendedRightB,
+            rightChain[k + 1],
+            rightChain[k],
+            endB.surface
+          );
+        }
       }
     }
 
@@ -610,7 +1061,7 @@ export function resolveHoleJunctions(
           ownerId: endB.ownerId,
           a: cornerPt,
           b: hit.point,
-          y: bestWallY,
+          y: (cornerPt[1] + hit.point[1]) * 0.5,
         });
       }
     };
@@ -618,15 +1069,62 @@ export function resolveHoleJunctions(
     handleBranchWall(hitLeft, blendedLeftB, leftOutB, endB.hasLeftWall);
     handleBranchWall(hitRight, blendedRightB, rightOutB, endB.hasRightWall);
 
-    // 4. Slice off ANY acute floor AND stone skirt of endB extending past wall plane into parent segment!
+    // 4. Slice off ANY acute floor AND stone skirt of endB extending past wall into parent!
+    const clipMaxDeltaY = Math.max(0.85, deltaY + 0.75);
+    const clipRadius = Math.max(2.6, endB.width * 1.9);
+    // If parent wall bows convexly outward toward endB, subtract the exact convex
+    // parent region (UNION of outward half-planes) so branch floor, curbs, and skirts
+    // stay 100% intact right up to the curved parent wall without tangent over-clipping!
+    let maxBulgeOut = 0;
+    let isConvexCurve = doorwayChain.length > 2;
+    const convexPlanes: HalfPlane2D[] = [];
+    for (let k = 1; k + 1 < doorwayChain.length; k++) {
+      const v = doorwayChain[k];
+      const bulge =
+        (v[0] - hitLeft.point[0]) * nChordX +
+        (v[2] - hitLeft.point[2]) * nChordZ;
+      if (bulge > maxBulgeOut) maxBulgeOut = bulge;
+    }
+    if (isConvexCurve && maxBulgeOut > 0.005) {
+      for (let k = 0; k + 1 < doorwayChain.length; k++) {
+        const a = doorwayChain[k];
+        const b = doorwayChain[k + 1];
+        const sdx = b[0] - a[0];
+        const sdz = b[2] - a[2];
+        const sLen = Math.hypot(sdx, sdz);
+        if (sLen < 1e-4) continue;
+        let snx = -sdz / sLen;
+        let snz = sdx / sLen;
+        if (snx * nChordX + snz * nChordZ < 0) {
+          snx = -snx;
+          snz = -snz;
+        }
+        // Verify convexity: all other chain vertices must sit on the inward (<= 0) side
+        for (let m = 0; m < doorwayChain.length; m++) {
+          const vm = doorwayChain[m];
+          const d = (vm[0] - a[0]) * snx + (vm[2] - a[2]) * snz;
+          if (d > 0.015) {
+            isConvexCurve = false;
+            break;
+          }
+        }
+        if (!isConvexCurve) break;
+        convexPlanes.push({ px: a[0], pz: a[2], nx: snx, nz: snz });
+      }
+    } else {
+      isConvexCurve = false;
+    }
+
     groundClips.push({
       ownerId: endB.ownerId,
-      px: bestWall.p0[0],
-      pz: bestWall.p0[2],
-      nx: nW[0],
-      nz: nW[1],
+      px: hitLeft.point[0],
+      pz: hitLeft.point[2],
+      nx: nChordX,
+      nz: nChordZ,
       center: wallCenter,
-      radius: Math.max(2.6, endB.width * 1.85),
+      radius: clipRadius,
+      maxDeltaY: clipMaxDeltaY,
+      ...(isConvexCurve && convexPlanes.length >= 2 ? { convexPlanes } : {}),
     });
 
     wallBranchCount++;
@@ -653,78 +1151,247 @@ function evalBlendedY(
   const dx = x - blend.center[0];
   const dz = z - blend.center[2];
   if (dx * dx + dz * dz > blend.radius * blend.radius) return y;
-  const dPlane = (x - blend.px) * blend.nx + (z - blend.pz) * blend.nz;
+  const dPlane = blend.signedDistFn
+    ? blend.signedDistFn(x, z)
+    : (x - blend.px) * blend.nx + (z - blend.pz) * blend.nz;
   if (dPlane >= blend.blendDist) return y;
-  if (dPlane <= 0) return blend.targetY;
+  const targetY = blend.targetYFn ? blend.targetYFn(x, z) : blend.targetY;
+  if (dPlane <= 0) return targetY;
   const u = dPlane / blend.blendDist;
-  const s = u * u * (3 - 2 * u);
-  return blend.targetY + (y - blend.targetY) * s;
+  const smooth = u * u * (3 - 2 * u);
+  let s = smooth;
+  if (blend.inwardDir) {
+    const dAlong =
+      (x - blend.center[0]) * blend.inwardDir[0] +
+      (z - blend.center[2]) * blend.inwardDir[1];
+    const tAlong = Math.max(0, Math.min(1, dAlong / blend.blendDist));
+    const alongSmooth = tAlong * tAlong * (3 - 2 * tAlong);
+    // On angled branches, let the lagging acute side catch up smoothly once well down
+    // the branch while keeping exact s = 0 on the mating wall and exact s = 1 at blendDist.
+    const catchup = 1 - Math.pow(1 - u, 1 + 2.2 * alongSmooth);
+    s = smooth + (catchup - smooth) * alongSmooth * 0.85;
+  }
+  return targetY + (y - targetY) * s;
 }
 
 /**
  * Smoothly adjusts an owner's floor surface triangles, curb base segments, and skirt
- * top vertices to match the flat segment's elevation right along the mating plane!
+ * vertices to match the parent segment's exact elevation (including sloped & curved
+ * parent splines!) right along the mating boundary. Automatically subdivides coarse
+ * triangles, skirts, and curb rails inside the blend zone so the smoothstep transition
+ * is silky smooth with zero vertical steps or floating skirts.
  */
 export function applyHeightBlendsToOwner(
   surfaceTris: PhysicsTriangle[],
   skirtTris: PhysicsTriangle[],
   curbs: CurbSegment[],
   blends: readonly HeightBlendZone[]
-): void {
-  if (blends.length === 0) return;
+): CurbSegment[] {
+  if (blends.length === 0) return curbs;
+
+  let currentCurbs: CurbSegment[] = curbs;
 
   for (const blend of blends) {
-    // 1. Floor surface triangles
+    const r = blend.radius;
+    const cx = blend.center[0];
+    const cz = blend.center[2];
+
+    const triInBlendRange = (t: PhysicsTriangle): boolean => {
+      const minX = Math.min(t.a[0], t.b[0], t.c[0]);
+      const maxX = Math.max(t.a[0], t.b[0], t.c[0]);
+      const minZ = Math.min(t.a[2], t.b[2], t.c[2]);
+      const maxZ = Math.max(t.a[2], t.b[2], t.c[2]);
+      return (
+        maxX >= cx - r &&
+        minX <= cx + r &&
+        maxZ >= cz - r &&
+        minZ <= cz + r
+      );
+    };
+
+    // 1. Floor surface triangles (subdivide coarse triangles inside blend zone for smooth ramping)
+    const nextSurface: PhysicsTriangle[] = [];
     for (const tri of surfaceTris) {
-      const ay = evalBlendedY(tri.a[0], tri.a[1], tri.a[2], blend);
-      const by = evalBlendedY(tri.b[0], tri.b[1], tri.b[2], blend);
-      const cy = evalBlendedY(tri.c[0], tri.c[1], tri.c[2], blend);
-      if (ay !== tri.a[1] || by !== tri.b[1] || cy !== tri.c[1]) {
-        tri.a = [tri.a[0], ay, tri.a[2]];
-        tri.b = [tri.b[0], by, tri.b[2]];
-        tri.c = [tri.c[0], cy, tri.c[2]];
-        tri.normal = computeNormal(tri.a, tri.b, tri.c);
+      if (!triInBlendRange(tri)) {
+        nextSurface.push(tri);
+        continue;
+      }
+
+      const edgeMax = Math.max(
+        Math.hypot(tri.b[0] - tri.a[0], tri.b[2] - tri.a[2]),
+        Math.hypot(tri.c[0] - tri.b[0], tri.c[2] - tri.b[2]),
+        Math.hypot(tri.a[0] - tri.c[0], tri.a[2] - tri.c[2])
+      );
+      const steps =
+        edgeMax > 0.55 ? Math.min(10, Math.ceil(edgeMax / 0.45)) : 1;
+
+      if (steps === 1) {
+        const ay = evalBlendedY(tri.a[0], tri.a[1], tri.a[2], blend);
+        const by = evalBlendedY(tri.b[0], tri.b[1], tri.b[2], blend);
+        const cy = evalBlendedY(tri.c[0], tri.c[1], tri.c[2], blend);
+        if (ay !== tri.a[1] || by !== tri.b[1] || cy !== tri.c[1]) {
+          const na: Vec3Tuple = [tri.a[0], ay, tri.a[2]];
+          const nb: Vec3Tuple = [tri.b[0], by, tri.b[2]];
+          const nc: Vec3Tuple = [tri.c[0], cy, tri.c[2]];
+          nextSurface.push({
+            ...tri,
+            a: na,
+            b: nb,
+            c: nc,
+            normal: computeNormal(na, nb, nc),
+          });
+        } else {
+          nextSurface.push(tri);
+        }
+        continue;
+      }
+
+      const grid: Vec3Tuple[][] = [];
+      for (let rowIdx = 0; rowIdx <= steps; rowIdx++) {
+        const row: Vec3Tuple[] = [];
+        for (let colIdx = 0; colIdx <= steps - rowIdx; colIdx++) {
+          const u = rowIdx / steps;
+          const v = colIdx / steps;
+          const w = 1 - u - v;
+          const x = tri.a[0] * w + tri.b[0] * u + tri.c[0] * v;
+          const y = tri.a[1] * w + tri.b[1] * u + tri.c[1] * v;
+          const z = tri.a[2] * w + tri.b[2] * u + tri.c[2] * v;
+          row.push([x, evalBlendedY(x, y, z, blend), z]);
+        }
+        grid.push(row);
+      }
+
+      for (let rowIdx = 0; rowIdx < steps; rowIdx++) {
+        for (let colIdx = 0; colIdx < steps - rowIdx; colIdx++) {
+          const p00 = grid[rowIdx][colIdx];
+          const p10 = grid[rowIdx + 1][colIdx];
+          const p01 = grid[rowIdx][colIdx + 1];
+          const idx1 = nextSurface.length;
+          pushTri(nextSurface, p00, p10, p01, tri.material, Boolean(tri.smoothSeam));
+          if (tri.boostDirection && nextSurface[idx1]) {
+            nextSurface[idx1].boostDirection = tri.boostDirection;
+          }
+          if (colIdx + 1 < steps - rowIdx) {
+            const p11 = grid[rowIdx + 1][colIdx + 1];
+            const idx2 = nextSurface.length;
+            pushTri(nextSurface, p10, p11, p01, tri.material, Boolean(tri.smoothSeam));
+            if (tri.boostDirection && nextSurface[idx2]) {
+              nextSurface[idx2].boostDirection = tri.boostDirection;
+            }
+          }
+        }
       }
     }
+    surfaceTris.splice(0, surfaceTris.length, ...nextSurface);
 
-    // 2. Wooden curb base segments (so bumper rails stay 100% seated on the adjusted floor!)
-    for (const seg of curbs) {
-      if (seg.ownerId !== blend.ownerId) continue;
-      seg.p0 = [
-        seg.p0[0],
-        evalBlendedY(seg.p0[0], seg.p0[1], seg.p0[2], blend),
-        seg.p0[2],
-      ];
-      seg.p1 = [
-        seg.p1[0],
-        evalBlendedY(seg.p1[0], seg.p1[1], seg.p1[2], blend),
-        seg.p1[2],
-      ];
+    // 2. Wooden curb base segments (subdivide coarse rails inside blend zone so they hug hills)
+    const nextCurbs: CurbSegment[] = [];
+    for (const seg of currentCurbs) {
+      if (seg.ownerId !== blend.ownerId) {
+        nextCurbs.push(seg);
+        continue;
+      }
+      const minX = Math.min(seg.p0[0], seg.p1[0]);
+      const maxX = Math.max(seg.p0[0], seg.p1[0]);
+      const minZ = Math.min(seg.p0[2], seg.p1[2]);
+      const maxZ = Math.max(seg.p0[2], seg.p1[2]);
+      if (maxX < cx - r || minX > cx + r || maxZ < cz - r || minZ > cz + r) {
+        nextCurbs.push(seg);
+        continue;
+      }
+      const segLen = Math.hypot(seg.p1[0] - seg.p0[0], seg.p1[2] - seg.p0[2]);
+      const parts = segLen > 0.45 ? Math.min(12, Math.ceil(segLen / 0.4)) : 1;
+      for (let k = 0; k < parts; k++) {
+        const t0 = k / parts;
+        const t1 = (k + 1) / parts;
+        const ax = seg.p0[0] + (seg.p1[0] - seg.p0[0]) * t0;
+        const ay = seg.p0[1] + (seg.p1[1] - seg.p0[1]) * t0;
+        const az = seg.p0[2] + (seg.p1[2] - seg.p0[2]) * t0;
+        const bx = seg.p0[0] + (seg.p1[0] - seg.p0[0]) * t1;
+        const by = seg.p0[1] + (seg.p1[1] - seg.p0[1]) * t1;
+        const bz = seg.p0[2] + (seg.p1[2] - seg.p0[2]) * t1;
+        nextCurbs.push({
+          ...seg,
+          p0: [ax, evalBlendedY(ax, ay, az, blend), az],
+          p1: [bx, evalBlendedY(bx, by, bz, blend), bz],
+        });
+      }
     }
+    currentCurbs = nextCurbs;
 
-    // 3. Stone skirt top vertices (vertices above targetY - 0.14 follow the floor seamlessly)
-    const skirtTopCutoff = blend.targetY - 0.14;
+    // 3. Stone skirt triangles (per-triangle top/bottom tracking so raising OR lowering stays watertight!)
+    const nextSkirts: PhysicsTriangle[] = [];
     for (const tri of skirtTris) {
-      const ay =
-        tri.a[1] > skirtTopCutoff
-          ? evalBlendedY(tri.a[0], tri.a[1], tri.a[2], blend)
-          : tri.a[1];
-      const by =
-        tri.b[1] > skirtTopCutoff
-          ? evalBlendedY(tri.b[0], tri.b[1], tri.b[2], blend)
-          : tri.b[1];
-      const cy =
-        tri.c[1] > skirtTopCutoff
-          ? evalBlendedY(tri.c[0], tri.c[1], tri.c[2], blend)
-          : tri.c[1];
-      if (ay !== tri.a[1] || by !== tri.b[1] || cy !== tri.c[1]) {
-        tri.a = [tri.a[0], ay, tri.a[2]];
-        tri.b = [tri.b[0], by, tri.b[2]];
-        tri.c = [tri.c[0], cy, tri.c[2]];
-        tri.normal = computeNormal(tri.a, tri.b, tri.c);
+      if (!triInBlendRange(tri)) {
+        nextSkirts.push(tri);
+        continue;
+      }
+      const minY = Math.min(tri.a[1], tri.b[1], tri.c[1]);
+      const maxY = Math.max(tri.a[1], tri.b[1], tri.c[1]);
+      const ySpan = Math.max(1e-4, maxY - minY);
+
+      const adjustSkirtVert = (x: number, y: number, z: number): Vec3Tuple => {
+        const tTop = Math.max(0, Math.min(1, (y - minY) / ySpan));
+        const topBlended = evalBlendedY(x, maxY, z, blend);
+        const dy = topBlended - maxY;
+        // Top edge tracks blended floor; bottom edge stays grounded (or extends down when lowered)
+        return [x, y + tTop * dy + (1 - tTop) * Math.min(0, dy), z];
+      };
+
+      const edgeXZ = Math.max(
+        Math.hypot(tri.b[0] - tri.a[0], tri.b[2] - tri.a[2]),
+        Math.hypot(tri.c[0] - tri.b[0], tri.c[2] - tri.b[2]),
+        Math.hypot(tri.a[0] - tri.c[0], tri.a[2] - tri.c[2])
+      );
+      const steps =
+        edgeXZ > 0.55 ? Math.min(12, Math.ceil(edgeXZ / 0.45)) : 1;
+
+      if (steps === 1) {
+        const na = adjustSkirtVert(tri.a[0], tri.a[1], tri.a[2]);
+        const nb = adjustSkirtVert(tri.b[0], tri.b[1], tri.b[2]);
+        const nc = adjustSkirtVert(tri.c[0], tri.c[1], tri.c[2]);
+        nextSkirts.push({
+          ...tri,
+          a: na,
+          b: nb,
+          c: nc,
+          normal: computeNormal(na, nb, nc),
+        });
+        continue;
+      }
+
+      const grid: Vec3Tuple[][] = [];
+      for (let rowIdx = 0; rowIdx <= steps; rowIdx++) {
+        const row: Vec3Tuple[] = [];
+        for (let colIdx = 0; colIdx <= steps - rowIdx; colIdx++) {
+          const u = rowIdx / steps;
+          const v = colIdx / steps;
+          const w = 1 - u - v;
+          const x = tri.a[0] * w + tri.b[0] * u + tri.c[0] * v;
+          const y = tri.a[1] * w + tri.b[1] * u + tri.c[1] * v;
+          const z = tri.a[2] * w + tri.b[2] * u + tri.c[2] * v;
+          row.push(adjustSkirtVert(x, y, z));
+        }
+        grid.push(row);
+      }
+
+      for (let rowIdx = 0; rowIdx < steps; rowIdx++) {
+        for (let colIdx = 0; colIdx < steps - rowIdx; colIdx++) {
+          const p00 = grid[rowIdx][colIdx];
+          const p10 = grid[rowIdx + 1][colIdx];
+          const p01 = grid[rowIdx][colIdx + 1];
+          pushTri(nextSkirts, p00, p10, p01, tri.material, false);
+          if (colIdx + 1 < steps - rowIdx) {
+            const p11 = grid[rowIdx + 1][colIdx + 1];
+            pushTri(nextSkirts, p10, p11, p01, tri.material, false);
+          }
+        }
       }
     }
+    skirtTris.splice(0, skirtTris.length, ...nextSkirts);
   }
+
+  return currentCurbs;
 }
 
 /**
@@ -756,7 +1423,7 @@ export function applyCurbCutouts(
       }
 
       const segY = (seg.p0[1] + seg.p1[1]) * 0.5;
-      if (Math.abs(segY - cut.y) > 0.35) {
+      if (Math.abs(segY - cut.y) > 0.55) {
         nextList.push(seg);
         continue;
       }
@@ -1194,8 +1861,45 @@ export function clipCurbsByHalfPlaneNear(
     const mz = (seg.p0[2] + seg.p1[2]) * 0.5;
     const dx = mx - clip.center[0];
     const dz = mz - clip.center[2];
-    if (dx * dx + dz * dz > rSq || Math.abs(my - clip.center[1]) > 0.85) {
+    const maxDY = clip.maxDeltaY ?? 0.85;
+    if (dx * dx + dz * dz > rSq || Math.abs(my - clip.center[1]) > maxDY) {
       out.push(seg);
+      continue;
+    }
+
+    if (clip.convexPlanes && clip.convexPlanes.length >= 2) {
+      // Exact subtraction of the convex parent interior: keep UNION of outward half-planes
+      let a: Vec3Tuple = [...seg.p0];
+      let b: Vec3Tuple = [...seg.p1];
+      let hasRem = true;
+      for (const pl of clip.convexPlanes) {
+        const da = (a[0] - pl.px) * pl.nx + (a[2] - pl.pz) * pl.nz;
+        const db = (b[0] - pl.px) * pl.nx + (b[2] - pl.pz) * pl.nz;
+        if (da >= -1e-4 && db >= -1e-4) {
+          out.push({ ...seg, p0: a, p1: b });
+          hasRem = false;
+          break;
+        }
+        if (da <= 1e-4 && db <= 1e-4) {
+          continue; // still inside this half-plane; test next plane
+        }
+        const t = da / (da - db);
+        const inter: Vec3Tuple = [
+          a[0] + (b[0] - a[0]) * t,
+          a[1] + (b[1] - a[1]) * t,
+          a[2] + (b[2] - a[2]) * t,
+        ];
+        if (da > 0) {
+          out.push({ ...seg, p0: a, p1: inter });
+          a = inter;
+        } else {
+          out.push({ ...seg, p0: inter, p1: b });
+          b = inter;
+        }
+      }
+      // If `hasRem` is still true after all planes, the remainder lies strictly inside
+      // the convex parent spline -> discard!
+      void hasRem;
       continue;
     }
 
@@ -1278,11 +1982,111 @@ function clipTriangleByHalfPlane(
   }
 }
 
+function splitPolyByHalfPlane3D(
+  poly: readonly Vec3Tuple[],
+  px: number,
+  pz: number,
+  nx: number,
+  nz: number
+): { outside: Vec3Tuple[]; inside: Vec3Tuple[] } {
+  const outside: Vec3Tuple[] = [];
+  const inside: Vec3Tuple[] = [];
+  const n = poly.length;
+  if (n < 3) return { outside, inside };
+
+  const dists = poly.map((v) => (v[0] - px) * nx + (v[2] - pz) * nz);
+  for (let i = 0; i < n; i++) {
+    const a = poly[i];
+    const b = poly[(i + 1) % n];
+    const da = dists[i];
+    const db = dists[(i + 1) % n];
+    const aOut = da >= -1e-6;
+    const bOut = db >= -1e-6;
+    const aIn = da <= 1e-6;
+    const bIn = db <= 1e-6;
+    if (aOut) outside.push(a);
+    if (aIn) inside.push(a);
+    if ((da > 1e-6 && db < -1e-6) || (da < -1e-6 && db > 1e-6)) {
+      const denom = da - db;
+      const t = Math.abs(denom) > 1e-12 ? da / denom : 0.5;
+      const inter: Vec3Tuple = [
+        a[0] + (b[0] - a[0]) * t,
+        a[1] + (b[1] - a[1]) * t,
+        a[2] + (b[2] - a[2]) * t,
+      ];
+      outside.push(inter);
+      inside.push(inter);
+    } else if (aOut !== bOut && aIn === bIn) {
+      // Degenerate touch handled cleanly by inclusive endpoints above
+    }
+  }
+  return { outside, inside };
+}
+
+/**
+ * Exact CSG subtraction of a convex parent region (`d_k < 0` for ALL planes `k`)
+ * from a single triangle: emits the UNION of outward pieces cleanly with zero
+ * tangent over-clipping along curved parent walls!
+ */
+function clipTriangleOutsideConvexPlanes(
+  tri: PhysicsTriangle,
+  planes: readonly HalfPlane2D[],
+  out: PhysicsTriangle[]
+): void {
+  let rem: Vec3Tuple[] = [tri.a, tri.b, tri.c];
+  for (const pl of planes) {
+    let allOut = true;
+    let allIn = true;
+    for (const v of rem) {
+      const d = (v[0] - pl.px) * pl.nx + (v[2] - pl.pz) * pl.nz;
+      if (d < -1e-5) allOut = false;
+      if (d > 1e-5) allIn = false;
+    }
+    if (allOut) {
+      for (let k = 1; k + 1 < rem.length; k++) {
+        pushOrientedTri(
+          out,
+          rem[0],
+          rem[k],
+          rem[k + 1],
+          tri.normal,
+          tri.material,
+          Boolean(tri.smoothSeam)
+        );
+      }
+      return;
+    }
+    if (allIn) {
+      continue; // still inside this half-plane; check next plane
+    }
+    const { outside, inside } = splitPolyByHalfPlane3D(
+      rem,
+      pl.px,
+      pl.pz,
+      pl.nx,
+      pl.nz
+    );
+    for (let k = 1; k + 1 < outside.length; k++) {
+      pushOrientedTri(
+        out,
+        outside[0],
+        outside[k],
+        outside[k + 1],
+        tri.normal,
+        tri.material,
+        Boolean(tri.smoothSeam)
+      );
+    }
+    rem = inside;
+    if (rem.length < 3) return;
+  }
+  // Remainder after all planes lies strictly inside the convex parent -> discard!
+}
+
 /**
  * Clips an owner's floor OR vertical stone skirt triangles cleanly against a half-plane
- * `(x - px)*nx + (z - pz)*nz >= 0` within `radius` of `center`, preventing z-fighting
- * floor overlaps AND cutting off side skirts that would otherwise protrude into the
- * straight segment!
+ * (or subtracts a convex curved parent region via `convexPlanes`) within `radius` of
+ * `center`, preventing z-fighting overlaps AND cutting off protruding side skirts!
  */
 export function clipTrianglesByHalfPlaneNear(
   triangles: readonly PhysicsTriangle[],
@@ -1292,7 +2096,9 @@ export function clipTrianglesByHalfPlaneNear(
   nz: number,
   center: Vec3Tuple,
   radius: number,
-  includeVertical = false
+  includeVertical = false,
+  maxDeltaY = 0.85,
+  convexPlanes?: readonly HalfPlane2D[]
 ): PhysicsTriangle[] {
   const out: PhysicsTriangle[] = [];
   const rSq = radius * radius;
@@ -1307,11 +2113,15 @@ export function clipTrianglesByHalfPlaneNear(
     const cy = (tri.a[1] + tri.b[1] + tri.c[1]) / 3;
     const dx = cx - center[0];
     const dz = cz - center[2];
-    if (dx * dx + dz * dz > rSq || Math.abs(cy - center[1]) > 0.85) {
+    if (dx * dx + dz * dz > rSq || Math.abs(cy - center[1]) > maxDeltaY) {
       out.push(tri);
       continue;
     }
-    clipTriangleByHalfPlane(tri, px, pz, nx, nz, out);
+    if (convexPlanes && convexPlanes.length >= 2) {
+      clipTriangleOutsideConvexPlanes(tri, convexPlanes, out);
+    } else {
+      clipTriangleByHalfPlane(tri, px, pz, nx, nz, out);
+    }
   }
 
   return out;
@@ -1355,7 +2165,7 @@ export function applySkirtCutouts(
         (tri.c[0] - cut.a[0]) * nx + (tri.c[2] - cut.a[2]) * nz
       );
       const maxY = Math.max(tri.a[1], tri.b[1], tri.c[1]);
-      if (dA > 0.1 || dB > 0.1 || dC > 0.1 || Math.abs(maxY - cut.y) > 0.5) {
+      if (dA > 0.1 || dB > 0.1 || dC > 0.1 || Math.abs(maxY - cut.y) > 0.7) {
         nextList.push(tri);
         continue;
       }

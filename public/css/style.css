@@ -940,6 +940,11 @@ body {
   color: #fca5a5;
 }
 
+.sc-in-progress {
+  color: #94a3b8;
+  font-style: italic;
+}
+
 .sc-total,
 .sc-rel {
   font-weight: 700;

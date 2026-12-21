@@ -418,7 +418,7 @@ export class VrScorecardPanel {
     const rowsSig = m.scorecardRows
       .map(
         (r) =>
-          `${r.clientId}:${r.rank}:${r.totalStrokes}:${r.strokesByHole.join(',')}`
+          `${r.clientId}:${r.rank}:${r.totalStrokes}:${r.strokesByHole.join(',')}:${r.sunkByHole.map((v) => (v ? 1 : 0)).join(',')}`
       )
       .join(';');
     const sig = [
@@ -634,17 +634,20 @@ export class VrScorecardPanel {
       for (let h = 0; h < holeCount; h++) {
         const colX = tableX + nameColW + h * holeColW;
         const s = row.strokesByHole[h];
+        const finished = Boolean(row.sunkByHole[h]);
         const par = pars[h] ?? 3;
         ctx.fillStyle =
           s === null
             ? '#64748b'
-            : s < par
-              ? '#4ade80'
-              : s > par
-                ? '#fca5a5'
-                : '#f8fafc';
+            : !finished
+              ? '#94a3b8'
+              : s < par
+                ? '#4ade80'
+                : s > par
+                  ? '#fca5a5'
+                  : '#f8fafc';
         ctx.fillText(
-          s === null ? '—' : String(s),
+          s === null ? '—' : finished ? String(s) : `${s}…`,
           colX + holeColW * 0.5,
           ry + rowH * 0.5
         );

@@ -7,6 +7,8 @@ export interface CollidableBall {
   velocity: Vec3Tuple;
   atRest: boolean;
   sunk: boolean;
+  /** True while the ball is inside the recessed cup opening (before or after capture) */
+  inCup?: boolean;
   inPlay?: boolean;
 }
 
@@ -42,11 +44,11 @@ export function resolveBallCollisions(
 
   for (let i = 0; i < balls.length; i++) {
     const a = balls[i];
-    if (a.sunk || a.inPlay === false) continue;
+    if (a.sunk || a.inCup || a.inPlay === false) continue;
 
     for (let j = i + 1; j < balls.length; j++) {
       const b = balls[j];
-      if (b.sunk || b.inPlay === false) continue;
+      if (b.sunk || b.inCup || b.inPlay === false) continue;
 
       const dx = b.position[0] - a.position[0];
       const dy = b.position[1] - a.position[1];

@@ -82,8 +82,12 @@ export function buildScorecardRows(
       const finished = Boolean(entry?.sunkByHole?.[h]);
       if (typeof s === 'number' && s > 0) {
         strokesByHole.push(s);
-        totalStrokes += s;
-        parOfScoredHoles += holePars[h] ?? 3;
+        // Only count FINISHED holes toward total score and relative-to-par so
+        // players currently mid-hole aren't shown as having finished under par!
+        if (finished) {
+          totalStrokes += s;
+          parOfScoredHoles += holePars[h] ?? 3;
+        }
       } else {
         strokesByHole.push(null);
       }

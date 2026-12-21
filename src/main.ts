@@ -830,6 +830,9 @@ async function boot(): Promise<void> {
       for (const b of physics.getAllBalls()) {
         if (b.id === LOCAL_BALL_ID || !b.inPlay) continue;
         const prevOther = snap.committedBalls[b.id];
+        if (prevOther?.holeIndex === activeHoleIndex && prevOther.sunk) {
+          continue;
+        }
         const prevStrokes =
           prevOther?.holeIndex === activeHoleIndex
             ? prevOther.strokeCount

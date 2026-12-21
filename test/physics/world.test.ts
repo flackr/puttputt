@@ -3,6 +3,7 @@ import * as THREE from 'three';
 import { DEFAULT_SETTINGS } from '../../src/core/settings.ts';
 import type { PhysicsTriangle } from '../../src/core/types.ts';
 import { createClubhouseCourse } from '../../src/course/builtin/clubhouse.ts';
+import { createCoastalBreezeCourse } from '../../src/course/builtin/courses/coastal-breeze.ts';
 import {
   compileHole,
   CUP_DEPTH,
@@ -820,5 +821,44 @@ describe('Deterministic 240 Hz mini-golf physics & cup cutouts', () => {
     expect(ballHitTimes.length).toBeGreaterThan(0);
     expect(b2.atRest).toBe(false);
     expect(b1.position[2]).toBeLessThan(0.5);
+  });
+
+  it('ignores collisions with balls already inside the cup so multiple balls can sink without filling/blocking the hole', () => {
+    const hole = compileHole(createCoastalBreezeCourse().holes[0]);
+    const cup = hole.cups[0];
+    const world = new PhysicsWorld({
+      triangles: hole.staticTriangles,
+      cups: [{ id: cup.id, position: cup.position, normal: cup.normal }],
+      oobMinY: -5,
+      ballCollisions: true,
+    });
+
+    let cupBallCollisions = 0;
+    world.onEvent((ev) => {
+      if (ev.type === 'ball_hit') {
+        cupBallCollisions++;
+      }
+    });
+
+    // Ball 1 is already dropping inside the recessed cup opening (not yet finished settling -> sunk still false!)
+    const b1 = world.spawnBall('p1', [cup.position[0], cup.position[1], cup.position[2]]);
+    b1.position = [cup.position[0], cup.position[1] - 0.04, cup.position[2]];
+    b1.velocity = [0, -0.2, 0];
+    b1.atRest = false;
+    b1.inCup = true;
+
+    // Ball 2 rolls straight into the cup right behind Ball 1!
+    const b2 = world.spawnBall('p2', [cup.position[0], cup.position[1], cup.position[2] + 0.35]);
+    world.applyBallImpulse('p2', [0, 0, -0.95], true);
+
+    for (let i = 0; i < 400; i++) {
+      world.step(FIXED_PHYSICS_DT);
+      if (b1.sunk && b2.sunk) break;
+    }
+
+    // Both balls sink cleanly into the hole with ZERO collision between them inside the cup!
+    expect(b1.sunk).toBe(true);
+    expect(b2.sunk).toBe(true);
+    expect(cupBallCollisions).toBe(0);
   });
 });

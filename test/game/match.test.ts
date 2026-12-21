@@ -382,6 +382,7 @@ describe('Scorecard, Solo round loop & Multiplayer match rules', () => {
       lastSafePosition: [0, BALL_RADIUS + 0.001, 0] as [number, number, number],
       atRest: true,
       sunk: false,
+      inCup: false,
       inPlay: true,
       sunkCupId: null,
       grounded: true,
@@ -487,5 +488,43 @@ describe('Scorecard, Solo round loop & Multiplayer match rules', () => {
         sunk: false,
       })
     ).toBe(true);
+  });
+
+  it('excludes in-progress unfinished holes from total score & relative-to-par while showing finished players accurately', () => {
+    const rows = buildScorecardRows(
+      [
+        {
+          clientId: 'alice',
+          alias: 'Alice',
+          ballColor: '#ffffff',
+          avatarColor: '#38bdf8',
+          isLocal: true,
+        },
+        {
+          clientId: 'bob',
+          alias: 'Bob',
+          ballColor: '#f59e0b',
+          avatarColor: '#f59e0b',
+          isLocal: false,
+        },
+      ],
+      {
+        // Alice took 1 stroke (still playing Hole 1); Bob finished Hole 1 in 2 strokes!
+        alice: { strokesByHole: { 0: 1 }, sunkByHole: { 0: false } },
+        bob: { strokesByHole: { 0: 2 }, sunkByHole: { 0: true } },
+      },
+      [3, 3]
+    );
+
+    expect(rows[0].clientId).toBe('bob');
+    expect(rows[0].totalStrokes).toBe(2);
+    expect(rows[0].relativeLabel).toBe('-1');
+    expect(rows[0].sunkByHole[0]).toBe(true);
+
+    expect(rows[1].clientId).toBe('alice');
+    expect(rows[1].strokesByHole[0]).toBe(1);
+    expect(rows[1].sunkByHole[0]).toBe(false);
+    expect(rows[1].totalStrokes).toBe(0);
+    expect(rows[1].relativeLabel).toBe('—');
   });
 });

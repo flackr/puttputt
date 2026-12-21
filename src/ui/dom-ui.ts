@@ -211,14 +211,17 @@ export class DomUiController {
       .map((row) => {
         const cells = row.strokesByHole
           .map((s, i) => {
+            const finished = Boolean(row.sunkByHole[i]);
             const cls = [
               i === m.holeIndex ? 'sc-active-col' : '',
-              s !== null && s < (pars[i] ?? 3) ? 'sc-under' : '',
-              s !== null && s > (pars[i] ?? 3) ? 'sc-over' : '',
+              s !== null && !finished ? 'sc-in-progress' : '',
+              s !== null && finished && s < (pars[i] ?? 3) ? 'sc-under' : '',
+              s !== null && finished && s > (pars[i] ?? 3) ? 'sc-over' : '',
             ]
               .filter(Boolean)
               .join(' ');
-            return `<td class="${cls}">${s ?? '—'}</td>`;
+            const label = s === null ? '—' : finished ? String(s) : `${s}…`;
+            return `<td class="${cls}">${label}</td>`;
           })
           .join('');
         return `

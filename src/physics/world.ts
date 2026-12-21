@@ -45,6 +45,8 @@ export interface BallState {
   lastSafePosition: Vec3Tuple;
   atRest: boolean;
   sunk: boolean;
+  /** True while inside the recessed cup opening so balls in the hole never block new balls */
+  inCup: boolean;
   /** False when a Turn-Based player hasn't placed their ball on the tee yet */
   inPlay: boolean;
   sunkCupId: string | null;
@@ -174,6 +176,7 @@ export class PhysicsWorld {
       lastSafePosition: [...startPos],
       atRest: true,
       sunk: false,
+      inCup: false,
       inPlay: true,
       sunkCupId: null,
       grounded: true,
@@ -210,6 +213,7 @@ export class PhysicsWorld {
     ball.velocity[2] = 0;
     ball.atRest = true;
     ball.sunk = false;
+    ball.inCup = false;
     ball.inPlay = true;
     ball.sunkCupId = null;
     ball.grounded = true;
@@ -247,6 +251,7 @@ export class PhysicsWorld {
     ball.velocity[2] = 0;
     ball.atRest = false;
     ball.sunk = false;
+    ball.inCup = false;
     ball.inPlay = true;
     ball.sunkCupId = null;
     ball.grounded = false;
@@ -297,6 +302,7 @@ export class PhysicsWorld {
     ball.lastSafePosition[2] = params.lastSafePosition[2];
     ball.atRest = false;
     ball.sunk = false;
+    ball.inCup = false;
     ball.inPlay = true;
     ball.sunkCupId = null;
     ball.grounded = false;
@@ -356,6 +362,7 @@ export class PhysicsWorld {
     ball.velocity[2] = 0;
     ball.atRest = true;
     ball.sunk = sunk;
+    ball.inCup = sunk;
     ball.inPlay = true;
     ball.sunkCupId = null;
     ball.grounded = true;
@@ -462,6 +469,7 @@ export class PhysicsWorld {
     ball.velocity[2] = velocity[2];
     ball.atRest = !moving;
     ball.sunk = sunk;
+    ball.inCup = sunk;
     ball.inPlay = true;
     return ball;
   }
@@ -926,6 +934,7 @@ export class PhysicsWorld {
 
     // 4. Analytical recessed 3D cup rim, inner cylinder wall & bottom capture physics
     const inCup = this.resolveCupPhysics(ball, dt);
+    ball.inCup = inCup || ball.sunk;
 
     // 5. Rolling friction & sleep detection when grounded
     if (ball.grounded && !inCup) {
@@ -1192,6 +1201,10 @@ export class PhysicsWorld {
           ball.velocity[2] *= damp;
         }
 
+        // Inside recessed cup opening (below rim): mark inCup immediately so balls
+        // already dropping/settling in the hole never block a second ball entering!
+        const droppedInHole = relY < -BALL_RADIUS * 0.15 && radialDist < CUP_RADIUS;
+
         // Capture condition: ball center is clearly below the rim inside the hole
         if (relY < -BALL_RADIUS * 0.45 && radialDist < CUP_RADIUS) {
           const spd = Math.hypot(
@@ -1210,6 +1223,7 @@ export class PhysicsWorld {
               ball.velocity[2] = 0;
               ball.atRest = true;
               ball.sunk = true;
+              ball.inCup = true;
               ball.sunkCupId = cup.id;
               this.emit({
                 type: 'sunk',
@@ -1219,6 +1233,9 @@ export class PhysicsWorld {
               });
             }
           }
+          return true;
+        }
+        if (droppedInHole) {
           return true;
         }
       }

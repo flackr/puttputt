@@ -318,9 +318,9 @@
           "points": [
             {
               "position": [
-                2,
+                2.25,
                 2.8,
-                4.4
+                3.5
               ],
               "width": 1.1,
               "leftBumper": true,
@@ -338,11 +338,22 @@
             },
             {
               "position": [
-                2.6,
-                1.4,
-                0.6
+                2.75,
+                1.6,
+                1.5
               ],
               "width": 1.1,
+              "leftBumper": false,
+              "rightBumper": true
+            },
+            {
+              "position": [
+                2.75,
+                1.6,
+                0
+              ],
+              "width": 1.1,
+              "bankDeg": 0,
               "leftBumper": true,
               "rightBumper": true
             },
@@ -1371,9 +1382,9 @@
           "points": [
             {
               "position": [
-                1,
+                0.75,
                 2.4,
-                4.2
+                3.75
               ],
               "width": 1.1,
               "leftBumper": true,
@@ -1401,9 +1412,9 @@
             },
             {
               "position": [
-                -4.6,
+                -4.75,
                 -0.08,
-                -2.1
+                -2.25
               ],
               "width": 1.1,
               "leftBumper": true,
@@ -1543,7 +1554,7 @@
             },
             {
               "x": 0,
-              "z": -2.22,
+              "z": -1.3,
               "wallHeightToNext": 0,
               "skirtHeightToNext": 6.8
             },
@@ -1663,15 +1674,16 @@
           "id": "sc-h5-m2",
           "kind": "mesa_pillar",
           "position": [
-            -6.8,
+            -7.75,
             -0.1,
-            -3
+            -2.5
           ],
           "scale": [
             1.4,
             1.5,
             1.4
-          ]
+          ],
+          "yawDeg": 15
         },
         {
           "id": "sc-h5-b1",
@@ -1789,9 +1801,9 @@
           "points": [
             {
               "position": [
-                1.9,
+                2.5,
                 1.8,
-                4
+                3.5
               ],
               "width": 1.1,
               "leftBumper": true,
@@ -1799,9 +1811,9 @@
             },
             {
               "position": [
-                2.6,
+                2.5,
                 1.15,
-                1.5
+                1
               ],
               "width": 1.1,
               "leftBumper": true,
@@ -1809,9 +1821,9 @@
             },
             {
               "position": [
-                2.3,
+                2.25,
                 0.4,
-                -0.9
+                -1
               ],
               "width": 1.1,
               "leftBumper": true,
@@ -1924,8 +1936,14 @@
           "thickness": 6.2,
           "vertices": [
             {
-              "x": 2.84,
-              "z": 0,
+              "x": 2,
+              "z": -0.3,
+              "wallHeightToNext": 0,
+              "skirtHeightToNext": 6.2
+            },
+            {
+              "x": 3.25,
+              "z": -0.3,
               "wallHeightToNext": 0,
               "skirtHeightToNext": 6.2
             },
@@ -1961,7 +1979,7 @@
             },
             {
               "x": 0,
-              "z": -2.63,
+              "z": -1.8,
               "wallHeightToNext": 0,
               "skirtHeightToNext": 6.2
             },
@@ -2107,9 +2125,9 @@
           "id": "sc-h6-b1",
           "kind": "boulder",
           "position": [
-            1.4,
+            0.75,
             0.1,
-            0.1
+            0
           ],
           "scale": [
             2,
@@ -2263,9 +2281,9 @@
           "points": [
             {
               "position": [
-                -2.1,
+                -2.25,
                 2.4,
-                4
+                3.75
               ],
               "width": 1.1,
               "leftBumper": true,
@@ -3109,9 +3127,9 @@
           "points": [
             {
               "position": [
-                -4.5,
+                -4.75,
                 3.6,
-                4.8
+                4.75
               ],
               "width": 1.1,
               "leftBumper": true,
@@ -3129,9 +3147,9 @@
             },
             {
               "position": [
-                -4.6,
+                -5,
                 2.2,
-                1.6
+                1.5
               ],
               "width": 1.1,
               "leftBumper": true,
@@ -3284,8 +3302,14 @@
               "skirtHeightToNext": 8.2
             },
             {
-              "x": -2,
-              "z": -1.63,
+              "x": -1.45,
+              "z": -0.5,
+              "wallHeightToNext": 0,
+              "skirtHeightToNext": 8.2
+            },
+            {
+              "x": -1.7,
+              "z": -1.75,
               "wallHeightToNext": 0,
               "skirtHeightToNext": 8.2
             },
@@ -3338,20 +3362,20 @@
               "skirtHeightToNext": 6.8
             },
             {
-              "x": -2.57,
+              "x": -3.15,
               "z": 0,
               "wallHeightToNext": 0,
               "skirtHeightToNext": 6.8
             },
             {
-              "x": -2.07,
-              "z": -1.85,
+              "x": -2.9,
+              "z": -1.5,
               "wallHeightToNext": 0,
               "skirtHeightToNext": 6.8
             },
             {
-              "x": 0,
-              "z": -2.52,
+              "x": 0.1,
+              "z": -1.25,
               "wallHeightToNext": 0,
               "skirtHeightToNext": 6.8
             },
@@ -3590,5 +3614,5 @@
       ]
     }
   ],
-  "updatedAt": 1734750000000
+  "updatedAt": 1797887664684
 }

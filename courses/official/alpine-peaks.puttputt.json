@@ -613,9 +613,9 @@
           "points": [
             {
               "position": [
-                -1,
+                -0.75,
                 1.6,
-                3.7
+                3.25
               ],
               "width": 1.1,
               "leftBumper": true,
@@ -643,9 +643,9 @@
             },
             {
               "position": [
-                4.2,
+                4.75,
                 -0.06,
-                -1.7
+                -1.5
               ],
               "width": 1.1,
               "leftBumper": true,
@@ -653,9 +653,9 @@
             },
             {
               "position": [
-                4.7,
-                -0.06,
-                -3.6
+                5,
+                0,
+                -3
               ],
               "width": 1.1,
               "leftBumper": true,
@@ -784,8 +784,8 @@
               "skirtHeightToNext": 4.9
             },
             {
-              "x": 0,
-              "z": -2.22,
+              "x": -0.45,
+              "z": -1.55,
               "wallHeightToNext": 0,
               "skirtHeightToNext": 4.9
             },
@@ -1274,9 +1274,30 @@
           "points": [
             {
               "position": [
-                -1.7,
+                -1.3,
                 1.5,
-                3.5
+                2.4807
+              ],
+              "width": 1.1,
+              "leftBumper": true,
+              "rightBumper": true
+            },
+            {
+              "position": [
+                -2.625,
+                1.45,
+                2.275
+              ],
+              "width": 1.1,
+              "bankDeg": 0,
+              "leftBumper": true,
+              "rightBumper": true
+            },
+            {
+              "position": [
+                -2.75,
+                0.9,
+                1
               ],
               "width": 1.1,
               "leftBumper": true,
@@ -1285,16 +1306,6 @@
             {
               "position": [
                 -2.5,
-                0.9,
-                1.3
-              ],
-              "width": 1.1,
-              "leftBumper": true,
-              "rightBumper": true
-            },
-            {
-              "position": [
-                -2.2,
                 0.25,
                 -1
               ],
@@ -2411,9 +2422,9 @@
         {
           "id": "ap-h9-cup",
           "position": [
-            2.4,
+            2.5,
             0,
-            -5
+            -4.25
           ],
           "flagColor": "#38bdf8"
         }
@@ -2478,9 +2489,9 @@
           "points": [
             {
               "position": [
-                -0.8,
+                -0.25,
                 1.8,
-                4.1
+                3.5
               ],
               "width": 1.1,
               "leftBumper": true,
@@ -2498,9 +2509,9 @@
             },
             {
               "position": [
-                3.6,
+                3.75,
                 0.45,
-                0.3
+                0.5
               ],
               "width": 1.1,
               "leftBumper": true,
@@ -2508,9 +2519,9 @@
             },
             {
               "position": [
-                4.7,
+                5,
                 -0.06,
-                -1.9
+                -2
               ],
               "width": 1.1,
               "leftBumper": true,
@@ -2518,9 +2529,9 @@
             },
             {
               "position": [
-                5.1,
+                5.25,
                 -0.06,
-                -4.1
+                -4.25
               ],
               "width": 1.1,
               "leftBumper": true,
@@ -2649,8 +2660,8 @@
               "skirtHeightToNext": 5.2
             },
             {
-              "x": 0,
-              "z": -3.23,
+              "x": -0.35,
+              "z": -2.55,
               "wallHeightToNext": 0,
               "skirtHeightToNext": 5.2
             },
@@ -2848,5 +2859,5 @@
       ]
     }
   ],
-  "updatedAt": 1734750000000
+  "updatedAt": 1797886521219
 }

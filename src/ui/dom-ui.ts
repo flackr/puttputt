@@ -8,7 +8,7 @@ import type {
   RoomVisibility,
   VoicePeerState,
 } from '../multiplayer/lobby-types.ts';
-import type { GameRoundMode } from '../core/types.ts';
+import type { GameRoundMode, ScoringMode } from '../core/types.ts';
 import { BALL_COLOR_PRESETS } from '../core/settings.ts';
 import {
   attachDesignerEvents,
@@ -43,6 +43,7 @@ export class DomUiController {
   private roomNameDraft = 'Sunny Green Room';
   private roomVisibilityDraft: RoomVisibility = 'public';
   private roomModeDraft: GameRoundMode = 'simultaneous';
+  private roomScoringDraft: ScoringMode = 'strokes';
   private roomCollisionsDraft = false;
   private joinCodeDraft = '';
 
@@ -288,6 +289,7 @@ export class DomUiController {
 
   private renderScorecardTable(state: AppUiState): string {
     const m = state.match;
+    const isRanked = m.scoringMode === 'ranked';
     const pars = m.holePars;
     const totalPar = pars.reduce((s, p) => s + p, 0);
     const holeHeaders = pars
@@ -308,6 +310,7 @@ export class DomUiController {
         const cells = row.strokesByHole
           .map((s, i) => {
             const finished = Boolean(row.sunkByHole[i]);
+            const holeScore = row.holeScoreByHole[i];
             const cls = [
               i === m.holeIndex ? 'sc-active-col' : '',
               s !== null && !finished ? 'sc-in-progress' : '',
@@ -316,10 +319,31 @@ export class DomUiController {
             ]
               .filter(Boolean)
               .join(' ');
-            const label = s === null ? '—' : finished ? String(s) : `${s}…`;
-            return `<td class="${cls}">${label}</td>`;
+            let label = '—';
+            let titleAttr = '';
+            if (isRanked) {
+              if (holeScore !== null) {
+                label = String(holeScore);
+                if (s !== null) {
+                  titleAttr = ` title="Hole rank ${holeScore} (${s} ${s === 1 ? 'putt' : 'putts'})"`;
+                }
+              } else if (s !== null) {
+                label = finished ? `${s}p` : `${s}…`;
+                titleAttr = ` title="${s} ${s === 1 ? 'putt' : 'putts'} (waiting for hole rank)"`;
+              }
+            } else if (s !== null) {
+              label = finished ? String(s) : `${s}…`;
+            }
+            return `<td class="${cls}"${titleAttr}>${label}</td>`;
           })
           .join('');
+        const totalDisplay = isRanked
+          ? row.totalScore || '—'
+          : row.totalStrokes || '—';
+        const totalTitle =
+          isRanked && row.totalStrokes > 0
+            ? ` title="${row.totalScore} rank pts (${row.totalStrokes} putts)"`
+            : '';
         return `
           <tr class="${row.isLocal ? 'sc-local-row' : ''}" data-key="sc-${escapeHtml(row.clientId)}">
             <td class="sc-player-cell">
@@ -328,7 +352,7 @@ export class DomUiController {
               <span>${escapeHtml(row.alias)}</span>
             </td>
             ${cells}
-            <td class="sc-total">${row.totalStrokes || '—'}</td>
+            <td class="sc-total"${totalTitle}>${totalDisplay}</td>
             <td class="sc-rel">${escapeHtml(row.relativeLabel)}</td>
           </tr>
         `;
@@ -336,13 +360,14 @@ export class DomUiController {
       .join('');
 
     return `
+      ${isRanked ? '<div class="muted small" style="margin-bottom:6px">🏆 Ranked Scoring — each hole awards your rank (ties share rank, e.g. 1, 1, 3). Lowest total wins; Par compares actual putts.</div>' : ''}
       <div class="scorecard-scroll">
         <table class="scorecard-table">
           <thead>
             <tr>
               <th>Player</th>
               ${holeHeaders}
-              <th>Tot</th>
+              <th>${isRanked ? 'Pts' : 'Tot'}</th>
               <th>Par</th>
             </tr>
           </thead>
@@ -350,7 +375,7 @@ export class DomUiController {
             <tr class="sc-par-row">
               <td>Par</td>
               ${parCells}
-              <td>${totalPar}</td>
+              <td>${isRanked ? '—' : totalPar}</td>
               <td>E</td>
             </tr>
             ${playerRows}
@@ -390,7 +415,7 @@ export class DomUiController {
           <div class="podium-item podium-rank-${row.rank}">
             <span class="podium-medal">${row.rank === 1 ? '🥇' : row.rank === 2 ? '🥈' : '🥉'}</span>
             <strong>${escapeHtml(row.alias)}</strong>
-            <span>${row.totalStrokes} (${escapeHtml(row.relativeLabel)})</span>
+            <span>${m.scoringMode === 'ranked' ? `${row.totalScore} pts (${escapeHtml(row.relativeLabel)})` : `${row.totalStrokes} (${escapeHtml(row.relativeLabel)})`}</span>
           </div>
         `
         )
@@ -900,6 +925,10 @@ export class DomUiController {
               <option value="turn_based" ${this.roomModeDraft === 'turn_based' ? 'selected' : ''}>Turn-Based</option>
             </select>
           </div>
+          <select id="create-room-scoring" class="select-input">
+            <option value="strokes" ${this.roomScoringDraft === 'strokes' ? 'selected' : ''}>Scoring: Stroke Play (Putts)</option>
+            <option value="ranked" ${this.roomScoringDraft === 'ranked' ? 'selected' : ''}>Scoring: Ranked (Hole Rank: 1, 1, 3…)</option>
+          </select>
           <label class="checkbox-row ${this.roomModeDraft !== 'turn_based' ? 'muted' : ''}" title="Ball-to-ball collisions are only available in Turn-Based mode">
             <input id="create-room-collisions" type="checkbox" ${this.roomModeDraft === 'turn_based' && this.roomCollisionsDraft ? 'checked' : ''} ${this.roomModeDraft !== 'turn_based' ? 'disabled' : ''} />
             <span>Enable ball-to-ball collisions ${this.roomModeDraft !== 'turn_based' ? '(Turn-Based only)' : ''}</span>
@@ -1027,11 +1056,15 @@ export class DomUiController {
             <option value="simultaneous" ${room.config.mode === 'simultaneous' ? 'selected' : ''}>Simultaneous</option>
             <option value="turn_based" ${room.config.mode === 'turn_based' ? 'selected' : ''}>Turn-Based</option>
           </select>
-          <label class="checkbox-row ${room.config.mode !== 'turn_based' ? 'muted' : ''}" title="Ball-to-ball collisions are only available in Turn-Based mode">
-            <input id="active-room-collisions" type="checkbox" ${room.config.mode === 'turn_based' && room.config.ballCollisions ? 'checked' : ''} ${room.config.mode !== 'turn_based' ? 'disabled' : ''} />
-            <span>Ball Collisions${room.config.mode !== 'turn_based' ? ' (Turn-Based only)' : ''}</span>
-          </label>
+          <select id="active-room-scoring" class="select-input" title="Stroke Play counts total putts; Ranked awards each hole's rank (ties share rank, e.g. 1, 1, 3)">
+            <option value="strokes" ${room.config.scoringMode !== 'ranked' ? 'selected' : ''}>Stroke Play</option>
+            <option value="ranked" ${room.config.scoringMode === 'ranked' ? 'selected' : ''}>Ranked Scoring</option>
+          </select>
         </div>
+        <label class="checkbox-row ${room.config.mode !== 'turn_based' ? 'muted' : ''}" title="Ball-to-ball collisions are only available in Turn-Based mode">
+          <input id="active-room-collisions" type="checkbox" ${room.config.mode === 'turn_based' && room.config.ballCollisions ? 'checked' : ''} ${room.config.mode !== 'turn_based' ? 'disabled' : ''} />
+          <span>Ball Collisions${room.config.mode !== 'turn_based' ? ' (Turn-Based only)' : ''}</span>
+        </label>
 
         <div class="divider"></div>
 
@@ -1334,16 +1367,22 @@ export class DomUiController {
           this.root.querySelector<HTMLSelectElement>('#create-room-vis');
         const modeSelect =
           this.root.querySelector<HTMLSelectElement>('#create-room-mode');
+        const scoringSelect = this.root.querySelector<HTMLSelectElement>(
+          '#create-room-scoring'
+        );
         const collCheck = this.root.querySelector<HTMLInputElement>(
           '#create-room-collisions'
         );
         const resolvedMode =
           (modeSelect?.value as GameRoundMode) || this.roomModeDraft;
+        const resolvedScoring =
+          (scoringSelect?.value as ScoringMode) || this.roomScoringDraft;
         void handlers.createRoom?.({
           name: nameInput?.value || this.roomNameDraft,
           visibility:
             (visSelect?.value as RoomVisibility) || this.roomVisibilityDraft,
           mode: resolvedMode,
+          scoringMode: resolvedScoring,
           ballCollisions:
             resolvedMode === 'turn_based'
               ? (collCheck?.checked ?? this.roomCollisionsDraft)
@@ -1509,6 +1548,9 @@ export class DomUiController {
         }
         this.render(this.store.getState());
         return;
+      case 'create-room-scoring':
+        this.roomScoringDraft = (el as HTMLSelectElement).value as ScoringMode;
+        return;
       case 'create-room-collisions':
         this.roomCollisionsDraft = (el as HTMLInputElement).checked;
         return;
@@ -1523,6 +1565,11 @@ export class DomUiController {
         });
         return;
       }
+      case 'active-room-scoring':
+        void handlers.updateRoomConfig?.({
+          scoringMode: (el as HTMLSelectElement).value as ScoringMode,
+        });
+        return;
       case 'active-room-collisions':
         void handlers.updateRoomConfig?.({
           ballCollisions: (el as HTMLInputElement).checked,

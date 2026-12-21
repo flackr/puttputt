@@ -380,6 +380,7 @@ describe('Scorecard, Solo round loop & Multiplayer match rules', () => {
       position: [0, BALL_RADIUS + 0.001, 0] as [number, number, number],
       velocity: [0, 0, 0] as [number, number, number],
       lastSafePosition: [0, BALL_RADIUS + 0.001, 0] as [number, number, number],
+      previousSafePositions: [] as Array<[number, number, number]>,
       atRest: true,
       sunk: false,
       inCup: false,
@@ -526,5 +527,131 @@ describe('Scorecard, Solo round loop & Multiplayer match rules', () => {
     expect(rows[1].sunkByHole[0]).toBe(false);
     expect(rows[1].totalStrokes).toBe(0);
     expect(rows[1].relativeLabel).toBe('—');
+  });
+
+  it('computes ranked scoring mode using competition hole ranks (1, 1, 3) while comparing actual putts to par', () => {
+    const players = [
+      {
+        clientId: 'alice',
+        alias: 'Alice',
+        ballColor: '#ffffff',
+        avatarColor: '#38bdf8',
+        isLocal: true,
+      },
+      {
+        clientId: 'bob',
+        alias: 'Bob',
+        ballColor: '#f59e0b',
+        avatarColor: '#f59e0b',
+        isLocal: false,
+      },
+      {
+        clientId: 'carol',
+        alias: 'Carol',
+        ballColor: '#ec4899',
+        avatarColor: '#ec4899',
+        isLocal: false,
+      },
+    ];
+
+    // Hole 1 (Par 3): Alice=2, Bob=2, Carol=4 -> ranks: Alice 1, Bob 1, Carol 3
+    // Hole 2 (Par 3): Alice=7 (blowout!), Bob=3, Carol=2 -> ranks: Carol 1, Bob 2, Alice 3
+    // Totals:
+    //  - Bob:   1 + 2 = 3 pts  (5 putts -> -1 vs par 6) -> Overall #1
+    //  - Carol: 3 + 1 = 4 pts  (6 putts -> E vs par 6)  -> Overall #2 (tied on 4 pts)
+    //  - Alice: 1 + 3 = 4 pts  (9 putts -> +3 vs par 6) -> Overall #2 (tied on 4 pts)
+    const rows = buildScorecardRows(
+      players,
+      {
+        alice: {
+          strokesByHole: { 0: 2, 1: 7 },
+          sunkByHole: { 0: true, 1: true },
+        },
+        bob: {
+          strokesByHole: { 0: 2, 1: 3 },
+          sunkByHole: { 0: true, 1: true },
+        },
+        carol: {
+          strokesByHole: { 0: 4, 1: 2 },
+          sunkByHole: { 0: true, 1: true },
+        },
+      },
+      [3, 3],
+      'ranked'
+    );
+
+    const byId = Object.fromEntries(rows.map((r) => [r.clientId, r]));
+
+    // Hole 1 competition ranks: 1, 1, 3
+    expect(byId.alice.holeScoreByHole).toEqual([1, 3]);
+    expect(byId.bob.holeScoreByHole).toEqual([1, 2]);
+    expect(byId.carol.holeScoreByHole).toEqual([3, 1]);
+
+    // Total ranked scores (lowest wins)
+    expect(byId.bob.totalScore).toBe(3);
+    expect(byId.carol.totalScore).toBe(4);
+    expect(byId.alice.totalScore).toBe(4);
+
+    // Overall standings & tie ranks
+    expect(rows[0].clientId).toBe('bob');
+    expect(rows[0].rank).toBe(1);
+    expect(byId.carol.rank).toBe(2);
+    expect(byId.alice.rank).toBe(2);
+
+    // Par comparison ALWAYS reflects real putts vs par (NOT rank points!)
+    expect(byId.bob.totalStrokes).toBe(5);
+    expect(byId.bob.relativeToPar).toBe(-1);
+    expect(byId.bob.relativeLabel).toBe('-1');
+    expect(byId.carol.totalStrokes).toBe(6);
+    expect(byId.carol.relativeToPar).toBe(0);
+    expect(byId.carol.relativeLabel).toBe('E');
+    expect(byId.alice.totalStrokes).toBe(9);
+    expect(byId.alice.relativeToPar).toBe(3);
+    expect(byId.alice.relativeLabel).toBe('+3');
+  });
+
+  it('waits to finalize current hole ranks until all players finish the hole in ranked mode', () => {
+    const players = [
+      {
+        clientId: 'alice',
+        alias: 'Alice',
+        ballColor: '#ffffff',
+        avatarColor: '#38bdf8',
+        isLocal: true,
+      },
+      {
+        clientId: 'bob',
+        alias: 'Bob',
+        ballColor: '#f59e0b',
+        avatarColor: '#f59e0b',
+        isLocal: false,
+      },
+    ];
+
+    // Hole 1 complete (Alice 2, Bob 3 -> ranks 1, 2); Hole 2 mid-play (Alice sunk in 4, Bob still putting)
+    const rows = buildScorecardRows(
+      players,
+      {
+        alice: {
+          strokesByHole: { 0: 2, 1: 4 },
+          sunkByHole: { 0: true, 1: true },
+        },
+        bob: {
+          strokesByHole: { 0: 3, 1: 1 },
+          sunkByHole: { 0: true, 1: false },
+        },
+      },
+      [3, 3],
+      'ranked'
+    );
+
+    const byId = Object.fromEntries(rows.map((r) => [r.clientId, r]));
+    // Hole 1 is ranked (1 vs 2), Hole 2 stays pending (null) until Bob finishes!
+    expect(byId.alice.holeScoreByHole).toEqual([1, null]);
+    expect(byId.bob.holeScoreByHole).toEqual([2, null]);
+    expect(byId.alice.totalScore).toBe(1);
+    expect(byId.bob.totalScore).toBe(2);
+    // Real putts vs par still reflect Alice's 2 finished holes (2+4=6 vs par 6 -> E)
+    expect(byId.alice.relativeLabel).toBe('E');
   });
 });

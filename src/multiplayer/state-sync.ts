@@ -3,6 +3,7 @@ import type {
   Handedness,
   PlatformKind,
   QuatTuple,
+  ScoringMode,
   SpatialVoiceMode,
   Vec3Tuple,
 } from '../core/types.ts';
@@ -13,6 +14,7 @@ import type { LobbyRoomLike, RoomSharedStateLike } from './lobby-types.ts';
 
 export interface RoomMatchConfig {
   mode: GameRoundMode;
+  scoringMode: ScoringMode;
   ballCollisions: boolean;
   maxStrokesOverPar: number;
   spatialVoiceMode: SpatialVoiceMode;
@@ -142,6 +144,7 @@ export interface SyncedRoomSnapshot {
 
 export const DEFAULT_ROOM_CONFIG: RoomMatchConfig = {
   mode: 'simultaneous',
+  scoringMode: 'strokes',
   ballCollisions: false,
   maxStrokesOverPar: 5,
   spatialVoiceMode: 'spatial',
@@ -662,6 +665,7 @@ export class RoomStateSync {
     const mergedConfig: RoomMatchConfig = {
       ...DEFAULT_ROOM_CONFIG,
       ...rawConfig,
+      scoringMode: rawConfig?.scoringMode === 'ranked' ? 'ranked' : 'strokes',
     };
     // Simultaneous mode cannot support ball-to-ball collisions because each
     // concurrent putt simulates independently against its exact hit timestamp.
@@ -743,12 +747,15 @@ export class RoomStateSync {
       const snap = this.getSnapshot();
       const modeLabel =
         next.mode === 'turn_based' ? 'Turn-Based' : 'Simultaneous';
+      const scoreLabel = next.scoringMode === 'ranked' ? ' • Ranked' : '';
       const collLabel = next.ballCollisions ? ' • Collisions' : '';
       const place =
         snap.match.phase === 'playing' && snap.course
           ? `${snap.course.courseName} (H${snap.match.holeIndex + 1}/${snap.course.holeCount})`
           : 'Clubhouse';
-      void this.room.description.set(`${place} • ${modeLabel}${collLabel}`);
+      void this.room.description.set(
+        `${place} • ${modeLabel}${scoreLabel}${collLabel}`
+      );
     }
   }
 

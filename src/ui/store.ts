@@ -10,6 +10,7 @@ import type {
   GameRoundMode,
   MenuTab,
   PlatformKind,
+  ScoringMode,
 } from '../core/types.ts';
 import type {
   AuthUser,
@@ -76,6 +77,7 @@ export interface MatchHudState {
   par: number;
   strokeCap: number;
   mode: GameRoundMode;
+  scoringMode: ScoringMode;
   ballCollisions: boolean;
   activeTurnClientId: string | null;
   activeTurnAlias: string | null;
@@ -167,6 +169,7 @@ export interface UiActionHandlers {
     name: string;
     visibility: RoomVisibility;
     mode: GameRoundMode;
+    scoringMode?: ScoringMode;
     ballCollisions: boolean;
   }): Promise<void>;
   joinRoom(target: { roomId?: number; code?: string }): Promise<void>;
@@ -302,6 +305,7 @@ export const DEFAULT_MATCH_HUD: MatchHudState = {
   par: 2,
   strokeCap: 99,
   mode: 'simultaneous',
+  scoringMode: 'strokes',
   ballCollisions: false,
   activeTurnClientId: null,
   activeTurnAlias: null,

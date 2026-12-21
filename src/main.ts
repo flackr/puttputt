@@ -1778,7 +1778,12 @@ async function boot(): Promise<void> {
         isLocal: pl.clientId === snap.localClientId,
       })
     );
-    const rows = buildScorecardRows(playersInfo, snap.scores, holePars);
+    const rows = buildScorecardRows(
+      playersInfo,
+      snap.scores,
+      holePars,
+      snap.config.scoringMode
+    );
     const activeTurnId = snap.match.activeTurnClientId;
     const activeTurnAlias = activeTurnId
       ? (snap.players[activeTurnId]?.alias ?? 'Player')
@@ -1899,6 +1904,7 @@ async function boot(): Promise<void> {
       par: holeDef.par,
       strokeCap: cap,
       mode: snap.config.mode,
+      scoringMode: snap.config.scoringMode,
       ballCollisions: snap.config.ballCollisions,
       activeTurnClientId: activeTurnId,
       activeTurnAlias,
@@ -2159,6 +2165,7 @@ async function boot(): Promise<void> {
         await attachRoom(room);
         await stateSync?.updateConfig({
           mode: options.mode,
+          scoringMode: options.scoringMode ?? 'strokes',
           ballCollisions: options.ballCollisions,
           spatialVoiceMode: store.getState().settings.spatialVoiceMode,
         });

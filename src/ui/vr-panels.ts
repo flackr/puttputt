@@ -511,13 +511,11 @@ export class ClubhouseVrBoard {
         {
           id: 'btn-room-mode',
           label:
-            room.config.mode === 'turn_based'
-              ? 'Mode: Turn-Based'
-              : 'Mode: Simultaneous',
-          sublabel: 'Click to toggle round mode',
+            room.config.mode === 'turn_based' ? 'Turn-Based' : 'Simultaneous',
+          sublabel: 'Round mode',
           x: 650,
           y: 390,
-          w: 288,
+          w: 188,
           h: 84,
           accent: '#6366f1',
           onClick: () =>
@@ -529,20 +527,41 @@ export class ClubhouseVrBoard {
             }),
         },
         {
+          id: 'btn-room-scoring',
+          label:
+            room.config.scoringMode === 'ranked'
+              ? 'Score: Ranked'
+              : 'Score: Strokes',
+          sublabel:
+            room.config.scoringMode === 'ranked'
+              ? 'Hole rank (1, 1, 3…)'
+              : 'Total putts',
+          x: 850,
+          y: 390,
+          w: 188,
+          h: 84,
+          accent: room.config.scoringMode === 'ranked' ? '#eab308' : '#38bdf8',
+          onClick: () =>
+            void handlers.updateRoomConfig?.({
+              scoringMode:
+                room.config.scoringMode === 'ranked' ? 'strokes' : 'ranked',
+            }),
+        },
+        {
           id: 'btn-room-coll',
           label:
             room.config.mode !== 'turn_based'
-              ? 'Collisions: Off'
+              ? 'Bump: Off'
               : room.config.ballCollisions
-                ? 'Collisions: On'
-                : 'Collisions: Off',
+                ? 'Bump: On'
+                : 'Bump: Off',
           sublabel:
             room.config.mode !== 'turn_based'
-              ? 'Turn-Based mode only'
-              : 'Ball-to-ball physics',
-          x: 950,
+              ? 'Turn-Based only'
+              : 'Ball collisions',
+          x: 1050,
           y: 390,
-          w: 288,
+          w: 188,
           h: 84,
           accent: room.config.mode === 'turn_based' ? '#f59e0b' : '#475569',
           disabled: room.config.mode !== 'turn_based',
@@ -614,6 +633,7 @@ export class ClubhouseVrBoard {
       r?.players.length ?? 0,
       r?.course?.courseId ?? '',
       r?.config.mode ?? '',
+      r?.config.scoringMode ?? '',
       r?.config.ballCollisions ? '1' : '0',
       state.voice.connected ? '1' : '0',
       state.voice.receiveOnly ? '1' : '0',

@@ -34,6 +34,8 @@ export type MobileSwingMode = 'touch' | 'motion';
 
 export type GameRoundMode = 'simultaneous' | 'turn_based';
 
+export type ScoringMode = 'strokes' | 'ranked';
+
 export type SpatialVoiceMode = 'spatial' | 'global';
 
 export interface PhysicsTriangle {

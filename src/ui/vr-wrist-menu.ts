@@ -1540,15 +1540,17 @@ export class VrWristMenu {
    */
   private redrawWristScorecard(state: AppUiState): void {
     const m = state.match;
+    const isRanked = m.scoringMode === 'ranked';
     const rowsSig = m.scorecardRows
       .slice(0, 5)
       .map(
         (r) =>
-          `${r.clientId}:${r.rank}:${r.totalStrokes}:${r.relativeLabel}:${r.strokesByHole[m.holeIndex] ?? '-'}`
+          `${r.clientId}:${r.rank}:${r.totalScore}:${r.totalStrokes}:${r.relativeLabel}:${r.holeScoreByHole[m.holeIndex] ?? '-'}:${r.strokesByHole[m.holeIndex] ?? '-'}`
       )
       .join(',');
     const sig = [
       m.phase,
+      m.scoringMode,
       m.courseName,
       m.holeIndex,
       m.holeCount,
@@ -1622,7 +1624,7 @@ export class VrWristMenu {
     ctx.fillText('PLAYER', 28, tableTop + 15);
     ctx.textAlign = 'right';
     ctx.fillText('HOLE', 350, tableTop + 15);
-    ctx.fillText('TOT', 420, tableTop + 15);
+    ctx.fillText(isRanked ? 'PTS' : 'TOT', 420, tableTop + 15);
     ctx.fillText('PAR', 484, tableTop + 15);
 
     const rows = m.scorecardRows.slice(0, 5);
@@ -1656,14 +1658,17 @@ export class VrWristMenu {
         const name = `#${row.rank} ${row.alias.slice(0, 12)}`;
         ctx.fillText(name, 48, ry + 18);
 
-        const holeVal = row.strokesByHole[m.holeIndex];
+        const holeVal = isRanked
+          ? (row.holeScoreByHole[m.holeIndex] ?? row.strokesByHole[m.holeIndex])
+          : row.strokesByHole[m.holeIndex];
+        const totalVal = isRanked ? row.totalScore : row.totalStrokes;
         ctx.textAlign = 'right';
         ctx.fillText(
           holeVal === null || holeVal === undefined ? '—' : String(holeVal),
           350,
           ry + 18
         );
-        ctx.fillText(String(row.totalStrokes || '—'), 420, ry + 18);
+        ctx.fillText(String(totalVal || '—'), 420, ry + 18);
         ctx.fillStyle = row.relativeLabel.startsWith('-')
           ? '#4ade80'
           : row.relativeLabel.startsWith('+')

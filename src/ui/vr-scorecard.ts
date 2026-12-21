@@ -423,14 +423,16 @@ export class VrScorecardPanel {
     const m = state.match;
     if (m.phase === 'clubhouse') return;
 
+    const isRanked = m.scoringMode === 'ranked';
     const rowsSig = m.scorecardRows
       .map(
         (r) =>
-          `${r.clientId}:${r.rank}:${r.totalStrokes}:${r.strokesByHole.join(',')}:${r.sunkByHole.map((v) => (v ? 1 : 0)).join(',')}`
+          `${r.clientId}:${r.rank}:${r.totalScore}:${r.totalStrokes}:${r.holeScoreByHole.join(',')}:${r.strokesByHole.join(',')}:${r.sunkByHole.map((v) => (v ? 1 : 0)).join(',')}`
       )
       .join(';');
     const sig = [
       m.phase,
+      m.scoringMode,
       m.holeIndex,
       m.courseName,
       m.holeName,
@@ -509,7 +511,9 @@ export class VrScorecardPanel {
         ctx.fillStyle = '#94a3b8';
         ctx.font = '20px system-ui, sans-serif';
         ctx.fillText(
-          `${row.totalStrokes} strokes (${row.relativeLabel})`,
+          isRanked
+            ? `${row.totalScore} pts (${row.relativeLabel})`
+            : `${row.totalStrokes} strokes (${row.relativeLabel})`,
           cx + 18,
           cy + 50
         );
@@ -530,7 +534,7 @@ export class VrScorecardPanel {
       ctx.fillStyle = '#94a3b8';
       ctx.font = '20px system-ui, sans-serif';
       ctx.fillText(
-        `Hole ${m.holeIndex + 1} of ${m.holeCount} • ${m.holeName} • Par ${m.par}`,
+        `Hole ${m.holeIndex + 1} of ${m.holeCount} • ${m.holeName} • Par ${m.par}${isRanked ? ' • Ranked Scoring' : ''}`,
         36,
         74
       );
@@ -569,7 +573,7 @@ export class VrScorecardPanel {
       ctx.fillText(String(h + 1), colX + holeColW * 0.5, tableTopY + rowH * 0.5);
     }
     ctx.fillText(
-      'Tot',
+      isRanked ? 'Pts' : 'Tot',
       tableX + nameColW + holeCount * holeColW + totColW * 0.5,
       tableTopY + rowH * 0.5
     );
@@ -593,7 +597,7 @@ export class VrScorecardPanel {
       ctx.fillText(String(pars[h] ?? 3), colX + holeColW * 0.5, parY + rowH * 0.5);
     }
     ctx.fillText(
-      String(totalPar),
+      isRanked ? '—' : String(totalPar),
       tableX + nameColW + holeCount * holeColW + totColW * 0.5,
       parY + rowH * 0.5
     );
@@ -642,6 +646,7 @@ export class VrScorecardPanel {
       for (let h = 0; h < holeCount; h++) {
         const colX = tableX + nameColW + h * holeColW;
         const s = row.strokesByHole[h];
+        const holeScore = row.holeScoreByHole[h];
         const finished = Boolean(row.sunkByHole[h]);
         const par = pars[h] ?? 3;
         ctx.fillStyle =
@@ -654,16 +659,23 @@ export class VrScorecardPanel {
                 : s > par
                   ? '#fca5a5'
                   : '#f8fafc';
-        ctx.fillText(
-          s === null ? '—' : finished ? String(s) : `${s}…`,
-          colX + holeColW * 0.5,
-          ry + rowH * 0.5
-        );
+        let cellText = '—';
+        if (isRanked) {
+          if (holeScore !== null) {
+            cellText = String(holeScore);
+          } else if (s !== null) {
+            cellText = finished ? `${s}p` : `${s}…`;
+          }
+        } else if (s !== null) {
+          cellText = finished ? String(s) : `${s}…`;
+        }
+        ctx.fillText(cellText, colX + holeColW * 0.5, ry + rowH * 0.5);
       }
 
+      const totVal = isRanked ? row.totalScore : row.totalStrokes;
       ctx.fillStyle = '#f8fafc';
       ctx.fillText(
-        row.totalStrokes ? String(row.totalStrokes) : '—',
+        totVal ? String(totVal) : '—',
         tableX + nameColW + holeCount * holeColW + totColW * 0.5,
         ry + rowH * 0.5
       );

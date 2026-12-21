@@ -387,6 +387,7 @@ describe('Alpine Peaks & Sunset Canyon official courses and new Designer feature
     expect(greenTrough.length).toBeGreaterThan(40);
 
     // 3. Curved cliff_ledge splines share exact adjacent skirt vertices (zero wedge gaps)
+    //    and emit thin cliff-edge rim outline triangles along open cliff drop-offs!
     const cliff = buildSplineTrack({
       id: 'cliff-gap-check',
       profile: 'cliff_ledge',
@@ -397,12 +398,61 @@ describe('Alpine Peaks & Sunset Canyon official courses and new Designer feature
       startCapBumper: true,
       endCapBumper: true,
       points: [
-        { position: [-2, 1.5, 3], width: 2.0 },
-        { position: [2, 1.2, 0], width: 2.0 },
-        { position: [-2, 0.8, -3], width: 2.0 },
+        { position: [-2, 1.5, 3], width: 2.0, leftBumper: true, rightBumper: false },
+        { position: [2, 1.2, 0], width: 2.0, leftBumper: true, rightBumper: false },
+        { position: [-2, 0.8, -3], width: 2.0, leftBumper: true, rightBumper: false },
       ],
     });
     expect(cliff.skirtTriangles.length).toBeGreaterThan(40);
+    expect(cliff.cliffEdgeTriangles?.length ?? 0).toBeGreaterThan(20);
+
+    // 3b. Bumper tops are non-walkable while bumper bottom caps (`walkableBase`) support
+    //     standing at exact green height so you neither bounce up nor fall through!
+    expect(bottomCaps.every((t) => t.walkableBase === true)).toBe(true);
+    const topCaps = curbTris.filter((t) => t.normal[1] > 0.9);
+    expect(topCaps.every((t) => t.nonWalkable === true)).toBe(true);
+    // Test bumper alone with NO fairway beneath it: standing directly over the bumper
+    // stays supported at the green height (y = 1.0), NOT null and NOT bouncing up to 1.12!
+    const bumperOnlyWalkable = new WalkableCollider(curbTris);
+    expect(bumperOnlyWalkable.sampleGroundHeight(0.04, -1.0, 1.0)).toBeCloseTo(
+      1.0,
+      4
+    );
+
+    // 3c. Compiled Sunset Canyon hole 3 includes a batched `surface:cliff_edge` outline
+    //     and a surface-conformed tee mat cleanly above the sloped spline green!
+    const canyonCompiled = compileHole(
+      getBuiltinCourseById('sunset-canyon')!.holes[2]
+    );
+    expect(
+      canyonCompiled.renderGroup.getObjectByName('surface:cliff_edge')
+    ).toBeDefined();
+    expect(
+      canyonCompiled.renderGroup.getObjectByName('tee-mat')
+    ).toBeDefined();
+    canyonCompiled.dispose();
+
+    // 3d. Alpine Peaks Hole 9 sloped cup translates sub-layer cutout & flagpole along
+    //     the exact cup normal so no underlying rough snow pokes into the cup bottom!
+    const alpineH9 = compileHole(getBuiltinCourseById('alpine-peaks')!.holes[8]);
+    const cup9 = alpineH9.cups[0];
+    const [nx, ny, nz] = cup9.normal;
+    // Flagpole base sits at the tilted cup bottom center (`-normal * 0.10`)
+    expect(cup9.flagStick.position.x).toBeCloseTo(-nx * 0.1, 4);
+    expect(cup9.flagStick.position.y).toBeCloseTo(-ny * 0.1, 4);
+    expect(cup9.flagStick.position.z).toBeCloseTo(-nz * 0.1, 4);
+    // No rough triangle centroid should cover the shifted cup bottom center!
+    const botX = cup9.position[0] - (nx / ny) * 0.1;
+    const botZ = cup9.position[2] - (nz / ny) * 0.1;
+    for (const tri of alpineH9.staticTriangles) {
+      if (tri.material !== 'rough') continue;
+      const midY = (tri.a[1] + tri.b[1] + tri.c[1]) / 3;
+      if (Math.abs(midY - (cup9.position[1] - 0.1)) > 0.05) continue;
+      const midX = (tri.a[0] + tri.b[0] + tri.c[0]) / 3;
+      const midZ = (tri.a[2] + tri.b[2] + tri.c[2]) / 3;
+      expect(Math.hypot(midX - botX, midZ - botZ)).toBeGreaterThan(0.045);
+    }
+    alpineH9.dispose();
 
     // 4. Island ground (`rough`) is lively/bouncy so balls dropping onto it can rebound back
     expect(SURFACE_PHYSICS.rough.restitution).toBeGreaterThanOrEqual(0.55);

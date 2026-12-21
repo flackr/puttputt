@@ -1,4 +1,5 @@
 :root {
+  color-scheme: dark;
   --bg-glass: rgba(10, 26, 22, 0.92);
   --bg-card: rgba(255, 255, 255, 0.06);
   --bg-card-hover: rgba(255, 255, 255, 0.12);
@@ -505,6 +506,24 @@ body {
   background: rgba(0, 0, 0, 0.3);
   color: var(--text-main);
   font-size: 13px;
+}
+
+select,
+.select-input,
+select.chip-btn {
+  color-scheme: dark;
+  background-color: #0f2620;
+  color: var(--text-main);
+}
+
+select option,
+select optgroup {
+  background-color: #0f2620;
+  color: #f8fafc;
+}
+
+select optgroup {
+  color: #9fb7ae;
 }
 
 .inline-form {

@@ -1,4 +1,4 @@
-const CACHE_NAME = 'puttputt-shell-v62';
+const CACHE_NAME = 'puttputt-shell-v66';
 const APP_SHELL = [
   './',
   './index.html',

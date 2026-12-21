@@ -959,6 +959,17 @@ async function boot(): Promise<void> {
     } finally {
       committingLocalShot = false;
     }
+
+    // In Turn-Based mode, if it is STILL our turn after our putt (e.g. we are
+    // still farthest from the cup, or went OOB/reset), announce our turn again!
+    if (
+      snap.config.mode === 'turn_based' &&
+      !finished &&
+      nextTurnClientId === cid &&
+      store.getState().match.phase === 'playing'
+    ) {
+      triggerLocalTurnStart();
+    }
   };
 
   const flushPendingLocalCommitIfSettled = (): void => {

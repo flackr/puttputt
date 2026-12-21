@@ -209,6 +209,7 @@ export function buildContinuousCurb(
 
   // Emit one continuous mesh sharing mitered corners across all adjacent segments
   // (supporting seamless variable-height walls with crisp vertical step caps!)
+  const startTriIdx = surfaceTriangles.length;
   for (let s = 0; s < segCount; s++) {
     const i = s;
     const j = (s + 1) % n;
@@ -302,6 +303,18 @@ export function buildContinuousCurb(
       material,
       false
     );
+  }
+
+  // Tag bumper top/side faces as non-walkable so standing near a bumper never
+  // bounces foot height up, while marking the bottom face (`normal.y < -0.45`)
+  // as `walkableBase` so standing over a bumper stays solidly supported at green height!
+  for (let k = startTriIdx; k < surfaceTriangles.length; k++) {
+    const tri = surfaceTriangles[k];
+    if (tri.normal[1] < -0.45) {
+      tri.walkableBase = true;
+    } else {
+      tri.nonWalkable = true;
+    }
   }
 }
 

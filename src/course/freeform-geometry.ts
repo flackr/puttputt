@@ -26,6 +26,50 @@ export interface GeneratedFreeformGeometry {
   surfaceTriangles: PhysicsTriangle[];
   skirtTriangles: PhysicsTriangle[];
   curbSegments: CurbSegment[];
+  cliffEdgeTriangles?: PhysicsTriangle[];
+}
+
+/**
+ * Emits a thin (~1.8 cm) dark beveled rim strip strictly along the outer crest
+ * of a cliff edge `p0 -> p1` (outward normal `outX, outZ`) so stacked cliff
+ * tiers stand out clearly without intruding onto putting greens or clipping
+ * banked fairways. Pure visual mesh (no physics impact).
+ */
+function pushCliffRimStrip(
+  out: PhysicsTriangle[],
+  p0: Vec3Tuple,
+  p1: Vec3Tuple,
+  outX: number,
+  outZ: number
+): void {
+  const dx = p1[0] - p0[0];
+  const dz = p1[2] - p0[2];
+  if (dx * dx + dz * dz < 1e-6) return;
+  const oLen = Math.hypot(outX, outZ);
+  if (oLen < 1e-5) return;
+  const nx = outX / oLen;
+  const nz = outZ / oLen;
+
+  const flip = dx * nz - dz * nx < 0;
+  const a = flip ? p1 : p0;
+  const b = flip ? p0 : p1;
+
+  const innerOut = 0.002;
+  const outerOut = 0.018;
+  const lipOut = 0.022;
+  const topLift = 0.001;
+  const outerDrop = -0.002;
+  const lipDrop = -0.02;
+
+  const inA: Vec3Tuple = [a[0] + nx * innerOut, a[1] + topLift, a[2] + nz * innerOut];
+  const inB: Vec3Tuple = [b[0] + nx * innerOut, b[1] + topLift, b[2] + nz * innerOut];
+  const rimA: Vec3Tuple = [a[0] + nx * outerOut, a[1] + outerDrop, a[2] + nz * outerOut];
+  const rimB: Vec3Tuple = [b[0] + nx * outerOut, b[1] + outerDrop, b[2] + nz * outerOut];
+  const dropA: Vec3Tuple = [a[0] + nx * lipOut, a[1] + lipDrop, a[2] + nz * lipOut];
+  const dropB: Vec3Tuple = [b[0] + nx * lipOut, b[1] + lipDrop, b[2] + nz * lipOut];
+
+  pushQuad(out, inA, rimA, rimB, inB, 'oob', false);
+  pushQuad(out, rimA, dropA, dropB, rimB, 'oob', false);
 }
 
 function catmullRom(
@@ -363,9 +407,10 @@ export function buildSplineTrack(
   const surfaceTriangles: PhysicsTriangle[] = [];
   const skirtTriangles: PhysicsTriangle[] = [];
   const curbSegments: CurbSegment[] = [];
+  const cliffEdgeTriangles: PhysicsTriangle[] = [];
   const pts = track.points;
   if (pts.length < 2) {
-    return { surfaceTriangles, skirtTriangles, curbSegments };
+    return { surfaceTriangles, skirtTriangles, curbSegments, cliffEdgeTriangles };
   }
 
   const samplesPerSeg = Math.max(2, track.samplesPerSegment ?? 8);
@@ -570,6 +615,7 @@ export function buildSplineTrack(
 
         // Decorative low ground border (easy to step across!) when selected
         if (groundBorder !== 'none') {
+          const borderStartIdx = surfaceTriangles.length;
           const isRock = groundBorder === 'rock_wall';
           const borderMat: SurfaceMaterialId = isRock ? 'stone' : railMat;
           const borderHalfW = isRock ? 0.085 : 0.042;
@@ -595,6 +641,9 @@ export function buildSplineTrack(
               borderHalfH,
               borderMat
             );
+          }
+          for (let k = borderStartIdx; k < surfaceTriangles.length; k++) {
+            surfaceTriangles[k].nonWalkable = true;
           }
         }
         distSincePost = 999;
@@ -660,6 +709,7 @@ export function buildSplineTrack(
 
       // Pedestrian waist-high side railings (top handrail + mid-bar + baluster posts)
       if (useRailings) {
+        const railStartIdx = surfaceTriangles.length;
         if (f.leftBumper) {
           pushBeam3D(
             surfaceTriangles,
@@ -725,6 +775,9 @@ export function buildSplineTrack(
             );
           }
           distSincePost = 0;
+        }
+        for (let k = railStartIdx; k < surfaceTriangles.length; k++) {
+          surfaceTriangles[k].nonWalkable = true;
         }
       }
 
@@ -1363,6 +1416,15 @@ export function buildSplineTrack(
           'oob',
           false
         );
+        if (!leftOn[i]) {
+          pushCliffRimStrip(
+            cliffEdgeTriangles,
+            leftPts[i],
+            leftPts[j],
+            leftSegOuts[i][0],
+            leftSegOuts[i][1]
+          );
+        }
       }
       if (rightSegOuts[i][0] !== 0 || rightSegOuts[i][1] !== 0) {
         pushQuad(
@@ -1383,6 +1445,15 @@ export function buildSplineTrack(
           'oob',
           false
         );
+        if (!rightOn[i]) {
+          pushCliffRimStrip(
+            cliffEdgeTriangles,
+            rightPts[i],
+            rightPts[j],
+            rightSegOuts[i][0],
+            rightSegOuts[i][1]
+          );
+        }
       }
     }
 
@@ -1513,7 +1584,7 @@ export function buildSplineTrack(
     buildStitchedCurbs(surfaceTriangles, curbSegments);
   }
 
-  return { surfaceTriangles, skirtTriangles, curbSegments };
+  return { surfaceTriangles, skirtTriangles, curbSegments, cliffEdgeTriangles };
 }
 
 export function evalElevation(
@@ -2413,9 +2484,10 @@ export function buildPolygonSurface(
   const surfaceTriangles: PhysicsTriangle[] = [];
   const skirtTriangles: PhysicsTriangle[] = [];
   const curbSegments: CurbSegment[] = [];
+  const cliffEdgeTriangles: PhysicsTriangle[] = [];
   const sampled = samplePolygonPerimeter(poly);
   if (sampled.length < 3) {
-    return { surfaceTriangles, skirtTriangles, curbSegments };
+    return { surfaceTriangles, skirtTriangles, curbSegments, cliffEdgeTriangles };
   }
 
   const nodes = poly.elevationNodes ?? [];
@@ -2572,6 +2644,13 @@ export function buildPolygonSurface(
           'oob',
           false
         );
+        pushCliffRimStrip(
+          cliffEdgeTriangles,
+          worldVerts[i],
+          worldVerts[next],
+          edgeOuts[i][0],
+          edgeOuts[i][1]
+        );
       }
       if (edgeWallHeights[i] > 0.001) {
         pushCurbSegment(
@@ -2598,6 +2677,16 @@ export function buildPolygonSurface(
           edgeOuts[i][1],
           edgeSkirtHeights[i]
         );
+        // Tall open cliff drop-offs without a bumper rail also get a subtle cliff rim outline
+        if (edgeSkirtHeights[i] >= 0.85 && edgeWallHeights[i] <= 0.001) {
+          pushCliffRimStrip(
+            cliffEdgeTriangles,
+            worldVerts[i],
+            worldVerts[next],
+            edgeOuts[i][0],
+            edgeOuts[i][1]
+          );
+        }
       }
       if (edgeWallHeights[i] > 0.001) {
         pushCurbSegment(
@@ -2618,7 +2707,7 @@ export function buildPolygonSurface(
     buildStitchedCurbs(surfaceTriangles, curbSegments);
   }
 
-  return { surfaceTriangles, skirtTriangles, curbSegments };
+  return { surfaceTriangles, skirtTriangles, curbSegments, cliffEdgeTriangles };
 }
 
 function evalSingleNode(x: number, z: number, node: ElevationNode): number {
@@ -3212,6 +3301,7 @@ function extrudeCenteredMiteredWall(
     rightPts[i] = [pts[i][0] - lx, pts[i][1], pts[i][2] - lz];
   }
 
+  const startIdx = surfaceTriangles.length;
   for (let s = 0; s < segCount; s++) {
     const i = s;
     const j = (s + 1) % n;
@@ -3231,6 +3321,8 @@ function extrudeCenteredMiteredWall(
     pushQuad(surfaceTriangles, l0t, r0t, r1t, l1t, material, false);
     // Right wall face
     pushQuad(surfaceTriangles, r0b, r1b, r1t, r0t, material, false);
+    // Bottom face (-Y) for underside solidity & green-level walkable support
+    pushQuad(surfaceTriangles, l0b, l1b, r1b, r0b, material, false);
   }
 
   if (!closed) {
@@ -3258,6 +3350,14 @@ function extrudeCenteredMiteredWall(
       material,
       false
     );
+  }
+  for (let k = startIdx; k < surfaceTriangles.length; k++) {
+    const tri = surfaceTriangles[k];
+    if (tri.normal[1] < -0.45) {
+      tri.walkableBase = true;
+    } else {
+      tri.nonWalkable = true;
+    }
   }
 }
 

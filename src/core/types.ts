@@ -45,5 +45,9 @@ export interface PhysicsTriangle {
   normal: Vec3Tuple;
   material: SurfaceMaterialId;
   smoothSeam?: boolean;
+  /** True for bumper tops/sides/railings so standing foot-height sampling ignores them */
+  nonWalkable?: boolean;
+  /** True for bumper bottom caps so standing over a bumper stays supported at green height */
+  walkableBase?: boolean;
   boostDirection?: Vec3Tuple;
 }

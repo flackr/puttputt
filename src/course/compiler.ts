@@ -808,7 +808,10 @@ export function imprintConvexRegionsIntoTriangles(
 
 /**
  * Punches a real 16-sided cylindrical hole cleanly out of every playable surface
- * triangle overlapping `(cx, cy, cz)` in XZ within `[cy - CUP_DEPTH - 0.06, cy + 0.05]`.
+ * triangle overlapping `(cx, cy, cz)` within `[cy - CUP_DEPTH - 0.06, cy + 0.05]`.
+ * Translates the cutout center along `-normal` for lower layers (e.g. an island
+ * surface directly beneath a sloped green) so the cutout stays concentrically
+ * aligned with a tilted cup's bottom.
  * Zero cracks, zero overlapping faces, preserves exact slope/bank Y interpolation.
  */
 export function cutCupHoleFromTriangles(
@@ -816,30 +819,36 @@ export function cutCupHoleFromTriangles(
   cx: number,
   cy: number,
   cz: number,
-  radius = CUP_RADIUS
+  radius = CUP_RADIUS,
+  normal: Vec3Tuple = [0, 1, 0]
 ): PhysicsTriangle[] {
-  // Precompute 16 outward half-planes of the regular 16-gon hole
-  const planes: Array<{ px: number; pz: number; nx: number; nz: number }> = [];
+  const nLen = Math.hypot(normal[0], normal[1], normal[2]) || 1;
+  const cupNx = normal[0] / nLen;
+  const cupNy = Math.max(0.35, normal[1] / nLen);
+  const cupNz = normal[2] / nLen;
+  const slopeX = cupNx / cupNy;
+  const slopeZ = cupNz / cupNy;
+
+  // Precompute unit outward normals for the 16-gon cutout
+  const planeDirs: Array<{ nx: number; nz: number }> = [];
   for (let i = 0; i < CUP_CUTOUT_SIDES; i++) {
     const a0 = (i / CUP_CUTOUT_SIDES) * Math.PI * 2;
     const a1 = ((i + 1) / CUP_CUTOUT_SIDES) * Math.PI * 2;
     const mid = (a0 + a1) * 0.5;
-    const nx = Math.cos(mid);
-    const nz = Math.sin(mid);
-    // Distance to chord midpoint = radius * cos(pi / N)
-    const apothem = radius * Math.cos(Math.PI / CUP_CUTOUT_SIDES);
-    planes.push({
-      px: cx + nx * apothem,
-      pz: cz + nz * apothem,
-      nx,
-      nz,
+    planeDirs.push({
+      nx: Math.cos(mid),
+      nz: Math.sin(mid),
     });
   }
+  const cosApothem = Math.cos(Math.PI / CUP_CUTOUT_SIDES);
 
   const out: PhysicsTriangle[] = [];
-  const rPad = radius + 0.002;
   const minCutY = cy - CUP_DEPTH - 0.06;
   const maxCutY = cy + 0.05;
+  // Worst-case horizontal shift at bottom of cup for fast AABB reject
+  const maxShiftX = Math.abs(slopeX) * (CUP_DEPTH + 0.06);
+  const maxShiftZ = Math.abs(slopeZ) * (CUP_DEPTH + 0.06);
+  const maxR = radius / cupNy + 0.006;
 
   for (const tri of triangles) {
     // Only cut walkable horizontal/sloped surfaces near the cup elevation
@@ -863,16 +872,27 @@ export function cutCupHoleFromTriangles(
     const maxY = Math.max(tri.a[1], tri.b[1], tri.c[1]);
 
     if (
-      maxX < cx - rPad ||
-      minX > cx + rPad ||
-      maxZ < cz - rPad ||
-      minZ > cz + rPad ||
+      maxX < cx - maxShiftX - maxR ||
+      minX > cx + maxShiftX + maxR ||
+      maxZ < cz - maxShiftZ - maxR ||
+      minZ > cz + maxShiftZ + maxR ||
       maxY < minCutY ||
       minY > maxCutY
     ) {
       out.push(tri);
       continue;
     }
+
+    // Shift cutout center along the cup's downward axis `-normal` at this triangle's
+    // depth so lower layers (such as island terrain beneath a sloped green) have
+    // their hole aligned cleanly with the tilted cup's bottom!
+    const triMidY = (tri.a[1] + tri.b[1] + tri.c[1]) / 3;
+    const depthBelowTop = Math.max(0, cy - triMidY);
+    const isSubLayer = depthBelowTop > 0.035;
+    const cutCx = isSubLayer ? cx - slopeX * depthBelowTop : cx;
+    const cutCz = isSubLayer ? cz - slopeZ * depthBelowTop : cz;
+    const cutRadius = isSubLayer ? radius / cupNy + 0.004 : radius;
+    const apothem = cutRadius * cosApothem;
 
     // Iteratively carve out the convex 16-gon hole, keeping disjoint exterior shards
     let remainingInside: ClipVertex[] = [
@@ -881,14 +901,14 @@ export function cutCupHoleFromTriangles(
       { x: tri.c[0], y: tri.c[1], z: tri.c[2] },
     ];
 
-    for (const plane of planes) {
+    for (const dir of planeDirs) {
       if (remainingInside.length < 3) break;
       const { outside, inside } = splitPolygonByHalfPlane(
         remainingInside,
-        plane.px,
-        plane.pz,
-        plane.nx,
-        plane.nz
+        cutCx + dir.nx * apothem,
+        cutCz + dir.nz * apothem,
+        dir.nx,
+        dir.nz
       );
       if (outside.length >= 3) {
         const v0 = outside[0];
@@ -1019,13 +1039,13 @@ function buildCupVisual(
   innerWall.receiveShadow = true;
   surfaceAlign.add(innerWall);
 
-  // Dark recessed cup floor at bottom of the 10 cm hole
+  // Recessed light-gray cup floor at bottom of the 10 cm hole (inside tilted surfaceAlign)
   const cupBottom = new THREE.Mesh(
-    new THREE.CircleGeometry(CUP_RADIUS, CUP_CUTOUT_SIDES),
+    new THREE.CircleGeometry(CUP_RADIUS * 0.99, CUP_CUTOUT_SIDES),
     materials.cupInner
   );
   cupBottom.rotation.x = -Math.PI / 2;
-  cupBottom.position.y = -CUP_DEPTH;
+  cupBottom.position.y = -CUP_DEPTH + 0.002;
   surfaceAlign.add(cupBottom);
 
   // Crisp flush cup lip ring right at the cutout edge
@@ -1039,25 +1059,31 @@ function buildCupVisual(
 
   cupGroup.add(surfaceAlign);
 
-  // Flagpole stands vertically upright (gravity-aligned) inside the cup
+  // Flagpole stands vertically upright (gravity-aligned) planted at the exact
+  // center of the tilted cup bottom (`-normVec * CUP_DEPTH`)!
   const flagStick = new THREE.Group();
+  flagStick.position.set(
+    -normVec.x * CUP_DEPTH,
+    -normVec.y * CUP_DEPTH,
+    -normVec.z * CUP_DEPTH
+  );
   if (cup.showFlag ?? true) {
     const pole = new THREE.Mesh(
       new THREE.CylinderGeometry(0.01, 0.012, 1.38, 6),
       materials.cupRim
     );
-    pole.position.y = 0.69 - CUP_DEPTH;
+    pole.position.y = 0.69;
     pole.castShadow = true;
     flagStick.add(pole);
 
     const pennantGeo = new THREE.BufferGeometry();
     const pennantVerts = new Float32Array([
-      0, 1.36 - CUP_DEPTH, 0,
-      0.42, 1.23 - CUP_DEPTH, 0,
-      0, 1.1 - CUP_DEPTH, 0,
-      0, 1.36 - CUP_DEPTH, 0,
-      0, 1.1 - CUP_DEPTH, 0,
-      0.42, 1.23 - CUP_DEPTH, 0,
+      0, 1.36, 0,
+      0.42, 1.23, 0,
+      0, 1.1, 0,
+      0, 1.36, 0,
+      0, 1.1, 0,
+      0.42, 1.23, 0,
     ]);
     pennantGeo.setAttribute(
       'position',
@@ -1498,6 +1524,10 @@ export function compileHole(
   }
 
   const shapedPipeSplineIds = new Set<string>();
+  const ownerCliffEdges = new Map<
+    string,
+    { triangles: PhysicsTriangle[]; target: 'green' | 'island' }
+  >();
   const walkwaySplines: HoleDefinition['splines'][number][] = [];
   for (const spline of hole.splines) {
     const profile = spline.profile ?? 'flat';
@@ -1513,6 +1543,12 @@ export function compileHole(
     const built = buildSplineTrack(spline, { deferCurbs: true });
     ownerTriangles.set(spline.id, [...built.surfaceTriangles]);
     ownerSkirts.set(spline.id, [...built.skirtTriangles]);
+    if (built.cliffEdgeTriangles && built.cliffEdgeTriangles.length > 0) {
+      ownerCliffEdges.set(spline.id, {
+        triangles: [...built.cliffEdgeTriangles],
+        target: 'green',
+      });
+    }
     for (const seg of built.curbSegments) {
       seg.ownerId = spline.id;
       allCurbSegments.push(seg);
@@ -1593,6 +1629,12 @@ export function compileHole(
     const built = buildPolygonSurface(poly, { deferCurbs: true });
     ownerTriangles.set(poly.id, [...built.surfaceTriangles]);
     ownerSkirts.set(poly.id, [...built.skirtTriangles]);
+    if (built.cliffEdgeTriangles && built.cliffEdgeTriangles.length > 0) {
+      ownerCliffEdges.set(poly.id, {
+        triangles: [...built.cliffEdgeTriangles],
+        target: poly.surface === 'rough' ? 'island' : 'green',
+      });
+    }
     for (const seg of built.curbSegments) {
       seg.ownerId = poly.id;
       allCurbSegments.push(seg);
@@ -1694,6 +1736,44 @@ export function compileHole(
       mergedCurbs,
       hole.elevationNodes
     );
+    // Keep cliff-edge outlines flush with hole-level sculpted terrain & greens
+    for (const entry of ownerCliffEdges.values()) {
+      for (const tri of entry.triangles) {
+        tri.a = [
+          tri.a[0],
+          tri.a[1] +
+            evalElevationForTarget(
+              tri.a[0],
+              tri.a[2],
+              hole.elevationNodes,
+              entry.target
+            ),
+          tri.a[2],
+        ];
+        tri.b = [
+          tri.b[0],
+          tri.b[1] +
+            evalElevationForTarget(
+              tri.b[0],
+              tri.b[2],
+              hole.elevationNodes,
+              entry.target
+            ),
+          tri.b[2],
+        ];
+        tri.c = [
+          tri.c[0],
+          tri.c[1] +
+            evalElevationForTarget(
+              tri.c[0],
+              tri.c[2],
+              hole.elevationNodes,
+              entry.target
+            ),
+          tri.c[2],
+        ];
+      }
+    }
   }
 
   // 4b. Apply per-polygon flat Water Trap / Ice Sheet basin fills AFTER elevation sculpting
@@ -1927,7 +2007,8 @@ export function compileHole(
       sc.pos[0],
       sc.pos[1],
       sc.pos[2],
-      CUP_RADIUS
+      CUP_RADIUS,
+      sc.normal
     );
   }
 
@@ -1961,7 +2042,8 @@ export function compileHole(
         holePos[0],
         holePos[1],
         holePos[2],
-        holeR
+        holeR,
+        holeNormal
       );
       pipeHoleVisuals.push({ pos: holePos, normal: holeNormal, radius: holeR });
     }
@@ -2009,8 +2091,23 @@ export function compileHole(
     renderGroup.add(skirtMesh);
   }
 
-  // Flush flat tee mat visual marker (aligned to the exact surface height & normal
-  // so the ball rests cleanly on top instead of sinking into a thick box!)
+  // Batched darker cliff-edge rim outline (1 draw call, pure visual mesh) so
+  // cliff edges stand out cleanly when looking down across multi-tier cliffs!
+  const cliffEdgeTriangles: PhysicsTriangle[] = [];
+  for (const entry of ownerCliffEdges.values()) {
+    cliffEdgeTriangles.push(...entry.triangles);
+  }
+  if (cliffEdgeTriangles.length > 0) {
+    const cliffEdgeGeo = buildBufferGeometryFromTriangles(cliffEdgeTriangles);
+    geometriesToDispose.push(cliffEdgeGeo);
+    const cliffEdgeMesh = new THREE.Mesh(cliffEdgeGeo, materials.cliffEdge);
+    cliffEdgeMesh.receiveShadow = true;
+    cliffEdgeMesh.name = 'surface:cliff_edge';
+    renderGroup.add(cliffEdgeMesh);
+  }
+
+  // Flush surface-conformed tee mat visual marker (subdivided & conformed to the
+  // exact curved/banked green surface + 4.5 mm lift so it never dips into slopes!)
   const sampledTee = sampleSurfaceAtXZ(
     hole.tee.position[0],
     hole.tee.position[2],
@@ -2022,26 +2119,26 @@ export function compileHole(
     sampledTee ? sampledTee.y : hole.tee.position[1],
     hole.tee.position[2],
   ];
-  const teeGeo = new THREE.PlaneGeometry(0.9, 0.45);
+  const teeGeo = new THREE.PlaneGeometry(0.9, 0.45, 4, 2);
   teeGeo.rotateX(-Math.PI / 2);
+  const teeYawRad = (hole.tee.yawDeg * Math.PI) / 180;
+  const cosTeeYaw = Math.cos(teeYawRad);
+  const sinTeeYaw = Math.sin(teeYawRad);
+  const teePosAttr = teeGeo.attributes.position as THREE.BufferAttribute;
+  const teeLift = 0.0045;
+  for (let i = 0; i < teePosAttr.count; i++) {
+    const lx = teePosAttr.getX(i);
+    const lz = teePosAttr.getZ(i);
+    const wx = teePos[0] + lx * cosTeeYaw + lz * sinTeeYaw;
+    const wz = teePos[2] - lx * sinTeeYaw + lz * cosTeeYaw;
+    const sample = sampleSurfaceAtXZ(wx, wz, teePos[1], workTriangles);
+    const wy = (sample ? sample.y : teePos[1]) + teeLift;
+    teePosAttr.setXYZ(i, wx, wy, wz);
+  }
+  teePosAttr.needsUpdate = true;
+  teeGeo.computeVertexNormals();
   geometriesToDispose.push(teeGeo);
   const teeMesh = new THREE.Mesh(teeGeo, materials.teeMat);
-  teeMesh.position.set(teePos[0], teePos[1] + 0.001, teePos[2]);
-  const teeAlignQuat = new THREE.Quaternion().setFromUnitVectors(
-    new THREE.Vector3(0, 1, 0),
-    sampledTee
-      ? new THREE.Vector3(
-          sampledTee.normal[0],
-          sampledTee.normal[1],
-          sampledTee.normal[2]
-        ).normalize()
-      : new THREE.Vector3(0, 1, 0)
-  );
-  const teeYawQuat = new THREE.Quaternion().setFromAxisAngle(
-    new THREE.Vector3(0, 1, 0),
-    (hole.tee.yawDeg * Math.PI) / 180
-  );
-  teeMesh.quaternion.copy(teeAlignQuat).multiply(teeYawQuat);
   teeMesh.receiveShadow = true;
   teeMesh.name = 'tee-mat';
   renderGroup.add(teeMesh);

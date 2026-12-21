@@ -77,7 +77,8 @@ export class WalkableCollider {
 
     for (let i = 0; i < this.scratchIndices.length; i++) {
       const tri = this.triangles[this.scratchIndices[i]];
-      if (tri.normal[1] < 0.45) continue;
+      if (tri.nonWalkable) continue;
+      if (tri.normal[1] < 0.45 && !tri.walkableBase) continue;
 
       const ax = tri.a[0];
       const az = tri.a[2];

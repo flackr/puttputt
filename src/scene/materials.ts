@@ -21,6 +21,7 @@ export const SURFACE_PALETTE: Record<SurfaceMaterialId, SurfacePaletteEntry> = {
 export interface MaterialLibrary {
   surfaces: Record<SurfaceMaterialId, THREE.MeshLambertMaterial>;
   skirt: THREE.MeshLambertMaterial;
+  cliffEdge: THREE.MeshLambertMaterial;
   cupInner: THREE.MeshLambertMaterial;
   cupRim: THREE.MeshLambertMaterial;
   teeMat: THREE.MeshLambertMaterial;
@@ -173,8 +174,20 @@ export function createMaterialLibrary(
     })
   );
 
+  // Subtle darker cliff-rim outline material so stacked cliff tiers stand out clearly
+  // (no depth bias so it never pulls through putting greens resting on cliffs)
+  const cliffEdge = applyCameraOcclusionFade(
+    new THREE.MeshLambertMaterial({
+      color: new THREE.Color(groundColorHex ?? terrainColorHex).multiplyScalar(
+        0.52
+      ),
+      flatShading: true,
+    })
+  );
+
+  // Light gray cup floor (distinct from the crisp white rim/liner without looking black)
   const cupInner = new THREE.MeshLambertMaterial({
-    color: 0x16221c,
+    color: 0xa8b2b8,
     flatShading: true,
   });
 
@@ -194,6 +207,7 @@ export function createMaterialLibrary(
   return {
     surfaces,
     skirt,
+    cliffEdge,
     cupInner,
     cupRim,
     teeMat,
@@ -204,6 +218,7 @@ export function createMaterialLibrary(
       turfMap?.dispose();
       boostMap?.dispose();
       skirt.dispose();
+      cliffEdge.dispose();
       cupInner.dispose();
       cupRim.dispose();
       teeMat.dispose();

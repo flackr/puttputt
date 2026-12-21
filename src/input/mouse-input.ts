@@ -24,7 +24,9 @@ export class MouseSwingInput {
   private lastSwingX = 0;
   private lastSwingY = 0;
   private lastAimX = 0;
+  private lastAimY = 0;
   private aimYawDelta = 0;
+  private aimPitchDelta = 0;
 
   private forwardOffset = PUTTER_ADDRESS_OFFSET;
   private lateralOffset = 0;
@@ -68,6 +70,12 @@ export class MouseSwingInput {
     return d;
   }
 
+  consumeAimPitchDelta(): number {
+    const d = this.aimPitchDelta;
+    this.aimPitchDelta = 0;
+    return d;
+  }
+
   private cancelSwing(): void {
     this.armed = false;
     this.forwardOffset = PUTTER_ADDRESS_OFFSET;
@@ -99,6 +107,7 @@ export class MouseSwingInput {
     } else if (e.button === 2) {
       this.aimingDrag = true;
       this.lastAimX = e.clientX;
+      this.lastAimY = e.clientY;
     }
   };
 
@@ -115,8 +124,11 @@ export class MouseSwingInput {
       this.pendingLateralDelta += dx;
     } else if (this.aimingDrag) {
       const dx = e.clientX - this.lastAimX;
+      const dy = e.clientY - this.lastAimY;
       this.lastAimX = e.clientX;
+      this.lastAimY = e.clientY;
       this.aimYawDelta -= dx * 0.0055;
+      this.aimPitchDelta += dy * 0.0045;
     }
   };
 

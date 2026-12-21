@@ -110,7 +110,9 @@ export class TouchSwingInput {
   private swingTouchId: number | null = null;
   private aimTouchId: number | null = null;
   private lastAimX = 0;
+  private lastAimY = 0;
   private aimYawDelta = 0;
+  private aimPitchDelta = 0;
 
   private startX = 0;
   private startY = 0;
@@ -214,6 +216,12 @@ export class TouchSwingInput {
     return d;
   }
 
+  consumeAimPitchDelta(): number {
+    const d = this.aimPitchDelta;
+    this.aimPitchDelta = 0;
+    return d;
+  }
+
   private resetLocal(): void {
     this.forwardOffset = PUTTER_ADDRESS_OFFSET;
     this.lateralOffset = 0;
@@ -228,6 +236,7 @@ export class TouchSwingInput {
       const t = e.changedTouches[0];
       this.aimTouchId = t.identifier;
       this.lastAimX = t.clientX;
+      this.lastAimY = t.clientY;
     }
   };
 
@@ -286,8 +295,11 @@ export class TouchSwingInput {
         }
       } else if (t.identifier === this.aimTouchId) {
         const dx = t.clientX - this.lastAimX;
+        const dy = t.clientY - this.lastAimY;
         this.lastAimX = t.clientX;
+        this.lastAimY = t.clientY;
         this.aimYawDelta -= dx * 0.0055;
+        this.aimPitchDelta += dy * 0.0045;
       }
     }
   };

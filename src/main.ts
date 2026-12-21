@@ -2890,6 +2890,35 @@ async function boot(): Promise<void> {
       }
     },
 
+    async toggleFullscreen() {
+      type FullscreenDoc = Document & {
+        webkitFullscreenElement?: Element | null;
+        webkitExitFullscreen?: () => Promise<void> | void;
+      };
+      type FullscreenEl = HTMLElement & {
+        webkitRequestFullscreen?: () => Promise<void> | void;
+      };
+      const doc = document as FullscreenDoc;
+      const rootEl = document.documentElement as FullscreenEl;
+      const activeEl =
+        doc.fullscreenElement ?? doc.webkitFullscreenElement ?? null;
+      try {
+        if (activeEl) {
+          if (typeof doc.exitFullscreen === 'function') {
+            await doc.exitFullscreen();
+          } else if (typeof doc.webkitExitFullscreen === 'function') {
+            await doc.webkitExitFullscreen();
+          }
+        } else if (typeof rootEl.requestFullscreen === 'function') {
+          await rootEl.requestFullscreen();
+        } else if (typeof rootEl.webkitRequestFullscreen === 'function') {
+          await rootEl.webkitRequestFullscreen();
+        }
+      } catch {
+        // Ignore browser gesture/fullscreen rejection silently
+      }
+    },
+
     setCameraPreset(preset) {
       cameraRig.setSpectateActive(false);
       store.updatePutting({ active: false });
@@ -2926,6 +2955,31 @@ async function boot(): Promise<void> {
   // Check WebXR capability
   const xrSupported = await sceneRenderer.isXrSupported();
   store.setXrStatus(xrSupported, false);
+
+  // Check Fullscreen capability & keep UI toggle synced with OS/Esc exits
+  const fsDoc = document as Document & {
+    webkitFullscreenEnabled?: boolean;
+    webkitFullscreenElement?: Element | null;
+  };
+  const fsRoot = document.documentElement as HTMLElement & {
+    webkitRequestFullscreen?: () => Promise<void> | void;
+  };
+  const fullscreenSupported = Boolean(
+    (fsDoc.fullscreenEnabled ?? fsDoc.webkitFullscreenEnabled) &&
+      (typeof fsRoot.requestFullscreen === 'function' ||
+        typeof fsRoot.webkitRequestFullscreen === 'function')
+  );
+  const syncFullscreenState = (): void => {
+    const active = Boolean(
+      fsDoc.fullscreenElement ?? fsDoc.webkitFullscreenElement
+    );
+    store.setFullscreenStatus(fullscreenSupported, active);
+  };
+  syncFullscreenState();
+  if (fullscreenSupported) {
+    document.addEventListener('fullscreenchange', syncFullscreenState);
+    document.addEventListener('webkitfullscreenchange', syncFullscreenState);
+  }
 
   // Initialize Lobby session (non-blocking offline-safe)
   const sdkOk = lobby.isSdkAvailable();
@@ -3079,6 +3133,7 @@ async function boot(): Promise<void> {
         putterState.visible = false;
       } else if (currentState.platform === 'mobile') {
         aimYawRad += touchSwing.consumeAimYawDelta();
+        cameraRig.adjustPuttPitch(touchSwing.consumeAimPitchDelta());
         if (currentState.settings.mobileSwingMode === 'motion') {
           motionSwing.update(
             putterState,
@@ -3099,6 +3154,7 @@ async function boot(): Promise<void> {
         }
       } else {
         aimYawRad += mouseSwing.consumeAimYawDelta();
+        cameraRig.adjustPuttPitch(mouseSwing.consumeAimPitchDelta());
         mouseSwing.update(
           putterState,
           localBall.position,

@@ -35,6 +35,7 @@ export class DomUiController {
   private readonly disposeDesignerEvents: () => void;
   private lastRenderedHtml = '';
   private motionArmPointerDown = false;
+  private topPopupOpen = false;
   private readonly liveSpeakingIds = new Set<string>();
 
   // Draft form values preserved across incremental updates
@@ -118,73 +119,139 @@ export class DomUiController {
       ? `Hole ${m.holeIndex + 1}/${m.holeCount} • ${m.holeName} • Par ${m.par}`
       : 'Clubhouse';
 
-    const hostHoleSwitcherHtml = canSwitchHole
-      ? `<div class="preset-group" role="group" aria-label="Jump to Hole" data-key="host-hole-switcher">
-           <button class="chip-btn" data-action="prev-hole" ${m.holeIndex <= 0 ? 'disabled' : ''} title="Previous hole">◀</button>
-           <select id="host-hole-select" class="chip-btn" aria-label="Jump to hole" title="Host quick hole switcher">
-             ${m.holePars
-               .map((par, i) => {
-                 const name = m.holeNames[i] ?? `Hole ${i + 1}`;
-                 return `<option value="${i}" ${i === m.holeIndex ? 'selected' : ''}>H${i + 1}: ${escapeHtml(name)} (P${par})</option>`;
-               })
-               .join('')}
-           </select>
-           <button class="chip-btn" data-action="jump-next-hole" ${m.holeIndex >= m.holeCount - 1 ? 'disabled' : ''} title="Next hole">▶</button>
-         </div>`
+    const hostHoleSwitcherHtml = (idSuffix: string) =>
+      canSwitchHole
+        ? `<div class="preset-group hole-jump-group" role="group" aria-label="Jump to Hole" data-key="host-hole-switcher-${idSuffix}">
+             <button class="chip-btn" data-action="prev-hole" ${m.holeIndex <= 0 ? 'disabled' : ''} title="Previous hole">◀</button>
+             <select id="host-hole-select-${idSuffix}" class="chip-btn hole-select-compact" data-hole-select="1" aria-label="Jump to hole" title="Host quick hole switcher">
+               ${m.holePars
+                 .map((par, i) => {
+                   const name = m.holeNames[i] ?? `Hole ${i + 1}`;
+                   return `<option value="${i}" ${i === m.holeIndex ? 'selected' : ''}>H${i + 1}: ${escapeHtml(name)} (P${par})</option>`;
+                 })
+                 .join('')}
+             </select>
+             <button class="chip-btn" data-action="jump-next-hole" ${m.holeIndex >= m.holeCount - 1 ? 'disabled' : ''} title="Next hole">▶</button>
+           </div>`
+        : '';
+
+    const voiceLabel = !state.voice.connected
+      ? '🎙 Voice'
+      : state.voice.receiveOnly
+        ? '🎧 Listen'
+        : state.voice.muted
+          ? '🔇 Muted'
+          : '🎙 Live';
+
+    const voiceBtnHtml = activeRoom
+      ? `<button class="chip-btn ${state.voice.connected && !state.voice.muted ? 'chip-live' : ''}" data-action="quick-voice">${voiceLabel}</button>`
+      : '';
+
+    const vrBtnHtml = state.xrSupported
+      ? `<button class="chip-btn chip-accent" data-action="toggle-xr" title="Enter VR">🥽 VR</button>`
+      : '';
+
+    const fsBtnHtml = state.fullscreenSupported
+      ? `<button class="chip-btn ${state.isFullscreen ? 'chip-live' : ''}" data-action="toggle-fullscreen" title="${state.isFullscreen ? 'Exit Fullscreen' : 'Enter Fullscreen'}" aria-label="${state.isFullscreen ? 'Exit Fullscreen' : 'Enter Fullscreen'}">${state.isFullscreen ? '⛶ Exit' : '⛶ Full'}</button>`
+      : '';
+
+    const topPopupHtml = this.topPopupOpen
+      ? `
+        <div class="top-popup-backdrop" data-action="close-top-popup" data-key="top-popup-backdrop"></div>
+        <div class="top-overflow-popup" data-key="top-overflow-popup" role="menu">
+          ${
+            canSwitchHole
+              ? `<div class="top-popup-section">
+                   <span class="top-popup-label">Switch Hole</span>
+                   ${hostHoleSwitcherHtml('popup')}
+                 </div>`
+              : ''
+          }
+          <div class="top-popup-section">
+            <span class="top-popup-label">Camera &amp; Play</span>
+            <div class="top-popup-grid">
+              <button class="chip-btn ${state.putting.active ? 'chip-live' : ''}" data-action="cam-putt" data-popup-close="1">⛳ Putt</button>
+              <button class="chip-btn ${state.pointerLocked && !state.putting.active ? 'chip-live' : ''}" data-action="cam-walk" data-popup-close="1">🚶 Walk</button>
+              ${onCourse ? '' : '<button class="chip-btn" data-action="cam-board" data-popup-close="1">📋 Board</button>'}
+              <button class="chip-btn" data-action="cam-overview" data-popup-close="1">🗺 ${onCourse ? 'Hole' : 'Island'}</button>
+            </div>
+          </div>
+          <div class="top-popup-section">
+            <span class="top-popup-label">${onCourse ? 'Match' : 'Practice'}</span>
+            <div class="top-popup-grid">
+              ${
+                onCourse
+                  ? `<button class="chip-btn ${m.scorecardOpen ? 'chip-accent' : ''}" data-action="toggle-scorecard" data-popup-close="1">📋 Score</button>
+                     <button class="chip-btn" data-action="return-clubhouse" data-popup-close="1">🏠 Clubhouse</button>`
+                  : `<button class="chip-btn ${state.putting.placingBall ? 'chip-accent' : ''}" data-action="place-ball" data-popup-close="1">📍 Place</button>
+                     <button class="chip-btn" data-action="reset-ball" data-popup-close="1">↺ Tee</button>`
+              }
+            </div>
+          </div>
+          <div class="top-popup-section">
+            <span class="top-popup-label">Display &amp; Menu</span>
+            <div class="top-popup-grid">
+              ${vrBtnHtml ? `<button class="chip-btn chip-accent" data-action="toggle-xr" data-popup-close="1">🥽 VR</button>` : ''}
+              ${
+                state.fullscreenSupported
+                  ? `<button class="chip-btn ${state.isFullscreen ? 'chip-live' : ''}" data-action="toggle-fullscreen" data-popup-close="1">${state.isFullscreen ? '⛶ Exit Full' : '⛶ Fullscreen'}</button>`
+                  : ''
+              }
+              <button class="chip-btn" data-action="toggle-menu" data-popup-close="1">
+                ${state.menuCollapsed ? '☰ Open Menu' : '✕ Hide Menu'}
+              </button>
+            </div>
+          </div>
+        </div>
+      `
       : '';
 
     const topBarHtml = `
       <header class="top-bar" data-key="top-bar">
         <div class="brand-cluster">
           <span class="brand-dot"></span>
-          <strong>PuttPutt</strong>
-          <span class="mode-pill">${escapeHtml(modeLabel)}</span>
-          ${hostHoleSwitcherHtml}
+          <strong class="brand-name">PuttPutt</strong>
+          <span class="mode-pill" title="${escapeHtml(modeLabel)}">${escapeHtml(modeLabel)}</span>
         </div>
 
         <div class="top-actions">
-          <div class="preset-group" role="group" aria-label="Camera Views">
-            <button class="chip-btn ${state.putting.active ? 'chip-live' : ''}" data-action="cam-putt">⛳ Putt</button>
-            <button class="chip-btn ${state.pointerLocked && !state.putting.active ? 'chip-live' : ''}" data-action="cam-walk">Walk</button>
-            ${onCourse ? '' : '<button class="chip-btn" data-action="cam-board">Board</button>'}
-            <button class="chip-btn" data-action="cam-overview">${onCourse ? 'Hole' : 'Island'}</button>
+          <div class="top-inline-extras">
+            ${hostHoleSwitcherHtml('bar')}
+            <div class="preset-group" role="group" aria-label="Camera Views">
+              <button class="chip-btn ${state.putting.active ? 'chip-live' : ''}" data-action="cam-putt">⛳ Putt</button>
+              <button class="chip-btn ${state.pointerLocked && !state.putting.active ? 'chip-live' : ''}" data-action="cam-walk">Walk</button>
+              ${onCourse ? '' : '<button class="chip-btn" data-action="cam-board">Board</button>'}
+              <button class="chip-btn" data-action="cam-overview">${onCourse ? 'Hole' : 'Island'}</button>
+            </div>
+            ${
+              onCourse
+                ? `<button class="chip-btn ${m.scorecardOpen ? 'chip-accent' : ''}" data-action="toggle-scorecard">📋 Score</button>
+                   <button class="chip-btn" data-action="return-clubhouse">🏠 Clubhouse</button>`
+                : ''
+            }
+            ${
+              state.putting.active && !onCourse
+                ? `<button class="chip-btn ${state.putting.placingBall ? 'chip-accent' : ''}" data-action="place-ball">📍 Place</button>
+                   <button class="chip-btn" data-action="reset-ball">↺ Tee</button>`
+                : ''
+            }
+            ${voiceBtnHtml}
+            ${vrBtnHtml}
+            ${fsBtnHtml}
+            <button class="chip-btn" data-action="toggle-menu">
+              ${state.menuCollapsed ? 'Menu' : 'Hide'}
+            </button>
           </div>
-          ${
-            onCourse
-              ? `<button class="chip-btn ${m.scorecardOpen ? 'chip-accent' : ''}" data-action="toggle-scorecard">📋 Score</button>
-                 <button class="chip-btn" data-action="return-clubhouse">🏠 Clubhouse</button>`
-              : ''
-          }
-          ${
-            state.putting.active && !onCourse
-              ? `<button class="chip-btn ${state.putting.placingBall ? 'chip-accent' : ''}" data-action="place-ball">📍 Place</button>
-                 <button class="chip-btn" data-action="reset-ball">↺ Tee</button>`
-              : ''
-          }
-          ${
-            activeRoom
-              ? `<button class="chip-btn ${state.voice.connected && !state.voice.muted ? 'chip-live' : ''}" data-action="quick-voice">
-                   ${
-                     !state.voice.connected
-                       ? '🎙 Join Voice'
-                       : state.voice.receiveOnly
-                         ? '🎧 Listen-Only'
-                         : state.voice.muted
-                           ? '🔇 Muted'
-                           : '🎙 Live'
-                   }
-                 </button>`
-              : ''
-          }
-          ${
-            state.xrSupported
-              ? `<button class="chip-btn chip-accent" data-action="toggle-xr">🥽 Enter VR</button>`
-              : ''
-          }
-          <button class="chip-btn" data-action="toggle-menu">
-            ${state.menuCollapsed ? 'Open Menu' : 'Hide Menu'}
-          </button>
+
+          <div class="top-compact-actions">
+            ${voiceBtnHtml}
+            ${fsBtnHtml || vrBtnHtml}
+            <button class="chip-btn ${this.topPopupOpen ? 'chip-accent' : ''}" data-action="toggle-top-popup" aria-expanded="${this.topPopupOpen ? 'true' : 'false'}" aria-label="Open menu and actions">
+              ${this.topPopupOpen ? '✕' : '☰'}
+            </button>
+          </div>
         </div>
+        ${topPopupHtml}
       </header>
     `;
 
@@ -410,70 +477,84 @@ export class DomUiController {
     const isMobile = state.platform === 'mobile';
     const isMotion = isMobile && state.settings.mobileSwingMode === 'motion';
 
+    // Brief celebratory turn-start cue only when your turn begins (auto-fades so the
+    // hole & aiming line stay 100% unobstructed; watching status lives in the bottom bar!)
     const turnBanner =
-      onCourse && m.isMultiplayer && m.mode === 'turn_based'
+      onCourse &&
+      m.isMultiplayer &&
+      m.mode === 'turn_based' &&
+      m.isLocalTurn &&
+      m.turnNotification &&
+      !p.sunk
         ? `
-          <div class="turn-pill ${m.isLocalTurn ? 'turn-yours' : ''} ${
-            m.turnNotification && m.isLocalTurn ? 'turn-announce' : ''
-          }" data-key="turn-pill">
-            <span>${
-              m.isLocalTurn
-                ? '⛳ Your Turn!'
-                : `👀 Watching ${escapeHtml(m.activeTurnAlias ?? 'Player')}…`
-            }</span>
-            ${
-              !m.isLocalTurn && state.activeRoom?.isBroadcaster
-                ? `<button class="chip-btn" data-action="skip-turn" ${
-                    m.canSkipTurn ? '' : 'disabled'
-                  } title="${
-                    m.canSkipTurn
-                      ? 'Skip inactive player turn'
-                      : 'Cannot skip while player is actively playing'
-                  }">${
-                    m.canSkipTurn
-                      ? 'Skip Turn'
-                      : m.skipTurnWaitSec > 0
-                        ? `Skip (${m.skipTurnWaitSec}s)`
-                        : 'Playing…'
-                  }</button>`
-                : ''
-            }
+          <div class="turn-pill turn-yours turn-announce" data-key="turn-pill">
+            <span>⛳ Your Turn!</span>
           </div>
         `
         : '';
 
+    const waitingOnOtherTurn =
+      onCourse &&
+      m.isMultiplayer &&
+      m.mode === 'turn_based' &&
+      !m.isLocalTurn &&
+      !p.sunk;
+
     const spectatingOthers =
       onCourse &&
-      m.unfinishedPlayers.length > 0 &&
-      (p.sunk || (m.mode === 'turn_based' && !m.isLocalTurn));
+      ((m.unfinishedPlayers.length > 0 &&
+        (p.sunk || (m.mode === 'turn_based' && !m.isLocalTurn))) ||
+        waitingOnOtherTurn);
 
     if (spectatingOthers) {
       const target =
         m.unfinishedPlayers.find(
           (u) => u.clientId === m.spectateTargetClientId
         ) ?? m.unfinishedPlayers[0];
+      const watchingName =
+        target?.alias ?? m.activeTurnAlias ?? 'Next Player';
+      const watchingStrokes =
+        target !== undefined ? ` (${target.strokes} str)` : '';
       const hasMultiple = m.unfinishedPlayers.length > 1;
       const viewLabel =
         m.spectateView === 'overview' ? '📷 Follow Ball' : '🗺 Hole View';
       const statusBadge = p.sunk
         ? `⛳ ${escapeHtml(m.lastHoleCallout ?? 'Finished')} (${p.strokes})`
         : `Strokes: ${p.strokes}/${m.strokeCap}`;
+      const skipBtn =
+        !m.isLocalTurn &&
+        m.mode === 'turn_based' &&
+        state.activeRoom?.isBroadcaster
+          ? `<button class="chip-btn" data-action="skip-turn" ${
+              m.canSkipTurn ? '' : 'disabled'
+            } title="${
+              m.canSkipTurn
+                ? 'Skip inactive player turn'
+                : 'Cannot skip while player is actively playing'
+            }">${
+              m.canSkipTurn
+                ? 'Skip Turn'
+                : m.skipTurnWaitSec > 0
+                  ? `Skip (${m.skipTurnWaitSec}s)`
+                  : 'Playing…'
+            }</button>`
+          : '';
       return `
-        ${turnBanner}
         <div class="spectate-bar" data-key="spectate-bar">
           <span class="stroke-badge">${statusBadge}</span>
           <div class="spectate-target">
             ${hasMultiple ? '<button class="chip-btn" data-action="spectate-prev" aria-label="Previous player">◀</button>' : ''}
-            <span class="spectate-label">👀 Watching <strong>${escapeHtml(target.alias)}</strong> (${target.strokes} str)</span>
+            <span class="spectate-label">👀 Watching <strong>${escapeHtml(watchingName)}</strong>${watchingStrokes}</span>
             ${hasMultiple ? '<button class="chip-btn" data-action="spectate-next" aria-label="Next player">▶</button>' : ''}
           </div>
+          ${skipBtn}
           <button class="chip-btn" data-action="spectate-view">${viewLabel}</button>
           ${
             !isMobile
               ? `<button class="chip-btn ${state.pointerLocked ? 'chip-live' : ''}" data-action="cam-walk">🚶 Walk</button>`
               : ''
           }
-          <button class="chip-btn" data-action="toggle-scorecard">📋 Score (Tab)</button>
+          <button class="chip-btn" data-action="toggle-scorecard">📋 Score${isMobile ? '' : ' (Tab)'}</button>
         </div>
       `;
     }
@@ -496,22 +577,25 @@ export class DomUiController {
           `
           : '';
 
+    // When sunk on a course (waiting for hole summary transition), never show putting controls
+    if (p.sunk && onCourse) {
+      return `${sunkCard}`;
+    }
+
     const desktopBar = `
       <div class="putt-hud-bar" data-key="putt-hud-bar">
         <span class="stroke-badge">Strokes: <strong>${p.strokes}${onCourse ? `/${m.strokeCap}` : ''}</strong></span>
         <span class="putt-hint">
           ${
-            onCourse && !m.canPutt && !p.sunk
-              ? `Waiting for ${escapeHtml(m.activeTurnAlias ?? 'next player')}…`
-              : p.placingBall
-                ? 'Click anywhere on the green to drop your ball (P or Esc to cancel)'
-                : p.ballAtRest
-                  ? p.armed
-                    ? 'Pull back & push mouse forward through the ball!'
-                    : onCourse
-                      ? 'Hold Left Click & push mouse forward • Right-Drag / A-D aim • Hold Tab scores • V overview'
-                      : 'Hold Left Click & push mouse forward • Right-Drag / A-D aim • P place ball • V overview'
-                  : 'Ball rolling…'
+            p.placingBall
+              ? 'Click anywhere on the green to drop your ball (P or Esc to cancel)'
+              : p.ballAtRest
+                ? p.armed
+                  ? 'Pull back & push mouse forward through the ball!'
+                  : onCourse
+                    ? 'Hold Left Click & push mouse forward • Right-Drag aim/tilt • Hold Tab scores • V overview'
+                    : 'Hold Left Click & push mouse forward • Right-Drag aim/tilt • P place ball • V overview'
+                : 'Ball rolling…'
           }
         </span>
         ${onCourse ? '' : `<button class="chip-btn ${p.placingBall ? 'chip-accent' : ''}" data-action="place-ball">📍 Place (P)</button>`}
@@ -525,8 +609,21 @@ export class DomUiController {
       </div>
     `;
 
+    // Swipe pad sits ABOVE the control buttons (with a healthy bottom margin) so users
+    // never accidentally trigger native OS swipe-up-from-bottom gestures!
     const mobileTouchControls = `
       <div class="mobile-putt-hud" data-key="mobile-putt-hud">
+        ${
+          p.placingBall
+            ? `<div class="roam-hint">Tap anywhere on the green to place your ball</div>`
+            : `<div id="touch-putt-pad" class="touch-putt-pad ${p.armed ? 'armed' : ''}">
+                 ${
+                   p.ballAtRest
+                     ? 'SWIPE UP FROM HERE • SPEED & ANGLE CONTROL PUTT'
+                     : 'BALL ROLLING…'
+                 }
+               </div>`
+        }
         <div class="mobile-putt-row">
           <span class="stroke-badge">Strokes: <strong>${p.strokes}</strong></span>
           ${
@@ -539,36 +636,16 @@ export class DomUiController {
           <button class="chip-btn" data-action="align-cup">Aim</button>
           <button class="chip-btn" data-action="switch-mobile-swing">Magic Window</button>
         </div>
-        ${
-          p.placingBall
-            ? `<div class="roam-hint">Tap anywhere on the green to place your ball</div>`
-            : `<div id="touch-putt-pad" class="touch-putt-pad ${p.armed ? 'armed' : ''}">
-                 ${
-                   onCourse && !m.canPutt && !p.sunk
-                     ? `WAITING FOR ${escapeHtml((m.activeTurnAlias ?? 'NEXT PLAYER').toUpperCase())}…`
-                     : p.ballAtRest
-                       ? 'SWIPE UP FROM HERE • SPEED & ANGLE CONTROL PUTT'
-                       : 'BALL ROLLING…'
-                 }
-               </div>`
-        }
       </div>
     `;
 
     const mobileMotionControls = `
       <div class="magic-window-hud" data-key="magic-window-hud">
-        <div class="magic-top-strip">
-          <span class="stroke-badge">Strokes: <strong>${p.strokes}</strong></span>
-          <button class="chip-btn" data-action="aim-left">◀ Aim</button>
-          <button class="chip-btn" data-action="aim-right">Aim ▶</button>
-          <button class="chip-btn" data-action="flip-motion-side">Flip L/R</button>
-          <button class="chip-btn" data-action="switch-mobile-swing">Touch</button>
-        </div>
         ${
           p.motionPermission === 'unknown'
             ? `<button class="primary-btn magic-perm-btn" data-action="enable-motion">Enable Phone Motion Sensors</button>`
             : p.motionPermission === 'denied' || p.motionPermission === 'unsupported'
-              ? `<div class="roam-hint">Motion sensors unavailable — switch to Touch Mode above.</div>`
+              ? `<div class="roam-hint">Motion sensors unavailable — switch to Touch Mode below.</div>`
               : `<button id="motion-arm-btn" class="motion-arm-btn ${p.armed ? 'armed' : ''}">
                    ${
                      p.armed
@@ -577,6 +654,13 @@ export class DomUiController {
                    }
                  </button>`
         }
+        <div class="magic-top-strip">
+          <span class="stroke-badge">Strokes: <strong>${p.strokes}</strong></span>
+          <button class="chip-btn" data-action="aim-left">◀ Aim</button>
+          <button class="chip-btn" data-action="aim-right">Aim ▶</button>
+          <button class="chip-btn" data-action="flip-motion-side">Flip L/R</button>
+          <button class="chip-btn" data-action="switch-mobile-swing">Touch</button>
+        </div>
       </div>
     `;
 
@@ -1084,7 +1168,20 @@ export class DomUiController {
     const action = actionEl?.dataset.action;
     if (!action) return;
 
+    if (actionEl?.dataset.popupClose === '1' && this.topPopupOpen) {
+      this.topPopupOpen = false;
+      this.render(state);
+    }
+
     switch (action) {
+      case 'toggle-top-popup':
+        this.topPopupOpen = !this.topPopupOpen;
+        this.render(state);
+        return;
+      case 'close-top-popup':
+        this.topPopupOpen = false;
+        this.render(state);
+        return;
       case 'dismiss-banner':
         this.store.setStatusBanner(null);
         return;
@@ -1093,6 +1190,9 @@ export class DomUiController {
         return;
       case 'toggle-xr':
         void handlers.toggleXr?.();
+        return;
+      case 'toggle-fullscreen':
+        void handlers.toggleFullscreen?.();
         return;
       case 'cam-board':
         handlers.setCameraPreset?.('clubhouse_board');
@@ -1340,14 +1440,16 @@ export class DomUiController {
       return;
     }
 
-    switch (el.id) {
-      case 'host-hole-select': {
-        const idx = Number((el as HTMLSelectElement).value);
-        if (Number.isFinite(idx)) {
-          void handlers.jumpToHole?.(idx);
-        }
-        return;
+    if (el.dataset.holeSelect === '1') {
+      const idx = Number((el as HTMLSelectElement).value);
+      if (Number.isFinite(idx)) {
+        this.topPopupOpen = false;
+        void handlers.jumpToHole?.(idx);
       }
+      return;
+    }
+
+    switch (el.id) {
       case 'create-room-vis':
         this.roomVisibilityDraft = (el as HTMLSelectElement)
           .value as RoomVisibility;

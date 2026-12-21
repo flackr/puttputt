@@ -139,6 +139,8 @@ export interface AppUiState {
   platform: PlatformKind;
   xrSupported: boolean;
   inXr: boolean;
+  fullscreenSupported: boolean;
+  isFullscreen: boolean;
   lobbyAvailable: boolean;
   authUser: AuthUser | null;
   authLoading: boolean;
@@ -238,6 +240,7 @@ export interface UiActionHandlers {
   setPeerVolume(clientId: string, volume: number): void;
   togglePeerMute(clientId: string, muted: boolean): void;
   toggleXr(): Promise<void>;
+  toggleFullscreen(): Promise<void>;
   setCameraPreset(
     preset: 'clubhouse_board' | 'practice_green' | 'island_overview'
   ): void;
@@ -382,6 +385,8 @@ export class AppStore {
       platform: 'desktop',
       xrSupported: false,
       inXr: false,
+      fullscreenSupported: false,
+      isFullscreen: false,
       lobbyAvailable: false,
       authUser: null,
       authLoading: false,
@@ -468,6 +473,13 @@ export class AppStore {
       inXr,
       platform: inXr ? 'vr' : this.state.platform === 'vr' ? 'desktop' : this.state.platform,
     });
+  }
+
+  setFullscreenStatus(
+    fullscreenSupported: boolean,
+    isFullscreen: boolean
+  ): void {
+    this.setState({ fullscreenSupported, isFullscreen });
   }
 
   setLobbyStatus(lobbyAvailable: boolean): void {

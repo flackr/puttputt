@@ -98,6 +98,7 @@ export class CameraRigController {
 
   // Putting stance / follow camera state
   private puttZoom = 1.65;
+  private puttPitch = 0.62; // ~35.5 deg default putting elevation tilt
   private puttAerialPreview = false;
   private readonly desiredCamPos = new THREE.Vector3();
   private readonly desiredLookAt = new THREE.Vector3();
@@ -337,6 +338,15 @@ export class CameraRigController {
 
   isAerialPreview(): boolean {
     return this.puttAerialPreview;
+  }
+
+  adjustPuttPitch(deltaRad: number): void {
+    if (Math.abs(deltaRad) < 1e-6) return;
+    this.puttPitch = Math.max(0.16, Math.min(1.32, this.puttPitch + deltaRad));
+  }
+
+  resetPuttPitch(): void {
+    this.puttPitch = 0.62;
   }
 
   enterPuttingMode(magicWindow = false): void {
@@ -676,25 +686,30 @@ export class CameraRigController {
         ballPos[2] + fwdZ * 2.8
       );
     } else if (ballAtRest) {
-      // Crisp putting stance view slightly behind & above the ball showing putter + aim line
-      const dist = this.puttZoom;
+      // Crisp putting stance view behind & above the ball with live vertical tilt control
+      const radius = this.puttZoom * 1.24;
+      const horiz = Math.cos(this.puttPitch) * radius;
+      const vert = Math.sin(this.puttPitch) * radius;
+      const lookAhead = 0.65 * Math.cos(this.puttPitch);
       this.desiredCamPos.set(
-        ballPos[0] - fwdX * dist,
-        ballPos[1] + dist * 0.72,
-        ballPos[2] - fwdZ * dist
+        ballPos[0] - fwdX * horiz,
+        ballPos[1] + vert,
+        ballPos[2] - fwdZ * horiz
       );
       this.desiredLookAt.set(
-        ballPos[0] + fwdX * 0.65,
+        ballPos[0] + fwdX * lookAhead,
         ballPos[1] + 0.04,
-        ballPos[2] + fwdZ * 0.65
+        ballPos[2] + fwdZ * lookAhead
       );
     } else {
-      // Follow rolling ball smoothly from a comfortable trailing angle
-      const dist = Math.max(2.1, this.puttZoom * 1.25);
+      // Follow rolling ball smoothly from a comfortable trailing angle preserving tilt
+      const radius = Math.max(2.5, this.puttZoom * 1.5);
+      const horiz = Math.cos(this.puttPitch) * radius;
+      const vert = Math.sin(this.puttPitch) * radius;
       this.desiredCamPos.set(
-        ballPos[0] - fwdX * dist,
-        ballPos[1] + dist * 0.68,
-        ballPos[2] - fwdZ * dist
+        ballPos[0] - fwdX * horiz,
+        ballPos[1] + vert,
+        ballPos[2] - fwdZ * horiz
       );
       this.desiredLookAt.set(ballPos[0], ballPos[1] + 0.05, ballPos[2]);
     }

@@ -53,6 +53,12 @@ describe('Shared AppStore for 2D DOM & 3D VR panels', () => {
     store.setXrStatus(true, false);
     expect(store.getState().inXr).toBe(false);
     expect(store.getState().platform).toBe('desktop');
+
+    store.setFullscreenStatus(true, true);
+    expect(store.getState().fullscreenSupported).toBe(true);
+    expect(store.getState().isFullscreen).toBe(true);
+    store.setFullscreenStatus(true, false);
+    expect(store.getState().isFullscreen).toBe(false);
   });
 
   it('tracks custom room course save status (none -> unsaved -> saved -> outdated)', () => {

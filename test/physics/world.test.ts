@@ -861,4 +861,58 @@ describe('Deterministic 240 Hz mini-golf physics & cup cutouts', () => {
     expect(b2.sunk).toBe(true);
     expect(cupBallCollisions).toBe(0);
   });
+
+  it('disables manual reset on the initial tee and steps back to the previous lie after settled shots', () => {
+    const world = new PhysicsWorld({
+      triangles: makeFlatGreen(16),
+      cups: [],
+      oobMinY: -2,
+    });
+    const tee: [number, number, number] = [0, 0, 5];
+    const ball = world.spawnBall('p1', tee);
+
+    // On initial tee: cannot reset and attempting reset adds no penalty stroke
+    expect(world.canResetBallToLastSafe('p1')).toBe(false);
+    expect(world.resetBallToLastSafe('p1')).toBe(false);
+    expect(ball.strokes).toBe(0);
+
+    // Putt 1 from Tee -> settles at P1
+    world.applyBallImpulse('p1', [0, 0, -1.6], true);
+    expect(world.canResetBallToLastSafe('p1')).toBe(true); // can reset mid-roll
+    stepSeconds(world, 6);
+    expect(ball.atRest).toBe(true);
+    const p1Z = ball.position[2];
+    expect(p1Z).toBeLessThan(4.5);
+    expect(world.canResetBallToLastSafe('p1')).toBe(true);
+
+    // Putt 2 from P1 -> settles at P2 (a "safe" spot that player decides is unplayable)
+    world.applyBallImpulse('p1', [0, 0, -1.6], true);
+    stepSeconds(world, 6);
+    expect(ball.atRest).toBe(true);
+    const p2Z = ball.position[2];
+    expect(p2Z).toBeLessThan(p1Z - 0.5);
+    expect(ball.strokes).toBe(2);
+
+    // Manual Reset #1 from P2 -> steps back to P1 (+1 stroke)
+    expect(world.resetBallToLastSafe('p1')).toBe(true);
+    expect(ball.position[2]).toBeCloseTo(p1Z, 4);
+    expect(ball.strokes).toBe(3);
+    expect(world.canResetBallToLastSafe('p1')).toBe(true);
+
+    // Putt 3 mid-roll from P1 -> manual reset mid-roll returns to P1 (+1 stroke)
+    world.applyBallImpulse('p1', [0, 0, -2.0], true);
+    stepSeconds(world, 0.25);
+    expect(ball.atRest).toBe(false);
+    expect(world.resetBallToLastSafe('p1')).toBe(true);
+    expect(ball.position[2]).toBeCloseTo(p1Z, 4);
+    expect(ball.strokes).toBe(5);
+
+    // Manual Reset #2 from P1 -> steps back to Tee (+1 stroke), then disables on initial tee
+    expect(world.resetBallToLastSafe('p1')).toBe(true);
+    expect(ball.position[2]).toBeCloseTo(tee[2], 4);
+    expect(ball.strokes).toBe(6);
+    expect(world.canResetBallToLastSafe('p1')).toBe(false);
+    expect(world.resetBallToLastSafe('p1')).toBe(false);
+    expect(ball.strokes).toBe(6);
+  });
 });

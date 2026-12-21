@@ -56,6 +56,7 @@ export interface PuttingHudState {
   active: boolean;
   strokes: number;
   ballAtRest: boolean;
+  canResetBall: boolean;
   sunk: boolean;
   sunkCupLabel: string | null;
   armed: boolean;
@@ -325,6 +326,20 @@ export const DEFAULT_MATCH_HUD: MatchHudState = {
 export type RoomCourseSaveStatus = 'none' | 'unsaved' | 'outdated' | 'saved';
 
 /**
+ * Returns true when clicking the Clubhouse / Leave navigation button will
+ * actually disconnect the local player from an active multiplayer room
+ * (non-host leaving an in-progress match while other players remain).
+ */
+export function willReturnToClubhouseLeaveRoom(state: AppUiState): boolean {
+  return (
+    state.match.isMultiplayer &&
+    state.match.phase !== 'clubhouse' &&
+    !state.activeRoom?.isBroadcaster &&
+    (state.activeRoom?.players.length ?? 0) > 1
+  );
+}
+
+/**
  * Checks whether the active multiplayer room has a synced custom course payload
  * that the local player can save (or update) in their localStorage library.
  */
@@ -401,6 +416,7 @@ export class AppStore {
         active: false,
         strokes: 0,
         ballAtRest: true,
+        canResetBall: false,
         sunk: false,
         sunkCupLabel: null,
         armed: false,

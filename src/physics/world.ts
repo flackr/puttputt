@@ -43,6 +43,12 @@ export interface BallState {
   position: Vec3Tuple;
   velocity: Vec3Tuple;
   lastSafePosition: Vec3Tuple;
+  /**
+   * Stack of prior safe resting positions before each settled shot (oldest -> newest).
+   * Allows manual Reset (+1) to step back to the lie before the previous putt if the
+   * current resting position is unplayable, while disabling reset on the initial tee.
+   */
+  previousSafePositions: Vec3Tuple[];
   atRest: boolean;
   sunk: boolean;
   /** True while inside the recessed cup opening so balls in the hole never block new balls */
@@ -174,6 +180,7 @@ export class PhysicsWorld {
       position: [...startPos],
       velocity: [0, 0, 0],
       lastSafePosition: [...startPos],
+      previousSafePositions: [],
       atRest: true,
       sunk: false,
       inCup: false,
@@ -208,6 +215,7 @@ export class PhysicsWorld {
     ball.lastSafePosition[0] = ball.position[0];
     ball.lastSafePosition[1] = ball.position[1];
     ball.lastSafePosition[2] = ball.position[2];
+    ball.previousSafePositions.length = 0;
     ball.velocity[0] = 0;
     ball.velocity[1] = 0;
     ball.velocity[2] = 0;
@@ -350,6 +358,17 @@ export class PhysicsWorld {
         position[1] - BALL_RADIUS - 0.001,
         position[2],
       ]);
+    }
+    const movedFromLastSafe =
+      Math.hypot(
+        position[0] - ball.lastSafePosition[0],
+        position[1] - ball.lastSafePosition[1],
+        position[2] - ball.lastSafePosition[2]
+      ) > 0.02;
+    if (strokeCount === 0) {
+      ball.previousSafePositions.length = 0;
+    } else if (movedFromLastSafe && !sunk) {
+      this.pushPreviousSafePosition(ball, ball.lastSafePosition);
     }
     ball.position[0] = position[0];
     ball.position[1] = position[1];
@@ -592,14 +611,51 @@ export class PhysicsWorld {
     }
   }
 
+  private pushPreviousSafePosition(ball: BallState, pos: Vec3Tuple): void {
+    const prev = ball.previousSafePositions[ball.previousSafePositions.length - 1];
+    if (
+      prev &&
+      Math.hypot(pos[0] - prev[0], pos[1] - prev[1], pos[2] - prev[2]) <= 0.02
+    ) {
+      return;
+    }
+    ball.previousSafePositions.push([pos[0], pos[1], pos[2]]);
+    if (ball.previousSafePositions.length > 24) {
+      ball.previousSafePositions.shift();
+    }
+  }
+
   /**
-   * Manually resets a ball back to its last safe lie with a +1 stroke penalty,
+   * Returns true if the ball can be manually reset to an earlier safe lie.
+   * Disabled on the initial tee (when at rest with no prior shot position),
+   * enabled while mid-shot (resets to current shot's origin) or after settling
+   * at a new spot (resets to the previous shot's safe lie in case the current
+   * spot is unplayable/trapped).
+   */
+  canResetBallToLastSafe(id: string): boolean {
+    const ball = this.balls.get(id);
+    if (!ball || ball.sunk) return false;
+    if (!ball.atRest) return true;
+    return ball.previousSafePositions.length > 0;
+  }
+
+  /**
+   * Manually resets a ball back to its previous safe lie with a +1 stroke penalty,
    * identical to an out-of-bounds reset (helpful if a ball ever gets wedged or
-   * trapped in an unplayable spot).
+   * trapped in an unplayable spot). If the ball is already at rest in a spot the
+   * engine considered "safe", steps back to the safe position prior to the last putt.
+   * Returns false (no penalty) if the ball is already on the initial tee.
    */
   resetBallToLastSafe(id: string): boolean {
     const ball = this.balls.get(id);
-    if (!ball || ball.sunk) return false;
+    if (!ball || !this.canResetBallToLastSafe(id)) return false;
+    if (ball.atRest) {
+      const prev = ball.previousSafePositions.pop();
+      if (!prev) return false;
+      ball.lastSafePosition[0] = prev[0];
+      ball.lastSafePosition[1] = prev[1];
+      ball.lastSafePosition[2] = prev[2];
+    }
     this.resetBallOob(ball, 'manual');
     return true;
   }
@@ -1042,6 +1098,15 @@ export class PhysicsWorld {
         ball.stuckAnchorPos[2] = ball.position[2];
         ball.stuckTimer = 0;
         ball.boostTimeUsed = 0;
+        if (
+          Math.hypot(
+            ball.position[0] - ball.lastSafePosition[0],
+            ball.position[1] - ball.lastSafePosition[1],
+            ball.position[2] - ball.lastSafePosition[2]
+          ) > 0.02
+        ) {
+          this.pushPreviousSafePosition(ball, ball.lastSafePosition);
+        }
         ball.lastSafePosition[0] = ball.position[0];
         ball.lastSafePosition[1] = ball.position[1];
         ball.lastSafePosition[2] = ball.position[2];
@@ -1095,6 +1160,15 @@ export class PhysicsWorld {
         ball.slowSettleTimer = 0;
         ball.stuckTimer = 0;
         ball.boostTimeUsed = 0;
+        if (
+          Math.hypot(
+            ball.position[0] - ball.lastSafePosition[0],
+            ball.position[1] - ball.lastSafePosition[1],
+            ball.position[2] - ball.lastSafePosition[2]
+          ) > 0.02
+        ) {
+          this.pushPreviousSafePosition(ball, ball.lastSafePosition);
+        }
         ball.lastSafePosition[0] = ball.position[0];
         ball.lastSafePosition[1] = ball.position[1];
         ball.lastSafePosition[2] = ball.position[2];

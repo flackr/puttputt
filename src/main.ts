@@ -645,6 +645,7 @@ async function boot(): Promise<void> {
       strokes: localBall.strokes,
       sunk: localBall.sunk,
       ballAtRest: true,
+      canResetBall: physics.canResetBallToLastSafe(LOCAL_BALL_ID),
     });
     if (newlySunk) {
       store.setStatusBanner({
@@ -1014,6 +1015,7 @@ async function boot(): Promise<void> {
         store.updatePutting({
           strokes: localBall.strokes,
           ballAtRest: false,
+          canResetBall: physics.canResetBallToLastSafe(LOCAL_BALL_ID),
           armed: false,
           lastPuttSpeed: ev.speed,
         });
@@ -1040,6 +1042,7 @@ async function boot(): Promise<void> {
           sunkCupLabel: cup?.label ?? 'Cup',
           strokes: ev.strokes,
           ballAtRest: true,
+          canResetBall: false,
         });
         store.updateMatch({ lastHoleCallout: callout });
 
@@ -1066,12 +1069,13 @@ async function boot(): Promise<void> {
         store.updatePutting({
           strokes: localBall.strokes,
           ballAtRest: true,
+          canResetBall: physics.canResetBallToLastSafe(LOCAL_BALL_ID),
         });
         store.setStatusBanner({
           kind: 'info',
           text:
             ev.reason === 'manual'
-              ? 'Ball reset to last safe lie (+1 stroke).'
+              ? 'Ball reset to previous lie (+1 stroke).'
               : ev.reason === 'off_green'
                 ? 'Ball stopped off the green (+1 stroke) — reset onto the green.'
                 : 'Out of bounds (+1 stroke) — ball returned to last safe lie.',
@@ -1084,7 +1088,11 @@ async function boot(): Promise<void> {
         const m = store.getState().match;
         if (m.phase === 'playing' && localBall.strokes >= m.strokeCap) {
           localBall.sunk = true;
-          store.updatePutting({ sunk: true, ballAtRest: true });
+          store.updatePutting({
+            sunk: true,
+            ballAtRest: true,
+            canResetBall: false,
+          });
           if (soloSession) {
             puttSim.notifyLocalShotFinished();
             soloSession.completeCurrentHole(localBall.strokes, true);
@@ -1104,12 +1112,19 @@ async function boot(): Promise<void> {
         if (store.getState().match.mode !== 'turn_based') {
           alignAimToNearestCup();
         }
-        store.updatePutting({ ballAtRest: true });
+        store.updatePutting({
+          ballAtRest: true,
+          canResetBall: physics.canResetBallToLastSafe(LOCAL_BALL_ID),
+        });
 
         const m = store.getState().match;
         if (m.phase === 'playing' && localBall.strokes >= m.strokeCap) {
           localBall.sunk = true;
-          store.updatePutting({ sunk: true, ballAtRest: true });
+          store.updatePutting({
+            sunk: true,
+            ballAtRest: true,
+            canResetBall: false,
+          });
           if (soloSession) {
             puttSim.notifyLocalShotFinished();
             soloSession.completeCurrentHole(localBall.strokes, true);
@@ -1213,6 +1228,7 @@ async function boot(): Promise<void> {
     store.updatePutting({
       strokes: 0,
       ballAtRest: true,
+      canResetBall: false,
       sunk: false,
       sunkCupLabel: null,
       armed: false,
@@ -1425,6 +1441,7 @@ async function boot(): Promise<void> {
       active: true,
       placingBall: false,
       ballAtRest: true,
+      canResetBall: false,
       sunk: false,
       sunkCupLabel: null,
     });
@@ -1695,6 +1712,20 @@ async function boot(): Promise<void> {
         localBall.atRest = true;
         localBall.sunk = restoredSunk;
         localBall.strokes = restoredStrokes;
+        localBall.previousSafePositions.length = 0;
+        const teeX = activeHole.tee.position[0];
+        const teeY = activeHole.tee.position[1] + BALL_RADIUS + 0.001;
+        const teeZ = activeHole.tee.position[2];
+        if (
+          !restoredSunk &&
+          Math.hypot(
+            restoredBall.position[0] - teeX,
+            restoredBall.position[1] - teeY,
+            restoredBall.position[2] - teeZ
+          ) > 0.05
+        ) {
+          localBall.previousSafePositions.push([teeX, teeY, teeZ]);
+        }
         lastSyncedCommittedStrokeId = restoredBall.lastStrokeId;
         ballVisual.clearTrail();
         alignAimToNearestCup();
@@ -1702,6 +1733,7 @@ async function boot(): Promise<void> {
           strokes: restoredStrokes,
           sunk: restoredSunk,
           ballAtRest: true,
+          canResetBall: physics.canResetBallToLastSafe(LOCAL_BALL_ID),
         });
       }
     }
@@ -2383,6 +2415,7 @@ async function boot(): Promise<void> {
       store.updatePutting({
         strokes: 0,
         ballAtRest: true,
+        canResetBall: false,
         sunk: false,
         sunkCupLabel: null,
         armed: false,
@@ -2754,6 +2787,7 @@ async function boot(): Promise<void> {
           active: true,
           strokes: 0,
           ballAtRest: true,
+          canResetBall: false,
           sunk: false,
           sunkCupLabel: null,
           placingBall: false,
@@ -3131,6 +3165,7 @@ async function boot(): Promise<void> {
         ballVisual.clearTrail();
         store.updatePutting({
           ballAtRest: false,
+          canResetBall: physics.canResetBallToLastSafe(LOCAL_BALL_ID),
           sunk: false,
           sunkCupLabel: null,
         });

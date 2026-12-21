@@ -12,6 +12,7 @@ import {
 import {
   AppStore,
   getRoomCourseSaveStatus,
+  willReturnToClubhouseLeaveRoom,
 } from '../../src/ui/store.ts';
 
 function createMemoryStorage(): StorageLike {
@@ -132,5 +133,83 @@ describe('Shared AppStore for 2D DOM & 3D VR panels', () => {
       localClientId: 'alice',
     });
     expect(getRoomCourseSaveStatus(store.getState())).toBe('outdated');
+  });
+
+  it('flags non-hosts in active multi-player matches as leaving the room instead of returning everyone to Clubhouse', () => {
+    const store = new AppStore();
+    expect(willReturnToClubhouseLeaveRoom(store.getState())).toBe(false);
+
+    const makePlayers = (count: number) => {
+      const players: Record<
+        string,
+        {
+          clientId: string;
+          alias: string;
+          avatarColor: string;
+          ballColor: string;
+          ready: boolean;
+          platform: 'desktop';
+          joinedAt: number;
+          inXr: boolean;
+          lastActivityMs: number;
+        }
+      > = {};
+      for (let i = 0; i < count; i++) {
+        const id = i === 0 ? 'host' : `guest-${i}`;
+        players[id] = {
+          clientId: id,
+          alias: id,
+          avatarColor: '#38bdf8',
+          ballColor: '#ffffff',
+          ready: true,
+          platform: 'desktop',
+          joinedAt: 1,
+          inXr: false,
+          lastActivityMs: 1,
+        };
+      }
+      return players;
+    };
+
+    // Non-host in an active 2-player match -> will leave room!
+    store.setActiveRoomMeta({
+      id: 9,
+      name: 'Friends',
+      code: 'ABCD',
+      visibility: 'public',
+      isBroadcaster: false,
+      localClientId: 'guest-1',
+    });
+    store.applyRoomSnapshot({
+      config: { ...DEFAULT_ROOM_CONFIG, hostClientId: 'host' },
+      course: null,
+      match: { ...DEFAULT_MATCH_STATE, phase: 'playing', holeIndex: 0 },
+      designer: null,
+      scores: {},
+      committedBalls: {},
+      puttEvents: {},
+      players: makePlayers(2),
+      poses: {},
+      isBroadcaster: false,
+      localClientId: 'guest-1',
+    });
+    store.updateMatch({ isMultiplayer: true, phase: 'playing' });
+    expect(willReturnToClubhouseLeaveRoom(store.getState())).toBe(true);
+
+    // Host in an active 2-player match -> returns everyone to Clubhouse (does not leave)
+    store.applyRoomSnapshot({
+      config: { ...DEFAULT_ROOM_CONFIG, hostClientId: 'host' },
+      course: null,
+      match: { ...DEFAULT_MATCH_STATE, phase: 'playing', holeIndex: 0 },
+      designer: null,
+      scores: {},
+      committedBalls: {},
+      puttEvents: {},
+      players: makePlayers(2),
+      poses: {},
+      isBroadcaster: true,
+      localClientId: 'host',
+    });
+    expect(willReturnToClubhouseLeaveRoom(store.getState())).toBe(false);
   });
 });

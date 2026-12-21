@@ -1,6 +1,7 @@
 import * as THREE from 'three';
 import {
   getRoomCourseSaveStatus,
+  willReturnToClubhouseLeaveRoom,
   type AppStore,
   type AppUiState,
 } from './store.ts';
@@ -280,6 +281,9 @@ export class VrScorecardPanel {
       !m.isMultiplayer ||
       Boolean(state.activeRoom?.isBroadcaster) ||
       (state.activeRoom?.players.length ?? 0) <= 1;
+    const willLeaveRoom = willReturnToClubhouseLeaveRoom(state);
+    const leaveOrClubhouseLabel = willLeaveRoom ? 'Leave' : 'Clubhouse';
+    const leaveOrClubhouseAccent = willLeaveRoom ? '#f97316' : '#6366f1';
     const btnY = CANVAS_H - 96;
     const btnH = 64;
     const saveStatus = getRoomCourseSaveStatus(state);
@@ -325,12 +329,12 @@ export class VrScorecardPanel {
       }
       out.push({
         id: 'return-clubhouse',
-        label: 'Clubhouse',
+        label: leaveOrClubhouseLabel,
         x: CANVAS_W - 260,
         y: btnY,
         w: 224,
         h: btnH,
-        accent: '#6366f1',
+        accent: leaveOrClubhouseAccent,
         onClick: () => h.returnToClubhouse?.(),
       });
       return out;
@@ -356,12 +360,12 @@ export class VrScorecardPanel {
       }
       out.push({
         id: 'return-clubhouse',
-        label: 'Clubhouse',
+        label: leaveOrClubhouseLabel,
         x: CANVAS_W - 250,
         y: btnY,
         w: 214,
         h: btnH,
-        accent: '#6366f1',
+        accent: leaveOrClubhouseAccent,
         onClick: () => h.returnToClubhouse?.(),
       });
       return out;
@@ -382,12 +386,12 @@ export class VrScorecardPanel {
       },
       {
         id: 'return-clubhouse',
-        label: 'Clubhouse',
+        label: leaveOrClubhouseLabel,
         x: 36,
         y: btnY,
         w: 214,
         h: btnH,
-        accent: '#6366f1',
+        accent: leaveOrClubhouseAccent,
         onClick: () => h.returnToClubhouse?.(),
       },
     ];

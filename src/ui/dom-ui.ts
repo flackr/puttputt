@@ -1,5 +1,6 @@
 import {
   getRoomCourseSaveStatus,
+  willReturnToClubhouseLeaveRoom,
   type AppStore,
   type AppUiState,
 } from './store.ts';
@@ -155,6 +156,12 @@ export class DomUiController {
       ? `<button class="chip-btn ${state.isFullscreen ? 'chip-live' : ''}" data-action="toggle-fullscreen" title="${state.isFullscreen ? 'Exit Fullscreen' : 'Enter Fullscreen'}" aria-label="${state.isFullscreen ? 'Exit Fullscreen' : 'Enter Fullscreen'}">${state.isFullscreen ? '⛶ Exit' : '⛶ Full'}</button>`
       : '';
 
+    const willLeaveRoom = willReturnToClubhouseLeaveRoom(state);
+    const clubhouseBtnLabel = willLeaveRoom ? '🚪 Leave' : '🏠 Clubhouse';
+    const clubhouseBtnTitle = willLeaveRoom
+      ? 'Leave multiplayer match and return to Clubhouse'
+      : 'Return to Clubhouse';
+
     const topPopupHtml = this.topPopupOpen
       ? `
         <div class="top-popup-backdrop" data-action="close-top-popup" data-key="top-popup-backdrop"></div>
@@ -182,7 +189,7 @@ export class DomUiController {
               ${
                 onCourse
                   ? `<button class="chip-btn ${m.scorecardOpen ? 'chip-accent' : ''}" data-action="toggle-scorecard" data-popup-close="1">📋 Score</button>
-                     <button class="chip-btn" data-action="return-clubhouse" data-popup-close="1">🏠 Clubhouse</button>`
+                     <button class="chip-btn" data-action="return-clubhouse" data-popup-close="1" title="${clubhouseBtnTitle}">${clubhouseBtnLabel}</button>`
                   : `<button class="chip-btn ${state.putting.placingBall ? 'chip-accent' : ''}" data-action="place-ball" data-popup-close="1">📍 Place</button>
                      <button class="chip-btn" data-action="reset-ball" data-popup-close="1">↺ Tee</button>`
               }
@@ -226,7 +233,7 @@ export class DomUiController {
             ${
               onCourse
                 ? `<button class="chip-btn ${m.scorecardOpen ? 'chip-accent' : ''}" data-action="toggle-scorecard">📋 Score</button>
-                   <button class="chip-btn" data-action="return-clubhouse">🏠 Clubhouse</button>`
+                   <button class="chip-btn" data-action="return-clubhouse" title="${clubhouseBtnTitle}">${clubhouseBtnLabel}</button>`
                 : ''
             }
             ${
@@ -405,7 +412,7 @@ export class DomUiController {
             <div class="modal-actions">
               ${this.renderSaveRoomCourseButton(state)}
               ${canAdvance ? '<button class="primary-btn" data-action="play-again">Play Again</button>' : ''}
-              <button class="secondary-btn" data-action="return-clubhouse">Return to Clubhouse</button>
+              <button class="secondary-btn" data-action="return-clubhouse">${willReturnToClubhouseLeaveRoom(state) ? 'Leave' : 'Return to Clubhouse'}</button>
             </div>
           </div>
         </div>
@@ -431,7 +438,7 @@ export class DomUiController {
                   ? `<button class="primary-btn" data-action="next-hole">${isLast ? 'View Final Podium' : `Start Hole ${m.holeIndex + 2}`}</button>`
                   : '<span class="muted small">Waiting for host to advance to next hole…</span>'
               }
-              <button class="secondary-btn" data-action="return-clubhouse">Clubhouse</button>
+              <button class="secondary-btn" data-action="return-clubhouse">${willReturnToClubhouseLeaveRoom(state) ? 'Leave' : 'Clubhouse'}</button>
             </div>
           </div>
         </div>
@@ -601,7 +608,7 @@ export class DomUiController {
         ${onCourse ? '' : `<button class="chip-btn ${p.placingBall ? 'chip-accent' : ''}" data-action="place-ball">📍 Place (P)</button>`}
         ${
           onCourse && !p.sunk && (m.isLocalTurn || m.mode !== 'turn_based')
-            ? '<button class="chip-btn" data-action="reset-last-safe" title="Reset stuck ball to last safe lie (+1 stroke)">↺ Reset (+1)</button>'
+            ? `<button class="chip-btn" data-action="reset-last-safe" ${p.canResetBall ? '' : 'disabled'} title="${p.canResetBall ? 'Reset ball to previous lie (+1 stroke)' : 'Cannot reset from the initial tee'}">↺ Reset (+1)</button>`
             : ''
         }
         <button class="chip-btn" data-action="align-cup">Aim Cup (R)</button>
@@ -629,7 +636,7 @@ export class DomUiController {
           ${
             onCourse
               ? !p.sunk && (m.isLocalTurn || m.mode !== 'turn_based')
-                ? '<button class="chip-btn" data-action="reset-last-safe">↺ Reset (+1)</button>'
+                ? `<button class="chip-btn" data-action="reset-last-safe" ${p.canResetBall ? '' : 'disabled'} title="${p.canResetBall ? 'Reset ball to previous lie (+1 stroke)' : 'Cannot reset from the initial tee'}">↺ Reset (+1)</button>`
                 : ''
               : `<button class="chip-btn ${p.placingBall ? 'chip-accent' : ''}" data-action="place-ball">📍 Place</button>`
           }

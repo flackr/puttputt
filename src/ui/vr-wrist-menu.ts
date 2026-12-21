@@ -1,6 +1,10 @@
 import * as THREE from 'three';
 import type { XrControllerTracker } from '../input/xr-controllers.ts';
-import type { AppStore, AppUiState } from './store.ts';
+import {
+  willReturnToClubhouseLeaveRoom,
+  type AppStore,
+  type AppUiState,
+} from './store.ts';
 
 type FloatingMenuPage = 'main' | 'players' | 'settings';
 
@@ -487,6 +491,12 @@ export class VrWristMenu {
         (state.activeRoom?.players.length ?? 0) <= 1);
     const peerCount = state.voice.participants.length;
     const playerCount = state.activeRoom?.players.length ?? 1;
+    const willLeaveRoom = willReturnToClubhouseLeaveRoom(state);
+    const canResetBall =
+      !inClubhouse &&
+      !state.putting.sunk &&
+      state.putting.canResetBall &&
+      (m.isLocalTurn || m.mode !== 'turn_based');
 
     const list: MenuButton[] = [
       {
@@ -616,7 +626,9 @@ export class VrWristMenu {
           w: 280,
           h: 72,
           accent: '#f97316',
+          disabled: !canResetBall,
           onClick: () => {
+            if (!canResetBall) return;
             h.resetBallToLastSafe?.();
             this.menuOpen = false;
           },
@@ -657,13 +669,15 @@ export class VrWristMenu {
     } else {
       list.push({
         id: 'm-reset-safe',
-        label: '↺ Reset Stuck Ball (+1 Stroke)',
+        label: '↺ Reset to Previous Lie (+1)',
         x: 26,
         y: 304,
         w: 716,
         h: 72,
         accent: '#f97316',
+        disabled: !canResetBall,
         onClick: () => {
+          if (!canResetBall) return;
           h.resetBallToLastSafe?.();
           this.menuOpen = false;
         },
@@ -680,7 +694,9 @@ export class VrWristMenu {
             : m.phase === 'course_complete'
               ? '↻ Play Again'
               : m.phase === 'playing'
-                ? '🏠 Clubhouse'
+                ? willLeaveRoom
+                  ? '🚪 Leave'
+                  : '🏠 Clubhouse'
                 : '📋 Go to Board',
         x: 26,
         y: 396,
@@ -689,7 +705,9 @@ export class VrWristMenu {
         accent:
           m.phase === 'hole_summary' || m.phase === 'course_complete'
             ? '#22c55e'
-            : '#6366f1',
+            : m.phase === 'playing' && willLeaveRoom
+              ? '#f97316'
+              : '#6366f1',
         onClick: () => {
           this.menuOpen = false;
           if (m.phase === 'hole_summary') {

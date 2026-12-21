@@ -81,7 +81,11 @@ import {
   type BallState,
   type PhysicsEvent,
 } from './physics/world.ts';
-import { AvatarManager, type RemoteAvatarInput } from './scene/avatars.ts';
+import {
+  AvatarManager,
+  LocalPlayerShadowCaster,
+  type RemoteAvatarInput,
+} from './scene/avatars.ts';
 import { BallVisual } from './scene/ball-visuals.ts';
 import {
   resetCameraOcclusion,
@@ -1342,9 +1346,11 @@ async function boot(): Promise<void> {
     }
   });
 
-  // 5. Mount Multiplayer Avatar Manager & World-Space VR Clubhouse Board
+  // 5. Mount Multiplayer Avatar Manager, Local Self-Shadow Caster & World-Space VR Clubhouse Board
   const avatarManager = new AvatarManager();
   sceneRenderer.scene.add(avatarManager.group);
+  const localShadowCaster = new LocalPlayerShadowCaster();
+  sceneRenderer.scene.add(localShadowCaster.group);
 
   const boardTransform = activeHole.boardMountTransform ?? {
     position: new THREE.Vector3(0, 1.53, -4.07),
@@ -3472,6 +3478,14 @@ async function boot(): Promise<void> {
 
     // 4. Broadcast local head & putter pose + update remote avatars, remote balls & spatial voice
     cameraRig.getListenerPose(listenerPose);
+    // Cast a real shadow for the local player's body in VR & first-person Walk
+    // without rendering the body itself (invisible colorWrite/depthWrite shadow caster)
+    const showLocalShadow = presenting || cameraRig.getMode() === 'free_walk';
+    localShadowCaster.update(
+      listenerPose.position,
+      listenerPose.quaternion,
+      showLocalShadow
+    );
     soundscape.updateListener(
       timeMs,
       listenerPose.position,

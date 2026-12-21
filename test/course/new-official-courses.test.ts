@@ -1,5 +1,6 @@
 import fs from 'node:fs';
 import path from 'node:path';
+import type * as THREE from 'three';
 import {
   OFFICIAL_COURSES,
   getBuiltinCourseById,
@@ -665,5 +666,152 @@ describe('Alpine Peaks & Sunset Canyon official courses and new Designer feature
     expect(course.theme).toBe('alpine');
     expect(course.environment.weather).toBe('snow');
     expect(course.environment.groundColor).toBe('#e6f0f8');
+  });
+
+  it('extends walkway platforms across partial-width ground, docks to cliff edges, and keeps Sunset Canyon H9 ramp & stairs watertight', () => {
+    // 1. Walkway over a narrow ledge (left side supported, right side over drop-off)
+    //    AND across a mid-segment notch between two supported frames must emit a
+    //    solid dead-level elevated deck slab (with underside faces) rather than twisting!
+    const partialGround = buildSplineTrack(
+      {
+        id: 'wk-partial-ground',
+        profile: 'walkway',
+        surface: 'wood_bumper',
+        bumperMaterial: 'wood_bumper',
+        samplesPerSegment: 2,
+        walkwaySupports: false,
+        walkwayRailings: true,
+        walkwayStairs: false,
+        points: [
+          { position: [0, 2.0, 2.0], width: 1.2 },
+          { position: [0, 2.0, 0.0], width: 1.2 },
+          { position: [0, 2.0, -2.0], width: 1.2 },
+        ],
+      },
+      {
+        // Ground exists only for x <= 0.1 and NOT in a notch at z in [-1.2, -0.8]
+        sampleGroundY: (x, z) => {
+          if (z > -1.2 && z < -0.8) return -1.0;
+          return x <= 0.1 ? 2.0 : -1.0;
+        },
+        defaultSupportFloorY: -2,
+      }
+    );
+    const deckTops = partialGround.surfaceTriangles.filter(
+      (t) => !t.nonWalkable && t.normal[1] > 0.9
+    );
+    const deckUndersides = partialGround.surfaceTriangles.filter(
+      (t) => !t.nonWalkable && t.normal[1] < -0.9
+    );
+    expect(deckTops.length).toBeGreaterThanOrEqual(4);
+    expect(deckUndersides.length).toBeGreaterThanOrEqual(4);
+    // Every deck vertex stays level at ~2.0 (never drops down to -1.0!),
+    // trims the overlapping left side cleanly to the cliff contour (~x = 0.06) where
+    // ground exists (z >= 0), and widens to full width (-0.6) across the notch (z = -1)!
+    let minTrimmedX = Infinity;
+    let minNotchX = Infinity;
+    for (const tri of deckTops) {
+      expect(tri.a[1]).toBeGreaterThan(1.95);
+      expect(tri.b[1]).toBeGreaterThan(1.95);
+      expect(tri.c[1]).toBeGreaterThan(1.95);
+      for (const v of [tri.a, tri.b, tri.c]) {
+        if (v[2] >= -0.05) minTrimmedX = Math.min(minTrimmedX, v[0]);
+        if (Math.abs(v[2] + 1.0) < 0.15) minNotchX = Math.min(minNotchX, v[0]);
+      }
+    }
+    expect(minTrimmedX).toBeGreaterThan(-0.02);
+    expect(minTrimmedX).toBeLessThan(0.12);
+    expect(minNotchX).toBeLessThan(-0.55);
+
+    // 2. Walkway stopping short of an ANGLED cliff edge automatically extends a
+    //    contour-fitted docking platform right to the diagonal cliff edge (+~4 cm tuck)
+    //    without overshooting into the mesa!
+    const cliffDock = buildSplineTrack(
+      {
+        id: 'wk-cliff-dock',
+        profile: 'walkway',
+        surface: 'wood_bumper',
+        bumperMaterial: 'wood_bumper',
+        samplesPerSegment: 4,
+        walkwaySupports: false,
+        walkwayRailings: true,
+        walkwayStairs: false,
+        points: [
+          { position: [0, 2.5, 2.0], width: 1.1 },
+          { position: [0, 2.5, 0.0], width: 1.1 },
+        ],
+      },
+      {
+        // Angled cliff edge: z <= -0.7 + 0.5 * x (closer on the right, farther on the left)
+        sampleGroundY: (x, z) => (z <= -0.7 + 0.5 * x ? 2.5 : -2.0),
+        defaultSupportFloorY: -3,
+      }
+    );
+    const dockDeckVerts = cliffDock.surfaceTriangles
+      .filter((t) => !t.nonWalkable && t.normal[1] > 0.9)
+      .flatMap((t) => [t.a, t.b, t.c]);
+    const leftDockMinZ = Math.min(
+      ...dockDeckVerts.filter((v) => v[0] < -0.45).map((v) => v[2])
+    );
+    const rightDockMinZ = Math.min(
+      ...dockDeckVerts.filter((v) => v[0] > 0.45).map((v) => v[2])
+    );
+    // At x = -0.55, cliff edge is z = -0.975 -> tucked to ~-1.015
+    // At x = +0.55, cliff edge is z = -0.425 -> tucked to ~-0.465
+    expect(leftDockMinZ).toBeLessThanOrEqual(-0.98);
+    expect(leftDockMinZ).toBeGreaterThanOrEqual(-1.12);
+    expect(rightDockMinZ).toBeLessThanOrEqual(-0.43);
+    expect(rightDockMinZ).toBeGreaterThanOrEqual(-0.56);
+    expect(leftDockMinZ).toBeLessThan(rightDockMinZ - 0.35);
+
+    // 3. Downhill staircase risers face outward (+fwd = -Z when descending along -Z)
+    const downhillStairs = buildSplineTrack(
+      {
+        id: 'wk-downhill-stairs',
+        profile: 'walkway',
+        surface: 'stone',
+        bumperMaterial: 'wood_bumper',
+        samplesPerSegment: 4,
+        walkwaySupports: false,
+        walkwayRailings: false,
+        walkwayStairs: true,
+        points: [
+          { position: [0, 2.0, 2.0], width: 1.1 },
+          { position: [0, 0.5, -1.0], width: 1.1 },
+        ],
+      },
+      {
+        sampleGroundY: () => -2.0,
+        defaultSupportFloorY: -3,
+      }
+    );
+    const outwardDownhillRisers = downhillStairs.surfaceTriangles.filter(
+      (t) => Math.abs(t.normal[1]) < 0.2 && t.normal[2] < -0.9
+    );
+    expect(outwardDownhillRisers.length).toBeGreaterThanOrEqual(8);
+
+    // 4. Sunset Canyon Hole 9: half-pipe outer shell (`sc-h9-gorge`) keeps ALL
+    //    outer faces intact and `sc-h9-tier2` cliff skirt has zero cutout holes!
+    const sunset = getBuiltinCourseById('sunset-canyon')!;
+    const h9 = sunset.holes[8];
+    const gorgeSpline = h9.splines.find((s) => s.id === 'sc-h9-gorge')!;
+    const rawGorge = buildSplineTrack(gorgeSpline, { deferCurbs: true });
+    const h9Compiled = compileHole(
+      h9,
+      sunset.environment.terrainColor,
+      sunset.environment.groundColor
+    );
+    // Verify compiled skirt mesh retains every outer shell triangle of `sc-h9-gorge`
+    // (672 triangles = 42 segments * 8 columns * 2 tris) plus intact cliff skirts!
+    const skirtMesh = h9Compiled.renderGroup.getObjectByName(
+      'surface:skirt'
+    ) as THREE.Mesh | undefined;
+    expect(skirtMesh).toBeDefined();
+    const compiledSkirtTriCount =
+      (skirtMesh!.geometry.attributes.position.count ?? 0) / 3;
+    expect(compiledSkirtTriCount).toBeGreaterThanOrEqual(
+      rawGorge.skirtTriangles.length + 100
+    );
+    h9Compiled.dispose();
   });
 });

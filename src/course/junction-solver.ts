@@ -39,6 +39,8 @@ export interface CurbCutout {
   a: Vec3Tuple;
   b: Vec3Tuple;
   y: number;
+  /** True when opened by a zero-thickness half-pipe/tube so parent vertical cliff skirts remain solid */
+  preserveSkirt?: boolean;
 }
 
 export interface HalfPlane2D {
@@ -909,6 +911,7 @@ export function resolveHoleJunctions(
         a,
         b,
         y: (a[1] + b[1]) * 0.5,
+        preserveSkirt: endB.thickness <= 0.01,
       });
     }
 
@@ -2137,7 +2140,9 @@ export function applySkirtCutouts(
   ownerId: string,
   cutouts: readonly CurbCutout[]
 ): PhysicsTriangle[] {
-  const relevant = cutouts.filter((c) => c.ownerId === ownerId);
+  const relevant = cutouts.filter(
+    (c) => c.ownerId === ownerId && !c.preserveSkirt
+  );
   if (relevant.length === 0) return [...skirtTriangles];
 
   let current: PhysicsTriangle[] = [...skirtTriangles];

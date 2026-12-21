@@ -1704,7 +1704,9 @@ export function compileHole(
   }
 
   // 3. Remove stone side skirts directly beneath opened doorways & trimmed inner miter walls!
+  //    (Preserve outer 3D shells of half-pipes/tubes intact!)
   for (const [ownerId, skirts] of ownerSkirts.entries()) {
+    if (shapedPipeSplineIds.has(ownerId)) continue;
     ownerSkirts.set(
       ownerId,
       applySkirtCutouts(skirts, ownerId, junctionRes.cutouts)

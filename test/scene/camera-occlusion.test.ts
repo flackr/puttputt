@@ -10,6 +10,7 @@ import {
   resetCameraOcclusion,
   stepCameraOcclusion,
 } from '../../src/scene/camera-occlusion.ts';
+import { LocalPlayerShadowCaster } from '../../src/scene/avatars.ts';
 
 describe('Camera-to-ball occlusion fade (aiming mode & elevated greens)', () => {
   it('fades structures between camera and ball while preserving behind-ball, off-axis, and flat-green turf', () => {
@@ -120,5 +121,37 @@ describe('Camera-to-ball occlusion fade (aiming mode & elevated greens)', () => 
     expect(fakeShader.fragmentShader).toContain('occBayer4(gl_FragCoord.xy)');
     expect(fakeShader.fragmentShader).toContain('uCutoutAboveBallOnly');
     groundMat.dispose();
+  });
+
+  it('casts a local player shadow without writing color or depth to the main camera', () => {
+    const caster = new LocalPlayerShadowCaster();
+    expect(caster.group.visible).toBe(false);
+
+    const headPos = new THREE.Vector3(1.2, 1.65, -2.4);
+    const headQuat = new THREE.Quaternion().setFromAxisAngle(
+      new THREE.Vector3(0, 1, 0),
+      Math.PI * 0.25
+    );
+    caster.update(headPos, headQuat, true);
+    expect(caster.group.visible).toBe(true);
+
+    const meshes: THREE.Mesh[] = [];
+    caster.group.traverse((obj) => {
+      if ((obj as THREE.Mesh).isMesh) {
+        meshes.push(obj as THREE.Mesh);
+      }
+    });
+    expect(meshes.length).toBeGreaterThanOrEqual(2);
+    for (const m of meshes) {
+      expect(m.castShadow).toBe(true);
+      expect(m.receiveShadow).toBe(false);
+      const mat = m.material as THREE.MeshBasicMaterial;
+      expect(mat.colorWrite).toBe(false);
+      expect(mat.depthWrite).toBe(false);
+    }
+
+    caster.update(headPos, headQuat, false);
+    expect(caster.group.visible).toBe(false);
+    caster.dispose();
   });
 });

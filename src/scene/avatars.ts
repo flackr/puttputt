@@ -138,6 +138,64 @@ function createPutterMesh(): {
   return { group: putter, materials: [shaftMat, gripMat, headMat] };
 }
 
+export class LocalPlayerShadowCaster {
+  readonly group = new THREE.Group();
+  private readonly headMesh: THREE.Mesh;
+  private readonly bodyMesh: THREE.Mesh;
+  private readonly shadowMat: THREE.MeshBasicMaterial;
+
+  constructor() {
+    this.group.name = 'local-player-shadow';
+    // Invisible to the main camera (no color or depth written) while still
+    // casting a crisp real-time body shadow into the directional shadow map!
+    this.shadowMat = new THREE.MeshBasicMaterial({
+      colorWrite: false,
+      depthWrite: false,
+    });
+
+    this.headMesh = new THREE.Mesh(
+      new THREE.IcosahedronGeometry(0.16, 1),
+      this.shadowMat
+    );
+    this.headMesh.castShadow = true;
+    this.headMesh.frustumCulled = false;
+
+    this.bodyMesh = new THREE.Mesh(
+      new THREE.ConeGeometry(0.22, 0.56, 7),
+      this.shadowMat
+    );
+    this.bodyMesh.castShadow = true;
+    this.bodyMesh.frustumCulled = false;
+
+    this.group.add(this.headMesh, this.bodyMesh);
+    this.group.visible = false;
+  }
+
+  update(
+    headPos: Vec3Tuple,
+    headQuat: QuatTuple,
+    visible: boolean
+  ): void {
+    this.group.visible = visible;
+    if (!visible) return;
+
+    this.headMesh.position.set(headPos[0], headPos[1], headPos[2]);
+    this.headMesh.quaternion.set(
+      headQuat[0],
+      headQuat[1],
+      headQuat[2],
+      headQuat[3]
+    );
+    this.bodyMesh.position.set(headPos[0], headPos[1] - 0.45, headPos[2]);
+  }
+
+  dispose(): void {
+    this.headMesh.geometry.dispose();
+    this.bodyMesh.geometry.dispose();
+    this.shadowMat.dispose();
+  }
+}
+
 /**
  * Renders and smoothly interpolates stylized low-poly multiplayer avatars
  * (head/visor, torso, putter, nameplate, and spatial-voice speaking halo).

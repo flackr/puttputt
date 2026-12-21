@@ -4,6 +4,8 @@ import type {
   Vec3Tuple,
 } from '../core/types.ts';
 import {
+  BALL_SEPARATION_EPS,
+  makeBallPairKey,
   resolveBallCollisions,
   type BallCollisionPairEvent,
 } from './ball-collision.ts';
@@ -43,6 +45,8 @@ export interface BallState {
   lastSafePosition: Vec3Tuple;
   atRest: boolean;
   sunk: boolean;
+  /** False when a Turn-Based player hasn't placed their ball on the tee yet */
+  inPlay: boolean;
   sunkCupId: string | null;
   grounded: boolean;
   groundNormal: Vec3Tuple;
@@ -128,6 +132,7 @@ export class PhysicsWorld {
   };
   private readonly scratchCollisionEvents: BallCollisionPairEvent[] = [];
   private readonly scratchBallList: BallState[] = [];
+  private readonly ignoredCollisionPairs = new Set<string>();
   private readonly eventListeners = new Set<(ev: PhysicsEvent) => void>();
 
   constructor(config: PhysicsWorldConfig) {
@@ -169,6 +174,7 @@ export class PhysicsWorld {
       lastSafePosition: [...startPos],
       atRest: true,
       sunk: false,
+      inPlay: true,
       sunkCupId: null,
       grounded: true,
       groundNormal: [0, 1, 0],
@@ -204,6 +210,7 @@ export class PhysicsWorld {
     ball.velocity[2] = 0;
     ball.atRest = true;
     ball.sunk = false;
+    ball.inPlay = true;
     ball.sunkCupId = null;
     ball.grounded = true;
     ball.groundMaterial = 'fairway';
@@ -240,6 +247,7 @@ export class PhysicsWorld {
     ball.velocity[2] = 0;
     ball.atRest = false;
     ball.sunk = false;
+    ball.inPlay = true;
     ball.sunkCupId = null;
     ball.grounded = false;
     ball.groundMaterial = 'fairway';
@@ -289,6 +297,7 @@ export class PhysicsWorld {
     ball.lastSafePosition[2] = params.lastSafePosition[2];
     ball.atRest = false;
     ball.sunk = false;
+    ball.inPlay = true;
     ball.sunkCupId = null;
     ball.grounded = false;
     ball.groundNormal[0] = 0;
@@ -347,6 +356,7 @@ export class PhysicsWorld {
     ball.velocity[2] = 0;
     ball.atRest = true;
     ball.sunk = sunk;
+    ball.inPlay = true;
     ball.sunkCupId = null;
     ball.grounded = true;
     ball.groundNormal[0] = 0;
@@ -375,6 +385,58 @@ export class PhysicsWorld {
 
   removeBall(id: string): void {
     this.balls.delete(id);
+    if (this.ignoredCollisionPairs.size > 0) {
+      for (const key of this.ignoredCollisionPairs) {
+        if (key.startsWith(`${id}|`) || key.endsWith(`|${id}`)) {
+          this.ignoredCollisionPairs.delete(key);
+        }
+      }
+    }
+  }
+
+  /**
+   * Scans all in-play, non-sunk balls and marks any currently intersecting/touching
+   * pairs as ignored until they cleanly separate (e.g. if a previous putt barely
+   * cleared the tee or a ball reset onto another ball's resting lie).
+   */
+  markOverlappingPairsIgnored(): void {
+    this.ignoredCollisionPairs.clear();
+    if (!this.ballCollisions || this.balls.size < 2) return;
+    const sepDist = BALL_RADIUS * 2 + BALL_SEPARATION_EPS;
+    const sepDistSq = sepDist * sepDist;
+    this.scratchBallList.length = 0;
+    for (const b of this.balls.values()) {
+      if (!b.sunk && b.inPlay) {
+        this.scratchBallList.push(b);
+      }
+    }
+    for (let i = 0; i < this.scratchBallList.length; i++) {
+      const a = this.scratchBallList[i];
+      for (let j = i + 1; j < this.scratchBallList.length; j++) {
+        const b = this.scratchBallList[j];
+        const dx = b.position[0] - a.position[0];
+        const dy = b.position[1] - a.position[1];
+        const dz = b.position[2] - a.position[2];
+        if (dx * dx + dy * dy + dz * dz < sepDistSq) {
+          this.ignoredCollisionPairs.add(makeBallPairKey(a.id, b.id));
+        }
+      }
+    }
+  }
+
+  private markOverlappingPairsForBall(target: BallState): void {
+    if (!this.ballCollisions || target.sunk || !target.inPlay) return;
+    const sepDist = BALL_RADIUS * 2 + BALL_SEPARATION_EPS;
+    const sepDistSq = sepDist * sepDist;
+    for (const other of this.balls.values()) {
+      if (other.id === target.id || other.sunk || !other.inPlay) continue;
+      const dx = other.position[0] - target.position[0];
+      const dy = other.position[1] - target.position[1];
+      const dz = other.position[2] - target.position[2];
+      if (dx * dx + dy * dy + dz * dz < sepDistSq) {
+        this.ignoredCollisionPairs.add(makeBallPairKey(target.id, other.id));
+      }
+    }
   }
 
   /**
@@ -400,6 +462,7 @@ export class PhysicsWorld {
     ball.velocity[2] = velocity[2];
     ball.atRest = !moving;
     ball.sunk = sunk;
+    ball.inPlay = true;
     return ball;
   }
 
@@ -446,6 +509,7 @@ export class PhysicsWorld {
     if (countStroke) {
       ball.strokes++;
     }
+    this.markOverlappingPairsIgnored();
   }
 
   /**
@@ -477,6 +541,7 @@ export class PhysicsWorld {
     ball.stuckTimer = 0;
     ball.boostTimeUsed = 0;
     ball.rimSoundCooldown = 0;
+    this.markOverlappingPairsIgnored();
 
     this.emit({
       type: 'putt',
@@ -498,7 +563,7 @@ export class PhysicsWorld {
       if (ball.rimSoundCooldown > 0) {
         ball.rimSoundCooldown = Math.max(0, ball.rimSoundCooldown - dt);
       }
-      if (ball.sunk || ball.atRest) continue;
+      if (ball.sunk || ball.atRest || !ball.inPlay) continue;
       this.stepSingleBall(ball, dt);
     }
 
@@ -508,7 +573,11 @@ export class PhysicsWorld {
       for (const ball of this.balls.values()) {
         this.scratchBallList.push(ball);
       }
-      resolveBallCollisions(this.scratchBallList, this.scratchCollisionEvents);
+      resolveBallCollisions(
+        this.scratchBallList,
+        this.scratchCollisionEvents,
+        this.ignoredCollisionPairs
+      );
       for (const pair of this.scratchCollisionEvents) {
         this.emit({ type: 'ball_hit', pair });
       }
@@ -548,6 +617,7 @@ export class PhysicsWorld {
     ball.stuckTimer = 0;
     ball.boostTimeUsed = 0;
     ball.strokes++;
+    this.markOverlappingPairsForBall(ball);
     this.emit({ type: 'oob', ballId: ball.id, reason });
   }
 

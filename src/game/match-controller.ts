@@ -116,6 +116,48 @@ export function pickNextTurnPlayer(
 }
 
 /**
+ * Computes the Turn-Based tee-off order for `holeIndex`:
+ * - Hole 0 (or fresh match): deterministic order of active players.
+ * - Hole N > 0: players who achieved the LOWEST (best) score on the previous
+ *   hole (`holeIndex - 1`) tee off first! Ties preserve the previous hole's
+ *   honor order (`prevTurnOrder`), matching classic golf honors.
+ */
+export function computeHoleTurnOrder(params: {
+  holeIndex: number;
+  presentPlayerIds: readonly string[];
+  prevTurnOrder: readonly string[];
+  scores: Readonly<Record<string, PlayerHoleScores>>;
+  resetScores?: boolean;
+}): string[] {
+  const uniqueIds = Array.from(new Set(params.presentPlayerIds));
+  if (uniqueIds.length <= 1) return uniqueIds;
+
+  const prevRank = new Map<string, number>();
+  params.prevTurnOrder.forEach((cid, idx) => prevRank.set(cid, idx));
+
+  const fallbackCompare = (a: string, b: string): number => {
+    const ra = prevRank.has(a) ? prevRank.get(a)! : Number.MAX_SAFE_INTEGER;
+    const rb = prevRank.has(b) ? prevRank.get(b)! : Number.MAX_SAFE_INTEGER;
+    if (ra !== rb) return ra - rb;
+    return a.localeCompare(b);
+  };
+
+  if (params.resetScores || params.holeIndex <= 0) {
+    return [...uniqueIds].sort((a, b) => a.localeCompare(b));
+  }
+
+  const prevHole = params.holeIndex - 1;
+  return [...uniqueIds].sort((a, b) => {
+    const sa = params.scores[a]?.strokesByHole?.[prevHole];
+    const sb = params.scores[b]?.strokesByHole?.[prevHole];
+    const scoreA = typeof sa === 'number' && sa > 0 ? sa : Number.MAX_SAFE_INTEGER;
+    const scoreB = typeof sb === 'number' && sb > 0 ? sb : Number.MAX_SAFE_INTEGER;
+    if (scoreA !== scoreB) return scoreA - scoreB;
+    return fallbackCompare(a, b);
+  });
+}
+
+/**
  * Picks the next unfinished player in `turnOrder` after `currentClientId`
  * (used for the host "Skip Turn" action in Turn-Based mode).
  */
@@ -318,6 +360,33 @@ export function evaluateSkipTurnEligibility(params: {
     };
   }
   return { canSkip: true, waitSec: 0, reason: 'eligible' };
+}
+
+/**
+ * Determines whether a player's ball is currently placed on the hole (visible and
+ * collidable). In Turn-Based mode on a course hole, waiting players do not place
+ * their ball on the tee until their first turn (or once they have taken a stroke),
+ * so the opening tee shot never collides with stacked balls on the tee!
+ *
+ * In Simultaneous mode (and in the Clubhouse), every player's ball is placed
+ * immediately since ball-to-ball collisions are disabled.
+ */
+export function isBallPlacedOnHole(params: {
+  mode: GameRoundMode;
+  holeIndex: number;
+  clientId: string;
+  activeTurnClientId: string | null;
+  strokeCount: number;
+  lastStrokeId: string | null;
+  sunk: boolean;
+  moving?: boolean;
+}): boolean {
+  if (params.mode !== 'turn_based' || params.holeIndex < 0) {
+    return true;
+  }
+  if (params.sunk || params.moving) return true;
+  if (params.strokeCount > 0 || params.lastStrokeId !== null) return true;
+  return params.activeTurnClientId === params.clientId;
 }
 
 /**

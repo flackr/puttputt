@@ -5,17 +5,22 @@ import {
   SoloMatchSession,
   TURN_SKIP_INACTIVITY_MS,
   canLocalPlayerPutt,
+  computeHoleTurnOrder,
   evaluateSkipTurnEligibility,
+  isBallPlacedOnHole,
   isHoleComplete,
   pickNextTurnPlayer,
   pickSkipTurnPlayer,
   reconcileMatchProgress,
 } from '../../src/game/match-controller.ts';
+import { BALL_RADIUS } from '../../src/physics/constants.ts';
 import {
   AVATAR_FADE_FAR_M,
   AVATAR_FADE_NEAR_M,
+  AvatarManager,
   computeAvatarProximityAlpha,
 } from '../../src/scene/avatars.ts';
+import { BallVisual } from '../../src/scene/ball-visuals.ts';
 import {
   buildScorecardRows,
   formatRelativePar,
@@ -311,5 +316,176 @@ describe('Scorecard, Solo round loop & Multiplayer match rules', () => {
     expect(inactive.canSkip).toBe(true);
     expect(inactive.waitSec).toBe(0);
     expect(inactive.reason).toBe('eligible');
+  });
+
+  it('orders Turn-Based tee-off by best (lowest) previous-hole score and preserves honors on ties', () => {
+    const scores = {
+      alice: { strokesByHole: { 0: 4, 1: 2 }, sunkByHole: { 0: true, 1: true } },
+      bob: { strokesByHole: { 0: 2, 1: 2 }, sunkByHole: { 0: true, 1: true } },
+      charlie: { strokesByHole: { 0: 3, 1: 5 }, sunkByHole: { 0: true, 1: true } },
+    };
+
+    // Hole 1: Bob scored 2, Charlie scored 3, Alice scored 4 -> Bob goes first!
+    const hole1Order = computeHoleTurnOrder({
+      holeIndex: 1,
+      presentPlayerIds: ['alice', 'bob', 'charlie'],
+      prevTurnOrder: ['alice', 'bob', 'charlie'],
+      scores,
+    });
+    expect(hole1Order).toEqual(['bob', 'charlie', 'alice']);
+
+    // Hole 2: Bob and Alice tied with 2 on Hole 1 -> Bob had prior honors ahead of Alice, so Bob retains 1st!
+    const hole2Order = computeHoleTurnOrder({
+      holeIndex: 2,
+      presentPlayerIds: ['alice', 'bob', 'charlie'],
+      prevTurnOrder: hole1Order,
+      scores,
+    });
+    expect(hole2Order).toEqual(['bob', 'alice', 'charlie']);
+  });
+
+  it('keeps VR avatar nameplates strictly vertical in world space regardless of head tilt or roll', () => {
+    const avatars = new AvatarManager();
+    // Remote player tilts & rolls their head sharply (pitch + roll quaternion)
+    avatars.syncPeers([
+      {
+        clientId: 'bob',
+        alias: 'Bob',
+        avatarColor: '#38bdf8',
+        headPos: [0, 1.6, -2],
+        headQuat: [0.35, 0.2, 0.45, 0.8],
+        speaking: true,
+      },
+    ]);
+    avatars.update(0.1, 1.0, [2, 1.6, 2]);
+
+    const root = avatars.group.children[0];
+    // Nameplate is a direct child of avatar root (NOT headGroup!) with zero X/Z tilt
+    const namePlate = root.children.find(
+      (c) => c.renderOrder === 20
+    );
+    expect(namePlate).toBeDefined();
+    expect(namePlate!.rotation.x).toBe(0);
+    expect(namePlate!.rotation.z).toBe(0);
+    expect(namePlate!.position.y).toBeCloseTo(1.6 + 0.38, 3);
+    // Pure yaw pointing from Bob (0, -2) toward viewer (2, 2)
+    expect(namePlate!.rotation.y).toBeCloseTo(Math.atan2(2, 4), 4);
+    avatars.dispose();
+  });
+
+  it('elevates and conforms the aiming guideline above uphill terrain slopes', () => {
+    const visual = new BallVisual('#ffffff');
+    const restingBall = {
+      id: 'local',
+      position: [0, BALL_RADIUS + 0.001, 0] as [number, number, number],
+      velocity: [0, 0, 0] as [number, number, number],
+      lastSafePosition: [0, BALL_RADIUS + 0.001, 0] as [number, number, number],
+      atRest: true,
+      sunk: false,
+      inPlay: true,
+      sunkCupId: null,
+      grounded: true,
+      groundNormal: [0, 1, 0] as [number, number, number],
+      groundMaterial: 'fairway' as const,
+      sleepTimer: 0,
+      slowSettleTimer: 0,
+      cupSettleTimer: 0,
+      stuckAnchorPos: [0, BALL_RADIUS + 0.001, 0] as [number, number, number],
+      stuckTimer: 0,
+      boostTimeUsed: 0,
+      strikeCooldown: 0,
+      rimSoundCooldown: 0,
+      strokes: 0,
+    };
+
+    // Uphill ramp rising along -Z: groundY = -z * 0.25
+    const uphillSampler = (_x: number, z: number) => Math.max(0, -z * 0.25);
+    visual.update(restingBall, 1 / 60, 0, [], uphillSampler);
+
+    const aimLine = visual.group.children.find(
+      (c) => c.renderOrder === 5
+    ) as unknown as {
+      visible: boolean;
+      frustumCulled: boolean;
+      geometry: { attributes: { position: { array: Float32Array; count: number } } };
+    };
+    expect(aimLine).toBeDefined();
+    expect(aimLine.visible).toBe(true);
+    expect(aimLine.frustumCulled).toBe(false);
+
+    const arr = aimLine.geometry.attributes.position.array;
+    const count = aimLine.geometry.attributes.position.count;
+    expect(count).toBeGreaterThanOrEqual(5);
+    // Every vertex along the uphill guideline must sit strictly ABOVE the sloped ground!
+    for (let i = 0; i < count; i++) {
+      const y = arr[i * 3 + 1];
+      const z = arr[i * 3 + 2];
+      const groundY = uphillSampler(0, z);
+      expect(y).toBeGreaterThan(groundY + 0.015);
+    }
+    visual.dispose();
+  });
+
+  it('keeps waiting players off the tee in Turn-Based mode until their turn, while placing all balls in Simultaneous', () => {
+    // Turn-Based opening tee: Alice is up -> placed; Bob is waiting -> NOT placed!
+    expect(
+      isBallPlacedOnHole({
+        mode: 'turn_based',
+        holeIndex: 0,
+        clientId: 'alice',
+        activeTurnClientId: 'alice',
+        strokeCount: 0,
+        lastStrokeId: null,
+        sunk: false,
+      })
+    ).toBe(true);
+    expect(
+      isBallPlacedOnHole({
+        mode: 'turn_based',
+        holeIndex: 0,
+        clientId: 'bob',
+        activeTurnClientId: 'alice',
+        strokeCount: 0,
+        lastStrokeId: null,
+        sunk: false,
+      })
+    ).toBe(false);
+
+    // Once Alice has taken a stroke and turn hands off to Bob, BOTH Alice and Bob are placed!
+    expect(
+      isBallPlacedOnHole({
+        mode: 'turn_based',
+        holeIndex: 0,
+        clientId: 'alice',
+        activeTurnClientId: 'bob',
+        strokeCount: 1,
+        lastStrokeId: 'alice-0-1',
+        sunk: false,
+      })
+    ).toBe(true);
+    expect(
+      isBallPlacedOnHole({
+        mode: 'turn_based',
+        holeIndex: 0,
+        clientId: 'bob',
+        activeTurnClientId: 'bob',
+        strokeCount: 0,
+        lastStrokeId: null,
+        sunk: false,
+      })
+    ).toBe(true);
+
+    // Simultaneous mode: everyone's ball is placed immediately on the tee
+    expect(
+      isBallPlacedOnHole({
+        mode: 'simultaneous',
+        holeIndex: 0,
+        clientId: 'bob',
+        activeTurnClientId: null,
+        strokeCount: 0,
+        lastStrokeId: null,
+        sunk: false,
+      })
+    ).toBe(true);
   });
 });

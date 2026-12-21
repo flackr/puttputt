@@ -37,6 +37,84 @@ interface SimultaneousRemoteSim {
   suppressAudio: boolean;
 }
 
+export interface CompletedStrokeAudit {
+  strokeId: string;
+  shooterClientId: string;
+  holeIndex: number;
+  event: PuttEvent;
+  /** Final locally-simulated resting positions keyed by player `clientId` */
+  finalBalls: Record<string, { position: Vec3Tuple; sunk: boolean }>;
+}
+
+export interface SimDesyncReport {
+  courseId: string;
+  courseName: string;
+  holeIndex: number;
+  holeName: string;
+  mode: GameRoundMode;
+  ballCollisions: boolean;
+  strokeId: string;
+  shooterClientId: string;
+  ballClientId: string;
+  deltaMeters: number;
+  localSimulated: { position: Vec3Tuple; sunk: boolean };
+  authoritativeCommitted: { position: Vec3Tuple; sunk: boolean };
+  puttEvent: PuttEvent;
+}
+
+export const SIM_DESYNC_TOLERANCE_M = 0.015;
+
+/**
+ * Compares a locally-simulated final ball state against the shooter's
+ * authoritative committed resting state. Returns a detailed reproduction
+ * payload if they diverge beyond `toleranceMeters` (or differ in `sunk`),
+ * or `null` when they match cleanly.
+ */
+export function evaluateSimulationDesync(params: {
+  audit: CompletedStrokeAudit;
+  ballClientId: string;
+  authoritativePosition: Vec3Tuple;
+  authoritativeSunk: boolean;
+  courseId: string;
+  courseName: string;
+  holeName: string;
+  mode: GameRoundMode;
+  ballCollisions: boolean;
+  toleranceMeters?: number;
+}): SimDesyncReport | null {
+  const local = params.audit.finalBalls[params.ballClientId];
+  if (!local) return null;
+  const dx = local.position[0] - params.authoritativePosition[0];
+  const dy = local.position[1] - params.authoritativePosition[1];
+  const dz = local.position[2] - params.authoritativePosition[2];
+  const deltaMeters = Math.hypot(dx, dy, dz);
+  const tol = params.toleranceMeters ?? SIM_DESYNC_TOLERANCE_M;
+  if (deltaMeters <= tol && local.sunk === params.authoritativeSunk) {
+    return null;
+  }
+  return {
+    courseId: params.courseId,
+    courseName: params.courseName,
+    holeIndex: params.audit.holeIndex,
+    holeName: params.holeName,
+    mode: params.mode,
+    ballCollisions: params.ballCollisions,
+    strokeId: params.audit.strokeId,
+    shooterClientId: params.audit.shooterClientId,
+    ballClientId: params.ballClientId,
+    deltaMeters: Number(deltaMeters.toFixed(5)),
+    localSimulated: {
+      position: [...local.position] as Vec3Tuple,
+      sunk: local.sunk,
+    },
+    authoritativeCommitted: {
+      position: [...params.authoritativePosition] as Vec3Tuple,
+      sunk: params.authoritativeSunk,
+    },
+    puttEvent: params.audit.event,
+  };
+}
+
 export interface PuttSimulatorHoleConfig {
   mainPhysics: PhysicsWorld;
   localBallId: string;
@@ -47,7 +125,11 @@ export interface PuttSimulatorHoleConfig {
   obstacleSampler: MovingObstaclePhysics | null;
   updateVisualObstacles: (elapsedSec: number) => void;
   onRemotePhysicsEvent: (ev: PhysicsEvent, shooterClientId: string) => void;
-  onTurnPlaybackComplete?: (shooterClientId: string) => void;
+  onTurnPlaybackComplete?: (
+    shooterClientId: string,
+    audit: CompletedStrokeAudit | null
+  ) => void;
+  onRemoteSimComplete?: (audit: CompletedStrokeAudit) => void;
 }
 
 const CATCH_UP_RATE = 2.4; // Smoothly catches rolled-back Turn-Based clock up to live time
@@ -86,7 +168,11 @@ export class MultiplayerPuttSimulator {
     ev: PhysicsEvent,
     shooterClientId: string
   ) => void = () => {};
-  private onTurnPlaybackComplete?: (shooterClientId: string) => void;
+  private onTurnPlaybackComplete?: (
+    shooterClientId: string,
+    audit: CompletedStrokeAudit | null
+  ) => void;
+  private onRemoteSimComplete?: (audit: CompletedStrokeAudit) => void;
 
   private mode: GameRoundMode = 'simultaneous';
   private ballCollisions = false;
@@ -95,15 +181,25 @@ export class MultiplayerPuttSimulator {
   private clockMode: ObstacleClockMode = 'live';
   private visualObstacleSec = 0;
 
+  // Local shot tracking (for Turn-Based + Collisions so the shooter renders bumped remote balls live!)
+  private localShotStrokeId = '';
+  private readonly localShotOtherIds: string[] = [];
+
   // Turn-Based rollback playback tracking
   private turnPlaybackShooterId: string | null = null;
   private turnPlaybackStrokeId: string | null = null;
+  private turnPlaybackEvent: PuttEvent | null = null;
   private turnPlaybackElapsedSec = 0;
+  private turnPlaybackSavedLocalInPlay: boolean | null = null;
   private readonly turnPlaybackBallIds = new Set<string>();
   private readonly turnPlaybackRemoteIds: string[] = [];
 
   // Simultaneous per-peer isolated simulations (reuse mainPhysics read-only BVH)
   private readonly simRemoteSims = new Map<string, SimultaneousRemoteSim>();
+  private readonly simActiveEvents = new Map<string, PuttEvent>();
+
+  // Recent completed remote stroke audits keyed by strokeId (for final-result desync checks)
+  private readonly completedAudits = new Map<string, CompletedStrokeAudit>();
 
   // Latest simulated snapshots (reused in-place for zero per-frame allocations)
   private readonly snapshots = new Map<string, SimulatedBallSnapshot>();
@@ -123,6 +219,7 @@ export class MultiplayerPuttSimulator {
     this.updateVisualObstacles = config.updateVisualObstacles;
     this.onRemotePhysicsEvent = config.onRemotePhysicsEvent;
     this.onTurnPlaybackComplete = config.onTurnPlaybackComplete;
+    this.onRemoteSimComplete = config.onRemoteSimComplete;
     this.clockMode = 'live';
   }
 
@@ -169,6 +266,21 @@ export class MultiplayerPuttSimulator {
     return this.snapshots;
   }
 
+  getCompletedAudit(strokeId: string): CompletedStrokeAudit | undefined {
+    return this.completedAudits.get(strokeId);
+  }
+
+  private recordCompletedAudit(audit: CompletedStrokeAudit): void {
+    this.completedAudits.set(audit.strokeId, audit);
+    // Bound audit history to last 24 strokes
+    if (this.completedAudits.size > 24) {
+      const oldestKey = this.completedAudits.keys().next().value;
+      if (oldestKey) {
+        this.completedAudits.delete(oldestKey);
+      }
+    }
+  }
+
   /**
    * Marks existing room putt events as already seen when joining mid-match so
    * old strokes from earlier in the hole are not replayed on join.
@@ -184,14 +296,35 @@ export class MultiplayerPuttSimulator {
   /**
    * Called immediately when the local player strikes or drops their ball so
    * moving obstacles step deterministically in `1/240 s` substeps from the exact
-   * `obstacleTimeSec` emitted in the local `PuttEvent`.
+   * `obstacleTimeSec` emitted in the local `PuttEvent`, and any other in-play
+   * balls in `mainPhysics` (Turn-Based + Collisions) stream smoothly into
+   * `getSimulatedBalls()` for the shooter's own viewport!
    */
   notifyLocalShotStarted(
     obstacleTimeSec: number,
-    mainFixedLoop: FixedStepLoop
+    mainFixedLoop: FixedStepLoop,
+    strokeId = ''
   ): void {
     this.visualObstacleSec = Math.max(0, obstacleTimeSec);
     this.clockMode = 'local_shot';
+    this.localShotStrokeId = strokeId;
+    this.localShotOtherIds.length = 0;
+
+    if (this.isTurnBasedActive() && this.ballCollisions) {
+      for (const b of this.mainPhysics.getAllBalls()) {
+        if (b.id === this.localBallId || !b.inPlay) continue;
+        this.localShotOtherIds.push(b.id);
+        this.upsertSnapshot(
+          b.id,
+          strokeId,
+          b.position,
+          b.velocity,
+          !b.atRest && !b.sunk,
+          b.sunk
+        );
+      }
+    }
+
     mainFixedLoop.reset();
     this.updateVisualObstacles(this.visualObstacleSec);
   }
@@ -201,6 +334,20 @@ export class MultiplayerPuttSimulator {
    */
   notifyLocalShotFinished(): void {
     if (this.clockMode === 'local_shot') {
+      for (const otherId of this.localShotOtherIds) {
+        const b = this.mainPhysics.getBall(otherId);
+        if (b) {
+          this.upsertSnapshot(
+            otherId,
+            this.localShotStrokeId,
+            b.position,
+            [0, 0, 0],
+            false,
+            b.sunk
+          );
+        }
+      }
+      this.localShotOtherIds.length = 0;
       this.clockMode = 'catch_up';
     }
   }
@@ -306,18 +453,23 @@ export class MultiplayerPuttSimulator {
       this.finishTurnBasedPlayback();
     }
 
-    // Remove previous remote balls from mainPhysics (keep local ball!)
-    for (const oldRemoteId of this.turnPlaybackRemoteIds) {
-      this.mainPhysics.removeBall(oldRemoteId);
+    // Remove ALL existing non-local balls from mainPhysics (keep local ball only!)
+    // so no stale remote ball from a prior turn can interfere with this shot!
+    for (const existingBall of this.mainPhysics.getAllBalls()) {
+      if (existingBall.id !== this.localBallId) {
+        this.mainPhysics.removeBall(existingBall.id);
+      }
     }
     this.turnPlaybackRemoteIds.length = 0;
     this.turnPlaybackBallIds.clear();
+    this.localShotOtherIds.length = 0;
 
     // Roll back rendered moving obstacles to the EXACT timestamp when the shooter struck!
     this.visualObstacleSec = Math.max(0, ev.obstacleTimeSec);
     this.clockMode = 'remote_playback';
     this.turnPlaybackShooterId = ev.clientId;
     this.turnPlaybackStrokeId = ev.strokeId;
+    this.turnPlaybackEvent = ev;
     this.turnPlaybackElapsedSec = 0;
     mainFixedLoop.reset();
     this.updateVisualObstacles(this.visualObstacleSec);
@@ -348,8 +500,14 @@ export class MultiplayerPuttSimulator {
       );
     }
 
-    // When Ball Collisions is enabled in Turn-Based mode, place all other balls at
-    // their exact pre-shot resting snapshot so caroms match identically!
+    // When Ball Collisions is enabled in Turn-Based mode, ONLY balls listed in
+    // `ev.otherBalls` are currently placed/in-play on the hole! Hide our local
+    // ball from physics collisions during playback if we haven't teed off yet.
+    const localBall = this.mainPhysics.getBall(this.localBallId);
+    if (localBall) {
+      this.turnPlaybackSavedLocalInPlay = localBall.inPlay;
+      localBall.inPlay = false;
+    }
     if (this.ballCollisions && ev.otherBalls && ev.otherBalls.length > 0) {
       for (const other of ev.otherBalls) {
         const physicsBallId =
@@ -376,6 +534,9 @@ export class MultiplayerPuttSimulator {
       }
     }
 
+    // Ignore any initially overlapping/intersecting ball pairs until they cleanly separate!
+    this.mainPhysics.markOverlappingPairsIgnored();
+
     this.upsertSnapshot(
       ev.clientId,
       ev.strokeId,
@@ -389,12 +550,24 @@ export class MultiplayerPuttSimulator {
   private finishTurnBasedPlayback(): void {
     const finishedShooter = this.turnPlaybackShooterId;
     const strokeId = this.turnPlaybackStrokeId ?? '';
+    const sourceEvent = this.turnPlaybackEvent;
+    const finalBalls: Record<string, { position: Vec3Tuple; sunk: boolean }> =
+      {};
 
-    for (const remoteId of this.turnPlaybackRemoteIds) {
-      const b = this.mainPhysics.getBall(remoteId);
-      if (b) {
+    for (const bid of this.turnPlaybackBallIds) {
+      const b = this.mainPhysics.getBall(bid);
+      if (!b) continue;
+      const ownerId =
+        bid === this.localBallId ? this.localClientId : bid;
+      if (ownerId) {
+        finalBalls[ownerId] = {
+          position: [b.position[0], b.position[1], b.position[2]],
+          sunk: b.sunk,
+        };
+      }
+      if (bid !== this.localBallId) {
         this.upsertSnapshot(
-          remoteId,
+          bid,
           strokeId,
           b.position,
           [0, 0, 0],
@@ -404,14 +577,38 @@ export class MultiplayerPuttSimulator {
       }
     }
 
+    if (this.turnPlaybackSavedLocalInPlay !== null) {
+      const localBall = this.mainPhysics.getBall(this.localBallId);
+      if (localBall) {
+        localBall.inPlay = this.turnPlaybackSavedLocalInPlay;
+      }
+      this.turnPlaybackSavedLocalInPlay = null;
+    }
+
+    let audit: CompletedStrokeAudit | null = null;
+    if (finishedShooter && strokeId && sourceEvent) {
+      audit = {
+        strokeId,
+        shooterClientId: finishedShooter,
+        holeIndex: this.holeIndex,
+        event: sourceEvent,
+        finalBalls,
+      };
+      this.recordCompletedAudit(audit);
+    }
+
     this.turnPlaybackShooterId = null;
     this.turnPlaybackStrokeId = null;
+    this.turnPlaybackEvent = null;
     this.turnPlaybackElapsedSec = 0;
     this.turnPlaybackBallIds.clear();
     this.clockMode = 'catch_up';
 
     if (finishedShooter) {
-      this.onTurnPlaybackComplete?.(finishedShooter);
+      this.onTurnPlaybackComplete?.(finishedShooter, audit);
+      if (audit) {
+        this.onRemoteSimComplete?.(audit);
+      }
     }
   }
 
@@ -481,6 +678,7 @@ export class MultiplayerPuttSimulator {
     sim.elapsedSec = 0;
     sim.active = true;
     sim.fixedLoop.reset();
+    this.simActiveEvents.set(ev.clientId, ev);
 
     const lagSec = liveObstacleSec - sim.clockSec;
     const needsLagCatchup = lagSec > SIMULTANEOUS_LAG_SKIP_THRESHOLD_SEC;
@@ -595,8 +793,24 @@ export class MultiplayerPuttSimulator {
       });
       this.updateVisualObstacles(this.visualObstacleSec);
 
+      // Keep shooter's visual snapshots of any bumped other balls in lockstep at 60–90 fps!
+      for (const otherId of this.localShotOtherIds) {
+        const b = this.mainPhysics.getBall(otherId);
+        if (!b) continue;
+        const moving = !b.atRest && !b.sunk;
+        this.upsertSnapshot(
+          otherId,
+          this.localShotStrokeId,
+          b.position,
+          moving ? b.velocity : [0, 0, 0],
+          moving,
+          b.sunk
+        );
+      }
+
       // Check if all balls in mainPhysics have settled
       if (!this.mainPhysics.hasMovingBalls()) {
+        this.localShotOtherIds.length = 0;
         this.clockMode = 'catch_up';
       }
     } else if (this.clockMode === 'catch_up') {
@@ -653,6 +867,27 @@ export class MultiplayerPuttSimulator {
           !ball.atRest && !ball.sunk && sim.elapsedSec < MAX_PLAYBACK_SEC;
         if (!stillMoving) {
           sim.active = false;
+          const ev = this.simActiveEvents.get(sim.clientId);
+          if (ev && ev.strokeId === sim.strokeId) {
+            const audit: CompletedStrokeAudit = {
+              strokeId: sim.strokeId,
+              shooterClientId: sim.clientId,
+              holeIndex: this.holeIndex,
+              event: ev,
+              finalBalls: {
+                [sim.clientId]: {
+                  position: [
+                    ball.position[0],
+                    ball.position[1],
+                    ball.position[2],
+                  ],
+                  sunk: ball.sunk,
+                },
+              },
+            };
+            this.recordCompletedAudit(audit);
+            this.onRemoteSimComplete?.(audit);
+          }
         }
         this.upsertSnapshot(
           sim.clientId,
@@ -686,12 +921,18 @@ export class MultiplayerPuttSimulator {
       sim.unsub();
     }
     this.simRemoteSims.clear();
+    this.simActiveEvents.clear();
+    this.completedAudits.clear();
     this.snapshots.clear();
     this.turnPlaybackShooterId = null;
     this.turnPlaybackStrokeId = null;
+    this.turnPlaybackEvent = null;
     this.turnPlaybackElapsedSec = 0;
+    this.turnPlaybackSavedLocalInPlay = null;
     this.turnPlaybackBallIds.clear();
     this.turnPlaybackRemoteIds.length = 0;
+    this.localShotStrokeId = '';
+    this.localShotOtherIds.length = 0;
     this.clockMode = 'live';
   }
 

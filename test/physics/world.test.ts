@@ -745,4 +745,80 @@ describe('Deterministic 240 Hz mini-golf physics & cup cutouts', () => {
     expect(ball.strokes).toBe(2);
     expect(oobReasons[oobReasons.length - 1]).toBe('manual');
   });
+
+  it('ignores collision between initially overlapping/intersecting balls until they cleanly separate, then re-enables collision', () => {
+    const floor: PhysicsTriangle[] = [
+      {
+        a: [-4, 0, 4],
+        b: [4, 0, 4],
+        c: [4, 0, -4],
+        normal: [0, 1, 0],
+        material: 'fairway',
+        smoothSeam: true,
+      },
+      {
+        a: [-4, 0, 4],
+        b: [4, 0, -4],
+        c: [-4, 0, -4],
+        normal: [0, 1, 0],
+        material: 'fairway',
+        smoothSeam: true,
+      },
+      // Back wall at z = -1.2 facing +Z so ball 1 bounces back into ball 2 AFTER separating!
+      {
+        a: [-4, 0, -1.2],
+        b: [4, 0, -1.2],
+        c: [4, 0.4, -1.2],
+        normal: [0, 0, 1],
+        material: 'wood_bumper',
+        smoothSeam: false,
+      },
+      {
+        a: [-4, 0, -1.2],
+        b: [4, 0.4, -1.2],
+        c: [-4, 0.4, -1.2],
+        normal: [0, 0, 1],
+        material: 'wood_bumper',
+        smoothSeam: false,
+      },
+    ];
+
+    const world = new PhysicsWorld({
+      triangles: floor,
+      cups: [],
+      oobMinY: -5,
+      ballCollisions: true,
+    });
+    const ballHitTimes: number[] = [];
+    let stepNum = 0;
+    world.onEvent((ev) => {
+      if (ev.type === 'ball_hit') {
+        ballHitTimes.push(stepNum);
+      }
+    });
+
+    // Two balls start intersecting (only 1 cm apart on the tee!)
+    const b1 = world.spawnBall('p1', [0, 0, 0]);
+    const b2 = world.spawnBall('p2', [0, 0, -0.01]);
+    world.applyBallImpulse('p1', [0, 0, -2.4], true);
+
+    // First 20 substeps (~83ms): b1 separates cleanly past b2 with ZERO collision!
+    for (let i = 0; i < 20; i++) {
+      stepNum = i;
+      world.step(FIXED_PHYSICS_DT);
+    }
+    expect(ballHitTimes.length).toBe(0);
+    expect(b2.atRest).toBe(true);
+    expect(b2.position[2]).toBeCloseTo(-0.01, 4);
+
+    // Continue stepping: b1 bounces off the back wall at z = -1.2 and comes BACK to hit b2!
+    for (let i = 20; i < 600; i++) {
+      stepNum = i;
+      world.step(FIXED_PHYSICS_DT);
+      if (ballHitTimes.length > 0) break;
+    }
+    expect(ballHitTimes.length).toBeGreaterThan(0);
+    expect(b2.atRest).toBe(false);
+    expect(b1.position[2]).toBeLessThan(0.5);
+  });
 });

@@ -7,6 +7,8 @@ import type {
   Vec3Tuple,
 } from '../core/types.ts';
 import type { CourseDefinition } from '../course/schema.ts';
+import { computeHoleTurnOrder } from '../game/match-controller.ts';
+import { BALL_RADIUS } from '../physics/constants.ts';
 import type { LobbyRoomLike, RoomSharedStateLike } from './lobby-types.ts';
 
 export interface RoomMatchConfig {
@@ -806,22 +808,33 @@ export class RoomStateSync {
         snap.match.phase === 'clubhouse' ||
         snap.match.phase === 'course_complete');
 
+    const turnOrder =
+      phase === 'playing'
+        ? computeHoleTurnOrder({
+            holeIndex,
+            presentPlayerIds: playerIds,
+            prevTurnOrder: snap.match.turnOrder,
+            scores: snap.scores,
+            resetScores: startingFresh,
+          })
+        : playerIds;
+
     const nextMatch: RoomMatchState = {
       phase,
       matchId: startingFresh ? `match-${now}` : snap.match.matchId || `match-${now}`,
       startTimeMs: startingFresh ? now : snap.match.startTimeMs || now,
       holeIndex,
       holeStartedAtMs: phase === 'playing' ? now : snap.match.holeStartedAtMs,
-      turnOrder: playerIds,
+      turnOrder,
       activeTurnClientId:
         phase === 'playing' && snap.config.mode === 'turn_based'
-          ? (playerIds[0] ?? null)
+          ? (turnOrder[0] ?? null)
           : null,
     };
 
     if (startingFresh) {
       const emptyScores: Record<string, PlayerHoleScores> = {};
-      for (const cid of playerIds) {
+      for (const cid of turnOrder) {
         const pl = snap.players[cid];
         emptyScores[cid] = {
           strokesByHole: {},
@@ -835,12 +848,13 @@ export class RoomStateSync {
 
     if (phase === 'playing') {
       const tee = options.teePosition ?? [0, 0, 0];
+      const ballCenterY = tee[1] + BALL_RADIUS + 0.001;
       const nextCommitted: Record<string, CommittedBallState> = {};
-      for (const cid of playerIds) {
+      for (const cid of turnOrder) {
         const pl = snap.players[cid];
         nextCommitted[cid] = {
           holeIndex,
-          position: [tee[0], tee[1], tee[2]],
+          position: [tee[0], ballCenterY, tee[2]],
           atRest: true,
           sunk: false,
           strokeCount: 0,
@@ -874,6 +888,8 @@ export class RoomStateSync {
       clientId: string;
       position: Vec3Tuple;
       sunk: boolean;
+      strokeCount?: number;
+      oobPenalized?: boolean;
     }>;
   }): Promise<void> {
     const cid = params.clientId ?? this.room.clientId;
@@ -900,6 +916,16 @@ export class RoomStateSync {
       for (const other of params.disturbedBalls) {
         const prev = snap.committedBalls[other.clientId];
         const otherMeta = snap.players[other.clientId];
+        const prevOtherScore = snap.scores[other.clientId] ?? {
+          strokesByHole: {},
+          sunkByHole: {},
+        };
+        const resolvedStrokes =
+          typeof other.strokeCount === 'number'
+            ? other.strokeCount
+            : (prev?.strokeCount ??
+              prevOtherScore.strokesByHole[params.holeIndex] ??
+              0);
         await this.state.ordered
           .at('committedBalls')
           .at(other.clientId)
@@ -908,7 +934,7 @@ export class RoomStateSync {
             position: [other.position[0], other.position[1], other.position[2]],
             atRest: true,
             sunk: other.sunk,
-            strokeCount: prev?.strokeCount ?? 0,
+            strokeCount: resolvedStrokes,
             lastStrokeId: committed.lastStrokeId,
             ...(otherMeta?.userId
               ? { userId: otherMeta.userId }
@@ -921,6 +947,43 @@ export class RoomStateSync {
                 ? { alias: prev.alias }
                 : {}),
           });
+
+        // If a collision knocked another player's ball into the cup OR out-of-bounds (+1 penalty),
+        // record their authoritative hole score & sunk/finished state!
+        if (
+          (other.sunk || other.oobPenalized) &&
+          params.recordScore &&
+          params.holeIndex >= 0
+        ) {
+          const scoreStrokes = other.sunk
+            ? Math.max(1, resolvedStrokes)
+            : resolvedStrokes;
+          await this.state.ordered
+            .at('scores')
+            .at(other.clientId)
+            .set({
+              strokesByHole: {
+                ...prevOtherScore.strokesByHole,
+                [params.holeIndex]: scoreStrokes,
+              },
+              sunkByHole: {
+                ...prevOtherScore.sunkByHole,
+                [params.holeIndex]: Boolean(
+                  other.sunk || prevOtherScore.sunkByHole[params.holeIndex]
+                ),
+              },
+              ...(otherMeta?.userId
+                ? { userId: otherMeta.userId }
+                : prevOtherScore.userId
+                  ? { userId: prevOtherScore.userId }
+                  : {}),
+              ...(otherMeta?.alias
+                ? { alias: otherMeta.alias }
+                : prevOtherScore.alias
+                  ? { alias: prevOtherScore.alias }
+                  : {}),
+            });
+        }
       }
     }
 

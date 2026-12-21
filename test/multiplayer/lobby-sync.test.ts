@@ -20,6 +20,7 @@ import type {
 } from '../../src/multiplayer/lobby-types.ts';
 import { SpatialVoiceController } from '../../src/multiplayer/spatial-voice.ts';
 import { RoomStateSync } from '../../src/multiplayer/state-sync.ts';
+import { BALL_RADIUS } from '../../src/physics/constants.ts';
 
 function createMockSharedState(): RoomSharedStateLike {
   const data: Record<string, unknown> = {};
@@ -669,6 +670,194 @@ describe('Lobby client, room state sync & 3D spatial voice', () => {
     // Explicitly passing ballCollisions=true while in Simultaneous is still forced false
     await sync.updateConfig({ mode: 'simultaneous', ballCollisions: true });
     expect(sync.getSnapshot().config.ballCollisions).toBe(false);
+
+    sync.dispose();
+  });
+
+  it('spawns initial hole committedBalls on top of the tee ground and gives next-hole honors to lowest previous score', async () => {
+    const { room } = createMockRoom();
+    const sync = new RoomStateSync(room);
+    await sync.waitUntilReady();
+
+    sync.publishLocalPlayer({
+      alias: 'Alice',
+      ballColor: '#ffffff',
+      avatarColor: '#38bdf8',
+      handedness: 'right',
+      platform: 'desktop',
+      ready: true,
+      voiceJoined: false,
+    });
+    await room.state.eventual.at('players').at('client-bob').set({
+      clientId: 'client-bob',
+      userId: 2,
+      alias: 'Bob',
+      ballColor: '#f59e0b',
+      avatarColor: '#f59e0b',
+      handedness: 'right',
+      platform: 'vr',
+      ready: true,
+      voiceJoined: false,
+    });
+
+    await sync.updateConfig({ mode: 'turn_based' });
+    await sync.setMatchPhase('playing', 0, {
+      resetScores: true,
+      teePosition: [1.5, 0.4, 3.0],
+    });
+
+    // Initial committed ball Y must sit at teeY + BALL_RADIUS + 0.001 (never sunk halfway in ground!)
+    const hole0Snap = sync.getSnapshot();
+    expect(hole0Snap.committedBalls['client-alice'].position[1]).toBeCloseTo(
+      0.4 + BALL_RADIUS + 0.001,
+      5
+    );
+    expect(hole0Snap.committedBalls['client-bob'].position[1]).toBeCloseTo(
+      0.4 + BALL_RADIUS + 0.001,
+      5
+    );
+    expect(hole0Snap.match.activeTurnClientId).toBe('client-alice');
+
+    // Hole 0 finishes: Alice takes 4 strokes, Bob takes 2 strokes!
+    await sync.commitBallAndScore({
+      clientId: 'client-alice',
+      holeIndex: 0,
+      position: [0, 0, -2],
+      atRest: true,
+      sunk: true,
+      strokeCount: 4,
+      recordScore: true,
+    });
+    await sync.commitBallAndScore({
+      clientId: 'client-bob',
+      holeIndex: 0,
+      position: [0, 0, -2],
+      atRest: true,
+      sunk: true,
+      strokeCount: 2,
+      recordScore: true,
+    });
+
+    // Hole 1 begins -> Bob (best score on Hole 0) MUST go first!
+    await sync.setMatchPhase('playing', 1, {
+      teePosition: [0, 0.25, 4.0],
+    });
+    const hole1Snap = sync.getSnapshot();
+    expect(hole1Snap.match.turnOrder).toEqual(['client-bob', 'client-alice']);
+    expect(hole1Snap.match.activeTurnClientId).toBe('client-bob');
+    expect(hole1Snap.committedBalls['client-bob'].position[1]).toBeCloseTo(
+      0.25 + BALL_RADIUS + 0.001,
+      5
+    );
+
+    sync.dispose();
+  });
+
+  it('commits disturbed-ball cup sinks (keeping current putts) and disturbed-ball OOB penalties (+1 stroke & reset)', async () => {
+    const { room } = createMockRoom();
+    const sync = new RoomStateSync(room);
+    await sync.waitUntilReady();
+
+    sync.publishLocalPlayer({
+      alias: 'Alice',
+      ballColor: '#ffffff',
+      avatarColor: '#38bdf8',
+      handedness: 'right',
+      platform: 'desktop',
+      ready: true,
+      voiceJoined: false,
+    });
+    await room.state.eventual.at('players').at('client-bob').set({
+      clientId: 'client-bob',
+      userId: 2,
+      alias: 'Bob',
+      ballColor: '#f59e0b',
+      avatarColor: '#f59e0b',
+      handedness: 'right',
+      platform: 'vr',
+      ready: true,
+      voiceJoined: false,
+    });
+    await room.state.eventual.at('players').at('client-charlie').set({
+      clientId: 'client-charlie',
+      userId: 3,
+      alias: 'Charlie',
+      ballColor: '#22c55e',
+      avatarColor: '#22c55e',
+      handedness: 'right',
+      platform: 'desktop',
+      ready: true,
+      voiceJoined: false,
+    });
+
+    await sync.updateConfig({ mode: 'turn_based', ballCollisions: true });
+    await sync.setMatchPhase('playing', 0, {
+      resetScores: true,
+      teePosition: [0, 0, 3],
+    });
+
+    // Bob previously took 2 strokes, Charlie previously took 1 stroke
+    await sync.commitBallAndScore({
+      clientId: 'client-bob',
+      holeIndex: 0,
+      position: [0.1, 0.022, -1.8],
+      atRest: true,
+      sunk: false,
+      strokeCount: 2,
+      recordScore: true,
+    });
+    await sync.commitBallAndScore({
+      clientId: 'client-charlie',
+      holeIndex: 0,
+      position: [0.6, 0.022, 0.5],
+      atRest: true,
+      sunk: false,
+      strokeCount: 1,
+      recordScore: true,
+    });
+
+    // Alice putts: knocks Bob INTO the cup (keeps his 2 putts and finishes!)
+    // AND knocks Charlie OOB (+1 penalty -> 2 strokes, reset to his pre-collision spot [0.6, 0.022, 0.5]!)
+    await sync.commitBallAndScore({
+      clientId: 'client-alice',
+      holeIndex: 0,
+      position: [0.2, 0.022, -1.0],
+      atRest: true,
+      sunk: false,
+      strokeCount: 2,
+      strokeId: 'alice-0-2',
+      recordScore: true,
+      disturbedBalls: [
+        {
+          clientId: 'client-bob',
+          position: [0, -0.08, -2.0],
+          sunk: true,
+          strokeCount: 2,
+          oobPenalized: false,
+        },
+        {
+          clientId: 'client-charlie',
+          position: [0.6, 0.022, 0.5],
+          sunk: false,
+          strokeCount: 2,
+          oobPenalized: true,
+        },
+      ],
+    });
+
+    const snap = sync.getSnapshot();
+    // Bob finished in his current 2 putts!
+    expect(snap.committedBalls['client-bob'].sunk).toBe(true);
+    expect(snap.committedBalls['client-bob'].strokeCount).toBe(2);
+    expect(snap.scores['client-bob'].strokesByHole[0]).toBe(2);
+    expect(snap.scores['client-bob'].sunkByHole[0]).toBe(true);
+
+    // Charlie got +1 OOB penalty (1 -> 2) and stayed reset at his previous lie!
+    expect(snap.committedBalls['client-charlie'].sunk).toBe(false);
+    expect(snap.committedBalls['client-charlie'].strokeCount).toBe(2);
+    expect(snap.committedBalls['client-charlie'].position).toEqual([0.6, 0.022, 0.5]);
+    expect(snap.scores['client-charlie'].strokesByHole[0]).toBe(2);
+    expect(snap.scores['client-charlie'].sunkByHole[0]).toBe(false);
 
     sync.dispose();
   });

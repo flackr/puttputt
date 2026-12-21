@@ -35,7 +35,7 @@ interface AvatarEntity {
   bodyMesh: THREE.Mesh;
   putterGroup: THREE.Group;
   speakingRing: THREE.Mesh;
-  nameSprite: THREE.Sprite;
+  namePlate: THREE.Mesh;
   headMat: THREE.MeshLambertMaterial;
   fadeMaterials: Array<THREE.Material & { opacity: number }>;
   targetHeadPos: THREE.Vector3;
@@ -171,7 +171,7 @@ export class AvatarManager {
         entity.alias = peer.alias;
         const tex = createNameplateTexture(peer.alias);
         if (tex) {
-          const mat = entity.nameSprite.material as THREE.SpriteMaterial;
+          const mat = entity.namePlate.material as THREE.MeshBasicMaterial;
           mat.map?.dispose();
           mat.map = tex;
           mat.needsUpdate = true;
@@ -243,7 +243,7 @@ export class AvatarManager {
     visor.position.set(0, 0.02, -0.13);
     headGroup.add(visor);
 
-    // Spatial-voice speaking halo
+    // Spatial-voice speaking halo (world-horizontal directly above head)
     const ringGeo = new THREE.RingGeometry(0.21, 0.27, 18);
     ringGeo.rotateX(-Math.PI / 2);
     const ringMat = new THREE.MeshBasicMaterial({
@@ -253,21 +253,25 @@ export class AvatarManager {
       opacity: 0.9,
     });
     const speakingRing = new THREE.Mesh(ringGeo, ringMat);
-    speakingRing.position.y = 0.22;
+    speakingRing.position.set(peer.headPos[0], peer.headPos[1] + 0.22, peer.headPos[2]);
     speakingRing.visible = false;
-    headGroup.add(speakingRing);
+    root.add(speakingRing);
 
-    // Floating nameplate
+    // Floating world-vertical nameplate (cylindrical Y-only billboard so it NEVER
+    // tilts or rolls when either player rotates or pitches their head in VR!)
     const tex = createNameplateTexture(peer.alias);
-    const spriteMat = new THREE.SpriteMaterial({
-      map: tex ?? undefined,
+    const plateGeo = new THREE.PlaneGeometry(0.95, 0.24);
+    const plateMat = new THREE.MeshBasicMaterial({
+      ...(tex ? { map: tex } : {}),
       transparent: true,
       depthTest: false,
+      depthWrite: false,
+      side: THREE.DoubleSide,
     });
-    const nameSprite = new THREE.Sprite(spriteMat);
-    nameSprite.scale.set(0.95, 0.24, 1);
-    nameSprite.position.set(0, 0.38, 0);
-    headGroup.add(nameSprite);
+    const namePlate = new THREE.Mesh(plateGeo, plateMat);
+    namePlate.position.set(peer.headPos[0], peer.headPos[1] + 0.38, peer.headPos[2]);
+    namePlate.renderOrder = 20;
+    root.add(namePlate);
 
     headGroup.position.set(peer.headPos[0], peer.headPos[1], peer.headPos[2]);
     root.add(headGroup);
@@ -294,7 +298,7 @@ export class AvatarManager {
       headMat,
       visorMat,
       ringMat,
-      spriteMat,
+      plateMat,
       ...putterBuilt.materials,
     ];
 
@@ -305,7 +309,7 @@ export class AvatarManager {
       bodyMesh,
       putterGroup,
       speakingRing,
-      nameSprite,
+      namePlate,
       headMat,
       fadeMaterials,
       targetHeadPos: new THREE.Vector3(...peer.headPos),
@@ -321,8 +325,10 @@ export class AvatarManager {
   }
 
   private disposeEntity(entity: AvatarEntity): void {
-    const spriteMat = entity.nameSprite.material as THREE.SpriteMaterial;
-    spriteMat.map?.dispose();
+    const plateMat = entity.namePlate.material as THREE.MeshBasicMaterial;
+    plateMat.map?.dispose();
+    entity.namePlate.geometry.dispose();
+    entity.speakingRing.geometry.dispose();
     for (const mat of entity.fadeMaterials) {
       mat.dispose();
     }
@@ -335,11 +341,22 @@ export class AvatarManager {
       entity.headGroup.position.lerp(entity.targetHeadPos, lerpAlpha);
       entity.headGroup.quaternion.slerp(entity.targetHeadQuat, lerpAlpha);
 
-      entity.bodyMesh.position.set(
-        entity.headGroup.position.x,
-        entity.headGroup.position.y - 0.44,
-        entity.headGroup.position.z
-      );
+      const hx = entity.headGroup.position.x;
+      const hy = entity.headGroup.position.y;
+      const hz = entity.headGroup.position.z;
+
+      entity.bodyMesh.position.set(hx, hy - 0.44, hz);
+      entity.speakingRing.position.set(hx, hy + 0.22, hz);
+      entity.namePlate.position.set(hx, hy + 0.38, hz);
+
+      // Keep nameplate strictly vertical with respect to world +Y (pure yaw around Y axis)
+      if (localHeadPos) {
+        const dx = localHeadPos[0] - hx;
+        const dz = localHeadPos[2] - hz;
+        if (dx * dx + dz * dz > 1e-6) {
+          entity.namePlate.rotation.set(0, Math.atan2(dx, dz), 0);
+        }
+      }
 
       entity.putterGroup.visible = entity.hasPutter;
       if (entity.hasPutter) {
@@ -356,8 +373,8 @@ export class AvatarManager {
       // Smoothly fade avatar to opacity 0 when close to the viewer so players never block views
       let targetAlpha = 1;
       if (localHeadPos) {
-        const dx = entity.headGroup.position.x - localHeadPos[0];
-        const dz = entity.headGroup.position.z - localHeadPos[2];
+        const dx = hx - localHeadPos[0];
+        const dz = hz - localHeadPos[2];
         const horizDist = Math.hypot(dx, dz);
         targetAlpha = computeAvatarProximityAlpha(horizDist);
       }
@@ -374,7 +391,7 @@ export class AvatarManager {
             mat === entity.speakingRing.material
               ? entity.currentAlpha * 0.9
               : entity.currentAlpha;
-          if (mat !== entity.nameSprite.material) {
+          if (mat !== entity.namePlate.material) {
             mat.depthWrite = writeDepth;
           }
         }

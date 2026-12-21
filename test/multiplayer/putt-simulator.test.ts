@@ -2,7 +2,11 @@ import { describe, expect, it } from '@jest/globals';
 import { FixedStepLoop } from '../../src/core/loop.ts';
 import type { PhysicsTriangle, Vec3Tuple } from '../../src/core/types.ts';
 import type { ObstacleInstance } from '../../src/course/schema.ts';
-import { MultiplayerPuttSimulator } from '../../src/multiplayer/putt-simulator.ts';
+import {
+  MultiplayerPuttSimulator,
+  evaluateSimulationDesync,
+  type CompletedStrokeAudit,
+} from '../../src/multiplayer/putt-simulator.ts';
 import type { PuttEvent } from '../../src/multiplayer/state-sync.ts';
 import { BALL_RADIUS, FIXED_PHYSICS_DT } from '../../src/physics/constants.ts';
 import { MovingObstaclePhysics } from '../../src/physics/moving-obstacles.ts';
@@ -219,8 +223,78 @@ describe('Deterministic local multiplayer putt simulation (Turn-Based rollback &
     expect(bobVisualClockLog.length).toBeGreaterThan(10);
   });
 
-  it('simulates Turn-Based ball-to-ball caroms locally including moving the spectator local ball', () => {
+  it('simulates Turn-Based ball-to-ball caroms identically on BOTH the putting player and the spectator with zero desync', () => {
     const tris = makeFlatGreenWithBackWall();
+
+    // --- Putting player Alice (90 Hz VR) ---
+    const aliceWorld = new PhysicsWorld({
+      triangles: tris,
+      cups: [],
+      oobMinY: -4,
+      ballCollisions: true,
+    });
+    const aliceLocalBall = aliceWorld.spawnBall('local-player', [0, 0, 2.0]);
+    const bobInitialPos: Vec3Tuple = [0.015, BALL_RADIUS + 0.001, 0.5];
+    aliceWorld.setBallRestingState('bob', bobInitialPos, false);
+
+    const aliceLoop = new FixedStepLoop(FIXED_PHYSICS_DT, 8, 0.05);
+    const aliceSim = new MultiplayerPuttSimulator();
+    aliceSim.configureHole({
+      mainPhysics: aliceWorld,
+      localBallId: 'local-player',
+      holeIndex: 0,
+      cups: [],
+      oobMinY: -4,
+      obstacleSampler: null,
+      updateVisualObstacles: () => {},
+      onRemotePhysicsEvent: () => {},
+    });
+    aliceSim.setMatchConfig('turn_based', true, 'alice');
+
+    const strokeId = 'alice-0-1-2000';
+    aliceWorld.applyBallImpulse('local-player', [0, 0, -2.6], true);
+    aliceSim.notifyLocalShotStarted(1.0, aliceLoop, strokeId);
+
+    const puttEv: PuttEvent = {
+      strokeId,
+      seq: 1,
+      clientId: 'alice',
+      holeIndex: 0,
+      kind: 'putt',
+      hitTimeMs: 2000,
+      obstacleTimeSec: 1.0,
+      position: [...aliceLocalBall.position] as Vec3Tuple,
+      velocity: [...aliceLocalBall.velocity] as Vec3Tuple,
+      lastSafePosition: [...aliceLocalBall.lastSafePosition] as Vec3Tuple,
+      impactSpeed: 2.6,
+      sweetSpot: 1,
+      strokeCount: 1,
+      otherBalls: [
+        {
+          clientId: 'bob',
+          position: [...bobInitialPos] as Vec3Tuple,
+          sunk: false,
+        },
+      ],
+    };
+
+    // Step Alice at 90 Hz and confirm Alice sees Bob's ball moving smoothly in simulatedBalls!
+    let aliceLiveSec = 1.0;
+    let aliceSawBobMoving = false;
+    for (let f = 0; f < 600 && aliceWorld.hasMovingBalls(); f++) {
+      aliceLiveSec += 1 / 90;
+      aliceSim.step(1 / 90, aliceLiveSec, aliceLoop);
+      const bobSnapOnAlice = aliceSim.getSimulatedBalls().get('bob');
+      if (bobSnapOnAlice?.moving) {
+        aliceSawBobMoving = true;
+      }
+    }
+    expect(aliceSawBobMoving).toBe(true);
+    const bobFinalOnAlice = aliceSim.getSimulatedBalls().get('bob')!;
+    expect(bobFinalOnAlice.moving).toBe(false);
+    expect(bobFinalOnAlice.position[2]).toBeLessThan(-0.5);
+
+    // --- Spectator Bob (60 Hz Desktop) ---
     const bobWorld = new PhysicsWorld({
       triangles: tris,
       cups: [],
@@ -249,41 +323,128 @@ describe('Deterministic local multiplayer putt simulation (Turn-Based rollback &
     });
     bobSim.setMatchConfig('turn_based', true, 'bob');
 
-    // Alice shoots straight at Bob's resting ball at (0, BALL_RADIUS+0.001, 0.5)
-    const puttEv: PuttEvent = {
-      strokeId: 'alice-0-1-2000',
+    bobSim.ingestPuttEvents({ alice: puttEv }, 2080, 1.08, bobLoop);
+    let liveSec = 1.08;
+    for (let f = 0; f < 450 && bobSim.isTurnBasedPlaybackActive(); f++) {
+      liveSec += 1 / 60;
+      bobSim.step(1 / 60, liveSec, bobLoop);
+    }
+
+    // Bob's OWN local ball should have been knocked forward & generated a local ball_hit sound!
+    expect(remoteAudioEvents.some((e) => e.type === 'ball_hit')).toBe(true);
+    expect(bobLocalBall.atRest).toBe(true);
+
+    // ZERO DESYNC: Both Alice's ball and Bob's bumped ball must match identically on both machines!
+    const aliceFinalOnBob = bobSim.getSimulatedBalls().get('alice')!;
+    expect(aliceFinalOnBob.position[0]).toBeCloseTo(aliceLocalBall.position[0], 4);
+    expect(aliceFinalOnBob.position[1]).toBeCloseTo(aliceLocalBall.position[1], 4);
+    expect(aliceFinalOnBob.position[2]).toBeCloseTo(aliceLocalBall.position[2], 4);
+
+    expect(bobLocalBall.position[0]).toBeCloseTo(bobFinalOnAlice.position[0], 4);
+    expect(bobLocalBall.position[1]).toBeCloseTo(bobFinalOnAlice.position[1], 4);
+    expect(bobLocalBall.position[2]).toBeCloseTo(bobFinalOnAlice.position[2], 4);
+
+    // Final-result audit confirms zero desync on BOTH balls, and reports full repro payload if divergent!
+    const audit = bobSim.getCompletedAudit(strokeId);
+    expect(audit).toBeDefined();
+    expect(
+      evaluateSimulationDesync({
+        audit: audit!,
+        ballClientId: 'bob',
+        authoritativePosition: bobFinalOnAlice.position,
+        authoritativeSunk: bobFinalOnAlice.sunk,
+        courseId: 'coastal-breeze',
+        courseName: 'Coastal Breeze',
+        holeName: 'Welcome Dock',
+        mode: 'turn_based',
+        ballCollisions: true,
+      })
+    ).toBeNull();
+
+    // Simulated divergence (> 1.5 cm) emits full reproducible diagnostic report!
+    const desync = evaluateSimulationDesync({
+      audit: audit as CompletedStrokeAudit,
+      ballClientId: 'bob',
+      authoritativePosition: [
+        bobFinalOnAlice.position[0] + 0.12,
+        bobFinalOnAlice.position[1],
+        bobFinalOnAlice.position[2],
+      ],
+      authoritativeSunk: false,
+      courseId: 'coastal-breeze',
+      courseName: 'Coastal Breeze',
+      holeName: 'Welcome Dock',
+      mode: 'turn_based',
+      ballCollisions: true,
+    });
+    expect(desync).not.toBeNull();
+    expect(desync!.courseId).toBe('coastal-breeze');
+    expect(desync!.deltaMeters).toBeCloseTo(0.12, 3);
+    expect(desync!.puttEvent.strokeId).toBe(strokeId);
+    expect(desync!.puttEvent.otherBalls?.[0].clientId).toBe('bob');
+  });
+
+  it('does NOT collide the opening Turn-Based tee shot with waiting players whose balls are not yet on the tee', () => {
+    const tris = makeFlatGreenWithBackWall();
+    const bobWorld = new PhysicsWorld({
+      triangles: tris,
+      cups: [],
+      oobMinY: -4,
+      ballCollisions: true,
+    });
+    // Bob's local ball is initialized at the EXACT same tee coordinates as Alice,
+    // because Bob hasn't teed off yet!
+    const bobLocalBall = bobWorld.spawnBall('local-player', [0, 0, 2.0]);
+    const bobLoop = new FixedStepLoop(FIXED_PHYSICS_DT, 8, 0.05);
+    const bobSim = new MultiplayerPuttSimulator();
+    const remoteAudioEvents: PhysicsEvent[] = [];
+
+    bobWorld.onEvent((ev) => {
+      if (bobSim.isTurnBasedPlaybackActive()) {
+        remoteAudioEvents.push(ev);
+      }
+    });
+    bobSim.configureHole({
+      mainPhysics: bobWorld,
+      localBallId: 'local-player',
+      holeIndex: 0,
+      cups: [],
+      oobMinY: -4,
+      obstacleSampler: null,
+      updateVisualObstacles: () => {},
+      onRemotePhysicsEvent: (ev) => remoteAudioEvents.push(ev),
+    });
+    bobSim.setMatchConfig('turn_based', true, 'bob');
+
+    // Alice takes the opening tee shot — `otherBalls` is omitted because Bob is NOT placed yet!
+    const openingPutt: PuttEvent = {
+      strokeId: 'alice-0-1-opening',
       seq: 1,
       clientId: 'alice',
       holeIndex: 0,
       kind: 'putt',
-      hitTimeMs: 2000,
+      hitTimeMs: 3000,
       obstacleTimeSec: 1.0,
       position: [0, BALL_RADIUS + 0.001, 2.0],
-      velocity: [0, 0, -2.6],
+      velocity: [0, 0, -2.5],
       lastSafePosition: [0, BALL_RADIUS + 0.001, 2.0],
-      impactSpeed: 2.6,
+      impactSpeed: 2.5,
       sweetSpot: 1,
       strokeCount: 1,
-      otherBalls: [
-        {
-          clientId: 'bob',
-          position: [0, BALL_RADIUS + 0.001, 0.5],
-          sunk: false,
-        },
-      ],
     };
 
-    bobSim.ingestPuttEvents({ alice: puttEv }, 2080, 1.08, bobLoop);
-    let liveSec = 1.08;
+    bobSim.ingestPuttEvents({ alice: openingPutt }, 3050, 1.05, bobLoop);
+    let liveSec = 1.05;
     for (let f = 0; f < 400 && bobSim.isTurnBasedPlaybackActive(); f++) {
       liveSec += 1 / 60;
       bobSim.step(1 / 60, liveSec, bobLoop);
     }
 
-    // Bob's OWN local ball should have been knocked forward toward -Z & generated a local ball_hit sound!
-    expect(remoteAudioEvents.some((e) => e.type === 'ball_hit')).toBe(true);
-    expect(bobLocalBall.position[2]).toBeLessThan(-0.5);
-    expect(bobLocalBall.atRest).toBe(true);
+    // ZERO ball_hit events, Bob's unplaced ball stayed untouched at tee, and Alice's shot rolled cleanly!
+    expect(remoteAudioEvents.some((e) => e.type === 'ball_hit')).toBe(false);
+    expect(bobLocalBall.position[2]).toBeCloseTo(2.0, 5);
+    const aliceFinal = bobSim.getSimulatedBalls().get('alice')!;
+    expect(aliceFinal.position[2]).toBeLessThan(-0.5);
   });
 
   it('simulates Simultaneous remote putts at their own exact hit timestamps WITHOUT rolling back rendered obstacles', () => {

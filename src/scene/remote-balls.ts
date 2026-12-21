@@ -1,5 +1,6 @@
 import * as THREE from 'three';
-import type { Vec3Tuple } from '../core/types.ts';
+import type { GameRoundMode, Vec3Tuple } from '../core/types.ts';
+import { isBallPlacedOnHole } from '../game/match-controller.ts';
 import type { SimulatedBallSnapshot } from '../multiplayer/putt-simulator.ts';
 import type {
   CommittedBallState,
@@ -134,8 +135,10 @@ export class RemoteBallManager {
    */
   sync(params: {
     localClientId: string;
+    mode: GameRoundMode;
     activeHoleIndex: number; // -1 for Clubhouse, 0..N-1 for course holes
     activeTurnClientId: string | null;
+    holeTeePosition?: Vec3Tuple;
     players: Readonly<Record<string, RoomPlayerProfile>>;
     simulatedBalls: ReadonlyMap<string, SimulatedBallSnapshot>;
     committedBalls: Readonly<Record<string, CommittedBallState>>;
@@ -166,7 +169,39 @@ export class RemoteBallManager {
           !committedMatches ||
           committed!.lastStrokeId !== sim!.strokeId);
 
-      const pos: Vec3Tuple = useSim ? sim!.position : committed!.position;
+      // In Turn-Based mode, don't place waiting players' balls on the tee until
+      // it is their turn (or they have taken a stroke) so opening putts don't
+      // collide with stacked balls on the tee!
+      const placed = isBallPlacedOnHole({
+        mode: params.mode,
+        holeIndex: params.activeHoleIndex,
+        clientId: cid,
+        activeTurnClientId: params.activeTurnClientId,
+        strokeCount: committedMatches ? committed!.strokeCount : 0,
+        lastStrokeId: committedMatches ? committed!.lastStrokeId : null,
+        sunk: useSim ? sim!.sunk : committed!.sunk,
+        moving: useSim ? sim!.moving : false,
+      });
+      if (!placed) continue;
+
+      const onInitialTee =
+        !useSim &&
+        committedMatches &&
+        committed!.strokeCount === 0 &&
+        !committed!.lastStrokeId &&
+        committed!.atRest &&
+        !committed!.sunk &&
+        Boolean(params.holeTeePosition);
+
+      const pos: Vec3Tuple = useSim
+        ? sim!.position
+        : onInitialTee
+          ? [
+              params.holeTeePosition![0],
+              params.holeTeePosition![1] + BALL_RADIUS + 0.001,
+              params.holeTeePosition![2],
+            ]
+          : committed!.position;
       const vel: Vec3Tuple = useSim ? sim!.velocity : [0, 0, 0];
       const moving = useSim ? sim!.moving : false;
       const sunk = useSim ? sim!.sunk : committed!.sunk;

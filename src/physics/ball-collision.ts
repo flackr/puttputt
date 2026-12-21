@@ -7,6 +7,7 @@ export interface CollidableBall {
   velocity: Vec3Tuple;
   atRest: boolean;
   sunk: boolean;
+  inPlay?: boolean;
 }
 
 export interface BallCollisionPairEvent {
@@ -16,31 +17,54 @@ export interface BallCollisionPairEvent {
   point: Vec3Tuple;
 }
 
+export const BALL_SEPARATION_EPS = 0.002;
+
+export function makeBallPairKey(idA: string, idB: string): string {
+  return idA < idB ? `${idA}|${idB}` : `${idB}|${idA}`;
+}
+
 /**
  * Resolves pairwise elastic collisions between live golf balls on the same hole.
  * Wakes resting balls cleanly without incrementing their owner's stroke count.
+ * Any pair listed in `ignoredPairs` (balls that started overlapping/intersecting)
+ * is ignored until their centers cleanly separate past `2 * BALL_RADIUS + eps`.
  */
 export function resolveBallCollisions(
   balls: CollidableBall[],
-  outEvents?: BallCollisionPairEvent[]
+  outEvents?: BallCollisionPairEvent[],
+  ignoredPairs?: Set<string>
 ): void {
   const minDist = BALL_RADIUS * 2;
   const minDistSq = minDist * minDist;
+  const sepDist = minDist + BALL_SEPARATION_EPS;
+  const sepDistSq = sepDist * sepDist;
+  const hasIgnored = Boolean(ignoredPairs && ignoredPairs.size > 0);
 
   for (let i = 0; i < balls.length; i++) {
     const a = balls[i];
-    if (a.sunk) continue;
+    if (a.sunk || a.inPlay === false) continue;
 
     for (let j = i + 1; j < balls.length; j++) {
       const b = balls[j];
-      if (b.sunk) continue;
-      if (a.atRest && b.atRest) continue;
+      if (b.sunk || b.inPlay === false) continue;
 
       const dx = b.position[0] - a.position[0];
       const dy = b.position[1] - a.position[1];
       const dz = b.position[2] - a.position[2];
       const distSq = dx * dx + dy * dy + dz * dz;
 
+      if (hasIgnored && ignoredPairs!.size > 0) {
+        const key = makeBallPairKey(a.id, b.id);
+        if (ignoredPairs!.has(key)) {
+          if (distSq >= sepDistSq) {
+            ignoredPairs!.delete(key);
+          } else {
+            continue;
+          }
+        }
+      }
+
+      if (a.atRest && b.atRest) continue;
       if (distSq >= minDistSq || distSq < 1e-12) continue;
 
       const dist = Math.sqrt(distSq);

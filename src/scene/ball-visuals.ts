@@ -4,6 +4,10 @@ import { BALL_RADIUS } from '../physics/constants.ts';
 import type { BallState } from '../physics/world.ts';
 
 const TRAIL_POINTS = 36;
+const AIM_GUIDE_POINTS = 11;
+const AIM_GUIDE_START = 0.04;
+const AIM_GUIDE_END = 0.62;
+const AIM_GUIDE_LIFT = 0.022; // Lifted clearly above turf & sloped greens so it never hides underground
 
 /**
  * Renders the local (or remote) golf ball with a grounded contact shadow,
@@ -70,10 +74,11 @@ export class BallVisual {
       opacity: 0.45,
     });
     this.trailLine = new THREE.Line(trailGeo, trailMat);
+    this.trailLine.frustumCulled = false;
     this.group.add(this.trailLine);
 
-    // Subtle short aiming tick line (only ~0.55 m, not an arcade full-course cheat line!)
-    this.aimPositions = new Float32Array(6);
+    // Subtle short aiming line that conforms to slopes & stays cleanly above ground
+    this.aimPositions = new Float32Array(AIM_GUIDE_POINTS * 3);
     const aimGeo = new THREE.BufferGeometry();
     aimGeo.setAttribute(
       'position',
@@ -82,9 +87,12 @@ export class BallVisual {
     const aimMat = new THREE.LineBasicMaterial({
       color: 0xfef08a,
       transparent: true,
-      opacity: 0.6,
+      opacity: 0.85,
+      depthWrite: false,
     });
     this.aimGuide = new THREE.Line(aimGeo, aimMat);
+    this.aimGuide.renderOrder = 5;
+    this.aimGuide.frustumCulled = false;
     this.aimGuide.visible = false;
     this.group.add(this.aimGuide);
   }
@@ -102,7 +110,8 @@ export class BallVisual {
     ball: BallState,
     dt: number,
     aimYawRad: number | null,
-    cups: readonly CompiledCup[]
+    cups: readonly CompiledCup[],
+    sampleGround?: (x: number, z: number, hintY: number) => number
   ): void {
     const bx = ball.position[0];
     const by = ball.position[1];
@@ -153,16 +162,36 @@ export class BallVisual {
       }
     }
 
-    // Subtle short stance direction guide when ball is at rest and putting
+    // Short ground-conforming stance direction guide when ball is at rest and putting
     if (ball.atRest && !ball.sunk && aimYawRad !== null) {
       const fx = -Math.sin(aimYawRad);
       const fz = -Math.cos(aimYawRad);
-      this.aimPositions[0] = bx + fx * 0.04;
-      this.aimPositions[1] = by - BALL_RADIUS + 0.008;
-      this.aimPositions[2] = bz + fz * 0.04;
-      this.aimPositions[3] = bx + fx * 0.58;
-      this.aimPositions[4] = by - BALL_RADIUS + 0.008;
-      this.aimPositions[5] = bz + fz * 0.58;
+      const baseGroundY = by - BALL_RADIUS;
+      let prevGroundY = baseGroundY;
+
+      for (let i = 0; i < AIM_GUIDE_POINTS; i++) {
+        const u = i / (AIM_GUIDE_POINTS - 1);
+        const dist = AIM_GUIDE_START + (AIM_GUIDE_END - AIM_GUIDE_START) * u;
+        const px = bx + fx * dist;
+        const pz = bz + fz * dist;
+        let groundY = baseGroundY;
+        if (sampleGround) {
+          const sampled = sampleGround(px, pz, prevGroundY);
+          // Follow uphill/downhill slopes cleanly while avoiding plunging off steep edges
+          groundY =
+            sampled >= prevGroundY - 0.35 && sampled <= prevGroundY + 0.45
+              ? sampled
+              : prevGroundY;
+        }
+        prevGroundY = groundY;
+
+        const idx = i * 3;
+        this.aimPositions[idx] = px;
+        this.aimPositions[idx + 1] =
+          (i === 0 ? Math.max(baseGroundY, groundY) : groundY) + AIM_GUIDE_LIFT;
+        this.aimPositions[idx + 2] = pz;
+      }
+
       const attr = this.aimGuide.geometry.attributes
         .position as THREE.BufferAttribute;
       attr.needsUpdate = true;

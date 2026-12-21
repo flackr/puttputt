@@ -273,7 +273,9 @@ function buildSignboard(): THREE.Group {
       new THREE.CylinderGeometry(0.08, 0.1, 2.35, 6),
       postMat
     );
-    post.position.set(x, 1.175, 0);
+    // Seat posts behind the backing board (front face at z = +0.06, screen at z = +0.075)
+    // so they support the board cleanly without ever clipping in front of the screen!
+    post.position.set(x, 1.175, -0.1);
     post.castShadow = true;
     group.add(post);
   }

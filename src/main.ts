@@ -208,7 +208,8 @@ async function boot(): Promise<void> {
   let activeHoleIndex = -1; // -1 = Clubhouse practice green, 0..N-1 = course hole
   let activeHole: CompiledHole = compileHole(
     clubhouseCourse.holes[0],
-    clubhouseCourse.environment.terrainColor
+    clubhouseCourse.environment.terrainColor,
+    clubhouseCourse.environment.groundColor
   );
   let physics: PhysicsWorld = new PhysicsWorld({
     triangles: activeHole.staticTriangles,
@@ -783,6 +784,7 @@ async function boot(): Promise<void> {
       isLocalTurn: true,
       canPutt: soloSession.phase === 'playing' && !localBall.sunk,
       holePars,
+      holeNames: soloSession.course.holes.map((h) => h.name),
       scorecardRows: rows,
       lastHoleCallout: callout,
       isNewPersonalBest: soloSession.isNewPersonalBest,
@@ -1150,7 +1152,11 @@ async function boot(): Promise<void> {
         : isClubhouse
           ? -1
           : holeIndex;
-    activeHole = compileHole(holeDef, course.environment.terrainColor);
+    activeHole = compileHole(
+      holeDef,
+      course.environment.terrainColor,
+      course.environment.groundColor
+    );
     sceneRenderer.scene.add(activeHole.renderGroup);
     sceneRenderer.applyEnvironment(course.environment, activeHole.bounds);
 
@@ -1867,6 +1873,7 @@ async function boot(): Promise<void> {
       scorecardOpen:
         needsMount || matchPhase !== 'playing' ? false : prevMatch.scorecardOpen,
       holePars,
+      holeNames: course.holes.map((h) => h.name),
       scorecardRows: rows,
       spectateTargetClientId,
       spectateTargetAlias,
@@ -2293,6 +2300,32 @@ async function boot(): Promise<void> {
       }
     },
 
+    async jumpToHole(targetIndex: number) {
+      if (soloSession) {
+        if (soloSession.jumpToHole(targetIndex)) {
+          mountHole(soloSession.course, soloSession.holeIndex, false);
+          refreshSoloMatchHud();
+          store.updatePutting({ active: true });
+          syncPuttingDrivers(true);
+        }
+        return;
+      }
+      if (stateSync) {
+        const snap = stateSync.getSnapshot();
+        const canJump =
+          snap.isBroadcaster || Object.keys(snap.players).length <= 1;
+        if (!canJump) return;
+        const course = resolveCourseForRoom(snap);
+        const clamped = Math.max(
+          0,
+          Math.min(course.holes.length - 1, Math.floor(targetIndex))
+        );
+        await stateSync.setMatchPhase('playing', clamped, {
+          teePosition: course.holes[clamped].tee.position,
+        });
+      }
+    },
+
     async skipCurrentTurn() {
       if (!stateSync) return;
       const stSkip = store.getState().match;
@@ -2635,8 +2668,16 @@ async function boot(): Promise<void> {
       designerEngine.setPropKind(kind);
     },
 
-    designerSetSculptBrush(deltaY, radius) {
-      designerEngine.setSculptBrush(deltaY, radius);
+    designerSetSplineProfile(profile, entryHole) {
+      designerEngine.setPlaytesting(false);
+      store.updatePutting({ active: false, placingBall: false });
+      syncPuttingDrivers(false);
+      cameraRig.setDesignerOrbitMode(true);
+      designerEngine.setSplineProfile(profile, entryHole);
+    },
+
+    designerSetSculptBrush(deltaY, radius, affectGreen, affectIsland) {
+      designerEngine.setSculptBrush(deltaY, radius, affectGreen, affectIsland);
       designerEngine.setTool('sculpt');
     },
 
@@ -2860,7 +2901,8 @@ async function boot(): Promise<void> {
       cameraRig.setSpectateActive(false);
       store.updatePutting({ active: false });
       syncPuttingDrivers(false);
-      cameraRig.enterFreeWalk(true);
+      const cupPos = activeHole.cups[0]?.position;
+      cameraRig.enterFreeWalk(true, localBall.position, cupPos);
     },
 
     updateSettings(partial) {
@@ -3185,8 +3227,18 @@ async function boot(): Promise<void> {
         activeHole.bounds,
         isOverview
       );
-      // Fade cleanly back to solid while spectating (no moving-ball distraction)
-      stepCameraOcclusion(dt, false, sceneRenderer.camera.position, targetPos);
+      // Keep obstructing structures & elevated terrain smoothly faded whenever
+      // occlusion fade is enabled (even while ball is rolling or spectating!)
+      if (!currentState.settings.occlusionFade) {
+        resetCameraOcclusion();
+      } else {
+        stepCameraOcclusion(
+          dt,
+          !isOverview,
+          sceneRenderer.camera.position,
+          targetPos
+        );
+      }
     } else if (
       !presenting &&
       currentState.putting.active &&
@@ -3201,30 +3253,37 @@ async function boot(): Promise<void> {
         localBall.atRest,
         useMagic ? motionSwing.getMagicWindowPose(aimYawRad, magicPose) : undefined
       );
-      // Smoothly fade obstructing structures & elevated greens over 500ms ONLY while
-      // aiming at rest in non-free-look putting (Desktop & Mobile Touch Swipe),
-      // and smoothly fade back in over 500ms once the ball starts rolling!
+      // Keep obstructing structures & elevated greens smoothly faded whenever
+      // occlusion fade is enabled in non-free-look putting (both aiming & rolling!)
       if (!currentState.settings.occlusionFade) {
         resetCameraOcclusion();
       } else {
-        const wantAimOcclusion =
-          cameraRig.getMode() === 'putting' &&
-          localBall.atRest &&
-          !localBall.sunk &&
-          canPuttRightNow;
+        const wantOcclusion =
+          cameraRig.getMode() === 'putting' && !cameraRig.isAerialPreview();
         stepCameraOcclusion(
           dt,
-          wantAimOcclusion,
+          wantOcclusion,
           sceneRenderer.camera.position,
           localBall.position
         );
       }
     } else {
       cameraRig.update(dt, currentState.settings);
-      if (presenting || !currentState.settings.occlusionFade) {
+      if (
+        presenting ||
+        !currentState.settings.occlusionFade ||
+        cameraRig.getMode() === 'free_walk' ||
+        currentState.mode === 'designer'
+      ) {
         resetCameraOcclusion();
       } else {
-        stepCameraOcclusion(dt, false);
+        const onCourseOrbit = currentState.match.phase !== 'clubhouse';
+        stepCameraOcclusion(
+          dt,
+          onCourseOrbit,
+          sceneRenderer.camera.position,
+          localBall.position
+        );
       }
     }
 

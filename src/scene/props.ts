@@ -376,17 +376,98 @@ function buildFlowerCluster(prop: PropInstance): THREE.Group {
   return group;
 }
 
+function buildSnowPine(prop: PropInstance): THREE.Group {
+  const group = new THREE.Group();
+  const trunkMat = flatMat(0x523928, 0.92);
+  const foliageMat = flatMat(prop.color ?? '#1e5642', 0.85);
+  const snowMat = flatMat(0xf1f7fc, 0.9);
+
+  const trunk = new THREE.Mesh(
+    new THREE.CylinderGeometry(0.11, 0.17, 0.85, 6),
+    trunkMat
+  );
+  trunk.position.y = 0.42;
+  trunk.castShadow = true;
+  group.add(trunk);
+
+  const layers = [
+    { y: 1.25, r: 0.92, h: 1.15 },
+    { y: 2.0, r: 0.72, h: 1.0 },
+    { y: 2.65, r: 0.48, h: 0.8 },
+  ];
+  for (const l of layers) {
+    const cone = new THREE.Mesh(new THREE.ConeGeometry(l.r, l.h, 7), foliageMat);
+    cone.position.y = l.y;
+    cone.castShadow = true;
+    cone.receiveShadow = true;
+    group.add(cone);
+
+    // Snow cap resting lightly on each pine tier
+    const cap = new THREE.Mesh(
+      new THREE.ConeGeometry(l.r * 0.78, l.h * 0.46, 7),
+      snowMat
+    );
+    cap.position.y = l.y + l.h * 0.28;
+    cap.receiveShadow = true;
+    group.add(cap);
+  }
+  return group;
+}
+
+function buildMesaPillar(prop: PropInstance): THREE.Group {
+  const group = new THREE.Group();
+  const baseMat = flatMat(prop.color ?? '#b45309', 0.94);
+  const midMat = flatMat(0x9a3412, 0.95);
+  const capMat = flatMat(0xc26a3a, 0.92);
+
+  // Stepped red-rock mesa strata (broad base, narrow waist, flat tabletop cap)
+  const lower = new THREE.Mesh(
+    new THREE.CylinderGeometry(1.15, 1.85, 1.8, 7),
+    midMat
+  );
+  lower.position.y = 0.9;
+  lower.castShadow = true;
+  lower.receiveShadow = true;
+  group.add(lower);
+
+  const upper = new THREE.Mesh(
+    new THREE.CylinderGeometry(0.95, 1.25, 1.5, 7),
+    baseMat
+  );
+  upper.position.y = 2.45;
+  upper.castShadow = true;
+  upper.receiveShadow = true;
+  group.add(upper);
+
+  const cap = new THREE.Mesh(
+    new THREE.CylinderGeometry(1.08, 0.96, 0.45, 7),
+    capMat
+  );
+  cap.position.y = 3.38;
+  cap.castShadow = true;
+  cap.receiveShadow = true;
+  group.add(cap);
+
+  return group;
+}
+
 export function buildPropObject(prop: PropInstance): THREE.Object3D {
   let obj: THREE.Object3D;
   switch (prop.kind) {
     case 'pine_tree':
       obj = buildPineTree(prop);
       break;
+    case 'snow_pine':
+      obj = buildSnowPine(prop);
+      break;
     case 'palm_tree':
       obj = buildPalmTree(prop);
       break;
     case 'boulder':
       obj = buildBoulder(prop);
+      break;
+    case 'mesa_pillar':
+      obj = buildMesaPillar(prop);
       break;
     case 'lantern':
       obj = buildLantern();

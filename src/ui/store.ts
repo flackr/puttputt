@@ -29,7 +29,13 @@ import {
 } from '../multiplayer/state-sync.ts';
 
 import { BUILTIN_COURSES } from '../course/builtin/catalog.ts';
-import type { CourseThemeId, ObstacleKind, PropKind } from '../course/schema.ts';
+import type {
+  CourseThemeId,
+  ObstacleKind,
+  PropKind,
+  SplineProfileKind,
+  WeatherEffectKind,
+} from '../course/schema.ts';
 import {
   listSavedCustomCourses,
   type SavedCourseSummary,
@@ -79,6 +85,7 @@ export interface MatchHudState {
   turnNotification: boolean;
   scorecardOpen: boolean;
   holePars: number[];
+  holeNames: string[];
   scorecardRows: ScorecardRow[];
   lastHoleCallout: string | null;
   isNewPersonalBest: boolean;
@@ -178,6 +185,10 @@ export interface UiActionHandlers {
   designerRedo(): void;
   designerSetTool(tool: DesignerToolMode): void;
   designerSetPiecePreset(preset: PiecePresetId): void;
+  designerSetSplineProfile(
+    profile: SplineProfileKind,
+    entryHole?: boolean
+  ): void;
   designerSetPolygonPreset(preset: PolygonPresetId): void;
   designerSetPolygonDrawOptions(opts: {
     mode?: 'draw' | 'preset';
@@ -188,7 +199,12 @@ export interface UiActionHandlers {
   designerSetBumperKind(kind: BumperToolMode): void;
   designerSetObstacleKind(kind: ObstacleKind): void;
   designerSetPropKind(kind: PropKind): void;
-  designerSetSculptBrush(deltaY: number, radius: number): void;
+  designerSetSculptBrush(
+    deltaY: number,
+    radius: number,
+    affectGreen?: boolean,
+    affectIsland?: boolean
+  ): void;
   designerSetSnap(gridSnap: number, socketSnap: boolean): void;
   designerSelectHole(holeIndex: number): void;
   designerAddHole(): void;
@@ -200,6 +216,7 @@ export interface UiActionHandlers {
     description?: string;
     theme?: CourseThemeId;
     waterLevel?: number;
+    weather?: WeatherEffectKind;
   }): void;
   designerUpdateHoleMeta(partial: {
     name?: string;
@@ -240,6 +257,7 @@ export interface UiActionHandlers {
   toggleSpectateView(): void;
   toggleScorecard(): void;
   advanceNextHole(): Promise<void>;
+  jumpToHole(holeIndex: number): Promise<void>;
   skipCurrentTurn(): Promise<void>;
   playAgain(): Promise<void>;
   updateSettings(partial: Partial<UserSettings>): void;
@@ -290,6 +308,7 @@ export const DEFAULT_MATCH_HUD: MatchHudState = {
   turnNotification: false,
   scorecardOpen: false,
   holePars: [2],
+  holeNames: ['Clubhouse Practice Green'],
   scorecardRows: [],
   lastHoleCallout: null,
   isNewPersonalBest: false,

@@ -261,8 +261,8 @@ describe('Course schema & unified geometry compiler', () => {
     }
     const octTris: PhysicsTriangle[] = [];
     buildContinuousCurb(octTris, octPts, octOut, true, 0.1, 0.12, 'wood_bumper');
-    // 8 segments * (top 2 + inner 2 + outer 2) = 48 triangles, zero end caps!
-    expect(octTris).toHaveLength(48);
+    // 8 segments * (top 2 + inner 2 + outer 2 + bottom 2) = 64 triangles, zero end caps!
+    expect(octTris).toHaveLength(64);
     const topTris = octTris.filter((tri) => tri.normal[1] > 0.5);
     expect(topTris).toHaveLength(16);
     for (const tri of topTris) {
@@ -293,8 +293,8 @@ describe('Course schema & unified geometry compiler', () => {
     const lActive = [true, true, true, true, false, true]; // 5 active edges in 1 contiguous wrapped run
     const lTris: PhysicsTriangle[] = [];
     buildCyclicCurbRuns(lTris, lLoop, lOut, lActive, 0.1, 0.12, 'wood_bumper');
-    // 5 segments * 6 tris + 2 end caps * 2 tris = 34 triangles
-    expect(lTris).toHaveLength(34);
+    // 5 segments * 8 tris + 2 end caps * 2 tris = 44 triangles
+    expect(lTris).toHaveLength(44);
     for (const tri of lTris) {
       const len = Math.hypot(tri.normal[0], tri.normal[1], tri.normal[2]);
       expect(len).toBeCloseTo(1, 4);
@@ -383,7 +383,7 @@ describe('Course schema & unified geometry compiler', () => {
     ];
     const stitchedTris: PhysicsTriangle[] = [];
     buildStitchedCurbs(stitchedTris, resolvedSegs);
-    // Every closed loop has exactly 6 tris per segment (0 open end caps)
-    expect(stitchedTris).toHaveLength(resolvedSegs.length * 6);
+    // Every closed loop has exactly 8 tris per segment (top + inner + outer + bottom, 0 open end caps)
+    expect(stitchedTris).toHaveLength(resolvedSegs.length * 8);
   });
 });

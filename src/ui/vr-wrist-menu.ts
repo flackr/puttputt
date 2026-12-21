@@ -439,22 +439,80 @@ export class VrWristMenu {
           }
         },
       },
-      {
-        id: 'w-reset-safe',
-        label: inClubhouse ? 'Reset to Tee' : 'Reset Ball (+1)',
-        x: 18,
-        y: 296,
-        w: 476,
-        h: 60,
-        accent: '#f97316',
-        onClick: () => {
-          if (inClubhouse) {
-            h.resetBallToTee?.();
-          } else {
-            h.resetBallToLastSafe?.();
-          }
-        },
-      },
+      ...(inClubhouse
+        ? [
+            {
+              id: 'w-reset-safe',
+              label: 'Reset to Tee',
+              x: 18,
+              y: 296,
+              w: 476,
+              h: 60,
+              accent: '#f97316',
+              onClick: () => {
+                h.resetBallToTee?.();
+              },
+            },
+          ]
+        : !state.match.isMultiplayer ||
+            Boolean(state.activeRoom?.isBroadcaster) ||
+            (state.activeRoom?.players.length ?? 0) <= 1
+          ? [
+              {
+                id: 'w-reset-safe',
+                label: 'Reset (+1)',
+                x: 18,
+                y: 296,
+                w: 186,
+                h: 60,
+                accent: '#f97316',
+                onClick: () => {
+                  h.resetBallToLastSafe?.();
+                },
+              },
+              {
+                id: 'w-prev-hole',
+                label: '◀ Hole',
+                x: 214,
+                y: 296,
+                w: 135,
+                h: 60,
+                accent: '#38bdf8',
+                onClick: () => {
+                  if (state.match.holeIndex > 0) {
+                    void h.jumpToHole?.(state.match.holeIndex - 1);
+                  }
+                },
+              },
+              {
+                id: 'w-next-hole',
+                label: 'Hole ▶',
+                x: 359,
+                y: 296,
+                w: 135,
+                h: 60,
+                accent: '#38bdf8',
+                onClick: () => {
+                  if (state.match.holeIndex < state.match.holeCount - 1) {
+                    void h.jumpToHole?.(state.match.holeIndex + 1);
+                  }
+                },
+              },
+            ]
+          : [
+              {
+                id: 'w-reset-safe',
+                label: 'Reset Ball (+1)',
+                x: 18,
+                y: 296,
+                w: 476,
+                h: 60,
+                accent: '#f97316',
+                onClick: () => {
+                  h.resetBallToLastSafe?.();
+                },
+              },
+            ]),
       {
         id: 'w-board',
         label:

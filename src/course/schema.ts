@@ -13,6 +13,8 @@ export type CourseThemeId =
   | 'midnight_neon'
   | 'custom';
 
+export type WeatherEffectKind = 'none' | 'snow';
+
 export interface EnvironmentConfig {
   skyTopColor: string;
   skyHorizonColor: string;
@@ -25,6 +27,10 @@ export interface EnvironmentConfig {
   waterLevel?: number;
   waterColor?: string;
   terrainColor?: string;
+  /** Optional override color for the rough/island ground surface (e.g. snow white or mesa terracotta) */
+  groundColor?: string;
+  /** Optional ambient weather effect ('none' | 'snow') */
+  weather?: WeatherEffectKind;
 }
 
 export interface CupDefinition {
@@ -81,8 +87,12 @@ export interface SplineControlPoint {
   surface?: SurfaceMaterialId;
 }
 
+export type SplineProfileKind = 'flat' | 'half_pipe' | 'tube' | 'cliff_ledge';
+
 export interface SplineTrack {
   id: string;
+  /** Cross-section geometry profile auto-generated along the 3D spline points (default: 'flat') */
+  profile?: SplineProfileKind;
   closed?: boolean;
   tension?: number;
   samplesPerSegment?: number;
@@ -93,6 +103,10 @@ export interface SplineTrack {
   thickness?: number;
   startCapBumper?: boolean;
   endCapBumper?: boolean;
+  /** For `profile: 'tube'`, cuts a cup-like circular floor hole into the green at `points[0]` with a smooth curved elbow into the pipe */
+  entryHole?: boolean;
+  /** Optional floor entry hole radius in meters (default: 0.075 m) */
+  entryHoleRadius?: number;
   points: SplineControlPoint[];
 }
 
@@ -155,6 +169,10 @@ export interface ElevationNode {
   radius: number;
   deltaY: number;
   falloff?: 'smoothstep' | 'cone' | 'flat_top';
+  /** Whether this node sculpts playable course greens/tracks (default: true) */
+  affectGreen?: boolean;
+  /** Whether this node sculpts the rough island lawn (undefined = legacy lower-only for bowls; true = sculpt up & down; false = never touch island) */
+  affectIsland?: boolean;
 }
 
 export interface PolygonSurface {
@@ -168,6 +186,10 @@ export interface PolygonSurface {
   subdivisionSpacing?: number;
   vertices: PolygonVertex[];
   elevationNodes?: ElevationNode[];
+  /** Optional flat water trap or frozen ice sheet filling depressed basins of this polygon below `fillElevation` */
+  fillMaterial?: 'water' | 'ice';
+  /** World-space elevation Y of the flat water/ice fill sheet for this polygon */
+  fillElevation?: number;
 }
 
 export type ObstacleKind =
@@ -271,8 +293,10 @@ export function resolveSlidingGateSpec(
 
 export type PropKind =
   | 'pine_tree'
+  | 'snow_pine'
   | 'palm_tree'
   | 'boulder'
+  | 'mesa_pillar'
   | 'wooden_fence'
   | 'lantern'
   | 'clubhouse_pavilion'

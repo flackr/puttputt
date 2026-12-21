@@ -1,0 +1,2657 @@
+{
+  "schemaVersion": 1,
+  "id": "alpine-peaks",
+  "name": "Alpine Peaks",
+  "author": "PuttPutt",
+  "description": "Crisp 9-hole snow-covered mountain course featuring mirror-flat frozen ice sheets, bobsled half-pipes, an avalanche tunnel, and elevated meltwater ponds.",
+  "theme": "alpine",
+  "environment": {
+    "skyTopColor": "#1d4ed8",
+    "skyHorizonColor": "#dbeafe",
+    "fogColor": "#dbeafe",
+    "fogNear": 34,
+    "fogFar": 115,
+    "sunDirection": [
+      0.55,
+      0.68,
+      0.48
+    ],
+    "sunColor": "#fffdf5",
+    "ambientColor": "#cde2ff",
+    "waterLevel": -3.2,
+    "waterColor": "#1e6091",
+    "terrainColor": "#64748b",
+    "groundColor": "#e6f0f8",
+    "weather": "snow"
+  },
+  "holes": [
+    {
+      "id": "ap-h1",
+      "name": "1. Powder Warmup",
+      "par": 2,
+      "oobMinY": -3.5,
+      "tee": {
+        "position": [
+          0,
+          0,
+          3.8
+        ],
+        "yawDeg": 0
+      },
+      "cups": [
+        {
+          "id": "ap-h1-cup",
+          "position": [
+            0,
+            0,
+            -3.5
+          ],
+          "flagColor": "#38bdf8"
+        }
+      ],
+      "pieces": [],
+      "splines": [],
+      "polygons": [
+        {
+          "id": "ap-h1-island",
+          "position": [
+            0,
+            -0.06,
+            0
+          ],
+          "surface": "rough",
+          "thickness": 3.2,
+          "vertices": [
+            {
+              "x": 9.8,
+              "z": 0,
+              "wallHeightToNext": 0,
+              "skirtHeightToNext": 3.2
+            },
+            {
+              "x": 7.71,
+              "z": 5.6,
+              "wallHeightToNext": 0,
+              "skirtHeightToNext": 3.2
+            },
+            {
+              "x": 2.83,
+              "z": 8.7,
+              "wallHeightToNext": 0,
+              "skirtHeightToNext": 3.2
+            },
+            {
+              "x": -3.12,
+              "z": 9.61,
+              "wallHeightToNext": 0,
+              "skirtHeightToNext": 3.2
+            },
+            {
+              "x": -7.08,
+              "z": 5.15,
+              "wallHeightToNext": 0,
+              "skirtHeightToNext": 3.2
+            },
+            {
+              "x": -10.24,
+              "z": 0,
+              "wallHeightToNext": 0,
+              "skirtHeightToNext": 3.2
+            },
+            {
+              "x": -7.21,
+              "z": -5.24,
+              "wallHeightToNext": 0,
+              "skirtHeightToNext": 3.2
+            },
+            {
+              "x": -3.04,
+              "z": -9.35,
+              "wallHeightToNext": 0,
+              "skirtHeightToNext": 3.2
+            },
+            {
+              "x": 2.93,
+              "z": -9.03,
+              "wallHeightToNext": 0,
+              "skirtHeightToNext": 3.2
+            },
+            {
+              "x": 7.43,
+              "z": -5.4,
+              "wallHeightToNext": 0,
+              "skirtHeightToNext": 3.2
+            }
+          ]
+        },
+        {
+          "id": "ap-h1-green",
+          "position": [
+            0,
+            0,
+            0.2
+          ],
+          "surface": "fairway",
+          "thickness": 0.4,
+          "bumperHeight": 0.12,
+          "bumperMaterial": "wood_bumper",
+          "vertices": [
+            {
+              "x": -1.3,
+              "z": 4.4,
+              "wallHeightToNext": 0.12,
+              "skirtHeightToNext": 0.4
+            },
+            {
+              "x": 1.3,
+              "z": 4.4,
+              "wallHeightToNext": 0.12,
+              "skirtHeightToNext": 0.4
+            },
+            {
+              "x": 1.3,
+              "z": -4.4,
+              "wallHeightToNext": 0.12,
+              "skirtHeightToNext": 0.4
+            },
+            {
+              "x": -1.3,
+              "z": -4.4,
+              "wallHeightToNext": 0.12,
+              "skirtHeightToNext": 0.4
+            }
+          ]
+        }
+      ],
+      "elevationNodes": [
+        {
+          "x": 0,
+          "z": 0.4,
+          "radius": 1.5,
+          "deltaY": 0.22,
+          "falloff": "smoothstep",
+          "affectGreen": true,
+          "affectIsland": false
+        },
+        {
+          "x": -4.2,
+          "z": -1.5,
+          "radius": 3,
+          "deltaY": 0.95,
+          "falloff": "smoothstep",
+          "affectGreen": false,
+          "affectIsland": true
+        },
+        {
+          "x": 4.4,
+          "z": 1,
+          "radius": 3.2,
+          "deltaY": 1.1,
+          "falloff": "smoothstep",
+          "affectGreen": false,
+          "affectIsland": true
+        }
+      ],
+      "obstacles": [
+        {
+          "id": "ap-h1-rock",
+          "kind": "bounce_rock",
+          "position": [
+            -0.65,
+            0,
+            -1.2
+          ],
+          "yawDeg": 20,
+          "radius": 0.28,
+          "height": 0.24,
+          "material": "stone"
+        }
+      ],
+      "props": [
+        {
+          "id": "ap-h1-sp1",
+          "kind": "snow_pine",
+          "position": [
+            -4.5,
+            0.65,
+            -2.5
+          ],
+          "scale": 1.2
+        },
+        {
+          "id": "ap-h1-sp2",
+          "kind": "snow_pine",
+          "position": [
+            -3.8,
+            0.1,
+            3.2
+          ],
+          "scale": 1
+        },
+        {
+          "id": "ap-h1-sp3",
+          "kind": "snow_pine",
+          "position": [
+            4.2,
+            0.75,
+            1.5
+          ],
+          "scale": 1.25
+        },
+        {
+          "id": "ap-h1-sp4",
+          "kind": "snow_pine",
+          "position": [
+            3.8,
+            -0.05,
+            -4
+          ],
+          "scale": 1.1
+        },
+        {
+          "id": "ap-h1-b1",
+          "kind": "boulder",
+          "position": [
+            -3.2,
+            -0.05,
+            -4.4
+          ],
+          "scale": [
+            1.4,
+            1.2,
+            1.2
+          ],
+          "color": "#64748b"
+        },
+        {
+          "id": "ap-h1-l1",
+          "kind": "lantern",
+          "position": [
+            1.9,
+            -0.05,
+            4.1
+          ]
+        }
+      ]
+    },
+    {
+      "id": "ap-h2",
+      "name": "2. Glacier Pond",
+      "par": 3,
+      "oobMinY": -3.5,
+      "tee": {
+        "position": [
+          0,
+          0,
+          4.6
+        ],
+        "yawDeg": 0
+      },
+      "cups": [
+        {
+          "id": "ap-h2-cup",
+          "position": [
+            0,
+            0,
+            -4.4
+          ],
+          "flagColor": "#38bdf8"
+        }
+      ],
+      "pieces": [],
+      "splines": [],
+      "polygons": [
+        {
+          "id": "ap-h2-island",
+          "position": [
+            0,
+            -0.08,
+            0
+          ],
+          "surface": "rough",
+          "thickness": 3.4,
+          "vertices": [
+            {
+              "x": 10.83,
+              "z": 0,
+              "wallHeightToNext": 0,
+              "skirtHeightToNext": 3.4
+            },
+            {
+              "x": 8.52,
+              "z": 6.19,
+              "wallHeightToNext": 0,
+              "skirtHeightToNext": 3.4
+            },
+            {
+              "x": 3.12,
+              "z": 9.61,
+              "wallHeightToNext": 0,
+              "skirtHeightToNext": 3.4
+            },
+            {
+              "x": -3.45,
+              "z": 10.62,
+              "wallHeightToNext": 0,
+              "skirtHeightToNext": 3.4
+            },
+            {
+              "x": -7.83,
+              "z": 5.69,
+              "wallHeightToNext": 0,
+              "skirtHeightToNext": 3.4
+            },
+            {
+              "x": -11.32,
+              "z": 0,
+              "wallHeightToNext": 0,
+              "skirtHeightToNext": 3.4
+            },
+            {
+              "x": -7.97,
+              "z": -5.79,
+              "wallHeightToNext": 0,
+              "skirtHeightToNext": 3.4
+            },
+            {
+              "x": -3.36,
+              "z": -10.33,
+              "wallHeightToNext": 0,
+              "skirtHeightToNext": 3.4
+            },
+            {
+              "x": 3.24,
+              "z": -9.98,
+              "wallHeightToNext": 0,
+              "skirtHeightToNext": 3.4
+            },
+            {
+              "x": 8.21,
+              "z": -5.96,
+              "wallHeightToNext": 0,
+              "skirtHeightToNext": 3.4
+            }
+          ]
+        },
+        {
+          "id": "ap-h2-green",
+          "position": [
+            0,
+            0,
+            0
+          ],
+          "surface": "fairway",
+          "thickness": 0.4,
+          "bumperHeight": 0.12,
+          "bumperMaterial": "stone",
+          "vertices": [
+            {
+              "x": -2.3,
+              "z": 5.3,
+              "wallHeightToNext": 0.12,
+              "skirtHeightToNext": 0.4
+            },
+            {
+              "x": 2.3,
+              "z": 5.3,
+              "wallHeightToNext": 0.12,
+              "skirtHeightToNext": 0.4
+            },
+            {
+              "x": 2.3,
+              "z": -5.3,
+              "wallHeightToNext": 0.12,
+              "skirtHeightToNext": 0.4
+            },
+            {
+              "x": -2.3,
+              "z": -5.3,
+              "wallHeightToNext": 0.12,
+              "skirtHeightToNext": 0.4
+            }
+          ],
+          "fillMaterial": "ice",
+          "fillElevation": -0.22
+        }
+      ],
+      "elevationNodes": [
+        {
+          "x": 0,
+          "z": 0,
+          "radius": 3.1,
+          "deltaY": -0.52,
+          "falloff": "smoothstep",
+          "affectGreen": true,
+          "affectIsland": true
+        },
+        {
+          "x": -5.4,
+          "z": -2,
+          "radius": 3,
+          "deltaY": 1,
+          "falloff": "smoothstep",
+          "affectGreen": false,
+          "affectIsland": true
+        },
+        {
+          "x": 5.5,
+          "z": 2.2,
+          "radius": 3,
+          "deltaY": 0.9,
+          "falloff": "smoothstep",
+          "affectGreen": false,
+          "affectIsland": true
+        }
+      ],
+      "obstacles": [
+        {
+          "id": "ap-h2-p1",
+          "kind": "bumper_cylinder",
+          "position": [
+            -1.15,
+            -0.22,
+            0.2
+          ],
+          "yawDeg": 0,
+          "radius": 0.24,
+          "height": 0.34,
+          "material": "stone"
+        },
+        {
+          "id": "ap-h2-p2",
+          "kind": "bumper_cylinder",
+          "position": [
+            1.15,
+            -0.22,
+            -0.3
+          ],
+          "yawDeg": 0,
+          "radius": 0.24,
+          "height": 0.34,
+          "material": "stone"
+        }
+      ],
+      "props": [
+        {
+          "id": "ap-h2-sp1",
+          "kind": "snow_pine",
+          "position": [
+            -5.2,
+            0.5,
+            -3.5
+          ],
+          "scale": 1.3
+        },
+        {
+          "id": "ap-h2-sp2",
+          "kind": "snow_pine",
+          "position": [
+            5.4,
+            0.4,
+            -3.2
+          ],
+          "scale": 1.15
+        },
+        {
+          "id": "ap-h2-sp3",
+          "kind": "snow_pine",
+          "position": [
+            5.2,
+            0.6,
+            2.8
+          ],
+          "scale": 1.2
+        },
+        {
+          "id": "ap-h2-sp4",
+          "kind": "snow_pine",
+          "position": [
+            -5,
+            -0.05,
+            4.2
+          ],
+          "scale": 1
+        },
+        {
+          "id": "ap-h2-b1",
+          "kind": "boulder",
+          "position": [
+            4.2,
+            -0.05,
+            -5.6
+          ],
+          "scale": [
+            1.8,
+            1.3,
+            1.5
+          ],
+          "color": "#64748b"
+        }
+      ]
+    },
+    {
+      "id": "ap-h3",
+      "name": "3. Bobsled Chute",
+      "par": 3,
+      "oobMinY": -3.5,
+      "tee": {
+        "position": [
+          -2.6,
+          1.6,
+          4.2
+        ],
+        "yawDeg": 0
+      },
+      "cups": [
+        {
+          "id": "ap-h3-cup",
+          "position": [
+            2.6,
+            0,
+            -4.4
+          ],
+          "flagColor": "#38bdf8"
+        }
+      ],
+      "pieces": [],
+      "splines": [
+        {
+          "id": "ap-h3-chute",
+          "profile": "half_pipe",
+          "surface": "ice",
+          "bumperMaterial": "wood_bumper",
+          "samplesPerSegment": 14,
+          "startCapBumper": false,
+          "endCapBumper": false,
+          "points": [
+            {
+              "position": [
+                -2.6,
+                1.6,
+                2.4
+              ],
+              "width": 1.25
+            },
+            {
+              "position": [
+                -2.2,
+                1.1,
+                0.4
+              ],
+              "width": 1.25
+            },
+            {
+              "position": [
+                0.4,
+                0.5,
+                -0.5
+              ],
+              "width": 1.25
+            },
+            {
+              "position": [
+                2.6,
+                0,
+                -2.2
+              ],
+              "width": 1.25
+            }
+          ]
+        }
+      ],
+      "polygons": [
+        {
+          "id": "ap-h3-island",
+          "position": [
+            0,
+            -0.1,
+            0
+          ],
+          "surface": "rough",
+          "thickness": 3.4,
+          "vertices": [
+            {
+              "x": 11.34,
+              "z": 0,
+              "wallHeightToNext": 0,
+              "skirtHeightToNext": 3.4
+            },
+            {
+              "x": 8.93,
+              "z": 6.19,
+              "wallHeightToNext": 0,
+              "skirtHeightToNext": 3.4
+            },
+            {
+              "x": 3.27,
+              "z": 9.61,
+              "wallHeightToNext": 0,
+              "skirtHeightToNext": 3.4
+            },
+            {
+              "x": -3.62,
+              "z": 10.62,
+              "wallHeightToNext": 0,
+              "skirtHeightToNext": 3.4
+            },
+            {
+              "x": -8.2,
+              "z": 5.69,
+              "wallHeightToNext": 0,
+              "skirtHeightToNext": 3.4
+            },
+            {
+              "x": -11.86,
+              "z": 0,
+              "wallHeightToNext": 0,
+              "skirtHeightToNext": 3.4
+            },
+            {
+              "x": -8.35,
+              "z": -5.79,
+              "wallHeightToNext": 0,
+              "skirtHeightToNext": 3.4
+            },
+            {
+              "x": -3.52,
+              "z": -10.33,
+              "wallHeightToNext": 0,
+              "skirtHeightToNext": 3.4
+            },
+            {
+              "x": 3.4,
+              "z": -9.98,
+              "wallHeightToNext": 0,
+              "skirtHeightToNext": 3.4
+            },
+            {
+              "x": 8.6,
+              "z": -5.96,
+              "wallHeightToNext": 0,
+              "skirtHeightToNext": 3.4
+            }
+          ]
+        },
+        {
+          "id": "ap-h3-mesa",
+          "position": [
+            -2.8,
+            1.54,
+            3.8
+          ],
+          "surface": "rough",
+          "thickness": 4.9,
+          "vertices": [
+            {
+              "x": 2.63,
+              "z": 0,
+              "wallHeightToNext": 0,
+              "skirtHeightToNext": 4.9
+            },
+            {
+              "x": 1.77,
+              "z": 1.56,
+              "wallHeightToNext": 0,
+              "skirtHeightToNext": 4.9
+            },
+            {
+              "x": 0,
+              "z": 2.08,
+              "wallHeightToNext": 0,
+              "skirtHeightToNext": 4.9
+            },
+            {
+              "x": -1.92,
+              "z": 1.69,
+              "wallHeightToNext": 0,
+              "skirtHeightToNext": 4.9
+            },
+            {
+              "x": -2.29,
+              "z": 0,
+              "wallHeightToNext": 0,
+              "skirtHeightToNext": 4.9
+            },
+            {
+              "x": -1.85,
+              "z": -1.63,
+              "wallHeightToNext": 0,
+              "skirtHeightToNext": 4.9
+            },
+            {
+              "x": 0,
+              "z": -2.22,
+              "wallHeightToNext": 0,
+              "skirtHeightToNext": 4.9
+            },
+            {
+              "x": 1.66,
+              "z": -1.46,
+              "wallHeightToNext": 0,
+              "skirtHeightToNext": 4.9
+            }
+          ]
+        },
+        {
+          "id": "ap-h3-upper",
+          "position": [
+            -2.6,
+            1.6,
+            3.6
+          ],
+          "surface": "fairway",
+          "thickness": 0.45,
+          "bumperHeight": 0.12,
+          "bumperMaterial": "stone",
+          "vertices": [
+            {
+              "x": -1.2,
+              "z": 1.2,
+              "wallHeightToNext": 0.12,
+              "skirtHeightToNext": 0.45
+            },
+            {
+              "x": 1.2,
+              "z": 1.2,
+              "wallHeightToNext": 0.12,
+              "skirtHeightToNext": 0.45
+            },
+            {
+              "x": 1.2,
+              "z": -1.2,
+              "wallHeightToNext": 0.12,
+              "skirtHeightToNext": 0.45
+            },
+            {
+              "x": -1.2,
+              "z": -1.2,
+              "wallHeightToNext": 0.12,
+              "skirtHeightToNext": 0.45
+            }
+          ]
+        },
+        {
+          "id": "ap-h3-lower",
+          "position": [
+            2.6,
+            0,
+            -3.9
+          ],
+          "surface": "fairway",
+          "thickness": 0.45,
+          "bumperHeight": 0.12,
+          "bumperMaterial": "wood_bumper",
+          "vertices": [
+            {
+              "x": -1.7,
+              "z": 1.8,
+              "wallHeightToNext": 0.12,
+              "skirtHeightToNext": 0.45
+            },
+            {
+              "x": 1.7,
+              "z": 1.8,
+              "wallHeightToNext": 0.12,
+              "skirtHeightToNext": 0.45
+            },
+            {
+              "x": 1.7,
+              "z": -1.8,
+              "wallHeightToNext": 0.12,
+              "skirtHeightToNext": 0.45
+            },
+            {
+              "x": -1.7,
+              "z": -1.8,
+              "wallHeightToNext": 0.12,
+              "skirtHeightToNext": 0.45
+            }
+          ]
+        }
+      ],
+      "obstacles": [],
+      "props": [
+        {
+          "id": "ap-h3-sp1",
+          "kind": "snow_pine",
+          "position": [
+            -5.8,
+            -0.05,
+            2.5
+          ],
+          "scale": 1.35
+        },
+        {
+          "id": "ap-h3-sp2",
+          "kind": "snow_pine",
+          "position": [
+            -5.4,
+            -0.05,
+            -2.5
+          ],
+          "scale": 1.2
+        },
+        {
+          "id": "ap-h3-sp3",
+          "kind": "snow_pine",
+          "position": [
+            6.2,
+            -0.05,
+            -2.8
+          ],
+          "scale": 1.3
+        },
+        {
+          "id": "ap-h3-sp4",
+          "kind": "snow_pine",
+          "position": [
+            5.5,
+            -0.05,
+            3
+          ],
+          "scale": 1.1
+        },
+        {
+          "id": "ap-h3-b1",
+          "kind": "boulder",
+          "position": [
+            -0.8,
+            -0.05,
+            -3.8
+          ],
+          "scale": [
+            1.7,
+            1.5,
+            1.4
+          ],
+          "color": "#64748b"
+        }
+      ]
+    },
+    {
+      "id": "ap-h4",
+      "name": "4. Meltwater Crossing",
+      "par": 3,
+      "oobMinY": -3.5,
+      "tee": {
+        "position": [
+          0,
+          0.65,
+          4.6
+        ],
+        "yawDeg": 0
+      },
+      "cups": [
+        {
+          "id": "ap-h4-cup",
+          "position": [
+            0,
+            0.65,
+            -4.4
+          ],
+          "flagColor": "#38bdf8"
+        }
+      ],
+      "pieces": [],
+      "splines": [],
+      "polygons": [
+        {
+          "id": "ap-h4-island",
+          "position": [
+            0,
+            -0.08,
+            0
+          ],
+          "surface": "rough",
+          "thickness": 3.4,
+          "vertices": [
+            {
+              "x": 11.34,
+              "z": 0,
+              "wallHeightToNext": 0,
+              "skirtHeightToNext": 3.4
+            },
+            {
+              "x": 8.93,
+              "z": 6.19,
+              "wallHeightToNext": 0,
+              "skirtHeightToNext": 3.4
+            },
+            {
+              "x": 3.27,
+              "z": 9.61,
+              "wallHeightToNext": 0,
+              "skirtHeightToNext": 3.4
+            },
+            {
+              "x": -3.62,
+              "z": 10.62,
+              "wallHeightToNext": 0,
+              "skirtHeightToNext": 3.4
+            },
+            {
+              "x": -8.2,
+              "z": 5.69,
+              "wallHeightToNext": 0,
+              "skirtHeightToNext": 3.4
+            },
+            {
+              "x": -11.86,
+              "z": 0,
+              "wallHeightToNext": 0,
+              "skirtHeightToNext": 3.4
+            },
+            {
+              "x": -8.35,
+              "z": -5.79,
+              "wallHeightToNext": 0,
+              "skirtHeightToNext": 3.4
+            },
+            {
+              "x": -3.52,
+              "z": -10.33,
+              "wallHeightToNext": 0,
+              "skirtHeightToNext": 3.4
+            },
+            {
+              "x": 3.4,
+              "z": -9.98,
+              "wallHeightToNext": 0,
+              "skirtHeightToNext": 3.4
+            },
+            {
+              "x": 8.6,
+              "z": -5.96,
+              "wallHeightToNext": 0,
+              "skirtHeightToNext": 3.4
+            }
+          ]
+        },
+        {
+          "id": "ap-h4-green",
+          "position": [
+            0,
+            0.65,
+            0
+          ],
+          "surface": "fairway",
+          "thickness": 0.9,
+          "bumperHeight": 0.12,
+          "bumperMaterial": "stone",
+          "vertices": [
+            {
+              "x": -2.6,
+              "z": 5.3,
+              "wallHeightToNext": 0.12,
+              "skirtHeightToNext": 0.9
+            },
+            {
+              "x": 2.6,
+              "z": 5.3,
+              "wallHeightToNext": 0.12,
+              "skirtHeightToNext": 0.9
+            },
+            {
+              "x": 2.6,
+              "z": -5.3,
+              "wallHeightToNext": 0.12,
+              "skirtHeightToNext": 0.9
+            },
+            {
+              "x": -2.6,
+              "z": -5.3,
+              "wallHeightToNext": 0.12,
+              "skirtHeightToNext": 0.9
+            }
+          ],
+          "fillMaterial": "water",
+          "fillElevation": 0.45
+        },
+        {
+          "id": "ap-h4-ice-path",
+          "position": [
+            1.85,
+            0.65,
+            0
+          ],
+          "surface": "ice",
+          "thickness": 0,
+          "vertices": [
+            {
+              "x": -0.55,
+              "z": 2.2
+            },
+            {
+              "x": 0.55,
+              "z": 2.2
+            },
+            {
+              "x": 0.55,
+              "z": -2.2
+            },
+            {
+              "x": -0.55,
+              "z": -2.2
+            }
+          ]
+        }
+      ],
+      "elevationNodes": [
+        {
+          "x": -0.7,
+          "z": 0,
+          "radius": 2.35,
+          "deltaY": -0.58,
+          "falloff": "smoothstep",
+          "affectGreen": true,
+          "affectIsland": false
+        }
+      ],
+      "obstacles": [
+        {
+          "id": "ap-h4-bank",
+          "kind": "bumper_block",
+          "position": [
+            2,
+            0.65,
+            -2.8
+          ],
+          "yawDeg": -38,
+          "size": [
+            1.1,
+            0.16,
+            0.16
+          ],
+          "material": "wood_bumper"
+        }
+      ],
+      "props": [
+        {
+          "id": "ap-h4-sp1",
+          "kind": "snow_pine",
+          "position": [
+            -5.6,
+            -0.05,
+            3
+          ],
+          "scale": 1.25
+        },
+        {
+          "id": "ap-h4-sp2",
+          "kind": "snow_pine",
+          "position": [
+            -5.8,
+            -0.05,
+            -2.8
+          ],
+          "scale": 1.3
+        },
+        {
+          "id": "ap-h4-sp3",
+          "kind": "snow_pine",
+          "position": [
+            5.5,
+            -0.05,
+            -2.5
+          ],
+          "scale": 1.15
+        },
+        {
+          "id": "ap-h4-sp4",
+          "kind": "snow_pine",
+          "position": [
+            5.4,
+            -0.05,
+            3.2
+          ],
+          "scale": 1.2
+        },
+        {
+          "id": "ap-h4-b1",
+          "kind": "boulder",
+          "position": [
+            -4.4,
+            -0.05,
+            0.2
+          ],
+          "scale": [
+            1.6,
+            1.4,
+            1.5
+          ],
+          "color": "#64748b"
+        }
+      ]
+    },
+    {
+      "id": "ap-h5",
+      "name": "5. Avalanche Pipe",
+      "par": 3,
+      "oobMinY": -3.5,
+      "tee": {
+        "position": [
+          0,
+          1.5,
+          4.4
+        ],
+        "yawDeg": 0
+      },
+      "cups": [
+        {
+          "id": "ap-h5-cup",
+          "position": [
+            1.6,
+            0,
+            -4.4
+          ],
+          "flagColor": "#38bdf8"
+        }
+      ],
+      "pieces": [],
+      "splines": [
+        {
+          "id": "ap-h5-tube",
+          "profile": "tube",
+          "entryHole": true,
+          "entryHoleRadius": 0.105,
+          "surface": "stone",
+          "bumperMaterial": "stone",
+          "samplesPerSegment": 14,
+          "startCapBumper": false,
+          "endCapBumper": false,
+          "points": [
+            {
+              "position": [
+                0,
+                1.5,
+                2.75
+              ],
+              "width": 0.36
+            },
+            {
+              "position": [
+                0.35,
+                0.9,
+                0.4
+              ],
+              "width": 0.4
+            },
+            {
+              "position": [
+                1.3,
+                0.38,
+                -0.95
+              ],
+              "width": 0.4
+            },
+            {
+              "position": [
+                1.6,
+                0.01,
+                -2.2
+              ],
+              "width": 0.4
+            }
+          ]
+        }
+      ],
+      "polygons": [
+        {
+          "id": "ap-h5-island",
+          "position": [
+            0,
+            -0.08,
+            0
+          ],
+          "surface": "rough",
+          "thickness": 3.4,
+          "vertices": [
+            {
+              "x": 10.83,
+              "z": 0,
+              "wallHeightToNext": 0,
+              "skirtHeightToNext": 3.4
+            },
+            {
+              "x": 8.52,
+              "z": 6.19,
+              "wallHeightToNext": 0,
+              "skirtHeightToNext": 3.4
+            },
+            {
+              "x": 3.12,
+              "z": 9.61,
+              "wallHeightToNext": 0,
+              "skirtHeightToNext": 3.4
+            },
+            {
+              "x": -3.45,
+              "z": 10.62,
+              "wallHeightToNext": 0,
+              "skirtHeightToNext": 3.4
+            },
+            {
+              "x": -7.83,
+              "z": 5.69,
+              "wallHeightToNext": 0,
+              "skirtHeightToNext": 3.4
+            },
+            {
+              "x": -11.32,
+              "z": 0,
+              "wallHeightToNext": 0,
+              "skirtHeightToNext": 3.4
+            },
+            {
+              "x": -7.97,
+              "z": -5.79,
+              "wallHeightToNext": 0,
+              "skirtHeightToNext": 3.4
+            },
+            {
+              "x": -3.36,
+              "z": -10.33,
+              "wallHeightToNext": 0,
+              "skirtHeightToNext": 3.4
+            },
+            {
+              "x": 3.24,
+              "z": -9.98,
+              "wallHeightToNext": 0,
+              "skirtHeightToNext": 3.4
+            },
+            {
+              "x": 8.21,
+              "z": -5.96,
+              "wallHeightToNext": 0,
+              "skirtHeightToNext": 3.4
+            }
+          ]
+        },
+        {
+          "id": "ap-h5-mesa",
+          "position": [
+            0,
+            1.44,
+            3.7
+          ],
+          "surface": "rough",
+          "thickness": 4.8,
+          "vertices": [
+            {
+              "x": 2.94,
+              "z": 0,
+              "wallHeightToNext": 0,
+              "skirtHeightToNext": 4.8
+            },
+            {
+              "x": 1.99,
+              "z": 1.77,
+              "wallHeightToNext": 0,
+              "skirtHeightToNext": 4.8
+            },
+            {
+              "x": 0,
+              "z": 2.36,
+              "wallHeightToNext": 0,
+              "skirtHeightToNext": 4.8
+            },
+            {
+              "x": -2.15,
+              "z": 1.92,
+              "wallHeightToNext": 0,
+              "skirtHeightToNext": 4.8
+            },
+            {
+              "x": -2.57,
+              "z": 0,
+              "wallHeightToNext": 0,
+              "skirtHeightToNext": 4.8
+            },
+            {
+              "x": -2.07,
+              "z": -1.85,
+              "wallHeightToNext": 0,
+              "skirtHeightToNext": 4.8
+            },
+            {
+              "x": 0,
+              "z": -2.52,
+              "wallHeightToNext": 0,
+              "skirtHeightToNext": 4.8
+            },
+            {
+              "x": 1.86,
+              "z": -1.66,
+              "wallHeightToNext": 0,
+              "skirtHeightToNext": 4.8
+            }
+          ]
+        },
+        {
+          "id": "ap-h5-upper",
+          "position": [
+            0,
+            1.5,
+            3.5
+          ],
+          "surface": "fairway",
+          "thickness": 0.4,
+          "bumperHeight": 0.12,
+          "bumperMaterial": "wood_bumper",
+          "vertices": [
+            {
+              "x": -1.3,
+              "z": 1.4,
+              "wallHeightToNext": 0.12,
+              "skirtHeightToNext": 0.4
+            },
+            {
+              "x": 1.3,
+              "z": 1.4,
+              "wallHeightToNext": 0.12,
+              "skirtHeightToNext": 0.4
+            },
+            {
+              "x": 1.3,
+              "z": -1.4,
+              "wallHeightToNext": 0.12,
+              "skirtHeightToNext": 0.4
+            },
+            {
+              "x": -1.3,
+              "z": -1.4,
+              "wallHeightToNext": 0.12,
+              "skirtHeightToNext": 0.4
+            }
+          ]
+        },
+        {
+          "id": "ap-h5-lower",
+          "position": [
+            1.6,
+            0,
+            -3.9
+          ],
+          "surface": "fairway",
+          "thickness": 0.45,
+          "bumperHeight": 0.12,
+          "bumperMaterial": "wood_bumper",
+          "vertices": [
+            {
+              "x": -1.7,
+              "z": 1.7,
+              "wallHeightToNext": 0.12,
+              "skirtHeightToNext": 0.45
+            },
+            {
+              "x": 1.7,
+              "z": 1.7,
+              "wallHeightToNext": 0.12,
+              "skirtHeightToNext": 0.45
+            },
+            {
+              "x": 1.7,
+              "z": -1.7,
+              "wallHeightToNext": 0.12,
+              "skirtHeightToNext": 0.45
+            },
+            {
+              "x": -1.7,
+              "z": -1.7,
+              "wallHeightToNext": 0.12,
+              "skirtHeightToNext": 0.45
+            }
+          ]
+        }
+      ],
+      "elevationNodes": [
+        {
+          "x": -4.2,
+          "z": -1,
+          "radius": 3.4,
+          "deltaY": 1.3,
+          "falloff": "smoothstep",
+          "affectGreen": false,
+          "affectIsland": true
+        },
+        {
+          "x": 5,
+          "z": 1.2,
+          "radius": 3.2,
+          "deltaY": 1.15,
+          "falloff": "smoothstep",
+          "affectGreen": false,
+          "affectIsland": true
+        }
+      ],
+      "obstacles": [],
+      "props": [
+        {
+          "id": "ap-h5-b1",
+          "kind": "boulder",
+          "position": [
+            -1.1,
+            0.25,
+            0.2
+          ],
+          "scale": [
+            1.8,
+            1.6,
+            1.8
+          ],
+          "color": "#64748b"
+        },
+        {
+          "id": "ap-h5-b2",
+          "kind": "boulder",
+          "position": [
+            2.2,
+            0.15,
+            0.4
+          ],
+          "scale": [
+            1.6,
+            1.5,
+            1.5
+          ],
+          "color": "#64748b"
+        },
+        {
+          "id": "ap-h5-sp1",
+          "kind": "snow_pine",
+          "position": [
+            -4.6,
+            0.85,
+            -1.8
+          ],
+          "scale": 1.35
+        },
+        {
+          "id": "ap-h5-sp2",
+          "kind": "snow_pine",
+          "position": [
+            5.1,
+            0.75,
+            1.6
+          ],
+          "scale": 1.25
+        },
+        {
+          "id": "ap-h5-sp3",
+          "kind": "snow_pine",
+          "position": [
+            4.8,
+            -0.05,
+            -4.2
+          ],
+          "scale": 1.1
+        }
+      ]
+    },
+    {
+      "id": "ap-h6",
+      "name": "6. Ice Rink Ricochet",
+      "par": 3,
+      "oobMinY": -3.5,
+      "tee": {
+        "position": [
+          0,
+          0,
+          4.4
+        ],
+        "yawDeg": 0
+      },
+      "cups": [
+        {
+          "id": "ap-h6-cup",
+          "position": [
+            0,
+            0,
+            -4.2
+          ],
+          "flagColor": "#38bdf8"
+        }
+      ],
+      "pieces": [],
+      "splines": [],
+      "polygons": [
+        {
+          "id": "ap-h6-island",
+          "position": [
+            0,
+            -0.08,
+            0
+          ],
+          "surface": "rough",
+          "thickness": 3.4,
+          "vertices": [
+            {
+              "x": 10.83,
+              "z": 0,
+              "wallHeightToNext": 0,
+              "skirtHeightToNext": 3.4
+            },
+            {
+              "x": 8.52,
+              "z": 6.19,
+              "wallHeightToNext": 0,
+              "skirtHeightToNext": 3.4
+            },
+            {
+              "x": 3.12,
+              "z": 9.61,
+              "wallHeightToNext": 0,
+              "skirtHeightToNext": 3.4
+            },
+            {
+              "x": -3.45,
+              "z": 10.62,
+              "wallHeightToNext": 0,
+              "skirtHeightToNext": 3.4
+            },
+            {
+              "x": -7.83,
+              "z": 5.69,
+              "wallHeightToNext": 0,
+              "skirtHeightToNext": 3.4
+            },
+            {
+              "x": -11.32,
+              "z": 0,
+              "wallHeightToNext": 0,
+              "skirtHeightToNext": 3.4
+            },
+            {
+              "x": -7.97,
+              "z": -5.79,
+              "wallHeightToNext": 0,
+              "skirtHeightToNext": 3.4
+            },
+            {
+              "x": -3.36,
+              "z": -10.33,
+              "wallHeightToNext": 0,
+              "skirtHeightToNext": 3.4
+            },
+            {
+              "x": 3.24,
+              "z": -9.98,
+              "wallHeightToNext": 0,
+              "skirtHeightToNext": 3.4
+            },
+            {
+              "x": 8.21,
+              "z": -5.96,
+              "wallHeightToNext": 0,
+              "skirtHeightToNext": 3.4
+            }
+          ]
+        },
+        {
+          "id": "ap-h6-diamond",
+          "position": [
+            0,
+            0,
+            0
+          ],
+          "surface": "fairway",
+          "thickness": 0.4,
+          "bumperMaterial": "stone",
+          "vertices": [
+            {
+              "x": -1.4,
+              "z": 5.2,
+              "wallHeightToNext": 0.14,
+              "skirtHeightToNext": 0.4
+            },
+            {
+              "x": 1.4,
+              "z": 5.2,
+              "wallHeightToNext": 0.14,
+              "skirtHeightToNext": 0.4
+            },
+            {
+              "x": 3.6,
+              "z": 0,
+              "wallHeightToNext": 0.14,
+              "skirtHeightToNext": 0.4
+            },
+            {
+              "x": 1.6,
+              "z": -5,
+              "wallHeightToNext": 0.14,
+              "skirtHeightToNext": 0.4
+            },
+            {
+              "x": -1.6,
+              "z": -5,
+              "wallHeightToNext": 0.14,
+              "skirtHeightToNext": 0.4
+            },
+            {
+              "x": -3.6,
+              "z": 0,
+              "wallHeightToNext": 0.14,
+              "skirtHeightToNext": 0.4
+            }
+          ]
+        },
+        {
+          "id": "ap-h6-ice-sheet",
+          "position": [
+            0,
+            0,
+            0
+          ],
+          "surface": "ice",
+          "thickness": 0,
+          "vertices": [
+            {
+              "x": -2.9,
+              "z": 0
+            },
+            {
+              "x": 0,
+              "z": 3.2
+            },
+            {
+              "x": 2.9,
+              "z": 0
+            },
+            {
+              "x": 0,
+              "z": -3
+            }
+          ]
+        }
+      ],
+      "obstacles": [
+        {
+          "id": "ap-h6-c1",
+          "kind": "bumper_block",
+          "position": [
+            0,
+            0,
+            0.2
+          ],
+          "yawDeg": 45,
+          "size": [
+            1.4,
+            0.18,
+            0.18
+          ],
+          "material": "wood_bumper"
+        },
+        {
+          "id": "ap-h6-r1",
+          "kind": "bounce_rock",
+          "position": [
+            -1.5,
+            0,
+            -1.6
+          ],
+          "yawDeg": 0,
+          "radius": 0.3,
+          "height": 0.25,
+          "material": "stone"
+        },
+        {
+          "id": "ap-h6-r2",
+          "kind": "bounce_rock",
+          "position": [
+            1.5,
+            0,
+            -1.6
+          ],
+          "yawDeg": 0,
+          "radius": 0.3,
+          "height": 0.25,
+          "material": "stone"
+        }
+      ],
+      "props": [
+        {
+          "id": "ap-h6-sp1",
+          "kind": "snow_pine",
+          "position": [
+            -5.6,
+            -0.05,
+            3.2
+          ],
+          "scale": 1.2
+        },
+        {
+          "id": "ap-h6-sp2",
+          "kind": "snow_pine",
+          "position": [
+            5.6,
+            -0.05,
+            3
+          ],
+          "scale": 1.3
+        },
+        {
+          "id": "ap-h6-sp3",
+          "kind": "snow_pine",
+          "position": [
+            -5.4,
+            -0.05,
+            -3.4
+          ],
+          "scale": 1.15
+        },
+        {
+          "id": "ap-h6-sp4",
+          "kind": "snow_pine",
+          "position": [
+            5.4,
+            -0.05,
+            -3.2
+          ],
+          "scale": 1.25
+        }
+      ]
+    },
+    {
+      "id": "ap-h7",
+      "name": "7. Timber Mill Pass",
+      "par": 4,
+      "oobMinY": -3.5,
+      "tee": {
+        "position": [
+          0,
+          0,
+          5.2
+        ],
+        "yawDeg": 0
+      },
+      "cups": [
+        {
+          "id": "ap-h7-cup",
+          "position": [
+            0,
+            0.55,
+            -5.2
+          ],
+          "flagColor": "#38bdf8"
+        }
+      ],
+      "pieces": [
+        {
+          "id": "ap-h7-start",
+          "kind": "straight",
+          "position": [
+            0,
+            0,
+            6
+          ],
+          "yawDeg": 0,
+          "length": 4,
+          "width": 2.2,
+          "bumperBack": true,
+          "bumperFront": false,
+          "bumperLeft": true,
+          "bumperRight": true
+        },
+        {
+          "id": "ap-h7-ramp",
+          "kind": "ramp",
+          "position": [
+            0,
+            0,
+            2
+          ],
+          "yawDeg": 0,
+          "length": 3.4,
+          "width": 2.2,
+          "deltaY": 0.55,
+          "bumperBack": false,
+          "bumperFront": false,
+          "bumperLeft": true,
+          "bumperRight": true
+        },
+        {
+          "id": "ap-h7-end",
+          "kind": "straight",
+          "position": [
+            0,
+            0.55,
+            -1.4
+          ],
+          "yawDeg": 0,
+          "length": 4.8,
+          "width": 2.8,
+          "bumperBack": false,
+          "bumperFront": true,
+          "bumperLeft": true,
+          "bumperRight": true
+        }
+      ],
+      "splines": [],
+      "polygons": [
+        {
+          "id": "ap-h7-island",
+          "position": [
+            0,
+            -0.08,
+            0
+          ],
+          "surface": "rough",
+          "thickness": 3.4,
+          "vertices": [
+            {
+              "x": 11.34,
+              "z": 0,
+              "wallHeightToNext": 0,
+              "skirtHeightToNext": 3.4
+            },
+            {
+              "x": 8.93,
+              "z": 6.78,
+              "wallHeightToNext": 0,
+              "skirtHeightToNext": 3.4
+            },
+            {
+              "x": 3.27,
+              "z": 10.53,
+              "wallHeightToNext": 0,
+              "skirtHeightToNext": 3.4
+            },
+            {
+              "x": -3.62,
+              "z": 11.64,
+              "wallHeightToNext": 0,
+              "skirtHeightToNext": 3.4
+            },
+            {
+              "x": -8.2,
+              "z": 6.23,
+              "wallHeightToNext": 0,
+              "skirtHeightToNext": 3.4
+            },
+            {
+              "x": -11.86,
+              "z": 0,
+              "wallHeightToNext": 0,
+              "skirtHeightToNext": 3.4
+            },
+            {
+              "x": -8.35,
+              "z": -6.34,
+              "wallHeightToNext": 0,
+              "skirtHeightToNext": 3.4
+            },
+            {
+              "x": -3.52,
+              "z": -11.32,
+              "wallHeightToNext": 0,
+              "skirtHeightToNext": 3.4
+            },
+            {
+              "x": 3.4,
+              "z": -10.93,
+              "wallHeightToNext": 0,
+              "skirtHeightToNext": 3.4
+            },
+            {
+              "x": 8.6,
+              "z": -6.53,
+              "wallHeightToNext": 0,
+              "skirtHeightToNext": 3.4
+            }
+          ]
+        },
+        {
+          "id": "ap-h7-ice",
+          "position": [
+            0,
+            0.55,
+            -3.2
+          ],
+          "surface": "ice",
+          "thickness": 0,
+          "vertices": [
+            {
+              "x": -1.1,
+              "z": 0.9
+            },
+            {
+              "x": 1.1,
+              "z": 0.9
+            },
+            {
+              "x": 1.1,
+              "z": -0.9
+            },
+            {
+              "x": -1.1,
+              "z": -0.9
+            }
+          ]
+        }
+      ],
+      "obstacles": [
+        {
+          "id": "ap-h7-mill",
+          "kind": "rotating_windmill",
+          "position": [
+            0,
+            0.55,
+            -1.6
+          ],
+          "yawDeg": 0,
+          "speed": 1.15
+        }
+      ],
+      "props": [
+        {
+          "id": "ap-h7-sp1",
+          "kind": "snow_pine",
+          "position": [
+            -4.8,
+            -0.05,
+            4
+          ],
+          "scale": 1.25
+        },
+        {
+          "id": "ap-h7-sp2",
+          "kind": "snow_pine",
+          "position": [
+            4.8,
+            -0.05,
+            3.8
+          ],
+          "scale": 1.2
+        },
+        {
+          "id": "ap-h7-sp3",
+          "kind": "snow_pine",
+          "position": [
+            -5.2,
+            -0.05,
+            -3.5
+          ],
+          "scale": 1.35
+        },
+        {
+          "id": "ap-h7-sp4",
+          "kind": "snow_pine",
+          "position": [
+            5.2,
+            -0.05,
+            -3.8
+          ],
+          "scale": 1.3
+        },
+        {
+          "id": "ap-h7-l1",
+          "kind": "lantern",
+          "position": [
+            -1.8,
+            0.55,
+            -1.6
+          ]
+        },
+        {
+          "id": "ap-h7-l2",
+          "kind": "lantern",
+          "position": [
+            1.8,
+            0.55,
+            -1.6
+          ]
+        }
+      ]
+    },
+    {
+      "id": "ap-h8",
+      "name": "8. Summit Switchback",
+      "par": 4,
+      "oobMinY": -4,
+      "tee": {
+        "position": [
+          -3.2,
+          0.8,
+          4.5
+        ],
+        "yawDeg": 0
+      },
+      "cups": [
+        {
+          "id": "ap-h8-cup",
+          "position": [
+            3.2,
+            1.35,
+            -4.6
+          ],
+          "flagColor": "#38bdf8"
+        }
+      ],
+      "pieces": [],
+      "splines": [
+        {
+          "id": "ap-h8-ledge",
+          "profile": "cliff_ledge",
+          "surface": "fairway",
+          "bumperMaterial": "stone",
+          "samplesPerSegment": 14,
+          "thickness": 3.8,
+          "startCapBumper": true,
+          "endCapBumper": true,
+          "points": [
+            {
+              "position": [
+                -3.2,
+                0.8,
+                5.1
+              ],
+              "width": 2,
+              "bankDeg": 0,
+              "leftBumper": true,
+              "rightBumper": true
+            },
+            {
+              "position": [
+                -2.6,
+                0.95,
+                1.5
+              ],
+              "width": 2,
+              "bankDeg": 6,
+              "leftBumper": true,
+              "rightBumper": true
+            },
+            {
+              "position": [
+                1.6,
+                1.15,
+                0
+              ],
+              "width": 2.1,
+              "bankDeg": -6,
+              "leftBumper": true,
+              "rightBumper": true
+            },
+            {
+              "position": [
+                3.2,
+                1.35,
+                -2.5
+              ],
+              "width": 2.2,
+              "bankDeg": 0,
+              "leftBumper": true,
+              "rightBumper": true
+            },
+            {
+              "position": [
+                3.2,
+                1.35,
+                -5.4
+              ],
+              "width": 2.5,
+              "bankDeg": 0,
+              "leftBumper": true,
+              "rightBumper": true
+            }
+          ]
+        }
+      ],
+      "polygons": [
+        {
+          "id": "ap-h8-island",
+          "position": [
+            0,
+            -0.35,
+            0
+          ],
+          "surface": "rough",
+          "thickness": 3.6,
+          "vertices": [
+            {
+              "x": 11.86,
+              "z": 0,
+              "wallHeightToNext": 0,
+              "skirtHeightToNext": 3.6
+            },
+            {
+              "x": 9.33,
+              "z": 6.49,
+              "wallHeightToNext": 0,
+              "skirtHeightToNext": 3.6
+            },
+            {
+              "x": 3.42,
+              "z": 10.07,
+              "wallHeightToNext": 0,
+              "skirtHeightToNext": 3.6
+            },
+            {
+              "x": -3.78,
+              "z": 11.13,
+              "wallHeightToNext": 0,
+              "skirtHeightToNext": 3.6
+            },
+            {
+              "x": -8.57,
+              "z": 5.96,
+              "wallHeightToNext": 0,
+              "skirtHeightToNext": 3.6
+            },
+            {
+              "x": -12.39,
+              "z": 0,
+              "wallHeightToNext": 0,
+              "skirtHeightToNext": 3.6
+            },
+            {
+              "x": -8.72,
+              "z": -6.06,
+              "wallHeightToNext": 0,
+              "skirtHeightToNext": 3.6
+            },
+            {
+              "x": -3.68,
+              "z": -10.83,
+              "wallHeightToNext": 0,
+              "skirtHeightToNext": 3.6
+            },
+            {
+              "x": 3.55,
+              "z": -10.45,
+              "wallHeightToNext": 0,
+              "skirtHeightToNext": 3.6
+            },
+            {
+              "x": 8.99,
+              "z": -6.25,
+              "wallHeightToNext": 0,
+              "skirtHeightToNext": 3.6
+            }
+          ]
+        },
+        {
+          "id": "ap-h8-ice-mid",
+          "position": [
+            0,
+            1.05,
+            0.6
+          ],
+          "surface": "ice",
+          "thickness": 0,
+          "vertices": [
+            {
+              "x": -1.4,
+              "z": 0.7
+            },
+            {
+              "x": 1.4,
+              "z": 0.7
+            },
+            {
+              "x": 1.4,
+              "z": -0.7
+            },
+            {
+              "x": -1.4,
+              "z": -0.7
+            }
+          ]
+        }
+      ],
+      "obstacles": [
+        {
+          "id": "ap-h8-r1",
+          "kind": "bounce_rock",
+          "position": [
+            2.5,
+            1.35,
+            -3.5
+          ],
+          "yawDeg": 0,
+          "radius": 0.28,
+          "height": 0.24,
+          "material": "stone"
+        }
+      ],
+      "props": [
+        {
+          "id": "ap-h8-sp1",
+          "kind": "snow_pine",
+          "position": [
+            -6.4,
+            -0.3,
+            2.2
+          ],
+          "scale": 1.45
+        },
+        {
+          "id": "ap-h8-sp2",
+          "kind": "snow_pine",
+          "position": [
+            -5.8,
+            -0.3,
+            -3.2
+          ],
+          "scale": 1.35
+        },
+        {
+          "id": "ap-h8-sp3",
+          "kind": "snow_pine",
+          "position": [
+            6.8,
+            -0.3,
+            -2
+          ],
+          "scale": 1.4
+        },
+        {
+          "id": "ap-h8-b1",
+          "kind": "boulder",
+          "position": [
+            -1.2,
+            -0.3,
+            -4.2
+          ],
+          "scale": [
+            2.2,
+            2,
+            2
+          ],
+          "color": "#64748b"
+        }
+      ]
+    },
+    {
+      "id": "ap-h9",
+      "name": "9. Frostbite Finale",
+      "par": 4,
+      "oobMinY": -4,
+      "tee": {
+        "position": [
+          -2.8,
+          1.8,
+          5.2
+        ],
+        "yawDeg": 0
+      },
+      "cups": [
+        {
+          "id": "ap-h9-cup",
+          "position": [
+            2.4,
+            0,
+            -5
+          ],
+          "flagColor": "#38bdf8"
+        }
+      ],
+      "pieces": [],
+      "splines": [
+        {
+          "id": "ap-h9-chute",
+          "profile": "half_pipe",
+          "surface": "ice",
+          "bumperMaterial": "stone",
+          "samplesPerSegment": 14,
+          "startCapBumper": false,
+          "endCapBumper": false,
+          "points": [
+            {
+              "position": [
+                -2.8,
+                1.8,
+                1.4
+              ],
+              "width": 1.25
+            },
+            {
+              "position": [
+                -1.4,
+                1.15,
+                -0.3
+              ],
+              "width": 1.25
+            },
+            {
+              "position": [
+                1.2,
+                0.5,
+                -1.2
+              ],
+              "width": 1.25
+            },
+            {
+              "position": [
+                2.4,
+                0,
+                -2.6
+              ],
+              "width": 1.25
+            }
+          ]
+        }
+      ],
+      "polygons": [
+        {
+          "id": "ap-h9-island",
+          "position": [
+            0,
+            -0.1,
+            0
+          ],
+          "surface": "rough",
+          "thickness": 3.6,
+          "vertices": [
+            {
+              "x": 12.37,
+              "z": 0,
+              "wallHeightToNext": 0,
+              "skirtHeightToNext": 3.6
+            },
+            {
+              "x": 9.74,
+              "z": 7.08,
+              "wallHeightToNext": 0,
+              "skirtHeightToNext": 3.6
+            },
+            {
+              "x": 3.57,
+              "z": 10.99,
+              "wallHeightToNext": 0,
+              "skirtHeightToNext": 3.6
+            },
+            {
+              "x": -3.95,
+              "z": 12.14,
+              "wallHeightToNext": 0,
+              "skirtHeightToNext": 3.6
+            },
+            {
+              "x": -8.95,
+              "z": 6.5,
+              "wallHeightToNext": 0,
+              "skirtHeightToNext": 3.6
+            },
+            {
+              "x": -12.93,
+              "z": 0,
+              "wallHeightToNext": 0,
+              "skirtHeightToNext": 3.6
+            },
+            {
+              "x": -9.1,
+              "z": -6.61,
+              "wallHeightToNext": 0,
+              "skirtHeightToNext": 3.6
+            },
+            {
+              "x": -3.84,
+              "z": -11.81,
+              "wallHeightToNext": 0,
+              "skirtHeightToNext": 3.6
+            },
+            {
+              "x": 3.71,
+              "z": -11.4,
+              "wallHeightToNext": 0,
+              "skirtHeightToNext": 3.6
+            },
+            {
+              "x": 9.38,
+              "z": -6.82,
+              "wallHeightToNext": 0,
+              "skirtHeightToNext": 3.6
+            }
+          ]
+        },
+        {
+          "id": "ap-h9-mesa",
+          "position": [
+            -2.9,
+            1.74,
+            3.8
+          ],
+          "surface": "rough",
+          "thickness": 5.2,
+          "vertices": [
+            {
+              "x": 2.94,
+              "z": 0,
+              "wallHeightToNext": 0,
+              "skirtHeightToNext": 5.2
+            },
+            {
+              "x": 1.99,
+              "z": 2.27,
+              "wallHeightToNext": 0,
+              "skirtHeightToNext": 5.2
+            },
+            {
+              "x": 0,
+              "z": 3.02,
+              "wallHeightToNext": 0,
+              "skirtHeightToNext": 5.2
+            },
+            {
+              "x": -2.15,
+              "z": 2.46,
+              "wallHeightToNext": 0,
+              "skirtHeightToNext": 5.2
+            },
+            {
+              "x": -2.57,
+              "z": 0,
+              "wallHeightToNext": 0,
+              "skirtHeightToNext": 5.2
+            },
+            {
+              "x": -2.07,
+              "z": -2.37,
+              "wallHeightToNext": 0,
+              "skirtHeightToNext": 5.2
+            },
+            {
+              "x": 0,
+              "z": -3.23,
+              "wallHeightToNext": 0,
+              "skirtHeightToNext": 5.2
+            },
+            {
+              "x": 1.86,
+              "z": -2.12,
+              "wallHeightToNext": 0,
+              "skirtHeightToNext": 5.2
+            }
+          ]
+        },
+        {
+          "id": "ap-h9-top",
+          "position": [
+            -2.8,
+            1.8,
+            3.6
+          ],
+          "surface": "fairway",
+          "thickness": 0.45,
+          "bumperHeight": 0.12,
+          "bumperMaterial": "stone",
+          "vertices": [
+            {
+              "x": -1.6,
+              "z": 2.2,
+              "wallHeightToNext": 0.12,
+              "skirtHeightToNext": 0.45
+            },
+            {
+              "x": 1.6,
+              "z": 2.2,
+              "wallHeightToNext": 0.12,
+              "skirtHeightToNext": 0.45
+            },
+            {
+              "x": 1.6,
+              "z": -2.2,
+              "wallHeightToNext": 0.12,
+              "skirtHeightToNext": 0.45
+            },
+            {
+              "x": -1.6,
+              "z": -2.2,
+              "wallHeightToNext": 0.12,
+              "skirtHeightToNext": 0.45
+            }
+          ]
+        },
+        {
+          "id": "ap-h9-bot",
+          "position": [
+            2.4,
+            0,
+            -4.6
+          ],
+          "surface": "fairway",
+          "thickness": 0.45,
+          "bumperHeight": 0.12,
+          "bumperMaterial": "wood_bumper",
+          "vertices": [
+            {
+              "x": -2.1,
+              "z": 2,
+              "wallHeightToNext": 0.12,
+              "skirtHeightToNext": 0.45
+            },
+            {
+              "x": 2.1,
+              "z": 2,
+              "wallHeightToNext": 0.12,
+              "skirtHeightToNext": 0.45
+            },
+            {
+              "x": 2.1,
+              "z": -2,
+              "wallHeightToNext": 0.12,
+              "skirtHeightToNext": 0.45
+            },
+            {
+              "x": -2.1,
+              "z": -2,
+              "wallHeightToNext": 0.12,
+              "skirtHeightToNext": 0.45
+            }
+          ],
+          "fillMaterial": "ice",
+          "fillElevation": -0.18
+        }
+      ],
+      "elevationNodes": [
+        {
+          "x": 2.4,
+          "z": -4.2,
+          "radius": 1.6,
+          "deltaY": -0.34,
+          "falloff": "smoothstep",
+          "affectGreen": true,
+          "affectIsland": true
+        },
+        {
+          "x": -6.2,
+          "z": -2,
+          "radius": 3.5,
+          "deltaY": 1.4,
+          "falloff": "smoothstep",
+          "affectGreen": false,
+          "affectIsland": true
+        }
+      ],
+      "obstacles": [
+        {
+          "id": "ap-h9-gate",
+          "kind": "sliding_gate",
+          "position": [
+            -2.8,
+            1.8,
+            3.2
+          ],
+          "yawDeg": 0,
+          "pointA": [
+            -4.2,
+            1.8,
+            3.2
+          ],
+          "pointB": [
+            -1.4,
+            1.8,
+            3.2
+          ],
+          "gateRatio": 0.4,
+          "speed": 1.45
+        }
+      ],
+      "props": [
+        {
+          "id": "ap-h9-pav",
+          "kind": "clubhouse_pavilion",
+          "position": [
+            2.4,
+            -0.08,
+            -8.5
+          ],
+          "yawDeg": 0,
+          "scale": 0.9
+        },
+        {
+          "id": "ap-h9-sp1",
+          "kind": "snow_pine",
+          "position": [
+            -6.4,
+            0.8,
+            -2.5
+          ],
+          "scale": 1.4
+        },
+        {
+          "id": "ap-h9-sp2",
+          "kind": "snow_pine",
+          "position": [
+            6.4,
+            -0.05,
+            -4
+          ],
+          "scale": 1.3
+        },
+        {
+          "id": "ap-h9-sp3",
+          "kind": "snow_pine",
+          "position": [
+            6,
+            -0.05,
+            2.5
+          ],
+          "scale": 1.2
+        },
+        {
+          "id": "ap-h9-l1",
+          "kind": "lantern",
+          "position": [
+            0.1,
+            0,
+            -5.8
+          ]
+        },
+        {
+          "id": "ap-h9-l2",
+          "kind": "lantern",
+          "position": [
+            4.7,
+            0,
+            -5.8
+          ]
+        }
+      ]
+    }
+  ],
+  "updatedAt": 1734750000000
+}

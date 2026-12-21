@@ -17,7 +17,11 @@ import {
 
 describe('Built-in course catalog & official/featured folder auto-discovery', () => {
   it('validates and compiles the Clubhouse JSON and every discovered official/featured course', () => {
-    expect(OFFICIAL_COURSES.length).toBeGreaterThanOrEqual(1);
+    expect(OFFICIAL_COURSES.length).toBeGreaterThanOrEqual(3);
+    const officialIds = OFFICIAL_COURSES.map((c) => c.id);
+    expect(officialIds).toContain('coastal-breeze');
+    expect(officialIds).toContain('alpine-peaks');
+    expect(officialIds).toContain('sunset-canyon');
     expect(BUILTIN_COURSES.length).toBe(
       OFFICIAL_COURSES.length + FEATURED_COURSES.length
     );

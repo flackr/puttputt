@@ -9,6 +9,8 @@ import {
   type HoleDefinition,
   type ObstacleKind,
   type PropKind,
+  type SplineProfileKind,
+  type WeatherEffectKind,
 } from '../course/schema.ts';
 import {
   COURSE_THEMES,
@@ -112,6 +114,8 @@ export interface DesignerSnapshot {
   activeHoleIndex: number;
   tool: DesignerToolMode;
   piecePreset: PiecePresetId;
+  splineProfile: SplineProfileKind;
+  splineEntryHole: boolean;
   polygonPreset: PolygonPresetId;
   polygonDrawMode: 'draw' | 'preset';
   polygonCurveEdge: boolean;
@@ -122,6 +126,8 @@ export interface DesignerSnapshot {
   propKind: PropKind;
   sculptDeltaY: number;
   sculptRadius: number;
+  sculptAffectGreen: boolean;
+  sculptAffectIsland: boolean;
   gridSnap: number; // 0 = off, 0.25 or 0.5 m
   socketSnap: boolean;
   selection: DesignerSelection | null;
@@ -149,6 +155,8 @@ export class CourseDesignerEngine {
   private activeHoleIndex = 0;
   private tool: DesignerToolMode = 'select';
   private piecePreset: PiecePresetId = 'straight';
+  private splineProfile: SplineProfileKind = 'flat';
+  private splineEntryHole = false;
   private polygonPreset: PolygonPresetId = 'fairway_green';
   private polygonDrawMode: 'draw' | 'preset' = 'draw';
   private polygonCurveEdge = false;
@@ -160,6 +168,8 @@ export class CourseDesignerEngine {
   private propKind: PropKind = 'palm_tree';
   private sculptDeltaY = 0.24;
   private sculptRadius = 1.15;
+  private sculptAffectGreen = true;
+  private sculptAffectIsland = false;
   private gridSnap = 0.25;
   private socketSnap = true;
   private selection: DesignerSelection | null = null;
@@ -208,6 +218,8 @@ export class CourseDesignerEngine {
       activeHoleIndex: this.activeHoleIndex,
       tool: this.tool,
       piecePreset: this.piecePreset,
+      splineProfile: this.splineProfile,
+      splineEntryHole: this.splineEntryHole,
       polygonPreset: this.polygonPreset,
       polygonDrawMode: this.polygonDrawMode,
       polygonCurveEdge: this.polygonCurveEdge,
@@ -227,6 +239,8 @@ export class CourseDesignerEngine {
       propKind: this.propKind,
       sculptDeltaY: this.sculptDeltaY,
       sculptRadius: this.sculptRadius,
+      sculptAffectGreen: this.sculptAffectGreen,
+      sculptAffectIsland: this.sculptAffectIsland,
       gridSnap: this.gridSnap,
       socketSnap: this.socketSnap,
       selection: this.selection ? { ...this.selection } : null,
@@ -376,9 +390,23 @@ export class CourseDesignerEngine {
     this.emit(false);
   }
 
-  setSculptBrush(deltaY: number, radius: number): void {
+  setSplineProfile(profile: SplineProfileKind, entryHole = false): void {
+    this.splineProfile = profile;
+    this.splineEntryHole = profile === 'tube' && entryHole;
+    this.tool = 'place_spline';
+    this.emit(false);
+  }
+
+  setSculptBrush(
+    deltaY: number,
+    radius: number,
+    affectGreen?: boolean,
+    affectIsland?: boolean
+  ): void {
     this.sculptDeltaY = Math.max(-0.8, Math.min(0.8, deltaY));
     this.sculptRadius = Math.max(0.4, Math.min(3.5, radius));
+    if (affectGreen !== undefined) this.sculptAffectGreen = affectGreen;
+    if (affectIsland !== undefined) this.sculptAffectIsland = affectIsland;
     this.emit(false);
   }
 
@@ -511,6 +539,7 @@ export class CourseDesignerEngine {
     description?: string;
     theme?: CourseThemeId;
     waterLevel?: number;
+    weather?: WeatherEffectKind;
   }): void {
     this.mutateCourse((course) => {
       if (typeof partial.name === 'string' && partial.name.trim()) {
@@ -525,6 +554,9 @@ export class CourseDesignerEngine {
       }
       if (typeof partial.waterLevel === 'number' && Number.isFinite(partial.waterLevel)) {
         course.environment.waterLevel = partial.waterLevel;
+      }
+      if (partial.weather === 'none' || partial.weather === 'snow') {
+        course.environment.weather = partial.weather;
       }
     });
   }
@@ -674,8 +706,10 @@ export class CourseDesignerEngine {
         }
       }
 
-      const created = createSplineAt(pt);
-      if (this.socketSnap) {
+      const created = createSplineAt(pt, this.splineProfile, {
+        entryHole: this.splineEntryHole,
+      });
+      if (this.socketSnap && !this.splineEntryHole) {
         const match = findNearestSocket(hole, [worldPos[0], worldPos[2]], 1.45);
         if (match) {
           snapSplineStartToSocket(created, match, hole);
@@ -952,7 +986,9 @@ export class CourseDesignerEngine {
         this.snapScalar(worldPos[2]),
         this.sculptDeltaY,
         this.sculptRadius,
-        'smoothstep'
+        'smoothstep',
+        this.sculptAffectGreen,
+        this.sculptAffectIsland
       );
       this.selection = {
         kind: 'hole_elevation',
@@ -1372,6 +1408,26 @@ export class CourseDesignerEngine {
               sp.endCapBumper = false;
             }
           }
+          const profile = str('profile');
+          if (
+            profile === 'flat' ||
+            profile === 'half_pipe' ||
+            profile === 'tube' ||
+            profile === 'cliff_ledge'
+          ) {
+            sp.profile = profile;
+          }
+          const entryHole = bool('entryHole');
+          if (entryHole !== undefined) {
+            sp.entryHole = entryHole;
+            if (entryHole && !sp.entryHoleRadius) {
+              sp.entryHoleRadius = 0.078;
+            }
+          }
+          const entryHoleRadius = num('entryHoleRadius');
+          if (entryHoleRadius !== undefined) {
+            sp.entryHoleRadius = Math.max(0.055, Math.min(0.16, entryHoleRadius));
+          }
           if (sel.kind === 'spline_point' && sel.subIndex !== undefined) {
             const pt = sp.points[sel.subIndex];
             if (pt) {
@@ -1385,7 +1441,10 @@ export class CourseDesignerEngine {
               if (x !== undefined) pt.position[0] = x;
               if (y !== undefined) pt.position[1] = y;
               if (z !== undefined) pt.position[2] = z;
-              if (width !== undefined) pt.width = Math.max(0.6, width);
+              if (width !== undefined) {
+                const minW = sp.profile === 'tube' ? 0.36 : 0.6;
+                pt.width = Math.max(minW, width);
+              }
               if (bankDeg !== undefined) pt.bankDeg = Math.max(-30, Math.min(30, bankDeg));
               if (leftBumper !== undefined) pt.leftBumper = leftBumper;
               if (rightBumper !== undefined) pt.rightBumper = rightBumper;
@@ -1415,11 +1474,13 @@ export class CourseDesignerEngine {
             const thickness = num('thickness');
             const bumperHeight = num('bumperHeight');
             const surface = str('surface');
+            const fillMaterial = str('fillMaterial');
+            const fillElevation = num('fillElevation');
             if (x !== undefined) poly.position[0] = x;
             if (y !== undefined) poly.position[1] = y;
             if (z !== undefined) poly.position[2] = z;
             if (thickness !== undefined) {
-              poly.thickness = Math.max(0, Math.min(4.0, thickness));
+              poly.thickness = Math.max(0, Math.min(12.0, thickness));
             }
             if (bumperHeight !== undefined) {
               poly.bumperHeight = Math.max(0, Math.min(1.2, bumperHeight));
@@ -1429,6 +1490,18 @@ export class CourseDesignerEngine {
               if (surface === 'sand' || surface === 'ice' || surface === 'boost') {
                 poly.thickness = 0;
               }
+            }
+            if (fillMaterial === 'none') {
+              delete poly.fillMaterial;
+              delete poly.fillElevation;
+            } else if (fillMaterial === 'water' || fillMaterial === 'ice') {
+              poly.fillMaterial = fillMaterial;
+              if (typeof poly.fillElevation !== 'number') {
+                poly.fillElevation = Number((poly.position[1] - 0.18).toFixed(3));
+              }
+            }
+            if (fillElevation !== undefined) {
+              poly.fillElevation = Number(fillElevation.toFixed(3));
             }
           } else if (sel.kind === 'polygon_curve' && sel.subIndex !== undefined) {
             const v = poly.vertices[sel.subIndex];
@@ -1569,10 +1642,12 @@ export class CourseDesignerEngine {
           const deltaY = num('deltaY');
           const radius = num('radius');
           const falloff = str('falloff');
+          const affectGreen = bool('affectGreen');
+          const affectIsland = bool('affectIsland');
           if (x !== undefined) node.x = x;
           if (z !== undefined) node.z = z;
-          if (deltaY !== undefined) node.deltaY = Math.max(-0.8, Math.min(1.5, deltaY));
-          if (radius !== undefined) node.radius = Math.max(0.35, Math.min(4.5, radius));
+          if (deltaY !== undefined) node.deltaY = Math.max(-1.2, Math.min(1.8, deltaY));
+          if (radius !== undefined) node.radius = Math.max(0.35, Math.min(5.0, radius));
           if (
             falloff === 'smoothstep' ||
             falloff === 'cone' ||
@@ -1580,6 +1655,8 @@ export class CourseDesignerEngine {
           ) {
             node.falloff = falloff;
           }
+          if (affectGreen !== undefined) node.affectGreen = affectGreen;
+          if (affectIsland !== undefined) node.affectIsland = affectIsland;
           updated = true;
         }
       } else if (sel.kind === 'obstacle' || sel.kind === 'obstacle_point') {

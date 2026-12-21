@@ -1,0 +1,477 @@
+import fs from 'node:fs';
+import path from 'node:path';
+import {
+  OFFICIAL_COURSES,
+  getBuiltinCourseById,
+} from '../../src/course/builtin/catalog.ts';
+import { compileHole } from '../../src/course/compiler.ts';
+import { buildSplineTrack } from '../../src/course/freeform-geometry.ts';
+import { buildContinuousCurb } from '../../src/course/modular-pieces.ts';
+import {
+  COURSE_SCHEMA_VERSION,
+  validateCourseDefinition,
+  type HoleDefinition,
+} from '../../src/course/schema.ts';
+import {
+  estimateCoursePayloadBytes,
+  parseCourseJson,
+} from '../../src/course/storage.ts';
+import { CourseDesignerEngine } from '../../src/designer/editor-state.ts';
+import { SoloMatchSession } from '../../src/game/match-controller.ts';
+import { SURFACE_PHYSICS } from '../../src/physics/constants.ts';
+import { PhysicsWorld } from '../../src/physics/world.ts';
+import type { PhysicsTriangle } from '../../src/core/types.ts';
+
+function isPlayableMat(mat: string): boolean {
+  return (
+    mat === 'fairway' ||
+    mat === 'sand' ||
+    mat === 'ice' ||
+    mat === 'boost' ||
+    mat === 'water'
+  );
+}
+
+describe('Alpine Peaks & Sunset Canyon official courses and new Designer features', () => {
+  it('validates, compiles cleanly (0 inverted playable triangles), and round-trips both new official courses', () => {
+    const expectedIds = ['alpine-peaks', 'sunset-canyon'] as const;
+    for (const id of expectedIds) {
+      expect(OFFICIAL_COURSES.some((m) => m.id === id)).toBe(true);
+      const raw = fs.readFileSync(
+        path.resolve(`courses/official/${id}.puttputt.json`),
+        'utf8'
+      );
+      const parsed = parseCourseJson(raw);
+      expect(parsed.errors).toEqual([]);
+      expect(parsed.course).not.toBeNull();
+      const course = parsed.course!;
+      expect(course.id).toBe(id);
+      expect(course.holes).toHaveLength(9);
+      expect(estimateCoursePayloadBytes(course)).toBeLessThan(128 * 1024);
+
+      const catalogCourse = getBuiltinCourseById(id);
+      expect(catalogCourse).not.toBeNull();
+      const validation = validateCourseDefinition(catalogCourse);
+      expect(validation.valid).toBe(true);
+      expect(validation.errors).toEqual([]);
+
+      for (const hole of course.holes) {
+        const compiled = compileHole(
+          hole,
+          course.environment.terrainColor,
+          course.environment.groundColor
+        );
+        expect(compiled.staticTriangles.length).toBeGreaterThan(0);
+        expect(compiled.cups.length).toBeGreaterThanOrEqual(1);
+        const invertedPlayable = compiled.staticTriangles.filter(
+          (t) => isPlayableMat(t.material) && t.normal[1] < 0.05
+        );
+        expect(invertedPlayable).toHaveLength(0);
+        compiled.dispose();
+      }
+    }
+
+    const alpine = getBuiltinCourseById('alpine-peaks')!;
+    expect(alpine.theme).toBe('alpine');
+    expect(alpine.environment.weather).toBe('snow');
+    expect(alpine.environment.groundColor).toBe('#e6f0f8');
+
+    const sunset = getBuiltinCourseById('sunset-canyon')!;
+    expect(sunset.theme).toBe('sunset_desert');
+    expect(sunset.environment.groundColor).toBe('#c26a3a');
+  });
+
+  it('supports per-polygon elevated water traps (reason="water") and seamless ice sheet basin fills', () => {
+    const alpine = getBuiltinCourseById('alpine-peaks')!;
+
+    // Hole 2: Glacier Pond — sculpted bowl filled with flat ice sheet at fillElevation -0.22
+    const iceHole = alpine.holes[1];
+    const compiledIce = compileHole(
+      iceHole,
+      alpine.environment.terrainColor,
+      alpine.environment.groundColor
+    );
+    const iceTris = compiledIce.staticTriangles.filter(
+      (t) => t.material === 'ice'
+    );
+    expect(iceTris.length).toBeGreaterThan(0);
+    for (const tri of iceTris) {
+      expect(Math.abs(tri.a[1] - -0.22)).toBeLessThan(0.01);
+      expect(Math.abs(tri.b[1] - -0.22)).toBeLessThan(0.01);
+      expect(Math.abs(tri.c[1] - -0.22)).toBeLessThan(0.01);
+    }
+
+    const iceWorld = new PhysicsWorld({
+      triangles: compiledIce.staticTriangles,
+      cups: compiledIce.cups,
+      waterLevel: alpine.environment.waterLevel,
+      oobMinY: -6,
+    });
+    const iceBall = iceWorld.spawnBall('p1', iceHole.tee.position);
+    iceBall.velocity[2] = -3.4;
+    iceBall.atRest = false;
+    let touchedIce = false;
+    let hadIceOob = false;
+    iceWorld.onEvent((ev) => {
+      if (ev.type === 'oob') hadIceOob = true;
+    });
+    for (let i = 0; i < 1200; i++) {
+      iceWorld.step(1 / 120);
+      if (iceBall.groundMaterial === 'ice') touchedIce = true;
+      if (iceBall.atRest) break;
+    }
+    expect(touchedIce).toBe(true);
+    expect(hadIceOob).toBe(false);
+    compiledIce.dispose();
+
+    // Hole 4: Meltwater Gorge — elevated water basin at y = 0.45 m triggers reason='water'
+    const waterHole = alpine.holes[3];
+    const compiledWater = compileHole(
+      waterHole,
+      alpine.environment.terrainColor,
+      alpine.environment.groundColor
+    );
+    const waterTris = compiledWater.staticTriangles.filter(
+      (t) => t.material === 'water'
+    );
+    expect(waterTris.length).toBeGreaterThan(0);
+
+    const waterWorld = new PhysicsWorld({
+      triangles: compiledWater.staticTriangles,
+      cups: compiledWater.cups,
+      waterLevel: alpine.environment.waterLevel,
+      oobMinY: -6,
+    });
+    const oobReasons: string[] = [];
+    waterWorld.onEvent((ev) => {
+      if (ev.type === 'oob') oobReasons.push(ev.reason);
+    });
+    const waterBall = waterWorld.spawnBall('p1', waterHole.tee.position);
+    waterBall.velocity[2] = -2.2;
+    waterBall.atRest = false;
+    for (let i = 0; i < 600; i++) {
+      waterWorld.step(1 / 120);
+      if (oobReasons.length > 0) break;
+    }
+    expect(oobReasons).toContain('water');
+    compiledWater.dispose();
+  });
+
+  it('honors per-node affectGreen and affectIsland sculpt checkboxes independently', () => {
+    const baseHole: HoleDefinition = {
+      id: 'sculpt-target-test',
+      name: 'Sculpt Target Test',
+      par: 2,
+      tee: { position: [0, 0, 2], yawDeg: 0 },
+      cups: [{ id: 'cup-1', position: [0, 0, -2] }],
+      pieces: [],
+      splines: [],
+      polygons: [
+        {
+          id: 'island',
+          position: [0, -0.06, 0],
+          surface: 'rough',
+          bumperMaterial: 'stone',
+          thickness: 0.3,
+          vertices: [
+            { x: -6, z: -6, bumper: false },
+            { x: 6, z: -6, bumper: false },
+            { x: 6, z: 6, bumper: false },
+            { x: -6, z: 6, bumper: false },
+          ],
+        },
+        {
+          id: 'green',
+          position: [0, 0, 0],
+          surface: 'fairway',
+          bumperMaterial: 'wood_bumper',
+          vertices: [
+            { x: -2, z: -3, bumper: true },
+            { x: 2, z: -3, bumper: true },
+            { x: 2, z: 3, bumper: true },
+            { x: -2, z: 3, bumper: true },
+          ],
+        },
+      ],
+      obstacles: [],
+      props: [],
+      elevationNodes: [
+        {
+          x: 0,
+          z: 0,
+          deltaY: 0.75,
+          radius: 2.0,
+          falloff: 'smoothstep',
+          affectGreen: false,
+          affectIsland: true,
+        },
+      ],
+    };
+
+    // Case 1: affectGreen=false, affectIsland=true -> island rises, fairway stays flat at y=0
+    const compiledIslandOnly = compileHole(baseHole);
+    const fairwayMaxY1 = compiledIslandOnly.staticTriangles
+      .filter((t) => t.material === 'fairway')
+      .reduce((m, t) => Math.max(m, t.a[1], t.b[1], t.c[1]), -Infinity);
+    const roughMaxY1 = compiledIslandOnly.staticTriangles
+      .filter((t) => t.material === 'rough')
+      .reduce((m, t) => Math.max(m, t.a[1], t.b[1], t.c[1]), -Infinity);
+    expect(fairwayMaxY1).toBeCloseTo(0, 3);
+    expect(roughMaxY1).toBeGreaterThan(0.2);
+    compiledIslandOnly.dispose();
+
+    // Case 2: affectGreen=true, affectIsland=false -> fairway rises, island stays flat at y=-0.06
+    const greenOnlyHole: HoleDefinition = {
+      ...baseHole,
+      elevationNodes: [
+        {
+          x: 0,
+          z: 0,
+          deltaY: 0.75,
+          radius: 2.0,
+          falloff: 'smoothstep',
+          affectGreen: true,
+          affectIsland: false,
+        },
+      ],
+    };
+    const compiledGreenOnly = compileHole(greenOnlyHole);
+    const fairwayMaxY2 = compiledGreenOnly.staticTriangles
+      .filter((t) => t.material === 'fairway')
+      .reduce((m, t) => Math.max(m, t.a[1], t.b[1], t.c[1]), -Infinity);
+    const roughMaxY2 = compiledGreenOnly.staticTriangles
+      .filter((t) => t.material === 'rough')
+      .reduce((m, t) => Math.max(m, t.a[1], t.b[1], t.c[1]), -Infinity);
+    expect(fairwayMaxY2).toBeGreaterThan(0.65);
+    expect(roughMaxY2).toBeLessThan(0);
+    compiledGreenOnly.dispose();
+  });
+
+  it('guides balls smoothly through half_pipe chutes and enclosed tubes onto lower greens', () => {
+    const alpine = getBuiltinCourseById('alpine-peaks')!;
+
+    // Hole 3: Bobsled Chute (half_pipe)
+    const h3 = alpine.holes[2];
+    const c3 = compileHole(
+      h3,
+      alpine.environment.terrainColor,
+      alpine.environment.groundColor
+    );
+    const w3 = new PhysicsWorld({
+      triangles: c3.staticTriangles,
+      cups: c3.cups,
+      waterLevel: alpine.environment.waterLevel,
+      oobMinY: -6,
+    });
+    const b3 = w3.spawnBall('p1', h3.tee.position);
+    b3.velocity[2] = -2.8;
+    b3.atRest = false;
+    let oob3 = false;
+    w3.onEvent((e) => {
+      if (e.type === 'oob') oob3 = true;
+    });
+    for (let i = 0; i < 1600; i++) {
+      w3.step(1 / 120);
+      if (b3.atRest) break;
+    }
+    expect(oob3).toBe(false);
+    expect(b3.atRest).toBe(true);
+    expect(b3.position[1]).toBeLessThan(0.15);
+    c3.dispose();
+
+    // Hole 5: Avalanche Pipe (in-green cup-like Pipe Hole curving through cliff mesa onto lower green)
+    const h5 = alpine.holes[4];
+    const c5 = compileHole(
+      h5,
+      alpine.environment.terrainColor,
+      alpine.environment.groundColor
+    );
+    const w5 = new PhysicsWorld({
+      triangles: c5.staticTriangles,
+      cups: c5.cups,
+      waterLevel: alpine.environment.waterLevel,
+      oobMinY: -6,
+    });
+    const b5 = w5.spawnBall('p1', h5.tee.position);
+    b5.velocity[2] = -2.0;
+    b5.atRest = false;
+    let oob5 = false;
+    w5.onEvent((e) => {
+      if (e.type === 'oob') oob5 = true;
+    });
+    for (let i = 0; i < 1600; i++) {
+      w5.step(1 / 120);
+      if (b5.atRest) break;
+    }
+    expect(oob5).toBe(false);
+    expect(b5.atRest).toBe(true);
+    expect(b5.position[1]).toBeLessThan(0.15);
+    expect(b5.position[2]).toBeLessThan(-2.5);
+    c5.dispose();
+
+    // Sunset H7: Green Fairway Half-Pipe chasm jump across the canyon gap!
+    const sunset = getBuiltinCourseById('sunset-canyon')!;
+    const h7 = sunset.holes[6];
+    const c7 = compileHole(
+      h7,
+      sunset.environment.terrainColor,
+      sunset.environment.groundColor
+    );
+    const w7 = new PhysicsWorld({
+      triangles: c7.staticTriangles,
+      cups: c7.cups,
+      waterLevel: sunset.environment.waterLevel,
+      oobMinY: -5,
+    });
+    const b7 = w7.spawnBall('p1', h7.tee.position);
+    b7.velocity[2] = -5.6;
+    b7.atRest = false;
+    let oob7 = false;
+    w7.onEvent((e) => {
+      if (e.type === 'oob') oob7 = true;
+    });
+    for (let i = 0; i < 1200; i++) {
+      w7.step(1 / 120);
+      if (b7.atRest) break;
+    }
+    expect(oob7).toBe(false);
+    expect(b7.position[2]).toBeLessThan(-2.0);
+    expect(b7.position[1]).toBeGreaterThan(0.95);
+    c7.dispose();
+  });
+
+  it('caps wall bumper undersides, closes half-pipe end lips, seals curved cliff_ledge walls, and supports bouncier rough + host hole switching', () => {
+    // 1. Wall bumpers emit downward bottom caps (-Y) so they are solid from underneath
+    const curbTris: PhysicsTriangle[] = [];
+    buildContinuousCurb(
+      curbTris,
+      [
+        [0, 1, 0],
+        [0, 1, -2],
+      ],
+      [[1, 0]],
+      false,
+      0.08,
+      0.12,
+      'wood_bumper'
+    );
+    const bottomCaps = curbTris.filter((t) => t.normal[1] < -0.9);
+    expect(bottomCaps.length).toBeGreaterThanOrEqual(2);
+
+    // 2. Open half-pipe emits solid end-cap lip faces facing -fwd (+Z) and +fwd (-Z)
+    const hp = buildSplineTrack({
+      id: 'hp-cap-check',
+      profile: 'half_pipe',
+      surface: 'fairway',
+      bumperMaterial: 'wood_bumper',
+      samplesPerSegment: 6,
+      points: [
+        { position: [0, 1, 2], width: 1.2 },
+        { position: [0, 0.5, 0], width: 1.2 },
+        { position: [0, 0, -2], width: 1.2 },
+      ],
+    });
+    const startCaps = hp.surfaceTriangles.filter(
+      (t) => t.material === 'wood_bumper' && t.normal[2] > 0.85
+    );
+    const endCaps = hp.surfaceTriangles.filter(
+      (t) => t.material === 'wood_bumper' && t.normal[2] < -0.85
+    );
+    expect(startCaps.length).toBeGreaterThanOrEqual(8);
+    expect(endCaps.length).toBeGreaterThanOrEqual(8);
+    // Entire inner U-trough uses green fairway turf
+    const greenTrough = hp.surfaceTriangles.filter(
+      (t) => t.material === 'fairway'
+    );
+    expect(greenTrough.length).toBeGreaterThan(40);
+
+    // 3. Curved cliff_ledge splines share exact adjacent skirt vertices (zero wedge gaps)
+    const cliff = buildSplineTrack({
+      id: 'cliff-gap-check',
+      profile: 'cliff_ledge',
+      surface: 'fairway',
+      bumperMaterial: 'stone',
+      samplesPerSegment: 6,
+      thickness: 3.5,
+      startCapBumper: true,
+      endCapBumper: true,
+      points: [
+        { position: [-2, 1.5, 3], width: 2.0 },
+        { position: [2, 1.2, 0], width: 2.0 },
+        { position: [-2, 0.8, -3], width: 2.0 },
+      ],
+    });
+    expect(cliff.skirtTriangles.length).toBeGreaterThan(40);
+
+    // 4. Island ground (`rough`) is lively/bouncy so balls dropping onto it can rebound back
+    expect(SURFACE_PHYSICS.rough.restitution).toBeGreaterThanOrEqual(0.55);
+
+    // 5. Host / Solo quick hole switcher jumps cleanly to any hole index
+    const alpine = getBuiltinCourseById('alpine-peaks')!;
+    const session = new SoloMatchSession(alpine);
+    expect(session.holeIndex).toBe(0);
+    expect(session.jumpToHole(6)).toBe(true);
+    expect(session.holeIndex).toBe(6);
+    expect(session.phase).toBe('playing');
+    expect(session.jumpToHole(0)).toBe(true);
+    expect(session.holeIndex).toBe(0);
+  });
+
+  it('exposes Pipe Hole and Cliff Land / Mesa presets in CourseDesignerEngine', () => {
+    const engine = new CourseDesignerEngine();
+    engine.setSplineProfile('tube', true);
+    const pipeHoleId = engine.placeOrExtendSplineAt([0, 1.2, 1]);
+    const pipeHole = engine
+      .getActiveHole()
+      .splines.find((s) => s.id === pipeHoleId);
+    expect(pipeHole?.profile).toBe('tube');
+    expect(pipeHole?.entryHole).toBe(true);
+    expect(pipeHole?.entryHoleRadius).toBeGreaterThan(0.05);
+
+    engine.setPolygonDrawOptions({ mode: 'preset' });
+    engine.setPolygonPreset('cliff_mesa');
+    const mesaId = engine.placePolygonAt([0, 0, -2]);
+    const mesa = engine
+      .getActiveHole()
+      .polygons.find((p) => p.id === mesaId);
+    expect(mesa?.surface).toBe('rough');
+    expect(mesa?.position[1]).toBeGreaterThanOrEqual(1.4);
+    expect(mesa?.thickness).toBeGreaterThanOrEqual(4.0);
+  });
+
+  it('exposes spline profiles, sculpt targets, polygon basin fill, and weather in CourseDesignerEngine', () => {
+    const engine = new CourseDesignerEngine();
+    engine.setSplineProfile('tube');
+    const splineId = engine.placeOrExtendSplineAt([0, 1, 2]);
+    const spline = engine
+      .getActiveHole()
+      .splines.find((s) => s.id === splineId);
+    expect(spline?.profile).toBe('tube');
+
+    engine.setSculptBrush(0.5, 1.8, false, true);
+    engine.sculptElevationAt([1, 0, 1]);
+    const nodes = engine.getActiveHole().elevationNodes ?? [];
+    expect(nodes.length).toBeGreaterThanOrEqual(1);
+    const lastNode = nodes[nodes.length - 1];
+    expect(lastNode.affectGreen).toBe(false);
+    expect(lastNode.affectIsland).toBe(true);
+
+    engine.setPolygonDrawOptions({ mode: 'preset' });
+    engine.setPolygonPreset('bowl');
+    const polyId = engine.placePolygonAt([0, 0, -2]);
+    engine.setSelection({ kind: 'polygon', id: polyId });
+    engine.updateSelected({ fillMaterial: 'water', fillElevation: -0.1 });
+    const poly = engine
+      .getActiveHole()
+      .polygons.find((p) => p.id === polyId);
+    expect(poly?.fillMaterial).toBe('water');
+    expect(poly?.fillElevation).toBeCloseTo(-0.1, 3);
+
+    engine.setCourseMeta({ theme: 'alpine', weather: 'snow' });
+    const course = engine.getSnapshot().course;
+    expect(course.schemaVersion).toBe(COURSE_SCHEMA_VERSION);
+    expect(course.theme).toBe('alpine');
+    expect(course.environment.weather).toBe('snow');
+    expect(course.environment.groundColor).toBe('#e6f0f8');
+  });
+});

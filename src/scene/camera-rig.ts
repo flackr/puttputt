@@ -77,15 +77,18 @@ export class CameraRigController {
   private distance = 9.4;
   private desiredDistance = 9.4;
 
-  // First-person mouse-lock free-walk state
+  // First-person mouse-lock free-walk & hover state
   private fpPos = new THREE.Vector3(0, EYE_HEIGHT, 4.6);
   private fpFootY = 0;
   private targetFpFootY = 0;
   private fpYaw = 0; // 0 looks along -Z toward Clubhouse Board & green
   private fpPitch = -0.08;
+  private fpHovering = false;
   private readonly fpEuler = new THREE.Euler(0, 0, 0, 'YXZ');
   private walkable: WalkableCollider | null = null;
   private targetXrFootY = 0;
+  private xrHovering = false;
+  private xrHoverHoldSec = 0;
   private readonly scratchWalkStep: WalkStepResult = {
     x: 0,
     y: 0,
@@ -241,34 +244,58 @@ export class CameraRigController {
 
   /**
    * Switches to first-person WASD + mouse-look mode and requests Pointer Lock.
+   * When `spawnAt` (typically the player's ball position) is provided, places the
+   * player directly on top of that position so they never fall off an elevated
+   * mesa/cliff platform when entering walk mode.
    */
-  enterFreeWalk(requestLock = true): void {
+  enterFreeWalk(
+    requestLock = true,
+    spawnAt?: Vec3Tuple,
+    lookAt?: Vec3Tuple
+  ): void {
     if (this.mode !== 'free_walk') {
-      // Position player on the island near the current camera/target focus
-      this.fpPos.set(
-        this.camera.position.x,
-        EYE_HEIGHT,
-        this.camera.position.z
-      );
-      this.clampToIslandWalkable(this.fpPos);
-      if (this.walkable) {
-        const groundY = this.walkable.sampleGroundHeight(
-          this.fpPos.x,
-          this.fpPos.z,
-          0.5,
-          1.2
+      this.fpHovering = false;
+      if (spawnAt) {
+        const groundY =
+          this.walkable?.sampleGroundHeight(
+            spawnAt[0],
+            spawnAt[2],
+            spawnAt[1],
+            0.45
+          ) ?? spawnAt[1];
+        this.fpFootY = groundY;
+        this.targetFpFootY = groundY;
+        this.fpPos.set(spawnAt[0], groundY + EYE_HEIGHT, spawnAt[2]);
+      } else {
+        // Position player on the island near the current camera/target focus
+        this.fpPos.set(
+          this.camera.position.x,
+          EYE_HEIGHT,
+          this.camera.position.z
         );
-        if (groundY !== null) {
-          this.fpFootY = groundY;
-          this.targetFpFootY = groundY;
-          this.fpPos.y = groundY + EYE_HEIGHT;
+        this.clampToIslandWalkable(this.fpPos);
+        if (this.walkable) {
+          const groundY = this.walkable.sampleGroundHeight(
+            this.fpPos.x,
+            this.fpPos.z,
+            0.5,
+            1.2
+          );
+          if (groundY !== null) {
+            this.fpFootY = groundY;
+            this.targetFpFootY = groundY;
+            this.fpPos.y = groundY + EYE_HEIGHT;
+          }
         }
       }
 
-      // Face toward the previous orbit target so the transition is seamless
-      const dx = this.target.x - this.fpPos.x;
-      const dy = this.target.y - this.fpPos.y;
-      const dz = this.target.z - this.fpPos.z;
+      // Face toward the target/cup so the transition is seamless
+      const focusX = lookAt ? lookAt[0] : this.target.x;
+      const focusY = lookAt ? lookAt[1] + 0.35 : this.target.y;
+      const focusZ = lookAt ? lookAt[2] : this.target.z;
+      const dx = focusX - this.fpPos.x;
+      const dy = focusY - this.fpPos.y;
+      const dz = focusZ - this.fpPos.z;
       const horiz = Math.hypot(dx, dz) || 1;
       this.fpYaw = Math.atan2(-dx, -dz);
       this.fpPitch = Math.max(-1.25, Math.min(1.25, Math.atan2(dy, horiz)));
@@ -298,9 +325,18 @@ export class CameraRigController {
     if (document.pointerLockElement === this.canvas) {
       document.exitPointerLock?.();
     }
+    this.fpHovering = false;
     if (this.mode === 'free_walk') {
       this.mode = 'orbit';
     }
+  }
+
+  isHovering(): boolean {
+    return this.renderer.xr.isPresenting ? this.xrHovering : this.fpHovering;
+  }
+
+  isAerialPreview(): boolean {
+    return this.puttAerialPreview;
   }
 
   enterPuttingMode(magicWindow = false): void {
@@ -346,6 +382,8 @@ export class CameraRigController {
     const rigYaw =
       aimYawRad + (handedness === 'right' ? -Math.PI / 2 : Math.PI / 2);
     this.xrRig.rotation.y = rigYaw;
+    this.xrHovering = false;
+    this.xrHoverHoldSec = 0;
 
     // Compensate for roomscale headset XZ offset inside xrRig
     const localX = this.renderer.xr.isPresenting ? this.camera.position.x : 0;
@@ -813,6 +851,9 @@ export class CameraRigController {
     ) {
       return;
     }
+    if (e.code === 'Space' && this.mode === 'free_walk') {
+      e.preventDefault();
+    }
     this.keysPressed.add(e.code);
   };
 
@@ -851,7 +892,7 @@ export class CameraRigController {
   }
 
   private clampToIslandWalkable(pos: THREE.Vector3): void {
-    const maxR = 8.8;
+    const maxR = 26.0;
     const r = Math.hypot(pos.x, pos.z);
     if (r > maxR) {
       const s = maxR / r;
@@ -949,68 +990,124 @@ export class CameraRigController {
       this.teleportTargetRing.visible = false;
       this.teleportActive = false;
 
-      if (Math.abs(moveX) > 0.01 || Math.abs(moveZ) > 0.01) {
-        // `this.camera` is parented to `this.xrRig` and holds local headset rotation,
-        // so `this.camera.getWorldDirection()` includes BOTH xrRig snap/smooth turn
-        // AND physical head rotation without double-rotating!
-        this.camera.getWorldDirection(this.scratchForward);
-        this.scratchForward.y = 0;
-        if (this.scratchForward.lengthSq() > 1e-6) {
-          this.scratchForward.normalize();
-        } else {
-          this.scratchForward.set(0, 0, -1).applyQuaternion(this.xrRig.quaternion);
-          this.scratchForward.y = 0;
-          this.scratchForward.normalize();
-        }
-        this.scratchRight
-          .crossVectors(this.scratchForward, this.scratchUp)
-          .normalize();
+      // Full 3D gaze vector for hover trigger (look up + hold forward for ~1s) and 3D flight
+      this.camera.getWorldDirection(this.scratchForward);
+      const lookPitchY = this.scratchForward.y;
+      const pushingForward = -moveZ > 0.52;
 
-        const speed = settings.walkSpeed;
-        const dx =
-          (this.scratchForward.x * -moveZ + this.scratchRight.x * moveX) *
-          speed *
-          dt;
-        const dz =
-          (this.scratchForward.z * -moveZ + this.scratchRight.z * moveX) *
-          speed *
-          dt;
-
-        if (this.walkable) {
-          this.camera.getWorldPosition(this.scratchWorldPos);
-          const step = this.walkable.resolveWalkMove(
-            this.scratchWorldPos.x,
-            this.xrRig.position.y,
-            this.scratchWorldPos.z,
-            this.scratchWorldPos.x + dx,
-            this.scratchWorldPos.z + dz,
-            this.scratchWalkStep
-          );
-          this.xrRig.position.x += step.x - this.scratchWorldPos.x;
-          this.xrRig.position.z += step.z - this.scratchWorldPos.z;
-          this.targetXrFootY = step.y;
+      if (!this.xrHovering) {
+        if (pushingForward && lookPitchY > 0.42) {
+          this.xrHoverHoldSec += dt;
+          if (this.xrHoverHoldSec >= 0.95) {
+            this.xrHovering = true;
+            this.xrHoverHoldSec = 0;
+          }
         } else {
-          this.xrRig.position.x += dx;
-          this.xrRig.position.z += dz;
-        }
-        this.clampToIslandWalkable(this.xrRig.position);
-      } else if (this.walkable) {
-        // Also follow ground elevation when physically stepping in roomscale VR!
-        this.camera.getWorldPosition(this.scratchWorldPos);
-        const groundY = this.walkable.sampleGroundHeight(
-          this.scratchWorldPos.x,
-          this.scratchWorldPos.z,
-          this.xrRig.position.y
-        );
-        if (groundY !== null) {
-          this.targetXrFootY = groundY;
+          this.xrHoverHoldSec = Math.max(0, this.xrHoverHoldSec - dt * 2.5);
         }
       }
 
-      if (this.walkable) {
-        const vDamp = 1 - Math.exp(-16 * dt);
-        this.xrRig.position.y +=
-          (this.targetXrFootY - this.xrRig.position.y) * vDamp;
+      if (this.xrHovering) {
+        const flySpeed = settings.walkSpeed * 1.4;
+        if (Math.abs(moveX) > 0.01 || Math.abs(moveZ) > 0.01) {
+          this.scratchRight
+            .crossVectors(this.scratchForward, this.scratchUp)
+            .normalize();
+          const fwdAmt = -moveZ;
+          this.xrRig.position.x +=
+            (this.scratchForward.x * fwdAmt + this.scratchRight.x * moveX) *
+            flySpeed *
+            dt;
+          this.xrRig.position.y += this.scratchForward.y * fwdAmt * flySpeed * dt;
+          this.xrRig.position.z +=
+            (this.scratchForward.z * fwdAmt + this.scratchRight.z * moveX) *
+            flySpeed *
+            dt;
+          this.xrRig.position.y = Math.max(-4.5, Math.min(28, this.xrRig.position.y));
+          this.clampToIslandWalkable(this.xrRig.position);
+        }
+        // Automatically exit hover as soon as you fly down into normal standing ground elevation!
+        if (this.walkable) {
+          this.camera.getWorldPosition(this.scratchWorldPos);
+          const groundY = this.walkable.sampleGroundHeight(
+            this.scratchWorldPos.x,
+            this.scratchWorldPos.z,
+            this.xrRig.position.y + 0.45,
+            0.55
+          );
+          if (
+            groundY !== null &&
+            this.xrRig.position.y <= groundY + 0.05 &&
+            !(pushingForward && lookPitchY > 0.25)
+          ) {
+            this.xrRig.position.y = groundY;
+            this.targetXrFootY = groundY;
+            this.xrHovering = false;
+          }
+        }
+      } else {
+        if (Math.abs(moveX) > 0.01 || Math.abs(moveZ) > 0.01) {
+          // `this.camera` is parented to `this.xrRig` and holds local headset rotation,
+          // so `this.camera.getWorldDirection()` includes BOTH xrRig snap/smooth turn
+          // AND physical head rotation without double-rotating!
+          this.scratchForward.y = 0;
+          if (this.scratchForward.lengthSq() > 1e-6) {
+            this.scratchForward.normalize();
+          } else {
+            this.scratchForward.set(0, 0, -1).applyQuaternion(this.xrRig.quaternion);
+            this.scratchForward.y = 0;
+            this.scratchForward.normalize();
+          }
+          this.scratchRight
+            .crossVectors(this.scratchForward, this.scratchUp)
+            .normalize();
+
+          const speed = settings.walkSpeed;
+          const dx =
+            (this.scratchForward.x * -moveZ + this.scratchRight.x * moveX) *
+            speed *
+            dt;
+          const dz =
+            (this.scratchForward.z * -moveZ + this.scratchRight.z * moveX) *
+            speed *
+            dt;
+
+          if (this.walkable) {
+            this.camera.getWorldPosition(this.scratchWorldPos);
+            const step = this.walkable.resolveWalkMove(
+              this.scratchWorldPos.x,
+              this.xrRig.position.y,
+              this.scratchWorldPos.z,
+              this.scratchWorldPos.x + dx,
+              this.scratchWorldPos.z + dz,
+              this.scratchWalkStep
+            );
+            this.xrRig.position.x += step.x - this.scratchWorldPos.x;
+            this.xrRig.position.z += step.z - this.scratchWorldPos.z;
+            this.targetXrFootY = step.y;
+          } else {
+            this.xrRig.position.x += dx;
+            this.xrRig.position.z += dz;
+          }
+          this.clampToIslandWalkable(this.xrRig.position);
+        } else if (this.walkable) {
+          // Also follow ground elevation when physically stepping in roomscale VR!
+          this.camera.getWorldPosition(this.scratchWorldPos);
+          const groundY = this.walkable.sampleGroundHeight(
+            this.scratchWorldPos.x,
+            this.scratchWorldPos.z,
+            this.xrRig.position.y
+          );
+          if (groundY !== null) {
+            this.targetXrFootY = groundY;
+          }
+        }
+
+        if (this.walkable) {
+          const vDamp = 1 - Math.exp(-16 * dt);
+          this.xrRig.position.y +=
+            (this.targetXrFootY - this.xrRig.position.y) * vDamp;
+        }
       }
     } else {
       // Teleport arc mode
@@ -1114,6 +1211,58 @@ export class CameraRigController {
     }
 
     if (this.mode === 'free_walk') {
+      const spaceHeld = this.keysPressed.has('Space');
+      const descHeld =
+        this.keysPressed.has('ShiftLeft') ||
+        this.keysPressed.has('ShiftRight') ||
+        this.keysPressed.has('KeyC');
+
+      // Pressing Space lifts the player into Hover/Fly mode for inspecting tall mesas/cliffs
+      if (spaceHeld && !this.fpHovering) {
+        this.fpHovering = true;
+      }
+
+      if (this.fpHovering) {
+        const flySpeed = settings.walkSpeed * 1.45;
+        const sinY = Math.sin(this.fpYaw);
+        const cosY = Math.cos(this.fpYaw);
+        const cosP = Math.cos(this.fpPitch);
+        const sinP = Math.sin(this.fpPitch);
+        const vert = (spaceHeld ? 1 : 0) - (descHeld ? 1 : 0);
+
+        if (fwd !== 0 || strafe !== 0 || vert !== 0) {
+          const hLen = Math.hypot(fwd, strafe) || 1;
+          const nf = fwd !== 0 || strafe !== 0 ? fwd / hLen : 0;
+          const ns = fwd !== 0 || strafe !== 0 ? strafe / hLen : 0;
+          this.fpPos.x += (-sinY * cosP * nf + cosY * ns) * flySpeed * dt;
+          this.fpPos.y += (sinP * nf + vert) * flySpeed * dt;
+          this.fpPos.z += (-cosY * cosP * nf - sinY * ns) * flySpeed * dt;
+          this.fpPos.y = Math.max(-4.5 + EYE_HEIGHT, Math.min(30, this.fpPos.y));
+          this.clampToIslandWalkable(this.fpPos);
+        }
+
+        this.fpFootY = this.fpPos.y - EYE_HEIGHT;
+        this.targetFpFootY = this.fpFootY;
+
+        // Automatically exit hover as soon as the player descends into standing ground elevation!
+        if (!spaceHeld && this.walkable) {
+          const groundY = this.walkable.sampleGroundHeight(
+            this.fpPos.x,
+            this.fpPos.z,
+            this.fpFootY + 0.4,
+            0.5
+          );
+          if (groundY !== null && this.fpFootY <= groundY + 0.05) {
+            this.fpFootY = groundY;
+            this.targetFpFootY = groundY;
+            this.fpPos.y = groundY + EYE_HEIGHT;
+            this.fpHovering = false;
+          }
+        }
+        this.syncDesktopCamera();
+        return;
+      }
+
       if (fwd !== 0 || strafe !== 0) {
         const len = Math.hypot(fwd, strafe);
         const nf = fwd / len;

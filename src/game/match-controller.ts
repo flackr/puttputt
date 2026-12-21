@@ -506,4 +506,16 @@ export class SoloMatchSession {
     this.phase = 'playing';
     return true;
   }
+
+  jumpToHole(targetIndex: number): boolean {
+    if (this.course.holes.length === 0) return false;
+    const clamped = Math.max(
+      0,
+      Math.min(this.course.holes.length - 1, Math.floor(targetIndex))
+    );
+    this.holeIndex = clamped;
+    this.lastHoleHitCap = false;
+    this.phase = 'playing';
+    return true;
+  }
 }

@@ -243,6 +243,45 @@ export function createSceneRenderer(canvas: HTMLCanvasElement): SceneRenderer {
   const waterMesh = buildWaterPlane('#2596be', -2.2);
   scene.add(waterMesh);
 
+  // Lightweight ambient falling snow particle field (1 draw call, zero per-frame allocations)
+  const SNOW_COUNT = 320;
+  const SNOW_SPAN_XZ = 28;
+  const SNOW_SPAN_Y = 14;
+  const snowBaseXZ = new Float32Array(SNOW_COUNT * 2);
+  const snowBaseY = new Float32Array(SNOW_COUNT);
+  const snowPhase = new Float32Array(SNOW_COUNT);
+  const snowPositions = new Float32Array(SNOW_COUNT * 3);
+  for (let i = 0; i < SNOW_COUNT; i++) {
+    // Deterministic Halton-like distribution so snow looks evenly scattered
+    const rx = ((i * 73 + 19) % 257) / 257 - 0.5;
+    const ry = ((i * 137 + 43) % 251) / 251;
+    const rz = ((i * 193 + 89) % 263) / 263 - 0.5;
+    snowBaseXZ[i * 2] = rx * SNOW_SPAN_XZ;
+    snowBaseXZ[i * 2 + 1] = rz * SNOW_SPAN_XZ;
+    snowBaseY[i] = ry * SNOW_SPAN_Y;
+    snowPhase[i] = (i * 0.6180339887) * Math.PI * 2;
+    snowPositions[i * 3] = snowBaseXZ[i * 2];
+    snowPositions[i * 3 + 1] = snowBaseY[i];
+    snowPositions[i * 3 + 2] = snowBaseXZ[i * 2 + 1];
+  }
+  const snowGeo = new THREE.BufferGeometry();
+  const snowPosAttr = new THREE.BufferAttribute(snowPositions, 3);
+  snowGeo.setAttribute('position', snowPosAttr);
+  const snowMat = new THREE.PointsMaterial({
+    color: 0xffffff,
+    size: isMobile ? 0.14 : 0.11,
+    transparent: true,
+    opacity: 0.78,
+    depthWrite: false,
+    sizeAttenuation: true,
+  });
+  const snowPoints = new THREE.Points(snowGeo, snowMat);
+  snowPoints.name = 'ambient-snow';
+  snowPoints.visible = false;
+  snowPoints.frustumCulled = false;
+  scene.add(snowPoints);
+  const snowCenter = { x: 0, y: 0, z: 0 };
+
   let activeSession: XRSession | null = null;
   const baseWaterY = { value: -2.2 };
 
@@ -294,6 +333,11 @@ export function createSceneRenderer(canvas: HTMLCanvasElement): SceneRenderer {
     } else {
       waterMesh.visible = false;
     }
+
+    snowCenter.x = center.x;
+    snowCenter.y = center.y;
+    snowCenter.z = center.z;
+    snowPoints.visible = env.weather === 'snow';
   };
 
   const isXrSupported = async (): Promise<boolean> => {
@@ -383,9 +427,31 @@ export function createSceneRenderer(canvas: HTMLCanvasElement): SceneRenderer {
     applyShadowQuality,
     applyEnvironment,
     updateWater(elapsedSec: number): void {
-      if (!waterMesh.visible) return;
-      waterMesh.position.y =
-        baseWaterY.value + Math.sin(elapsedSec * 0.9) * 0.05;
+      if (waterMesh.visible) {
+        waterMesh.position.y =
+          baseWaterY.value + Math.sin(elapsedSec * 0.9) * 0.05;
+      }
+      if (snowPoints.visible) {
+        const fallSpeed = 1.05;
+        const arr = snowPosAttr.array as Float32Array;
+        const baseY = snowCenter.y - 1.5;
+        for (let i = 0; i < SNOW_COUNT; i++) {
+          const ph = snowPhase[i];
+          const yRaw =
+            (snowBaseY[i] - elapsedSec * fallSpeed) % SNOW_SPAN_Y;
+          const yWrap = yRaw < 0 ? yRaw + SNOW_SPAN_Y : yRaw;
+          arr[i * 3] =
+            snowCenter.x +
+            snowBaseXZ[i * 2] +
+            Math.sin(elapsedSec * 0.75 + ph) * 0.45;
+          arr[i * 3 + 1] = baseY + yWrap;
+          arr[i * 3 + 2] =
+            snowCenter.z +
+            snowBaseXZ[i * 2 + 1] +
+            Math.cos(elapsedSec * 0.62 + ph * 1.3) * 0.45;
+        }
+        snowPosAttr.needsUpdate = true;
+      }
     },
     resize(width: number, height: number): void {
       if (renderer.xr.isPresenting || contextLost) return;
@@ -402,6 +468,8 @@ export function createSceneRenderer(canvas: HTMLCanvasElement): SceneRenderer {
       renderer.setSize(w, h, false);
     },
     dispose(): void {
+      snowGeo.dispose();
+      snowMat.dispose();
       renderer.dispose();
     },
   };

@@ -59,11 +59,11 @@ export const SURFACE_PHYSICS: Record<SurfaceMaterialId, SurfacePhysicsProps> = {
     tangentialDamping: 0.08,
   },
   rough: {
-    rollingFriction: 0.28,
-    lowSpeedFrictionRatio: 0.85,
-    staticSlopeThreshold: 0.15,
-    restitution: 0.22,
-    tangentialDamping: 0.2,
+    rollingFriction: 0.24,
+    lowSpeedFrictionRatio: 0.8,
+    staticSlopeThreshold: 0.14,
+    restitution: 0.62,
+    tangentialDamping: 0.12,
   },
   sand: {
     rollingFriction: 0.55,

@@ -298,11 +298,15 @@ export function buildSplineTrack(
   }
 
   const samplesPerSeg = Math.max(2, track.samplesPerSegment ?? 8);
+  const profile = track.profile ?? 'flat';
   const defaultSurface: SurfaceMaterialId = track.surface ?? 'fairway';
-  const bumperMat: SurfaceMaterialId = track.bumperMaterial ?? 'wood_bumper';
+  const bumperMat: SurfaceMaterialId =
+    track.bumperMaterial ??
+    (profile === 'cliff_ledge' || profile === 'tube' ? 'stone' : 'wood_bumper');
   const bumperH = track.bumperHeight ?? 0.12;
   const bumperW = track.bumperWidth ?? 0.08;
-  const thickness = track.thickness ?? 0.35;
+  const thickness =
+    track.thickness ?? (profile === 'cliff_ledge' ? 3.6 : 0.35);
   const closed = Boolean(track.closed);
 
   const getPt = (idx: number): SplineControlPoint => {
@@ -391,6 +395,383 @@ export function buildSplineTrack(
       right: [rx, 0, rz],
     };
   });
+
+  // Specialized 3D cross-section spline profiles: guided `half_pipe` chute & enclosed `tube`!
+  if (profile === 'half_pipe' || profile === 'tube') {
+    const quadCount = closed ? frames.length : frames.length - 1;
+    if (profile === 'half_pipe') {
+      const cols = 8;
+      const maxArc = 1.16; // ~66 deg curved U-channel walls guiding the ball smoothly (all inner normals upward!)
+      const sinMax = Math.sin(maxArc);
+      const wallThick = 0.07;
+
+      const innerRings: Vec3Tuple[][] = [];
+      const outerRings: Vec3Tuple[][] = [];
+      const fadeFrames = Math.min(4, Math.max(1, Math.floor(frames.length * 0.2)));
+      for (let fi = 0; fi < frames.length; fi++) {
+        const f = frames[fi];
+        // Gently lower & flare an open half-pipe entrance (`fi === 0`) so balls roll
+        // smoothly into the chute without clipping the front rim!
+        const entryT =
+          !closed && fi < fadeFrames ? 1 - fi / fadeFrames : 0;
+        const entrySmooth = entryT * entryT * (3 - 2 * entryT);
+        const entryDrop = 0.032 * entrySmooth;
+        const flareScale = 1 + 0.14 * entrySmooth;
+
+        const hw = Math.max(0.25, f.width * 0.5) * flareScale;
+        const R = hw / sinMax;
+        const inner: Vec3Tuple[] = [];
+        const outer: Vec3Tuple[] = [];
+        for (let c = 0; c <= cols; c++) {
+          const theta = -maxArc + (c / cols) * (2 * maxArc);
+          const sinT = Math.sin(theta);
+          const cosT = Math.cos(theta);
+          const xIn = R * sinT;
+          const yIn = R * (1 - cosT) - entryDrop;
+          inner.push([
+            f.pos[0] + f.right[0] * xIn,
+            f.pos[1] + yIn,
+            f.pos[2] + f.right[2] * xIn,
+          ]);
+          const rOut = R + wallThick;
+          const xOut = rOut * sinT;
+          const yOut = R - rOut * cosT - entryDrop;
+          outer.push([
+            f.pos[0] + f.right[0] * xOut,
+            f.pos[1] + yOut,
+            f.pos[2] + f.right[2] * xOut,
+          ]);
+        }
+        innerRings.push(inner);
+        outerRings.push(outer);
+      }
+
+      for (let i = 0; i < quadCount; i++) {
+        const j = (i + 1) % frames.length;
+        const f = frames[i];
+        const inA = innerRings[i];
+        const inB = innerRings[j];
+        const outA = outerRings[i];
+        const outB = outerRings[j];
+
+        for (let c = 0; c < cols; c++) {
+          // Entire smooth inner U-trough uses `f.surface` (e.g. green fairway half-pipes,
+          // ice bobsled chutes, sandstone sluices — every inner normal faces upward > 0.35!)
+          const segMat: SurfaceMaterialId = f.surface;
+          if (((i + c) & 1) === 0) {
+            pushTri(surfaceTriangles, inA[c], inA[c + 1], inB[c + 1], segMat, true);
+            pushTri(surfaceTriangles, inA[c], inB[c + 1], inB[c], segMat, true);
+          } else {
+            pushTri(surfaceTriangles, inA[c], inA[c + 1], inB[c], segMat, true);
+            pushTri(surfaceTriangles, inA[c + 1], inB[c + 1], inB[c], segMat, true);
+          }
+
+          // Outer trough shell (outward + downward normals, reversed winding)
+          pushQuad(
+            skirtTriangles,
+            outA[c],
+            outB[c],
+            outB[c + 1],
+            outA[c + 1],
+            bumperMat,
+            false
+          );
+        }
+
+        // Top lip strips along left (c=0) and right (c=cols) edges of the U-channel
+        pushQuad(
+          surfaceTriangles,
+          outA[0],
+          inA[0],
+          inB[0],
+          outB[0],
+          bumperMat,
+          false
+        );
+        pushQuad(
+          surfaceTriangles,
+          inA[cols],
+          outA[cols],
+          outB[cols],
+          inB[cols],
+          bumperMat,
+          false
+        );
+      }
+
+      // Solid U-shaped end-cap lip faces at open start & exit so pipe ends never look hollow/clipped!
+      if (!closed) {
+        const last = frames.length - 1;
+        const in0 = innerRings[0];
+        const out0 = outerRings[0];
+        const inL = innerRings[last];
+        const outL = outerRings[last];
+        for (let c = 0; c < cols; c++) {
+          // Start lip cap (faces outward along -fwd)
+          pushQuad(
+            surfaceTriangles,
+            in0[c],
+            out0[c],
+            out0[c + 1],
+            in0[c + 1],
+            bumperMat,
+            false
+          );
+          // Exit lip cap (faces outward along +fwd)
+          pushQuad(
+            surfaceTriangles,
+            outL[c],
+            inL[c],
+            inL[c + 1],
+            outL[c + 1],
+            bumperMat,
+            false
+          );
+        }
+      }
+
+      return { surfaceTriangles, skirtTriangles, curbSegments };
+    }
+
+    // Enclosed cylindrical pipe / golf tunnel (`profile === 'tube'`)
+    // Supports both open horizontal entrances AND cup-like in-green `entryHole` vertical elbows!
+    const sides = 12;
+    const wallThick = 0.065;
+    const innerRings: Vec3Tuple[][] = [];
+    const outerRings: Vec3Tuple[][] = [];
+    const ringSurfaces: SurfaceMaterialId[] = [];
+    const ringIsElbow: boolean[] = [];
+
+    const pushTubeRing = (
+      cx: number,
+      cy: number,
+      cz: number,
+      uRight: Vec3Tuple,
+      uBottom: Vec3Tuple,
+      rIn: number,
+      rOut: number,
+      surface: SurfaceMaterialId,
+      isElbow: boolean
+    ): void => {
+      const inner: Vec3Tuple[] = [];
+      const outer: Vec3Tuple[] = [];
+      for (let c = 0; c < sides; c++) {
+        const theta = (c / sides) * Math.PI * 2;
+        const sinT = Math.sin(theta);
+        const cosT = Math.cos(theta);
+        inner.push([
+          cx + uRight[0] * (rIn * sinT) + uBottom[0] * (rIn * cosT),
+          cy + uRight[1] * (rIn * sinT) + uBottom[1] * (rIn * cosT),
+          cz + uRight[2] * (rIn * sinT) + uBottom[2] * (rIn * cosT),
+        ]);
+        outer.push([
+          cx + uRight[0] * (rOut * sinT) + uBottom[0] * (rOut * cosT),
+          cy + uRight[1] * (rOut * sinT) + uBottom[1] * (rOut * cosT),
+          cz + uRight[2] * (rOut * sinT) + uBottom[2] * (rOut * cosT),
+        ]);
+      }
+      innerRings.push(inner);
+      outerRings.push(outer);
+      ringSurfaces.push(surface);
+      ringIsElbow.push(isElbow);
+    };
+
+    if (!closed && track.entryHole && frames.length >= 2) {
+      // Cup-like circular floor hole at `points[0]` curving via a smooth 90° vertical-to-horizontal
+      // elbow straight into the underground/elevated pipe!
+      const p0 = frames[0].pos;
+      const holeR = Math.max(0.055, Math.min(0.16, track.entryHoleRadius ?? 0.075));
+      const basePipeR = Math.max(
+        holeR + 0.015,
+        Math.min(0.24, frames[0].width * 0.5)
+      );
+      const hRight: Vec3Tuple = [frames[0].right[0], 0, frames[0].right[2]];
+      // right = (-fwdZ, 0, fwdX) => fwd = (rightZ, 0, -rightX)
+      const hFwdX = hRight[2];
+      const hFwdZ = -hRight[0];
+
+      const straightDrop = 0.045;
+      const bendR = 0.24;
+      const elbowSteps = 8;
+
+      // 1. Vertical cup throat from green surface `p0.y` down `straightDrop`
+      pushTubeRing(
+        p0[0],
+        p0[1] + 0.001,
+        p0[2],
+        hRight,
+        [-hFwdX, 0, -hFwdZ],
+        holeR,
+        holeR + wallThick * 0.55,
+        bumperMat,
+        true
+      );
+      // 2. Smooth 90° curved elbow guiding falling ball smoothly into horizontal pipe velocity
+      const arcCx = p0[0] + hFwdX * bendR;
+      const arcCy = p0[1] - straightDrop;
+      const arcCz = p0[2] + hFwdZ * bendR;
+      for (let s = 0; s <= elbowSteps; s++) {
+        const u = s / elbowSteps;
+        const phi = u * (Math.PI * 0.5);
+        const sinP = Math.sin(phi);
+        const cosP = Math.cos(phi);
+        const cx = arcCx - hFwdX * (bendR * cosP);
+        const cy = arcCy - bendR * sinP;
+        const cz = arcCz - hFwdZ * (bendR * cosP);
+        const rIn = holeR + (basePipeR - holeR) * (u * u * (3 - 2 * u));
+        const rOut = rIn + wallThick * (0.55 + 0.45 * u);
+        pushTubeRing(
+          cx,
+          cy,
+          cz,
+          hRight,
+          [-hFwdX * cosP, -sinP, -hFwdZ * cosP],
+          rIn,
+          rOut,
+          bumperMat,
+          true
+        );
+      }
+
+      const elbowEndX = arcCx;
+      const elbowEndY = arcCy - bendR; // pipe center Y at elbow exit
+      const elbowEndZ = arcCz;
+
+      // 3. Connect smoothly onto the remaining spline frames past `bendR`
+      let startIdx = 1;
+      while (startIdx < frames.length - 1) {
+        const df = Math.hypot(
+          frames[startIdx].pos[0] - p0[0],
+          frames[startIdx].pos[2] - p0[2]
+        );
+        if (df >= bendR + 0.16) break;
+        startIdx++;
+      }
+
+      const remainSpan = Math.max(1, frames.length - 1 - startIdx);
+      const startFrameR = Math.max(
+        holeR + 0.015,
+        Math.min(0.28, frames[startIdx].width * 0.5)
+      );
+      const yShiftAtStart = elbowEndY - (frames[startIdx].pos[1] + startFrameR);
+      for (let fi = startIdx; fi < frames.length; fi++) {
+        const f = frames[fi];
+        const rIn = Math.max(holeR + 0.015, Math.min(0.28, f.width * 0.5));
+        const rOut = rIn + wallThick;
+        const uRem = (fi - startIdx) / remainSpan;
+        // Smoothly taper the vertical offset from the elbow exit (uRem=0) to the
+        // exact exit spline elevation (uRem=1) with zero internal kinks or steps!
+        const shiftWeight = 1 - (uRem * uRem * (3 - 2 * uRem));
+        const cy = f.pos[1] + rIn + yShiftAtStart * shiftWeight;
+        const k = fi - startIdx;
+        // Keep XZ progressing cleanly past elbowEnd
+        const px =
+          k === 0 && Math.hypot(f.pos[0] - elbowEndX, f.pos[2] - elbowEndZ) < 0.08
+            ? elbowEndX + hFwdX * 0.12
+            : f.pos[0];
+        const pz =
+          k === 0 && Math.hypot(f.pos[0] - elbowEndX, f.pos[2] - elbowEndZ) < 0.08
+            ? elbowEndZ + hFwdZ * 0.12
+            : f.pos[2];
+        pushTubeRing(
+          px,
+          cy,
+          pz,
+          f.right,
+          [0, -1, 0],
+          rIn,
+          rOut,
+          bumperMat,
+          false
+        );
+      }
+    } else {
+      const fadeFrames = Math.min(4, Math.max(1, Math.floor(frames.length * 0.2)));
+      for (let fi = 0; fi < frames.length; fi++) {
+        const f = frames[fi];
+        const entryT = !closed && fi < fadeFrames ? 1 - fi / fadeFrames : 0;
+        const entrySmooth = entryT * entryT * (3 - 2 * entryT);
+        const entryDrop = 0.032 * entrySmooth;
+        const flareScale = 1 + 0.12 * entrySmooth;
+
+        const rIn = Math.max(0.18, f.width * 0.5) * flareScale;
+        const rOut = rIn + wallThick;
+        const cy = f.pos[1] + rIn - entryDrop;
+        pushTubeRing(
+          f.pos[0],
+          cy,
+          f.pos[2],
+          f.right,
+          [0, -1, 0],
+          rIn,
+          rOut,
+          f.surface,
+          false
+        );
+      }
+    }
+
+    const tubeQuadCount = closed ? innerRings.length : innerRings.length - 1;
+    for (let i = 0; i < tubeQuadCount; i++) {
+      const j = (i + 1) % innerRings.length;
+      const inA = innerRings[i];
+      const inB = innerRings[j];
+      const outA = outerRings[i];
+      const outB = outerRings[j];
+      const surf = ringSurfaces[i];
+      const elbow = ringIsElbow[i];
+
+      for (let c = 0; c < sides; c++) {
+        const cNext = (c + 1) % sides;
+        const thetaMid = ((c + 0.5) / sides) * Math.PI * 2;
+        // Inside elbows use smooth stone/bumperMat (prevents upward-playable warnings on vertical throat);
+        // horizontal bottom trough uses playable surface!
+        const innerMat: SurfaceMaterialId =
+          !elbow && Math.cos(thetaMid) > 0.4 ? surf : bumperMat;
+        pushTri(surfaceTriangles, inA[c], inA[cNext], inB[cNext], innerMat, true);
+        pushTri(surfaceTriangles, inA[c], inB[cNext], inB[c], innerMat, true);
+
+        // Outward-facing exterior pipe shell (reversed winding)
+        pushQuad(
+          surfaceTriangles,
+          outA[c],
+          outB[c],
+          outB[cNext],
+          outA[cNext],
+          bumperMat,
+          false
+        );
+      }
+    }
+
+    // Crisp entrance & exit collar rings connecting inner wall to outer shell
+    if (!closed && innerRings.length >= 2) {
+      const last = innerRings.length - 1;
+      for (let c = 0; c < sides; c++) {
+        const cNext = (c + 1) % sides;
+        pushQuad(
+          surfaceTriangles,
+          innerRings[0][c],
+          outerRings[0][c],
+          outerRings[0][cNext],
+          innerRings[0][cNext],
+          bumperMat,
+          false
+        );
+        pushQuad(
+          surfaceTriangles,
+          outerRings[last][c],
+          innerRings[last][c],
+          innerRings[last][cNext],
+          outerRings[last][cNext],
+          bumperMat,
+          false
+        );
+      }
+    }
+
+    return { surfaceTriangles, skirtTriangles, curbSegments };
+  }
 
   const leftPts: Vec3Tuple[] = [];
   const rightPts: Vec3Tuple[] = [];
@@ -501,11 +882,166 @@ export function buildSplineTrack(
     leftOn.push(f.leftBumper && hasLeftSeg);
     rightOn.push(f.rightBumper && hasRightSeg);
 
-    if (hasLeftSeg) {
+    if (hasLeftSeg && profile !== 'cliff_ledge') {
       addEdgeSkirt(skirtTriangles, l1, l0, lOut[0], lOut[1], thickness);
     }
-    if (hasRightSeg) {
+    if (hasRightSeg && profile !== 'cliff_ledge') {
       addEdgeSkirt(skirtTriangles, r0, r1, rOut[0], rOut[1], thickness);
+    }
+  }
+
+  // Watertight flared 2-tier rock cliffs for `cliff_ledge` splines using shared per-vertex
+  // averaged outward normals (eliminates all V-shaped wedge gaps around curves!)
+  if (profile === 'cliff_ledge') {
+    const nFrames = frames.length;
+    const computeAvgOut = (
+      segOuts: ReadonlyArray<[number, number]>,
+      k: number
+    ): [number, number] => {
+      let ox = 0;
+      let oz = 0;
+      const prevSeg = k > 0 ? k - 1 : closed ? quadCount - 1 : -1;
+      const nextSeg = k < quadCount ? k : closed ? 0 : -1;
+      if (prevSeg >= 0) {
+        ox += segOuts[prevSeg][0];
+        oz += segOuts[prevSeg][1];
+      }
+      if (nextSeg >= 0) {
+        ox += segOuts[nextSeg][0];
+        oz += segOuts[nextSeg][1];
+      }
+      const len = Math.hypot(ox, oz);
+      if (len > 1e-4) return [ox / len, oz / len];
+      return [-frames[k].right[0], -frames[k].right[2]];
+    };
+
+    const leftTop: Vec3Tuple[] = [];
+    const leftMid: Vec3Tuple[] = [];
+    const leftBot: Vec3Tuple[] = [];
+    const rightTop: Vec3Tuple[] = [];
+    const rightMid: Vec3Tuple[] = [];
+    const rightBot: Vec3Tuple[] = [];
+
+    for (let k = 0; k < nFrames; k++) {
+      const l = leftPts[k];
+      const r = rightPts[k];
+      const lo = computeAvgOut(leftSegOuts, k);
+      const ro = computeAvgOut(rightSegOuts, k);
+      const cragL = 1 + 0.14 * Math.sin(k * 1.9 + 0.4);
+      const cragR = 1 + 0.14 * Math.cos(k * 2.1 + 0.7);
+
+      leftTop.push([l[0], l[1] - 0.002, l[2]]);
+      leftMid.push([
+        l[0] + lo[0] * 0.46 * cragL,
+        l[1] - thickness * 0.44,
+        l[2] + lo[1] * 0.46 * cragL,
+      ]);
+      leftBot.push([
+        l[0] + lo[0] * 1.55 * cragL,
+        l[1] - thickness,
+        l[2] + lo[1] * 1.55 * cragL,
+      ]);
+
+      rightTop.push([r[0], r[1] - 0.002, r[2]]);
+      rightMid.push([
+        r[0] + ro[0] * 0.46 * cragR,
+        r[1] - thickness * 0.44,
+        r[2] + ro[1] * 0.46 * cragR,
+      ]);
+      rightBot.push([
+        r[0] + ro[0] * 1.55 * cragR,
+        r[1] - thickness,
+        r[2] + ro[1] * 1.55 * cragR,
+      ]);
+    }
+
+    for (let i = 0; i < quadCount; i++) {
+      const j = (i + 1) % nFrames;
+      if (leftSegOuts[i][0] !== 0 || leftSegOuts[i][1] !== 0) {
+        pushQuad(
+          skirtTriangles,
+          leftTop[j],
+          leftMid[j],
+          leftMid[i],
+          leftTop[i],
+          'oob',
+          false
+        );
+        pushQuad(
+          skirtTriangles,
+          leftMid[j],
+          leftBot[j],
+          leftBot[i],
+          leftMid[i],
+          'oob',
+          false
+        );
+      }
+      if (rightSegOuts[i][0] !== 0 || rightSegOuts[i][1] !== 0) {
+        pushQuad(
+          skirtTriangles,
+          rightTop[i],
+          rightMid[i],
+          rightMid[j],
+          rightTop[j],
+          'oob',
+          false
+        );
+        pushQuad(
+          skirtTriangles,
+          rightMid[i],
+          rightBot[i],
+          rightBot[j],
+          rightMid[j],
+          'oob',
+          false
+        );
+      }
+    }
+
+    // Close capped open ends with matching 2-tier rock faces so no cliff end shows an open seam
+    if (!closed && nFrames >= 2) {
+      if (track.startCapBumper) {
+        pushQuad(
+          skirtTriangles,
+          leftTop[0],
+          leftMid[0],
+          rightMid[0],
+          rightTop[0],
+          'oob',
+          false
+        );
+        pushQuad(
+          skirtTriangles,
+          leftMid[0],
+          leftBot[0],
+          rightBot[0],
+          rightMid[0],
+          'oob',
+          false
+        );
+      }
+      const last = nFrames - 1;
+      if (track.endCapBumper) {
+        pushQuad(
+          skirtTriangles,
+          rightTop[last],
+          rightMid[last],
+          leftMid[last],
+          leftTop[last],
+          'oob',
+          false
+        );
+        pushQuad(
+          skirtTriangles,
+          rightMid[last],
+          rightBot[last],
+          leftBot[last],
+          leftMid[last],
+          'oob',
+          false
+        );
+      }
     }
   }
 
@@ -1605,17 +2141,19 @@ export function buildPolygonSurface(
         thickness
       );
       const crag = 1 + 0.14 * Math.sin(i * 2.3 + 0.5);
+      const midFlare = Math.min(0.95, 0.35 + vertDepth * 0.08);
+      const botFlare = Math.min(2.35, 1.25 + vertDepth * 0.24);
       const wv = worldVerts[i];
       topRing[i] = [wv[0], wv[1] - 0.002, wv[2]];
       midRing[i] = [
-        wv[0] + oxDir * 0.55 * crag,
+        wv[0] + oxDir * midFlare * crag,
         wv[1] - vertDepth * 0.42,
-        wv[2] + ozDir * 0.55 * crag,
+        wv[2] + ozDir * midFlare * crag,
       ];
       botRing[i] = [
-        wv[0] + oxDir * 2.15 * crag,
+        wv[0] + oxDir * botFlare * crag,
         wv[1] - vertDepth,
-        wv[2] + ozDir * 2.15 * crag,
+        wv[2] + ozDir * botFlare * crag,
       ];
     }
 
@@ -1696,11 +2234,166 @@ export function buildPolygonSurface(
   return { surfaceTriangles, skirtTriangles, curbSegments };
 }
 
+function evalSingleNode(x: number, z: number, node: ElevationNode): number {
+  const dist = Math.hypot(x - node.x, z - node.z);
+  if (dist >= node.radius || node.radius <= 1e-5) return 0;
+  const u = 1 - dist / node.radius;
+  const falloff = node.falloff ?? 'smoothstep';
+  if (falloff === 'cone') {
+    return node.deltaY * u;
+  }
+  if (falloff === 'flat_top') {
+    const clamped = Math.min(1, u * 1.8);
+    return node.deltaY * clamped * clamped * (3 - 2 * clamped);
+  }
+  return node.deltaY * u * u * (3 - 2 * u);
+}
+
+/**
+ * Evaluates combined sculpt deltaY for either playable course surfaces (`target === 'green'`)
+ * or the surrounding island lawn (`target === 'island'`), respecting per-node `affectGreen`
+ * and `affectIsland` checkboxes while preserving legacy lower-only bowl behavior when
+ * `affectIsland` is undefined.
+ */
+export function evalElevationForTarget(
+  x: number,
+  z: number,
+  nodes: readonly ElevationNode[],
+  target: 'green' | 'island'
+): number {
+  let dy = 0;
+  let legacyLowerDy = 0;
+  for (const node of nodes) {
+    if (target === 'green') {
+      if (node.affectGreen === false) continue;
+      dy += evalSingleNode(x, z, node);
+    } else {
+      const contrib = evalSingleNode(x, z, node);
+      if (node.affectIsland === true) {
+        dy += contrib;
+      } else if (node.affectGreen !== false && contrib < 0) {
+        // When sculpting the green downward into a bowl while "Sculpt Island" is unchecked,
+        // still auto-depress the island lawn underneath so ground never clips up into the bowl.
+        legacyLowerDy += contrib;
+      }
+    }
+  }
+  if (target === 'island' && legacyLowerDy < -1e-4) {
+    dy += legacyLowerDy * 1.12 - Math.min(0.04, -legacyLowerDy * 0.35);
+  }
+  return dy;
+}
+
+/**
+ * Clips a polygon's final sculpted surface triangles against a horizontal basin fill
+ * plane `y = fillElevation`:
+ *  - For `'ice'`: replaces submerged portions (`y < fillElevation`) with a seamless
+ *    dead-flat frozen ice sheet at exact `y = fillElevation` (0.000 mm seam!).
+ *  - For `'water'`: keeps the submerged pond floor visible underneath and emits a
+ *    flat translucent water hazard surface at exact `y = fillElevation`!
+ */
+export function applyPolygonBasinFill(
+  triangles: readonly PhysicsTriangle[],
+  fillMaterial: 'water' | 'ice',
+  fillElevation: number
+): PhysicsTriangle[] {
+  const out: PhysicsTriangle[] = [];
+  const eps = 1e-4;
+
+  const clipByY = (
+    verts: readonly Vec3Tuple[],
+    keepAbove: boolean
+  ): Vec3Tuple[] => {
+    const res: Vec3Tuple[] = [];
+    for (let i = 0; i < verts.length; i++) {
+      const a = verts[i];
+      const b = verts[(i + 1) % verts.length];
+      const da = a[1] - fillElevation;
+      const db = b[1] - fillElevation;
+      const aIn = keepAbove ? da >= -eps : da <= eps;
+      if (aIn) res.push(a);
+      if ((da > eps && db < -eps) || (da < -eps && db > eps)) {
+        const t = da / (da - db);
+        res.push([
+          a[0] + (b[0] - a[0]) * t,
+          fillElevation,
+          a[2] + (b[2] - a[2]) * t,
+        ]);
+      }
+    }
+    return res;
+  };
+
+  for (const t of triangles) {
+    if (t.normal[1] <= 0.25) {
+      out.push(t);
+      continue;
+    }
+    const minY = Math.min(t.a[1], t.b[1], t.c[1]);
+    const maxY = Math.max(t.a[1], t.b[1], t.c[1]);
+
+    // Strictly above basin fill level -> untouched
+    if (minY >= fillElevation - eps) {
+      out.push(t);
+      continue;
+    }
+
+    // Strictly below basin fill level
+    if (maxY <= fillElevation + eps) {
+      if (fillMaterial === 'water') {
+        out.push(t); // keep submerged pond floor visible underneath translucent water
+      }
+      pushUpwardGridTri(
+        out,
+        [t.a[0], fillElevation, t.a[2]],
+        [t.b[0], fillElevation, t.b[2]],
+        [t.c[0], fillElevation, t.c[2]],
+        fillMaterial,
+        true
+      );
+      continue;
+    }
+
+    // Straddles `y = fillElevation`: split cleanly along the exact shoreline contour!
+    const triVerts: Vec3Tuple[] = [t.a, t.b, t.c];
+    if (fillMaterial === 'water') {
+      // Keep original bank/pond floor intact underneath the water plane
+      out.push(t);
+    } else {
+      const above = clipByY(triVerts, true);
+      for (let k = 1; k + 1 < above.length; k++) {
+        pushUpwardGridTri(
+          out,
+          above[0],
+          above[k],
+          above[k + 1],
+          t.material,
+          Boolean(t.smoothSeam),
+          t.boostDirection
+        );
+      }
+    }
+
+    const below = clipByY(triVerts, false);
+    for (let k = 1; k + 1 < below.length; k++) {
+      pushUpwardGridTri(
+        out,
+        [below[0][0], fillElevation, below[0][2]],
+        [below[k][0], fillElevation, below[k][2]],
+        [below[k + 1][0], fillElevation, below[k + 1][2]],
+        fillMaterial,
+        true
+      );
+    }
+  }
+
+  return out;
+}
+
 /**
  * Applies hole-wide elevation sculpt nodes cleanly across ALL existing modular
- * pieces, splines, and polygons — automatically subdividing coarse triangles
- * and curb rails within each sculpt brush radius so existing pieces sculpt
- * smoothly with zero floating walls or gaps!
+ * pieces, splines, and polygons — respecting per-node `affectGreen` & `affectIsland`
+ * targets and automatically remeshing planar regions onto a regular grid!
  */
 export function applyHoleElevationSculpt(
   ownerTriangles: Map<string, PhysicsTriangle[]>,
@@ -1710,13 +2403,24 @@ export function applyHoleElevationSculpt(
 ): CurbSegment[] {
   if (nodes.length === 0) return curbs;
 
-  const overlapsAnyNode = (
+  const overlapsTargetNode = (
     minX: number,
     maxX: number,
     minZ: number,
-    maxZ: number
+    maxZ: number,
+    target: 'green' | 'island'
   ): boolean => {
     for (const n of nodes) {
+      if (target === 'green') {
+        if (n.affectGreen === false) continue;
+      } else {
+        if (
+          n.affectIsland !== true &&
+          (n.affectGreen === false || n.deltaY >= -1e-4)
+        ) {
+          continue;
+        }
+      }
       if (
         maxX >= n.x - n.radius &&
         minX <= n.x + n.radius &&
@@ -1762,25 +2466,12 @@ export function applyHoleElevationSculpt(
       }
     }
 
+    const ownerTarget: 'green' | 'island' = isRoughOwner ? 'island' : 'green';
     if (
       playableTris.length === 0 ||
-      !overlapsAnyNode(pMinX, pMaxX, pMinZ, pMaxZ)
+      !overlapsTargetNode(pMinX, pMaxX, pMinZ, pMaxZ, ownerTarget)
     ) {
       continue;
-    }
-
-    if (isRoughOwner) {
-      const hasLoweringNode = nodes.some(
-        (n) =>
-          n.deltaY < -1e-4 &&
-          pMaxX >= n.x - n.radius &&
-          pMinX <= n.x + n.radius &&
-          pMaxZ >= n.z - n.radius &&
-          pMinZ <= n.z + n.radius
-      );
-      if (!hasLoweringNode) {
-        continue;
-      }
     }
 
     // Fast, ripple-free path: if this owner's playable surface is a single planar
@@ -1788,16 +2479,13 @@ export function applyHoleElevationSculpt(
     // remesh it onto a regular alternating-diagonal grid BEFORE displacing heights!
     const planar = extractPlanarBoundaryLoop(playableTris);
     if (planar) {
-      const evalPlanarDelta = (x: number, z: number): number => {
-        const dy = evalElevation(x, z, nodes);
-        if (isRoughOwner) {
-          return dy < -1e-4 ? dy * 1.12 - Math.min(0.04, -dy * 0.35) : 0;
-        }
-        return dy;
-      };
       const remeshed = remeshPolygonOnRegularGrid(
         planar.loop,
-        (x, z, baseY) => [x, baseY + evalPlanarDelta(x, z), z],
+        (x, z, baseY) => [
+          x,
+          baseY + evalElevationForTarget(x, z, nodes, ownerTarget),
+          z,
+        ],
         planar.material,
         {
           spacing: isRoughOwner ? 0.52 : spacing,
@@ -1823,36 +2511,16 @@ export function applyHoleElevationSculpt(
       const maxZ = Math.max(t.a[2], t.b[2], t.c[2]);
 
       const isGroundBackdrop = t.material === 'rough' || t.material === 'oob';
-      if (!overlapsAnyNode(minX, maxX, minZ, maxZ)) {
+      const triTarget: 'green' | 'island' = isGroundBackdrop
+        ? 'island'
+        : 'green';
+      if (!overlapsTargetNode(minX, maxX, minZ, maxZ, triTarget)) {
         out.push(t);
         continue;
       }
 
-      // Ground/island lawn (`rough`/`oob`) should NEVER rise up when raising the course
-      // (avoids clipping into sculpted mounds); it only depresses smoothly out of the way
-      // when digging a lowered bowl below ground level!
-      const evalDeltaForTri = (x: number, z: number): number => {
-        const dy = evalElevation(x, z, nodes);
-        if (isGroundBackdrop) {
-          return dy < -1e-4 ? dy * 1.12 - Math.min(0.04, -dy * 0.35) : 0;
-        }
-        return dy;
-      };
-
-      if (isGroundBackdrop) {
-        const hasLoweringNode = nodes.some(
-          (n) =>
-            n.deltaY < -1e-4 &&
-            maxX >= n.x - n.radius &&
-            minX <= n.x + n.radius &&
-            maxZ >= n.z - n.radius &&
-            minZ <= n.z + n.radius
-        );
-        if (!hasLoweringNode) {
-          out.push(t);
-          continue;
-        }
-      }
+      const evalDeltaForTri = (x: number, z: number): number =>
+        evalElevationForTarget(x, z, nodes, triTarget);
 
       const edgeMax = Math.max(
         Math.hypot(t.b[0] - t.a[0], t.b[2] - t.a[2]),
@@ -1928,18 +2596,16 @@ export function applyHoleElevationSculpt(
 
   // Subdivide and sculpt side skirts overlapping any sculpt node so long piece/island
   // skirts hug BOTH raised mounds and lowered bowls with zero hovering brown walls!
-  const smoothRoughBowl = (rawDy: number): number =>
-    rawDy < -1e-4 ? rawDy * 1.12 - Math.min(0.04, -rawDy * 0.35) : 0;
-
   for (const [ownerId, skirts] of ownerSkirts.entries()) {
     const isRough = roughOwnerIds.has(ownerId);
+    const skirtTarget: 'green' | 'island' = isRough ? 'island' : 'green';
     const nextSkirts: PhysicsTriangle[] = [];
     for (const s of skirts) {
       const minX = Math.min(s.a[0], s.b[0], s.c[0]);
       const maxX = Math.max(s.a[0], s.b[0], s.c[0]);
       const minZ = Math.min(s.a[2], s.b[2], s.c[2]);
       const maxZ = Math.max(s.a[2], s.b[2], s.c[2]);
-      if (!overlapsAnyNode(minX, maxX, minZ, maxZ)) {
+      if (!overlapsTargetNode(minX, maxX, minZ, maxZ, skirtTarget)) {
         nextSkirts.push(s);
         continue;
       }
@@ -1949,10 +2615,10 @@ export function applyHoleElevationSculpt(
       const ySpan = Math.max(1e-4, maxY - minY);
 
       const adjustVert = (x: number, y: number, z: number): Vec3Tuple => {
-        const rawDy = evalElevation(x, z, nodes);
+        const rawDy = evalElevationForTarget(x, z, nodes, skirtTarget);
         const tTop = Math.max(0, Math.min(1, (y - minY) / ySpan));
         const dy = isRough
-          ? tTop * smoothRoughBowl(rawDy)
+          ? tTop * rawDy
           : tTop * rawDy + (1 - tTop) * Math.min(0, rawDy);
         return [x, y + dy, z];
       };
@@ -2006,14 +2672,14 @@ export function applyHoleElevationSculpt(
     ownerSkirts.set(ownerId, nextSkirts);
   }
 
-  // Subdivide and lift/lower curb rails overlapping any sculpt node so rails hug hills smoothly
+  // Subdivide and lift/lower curb rails overlapping any green-targeting sculpt node so rails hug hills smoothly
   const nextCurbs: CurbSegment[] = [];
   for (const seg of curbs) {
     const minX = Math.min(seg.p0[0], seg.p1[0]);
     const maxX = Math.max(seg.p0[0], seg.p1[0]);
     const minZ = Math.min(seg.p0[2], seg.p1[2]);
     const maxZ = Math.max(seg.p0[2], seg.p1[2]);
-    if (!overlapsAnyNode(minX, maxX, minZ, maxZ)) {
+    if (!overlapsTargetNode(minX, maxX, minZ, maxZ, 'green')) {
       nextCurbs.push(seg);
       continue;
     }
@@ -2030,8 +2696,8 @@ export function applyHoleElevationSculpt(
       const bz = seg.p0[2] + (seg.p1[2] - seg.p0[2]) * t1;
       nextCurbs.push({
         ...seg,
-        p0: [ax, ay + evalElevation(ax, az, nodes), az],
-        p1: [bx, by + evalElevation(bx, bz, nodes), bz],
+        p0: [ax, ay + evalElevationForTarget(ax, az, nodes, 'green'), az],
+        p1: [bx, by + evalElevationForTarget(bx, bz, nodes, 'green'), bz],
       });
     }
   }

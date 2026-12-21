@@ -364,7 +364,7 @@ describe('Course geometry polish: sloped spline side-joins & regular sculpted me
     // 2. All perimeter curbs stitch into ONE seamless closed mitered loop (zero end caps, zero rail overlap!)
     const stitchedTris: PhysicsTriangle[] = [];
     buildStitchedCurbs(stitchedTris, built.curbSegments);
-    expect(stitchedTris).toHaveLength(built.curbSegments.length * 6);
+    expect(stitchedTris).toHaveLength(built.curbSegments.length * 8);
 
     // 3. Full compileHole + ball roll cleanly banking around the sharp corner with zero glitch catches!
     const hole: HoleDefinition = {

@@ -19,6 +19,7 @@ import {
   type PropInstance,
   type PropKind,
   type SplineControlPoint,
+  type SplineProfileKind,
   type SplineTrack,
   type WallOpening,
 } from '../course/schema.ts';
@@ -28,39 +29,61 @@ export type PolygonPresetId =
   | 'sand_overlay'
   | 'ice_overlay'
   | 'boost_overlay'
-  | 'island_lawn';
+  | 'island_lawn'
+  | 'cliff_mesa';
 
-export function createSplineAt(pos: Vec3Tuple): SplineTrack {
+export function createSplineAt(
+  pos: Vec3Tuple,
+  profile: SplineProfileKind = 'flat',
+  options: { entryHole?: boolean } = {}
+): SplineTrack {
   const id = `sp-${Math.random().toString(36).slice(2, 6)}`;
   const [x, y, z] = pos;
+  const isTube = profile === 'tube';
+  const isHalfPipe = profile === 'half_pipe';
+  const isCliff = profile === 'cliff_ledge';
+  const isPipeHole = isTube && Boolean(options.entryHole);
+  const defaultW = isPipeHole ? 0.28 : isTube ? 0.56 : isHalfPipe ? 1.15 : 1.85;
+  const isGuided = isTube || isHalfPipe;
   return {
     id,
-    surface: 'fairway',
-    bumperMaterial: 'wood_bumper',
+    profile,
+    surface: isTube ? 'stone' : 'fairway',
+    bumperMaterial: isCliff || isTube ? 'stone' : 'wood_bumper',
     samplesPerSegment: 14,
-    startCapBumper: true,
-    endCapBumper: true,
+    thickness: isCliff ? 3.6 : 0.35,
+    startCapBumper: !isGuided,
+    endCapBumper: !isGuided,
+    ...(isPipeHole ? { entryHole: true, entryHoleRadius: 0.078 } : {}),
     points: [
       {
-        position: [x, y, z + 2.2],
-        width: 1.8,
+        position: isPipeHole ? [x, y, z] : [x, y, z + 2.2],
+        width: defaultW,
         bankDeg: 0,
         leftBumper: true,
-        rightBumper: true,
+        rightBumper: !isCliff,
       },
       {
-        position: [x + 1.1, y + 0.08, z],
-        width: 1.85,
+        position: [
+          x + (isPipeHole ? 0 : 1.1),
+          isPipeHole ? y - 0.55 : isGuided ? y - 0.35 : y + 0.08,
+          isPipeHole ? z - 1.8 : z,
+        ],
+        width: defaultW,
         bankDeg: 0,
         leftBumper: true,
-        rightBumper: true,
+        rightBumper: !isCliff,
       },
       {
-        position: [x, y + 0.16, z - 2.4],
-        width: 2.0,
+        position: [
+          x,
+          isPipeHole ? y - 1.1 : isGuided ? y - 0.7 : y + 0.16,
+          isPipeHole ? z - 3.6 : z - 2.4,
+        ],
+        width: isGuided ? defaultW : 2.0,
         bankDeg: 0,
         leftBumper: true,
-        rightBumper: true,
+        rightBumper: !isCliff,
       },
     ],
   };
@@ -154,6 +177,25 @@ export function createPolygonAt(
     };
   }
 
+  if (preset === 'cliff_mesa') {
+    // Elevated cliff-like land / mesa plateau that greens & tracks sit cleanly on top of!
+    const mesaY = Math.max(1.4, y + 1.4);
+    return {
+      id,
+      position: [x, mesaY, z],
+      surface: 'rough',
+      thickness: mesaY + 4.2,
+      vertices: [
+        { x: -3.2, z: 2.6 },
+        { x: 3.2, z: 2.6 },
+        { x: 3.8, z: 0.0 },
+        { x: 3.0, z: -2.6 },
+        { x: -3.0, z: -2.6 },
+        { x: -3.8, z: 0.0 },
+      ],
+    };
+  }
+
   if (preset === 'island_lawn') {
     return {
       id,
@@ -207,15 +249,28 @@ export function createDrawnPolygonStart(
         ? 'ice'
         : preset === 'boost_overlay'
           ? 'boost'
-          : preset === 'island_lawn'
+          : preset === 'island_lawn' || preset === 'cliff_mesa'
             ? 'rough'
             : 'fairway';
 
+  const startY =
+    preset === 'island_lawn'
+      ? -0.06
+      : preset === 'cliff_mesa'
+        ? Math.max(1.4, y + 1.4)
+        : y;
+
   return {
     id,
-    position: [x, preset === 'island_lawn' ? -0.06 : y, z],
+    position: [x, startY, z],
     surface,
-    thickness: isOverlay ? 0 : preset === 'island_lawn' ? 2.75 : 0.28,
+    thickness: isOverlay
+      ? 0
+      : preset === 'cliff_mesa'
+        ? startY + 4.2
+        : preset === 'island_lawn'
+          ? 2.75
+          : 0.28,
     subdivisionSpacing: surface === 'fairway' ? 0.45 : undefined,
     vertices: [
       {
@@ -665,7 +720,9 @@ export function addElevationNodeToHole(
   worldZ: number,
   deltaY = 0.24,
   radius = 1.15,
-  falloff: ElevationNode['falloff'] = 'smoothstep'
+  falloff: ElevationNode['falloff'] = 'smoothstep',
+  affectGreen = true,
+  affectIsland = false
 ): number {
   if (!hole.elevationNodes) {
     hole.elevationNodes = [];
@@ -676,6 +733,8 @@ export function addElevationNodeToHole(
     radius,
     deltaY,
     falloff,
+    affectGreen,
+    affectIsland,
   });
   return hole.elevationNodes.length - 1;
 }

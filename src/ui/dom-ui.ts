@@ -108,9 +108,30 @@ export class DomUiController {
 
     const m = state.match;
     const onCourse = m.phase !== 'clubhouse';
+    const canSwitchHole =
+      onCourse &&
+      m.holeCount > 1 &&
+      (!m.isMultiplayer ||
+        Boolean(state.activeRoom?.isBroadcaster) ||
+        (state.activeRoom?.players.length ?? 0) <= 1);
     const modeLabel = onCourse
       ? `Hole ${m.holeIndex + 1}/${m.holeCount} • ${m.holeName} • Par ${m.par}`
       : 'Clubhouse';
+
+    const hostHoleSwitcherHtml = canSwitchHole
+      ? `<div class="preset-group" role="group" aria-label="Jump to Hole" data-key="host-hole-switcher">
+           <button class="chip-btn" data-action="prev-hole" ${m.holeIndex <= 0 ? 'disabled' : ''} title="Previous hole">◀</button>
+           <select id="host-hole-select" class="chip-btn" aria-label="Jump to hole" title="Host quick hole switcher">
+             ${m.holePars
+               .map((par, i) => {
+                 const name = m.holeNames[i] ?? `Hole ${i + 1}`;
+                 return `<option value="${i}" ${i === m.holeIndex ? 'selected' : ''}>H${i + 1}: ${escapeHtml(name)} (P${par})</option>`;
+               })
+               .join('')}
+           </select>
+           <button class="chip-btn" data-action="jump-next-hole" ${m.holeIndex >= m.holeCount - 1 ? 'disabled' : ''} title="Next hole">▶</button>
+         </div>`
+      : '';
 
     const topBarHtml = `
       <header class="top-bar" data-key="top-bar">
@@ -118,6 +139,7 @@ export class DomUiController {
           <span class="brand-dot"></span>
           <strong>PuttPutt</strong>
           <span class="mode-pill">${escapeHtml(modeLabel)}</span>
+          ${hostHoleSwitcherHtml}
         </div>
 
         <div class="top-actions">
@@ -375,8 +397,8 @@ export class DomUiController {
         <div class="roam-hint">
           ${
             state.pointerLocked
-              ? 'Move mouse to look • WASD to walk • Esc to unlock cursor'
-              : 'Click scene to mouse-look & walk (WASD) • Or click ⛳ Putt above'
+              ? 'Move mouse to look • WASD walk • Space hover/fly (land to walk) • Esc unlock'
+              : 'Click scene to mouse-look & walk (WASD, Space to hover) • Or click ⛳ Putt above'
           }
         </div>
       `;
@@ -957,7 +979,7 @@ export class DomUiController {
 
         <label class="checkbox-row">
           <input id="setting-occlusion-fade" type="checkbox" ${s.occlusionFade ? 'checked' : ''} />
-          <span>Fade blocking structures while aiming (Desktop/Touch)</span>
+          <span>Fade blocking terrain &amp; structures between camera and ball</span>
         </label>
 
         <label class="field-row">
@@ -1247,6 +1269,16 @@ export class DomUiController {
       case 'next-hole':
         void handlers.advanceNextHole?.();
         return;
+      case 'prev-hole':
+        if (state.match.holeIndex > 0) {
+          void handlers.jumpToHole?.(state.match.holeIndex - 1);
+        }
+        return;
+      case 'jump-next-hole':
+        if (state.match.holeIndex < state.match.holeCount - 1) {
+          void handlers.jumpToHole?.(state.match.holeIndex + 1);
+        }
+        return;
       case 'skip-turn':
         void handlers.skipCurrentTurn?.();
         return;
@@ -1309,6 +1341,13 @@ export class DomUiController {
     }
 
     switch (el.id) {
+      case 'host-hole-select': {
+        const idx = Number((el as HTMLSelectElement).value);
+        if (Number.isFinite(idx)) {
+          void handlers.jumpToHole?.(idx);
+        }
+        return;
+      }
       case 'create-room-vis':
         this.roomVisibilityDraft = (el as HTMLSelectElement)
           .value as RoomVisibility;

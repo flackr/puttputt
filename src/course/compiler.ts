@@ -11,10 +11,11 @@ import { createMaterialLibrary, type MaterialLibrary } from '../scene/materials.
 import { buildPropObject } from '../scene/props.ts';
 import {
   applyHoleElevationSculpt,
+  applyPolygonBasinFill,
   buildAutoJoinedBumpers,
   buildPolygonSurface,
   buildSplineTrack,
-  evalElevation,
+  evalElevationForTarget,
   samplePolygonPerimeter,
   triangulatePolygonXZ,
 } from './freeform-geometry.ts';
@@ -717,7 +718,7 @@ export function imprintConvexRegionsIntoTriangles(
     const expectedY =
       baseY +
       (elevationNodes.length > 0
-        ? evalElevation(midX, midZ, elevationNodes)
+        ? evalElevationForTarget(midX, midZ, elevationNodes, 'green')
         : 0);
     if (Math.abs(midY - expectedY) > 0.85) {
       out.push(tri);
@@ -921,8 +922,10 @@ export function cutCupHoleFromTriangles(
 function getPropColliderMaterial(kind: PropKind): SurfaceMaterialId | null {
   switch (kind) {
     case 'boulder':
+    case 'mesa_pillar':
       return 'stone';
     case 'pine_tree':
+    case 'snow_pine':
     case 'palm_tree':
     case 'lantern':
     case 'bench':
@@ -1085,14 +1088,292 @@ function buildCupVisual(
 }
 
 /**
+ * Punches clean 10-sided tunnel portals out of vertical/sloped cliff & deck skirt
+ * triangles wherever an enclosed `tube` spline (or `Pipe Hole`) passes through them,
+ * so underground pipes tunnel seamlessly out through hillsides and mesa walls!
+ */
+function cutTubePortalsFromSkirts(
+  skirts: PhysicsTriangle[],
+  splines: readonly HoleDefinition['splines'][number][]
+): PhysicsTriangle[] {
+  const tubeSegs: Array<{
+    p0: Vec3Tuple;
+    dir: Vec3Tuple;
+    len: number;
+    u: Vec3Tuple;
+    v: Vec3Tuple;
+    r: number;
+    minX: number;
+    maxX: number;
+    minY: number;
+    maxY: number;
+    minZ: number;
+    maxZ: number;
+  }> = [];
+
+  for (const sp of splines) {
+    if (sp.profile !== 'tube' || sp.points.length < 2) continue;
+    const pts = sp.points;
+    const samples = Math.max(4, Math.min(10, sp.samplesPerSegment ?? 8));
+    const centers: Array<{ pos: Vec3Tuple; r: number }> = [];
+    const getPt = (idx: number) => pts[Math.max(0, Math.min(pts.length - 1, idx))];
+    const catmull = (a: number, b: number, c: number, d: number, t: number) => {
+      const t2 = t * t;
+      const t3 = t2 * t;
+      return (
+        0.5 *
+        (2 * b +
+          (-a + c) * t +
+          (2 * a - 5 * b + 4 * c - d) * t2 +
+          (-a + 3 * b - 3 * c + d) * t3)
+      );
+    };
+
+    const totalRaw = (pts.length - 1) * samples;
+    const holeDropShift = sp.entryHole
+      ? -0.285 - Math.max(0.09, Math.min(0.32, pts[0].width * 0.5))
+      : 0;
+    let sampleIdx = 0;
+    for (let s = 0; s < pts.length - 1; s++) {
+      const p0 = getPt(s - 1);
+      const p1 = getPt(s);
+      const p2 = getPt(s + 1);
+      const p3 = getPt(s + 2);
+      for (let i = 0; i < samples; i++) {
+        const t = i / samples;
+        const uAll = sampleIdx / Math.max(1, totalRaw);
+        const shiftW = 1 - uAll * uAll * (3 - 2 * uAll);
+        const w = p1.width + (p2.width - p1.width) * t;
+        const r = Math.max(0.09, Math.min(0.32, w * 0.5));
+        const yRaw = catmull(
+          p0.position[1],
+          p1.position[1],
+          p2.position[1],
+          p3.position[1],
+          t
+        );
+        centers.push({
+          pos: [
+            catmull(p0.position[0], p1.position[0], p2.position[0], p3.position[0], t),
+            yRaw + r + holeDropShift * shiftW,
+            catmull(p0.position[2], p1.position[2], p2.position[2], p3.position[2], t),
+          ],
+          r: r * 1.12,
+        });
+        sampleIdx++;
+      }
+    }
+    const last = pts[pts.length - 1];
+    const lastR = Math.max(0.09, Math.min(0.32, last.width * 0.5));
+    centers.push({
+      pos: [last.position[0], last.position[1] + lastR, last.position[2]],
+      r: lastR * 1.06,
+    });
+
+    for (let i = 0; i < centers.length - 1; i++) {
+      const a = centers[i];
+      const b = centers[i + 1];
+      const dx = b.pos[0] - a.pos[0];
+      const dy = b.pos[1] - a.pos[1];
+      const dz = b.pos[2] - a.pos[2];
+      const len = Math.hypot(dx, dy, dz);
+      if (len < 1e-4) continue;
+      const dir: Vec3Tuple = [dx / len, dy / len, dz / len];
+      // Build orthonormal (u, v) perpendicular to dir
+      const ref: Vec3Tuple = Math.abs(dir[1]) < 0.9 ? [0, 1, 0] : [1, 0, 0];
+      const ux = dir[1] * ref[2] - dir[2] * ref[1];
+      const uy = dir[2] * ref[0] - dir[0] * ref[2];
+      const uz = dir[0] * ref[1] - dir[1] * ref[0];
+      const uLen = Math.hypot(ux, uy, uz) || 1;
+      const u: Vec3Tuple = [ux / uLen, uy / uLen, uz / uLen];
+      const v: Vec3Tuple = [
+        dir[1] * u[2] - dir[2] * u[1],
+        dir[2] * u[0] - dir[0] * u[2],
+        dir[0] * u[1] - dir[1] * u[0],
+      ];
+      const r = Math.max(a.r, b.r);
+      tubeSegs.push({
+        p0: a.pos,
+        dir,
+        len,
+        u,
+        v,
+        r,
+        minX: Math.min(a.pos[0], b.pos[0]) - r - 0.1,
+        maxX: Math.max(a.pos[0], b.pos[0]) + r + 0.1,
+        minY: Math.min(a.pos[1], b.pos[1]) - r - 0.1,
+        maxY: Math.max(a.pos[1], b.pos[1]) + r + 0.1,
+        minZ: Math.min(a.pos[2], b.pos[2]) - r - 0.1,
+        maxZ: Math.max(a.pos[2], b.pos[2]) + r + 0.1,
+      });
+    }
+  }
+
+  if (tubeSegs.length === 0) return skirts;
+
+  const SIDES = 10;
+  const cosApothem = Math.cos(Math.PI / SIDES);
+  const split3D = (
+    poly: Vec3Tuple[],
+    origin: Vec3Tuple,
+    nx: number,
+    ny: number,
+    nz: number,
+    dist: number
+  ): { outside: Vec3Tuple[]; inside: Vec3Tuple[] } => {
+    const outside: Vec3Tuple[] = [];
+    const inside: Vec3Tuple[] = [];
+    const n = poly.length;
+    for (let i = 0; i < n; i++) {
+      const a = poly[i];
+      const b = poly[(i + 1) % n];
+      const da =
+        (a[0] - origin[0]) * nx +
+        (a[1] - origin[1]) * ny +
+        (a[2] - origin[2]) * nz -
+        dist;
+      const db =
+        (b[0] - origin[0]) * nx +
+        (b[1] - origin[1]) * ny +
+        (b[2] - origin[2]) * nz -
+        dist;
+      const aOut = da >= -1e-6;
+      const bOut = db >= -1e-6;
+      if (aOut) outside.push(a);
+      else inside.push(a);
+      if (aOut !== bOut) {
+        const denom = da - db;
+        const t = Math.abs(denom) > 1e-12 ? da / denom : 0.5;
+        const inter: Vec3Tuple = [
+          a[0] + (b[0] - a[0]) * t,
+          a[1] + (b[1] - a[1]) * t,
+          a[2] + (b[2] - a[2]) * t,
+        ];
+        outside.push(inter);
+        inside.push(inter);
+      }
+    }
+    return { outside, inside };
+  };
+
+  let current = skirts;
+  for (const seg of tubeSegs) {
+    const next: PhysicsTriangle[] = [];
+    const apothem = seg.r * cosApothem;
+    const planes: Array<[number, number, number]> = [];
+    for (let k = 0; k < SIDES; k++) {
+      const a = ((k + 0.5) / SIDES) * Math.PI * 2;
+      const ca = Math.cos(a);
+      const sa = Math.sin(a);
+      planes.push([
+        seg.u[0] * ca + seg.v[0] * sa,
+        seg.u[1] * ca + seg.v[1] * sa,
+        seg.u[2] * ca + seg.v[2] * sa,
+      ]);
+    }
+
+    for (const tri of current) {
+      const tMinX = Math.min(tri.a[0], tri.b[0], tri.c[0]);
+      const tMaxX = Math.max(tri.a[0], tri.b[0], tri.c[0]);
+      const tMinY = Math.min(tri.a[1], tri.b[1], tri.c[1]);
+      const tMaxY = Math.max(tri.a[1], tri.b[1], tri.c[1]);
+      const tMinZ = Math.min(tri.a[2], tri.b[2], tri.c[2]);
+      const tMaxZ = Math.max(tri.a[2], tri.b[2], tri.c[2]);
+      if (
+        tMaxX < seg.minX ||
+        tMinX > seg.maxX ||
+        tMaxY < seg.minY ||
+        tMinY > seg.maxY ||
+        tMaxZ < seg.minZ ||
+        tMinZ > seg.maxZ
+      ) {
+        next.push(tri);
+        continue;
+      }
+
+      // Check axial intersection of the tube segment with this triangle's plane
+      const denom =
+        tri.normal[0] * seg.dir[0] +
+        tri.normal[1] * seg.dir[1] +
+        tri.normal[2] * seg.dir[2];
+      if (Math.abs(denom) < 0.12) {
+        next.push(tri);
+        continue;
+      }
+      const num =
+        (tri.a[0] - seg.p0[0]) * tri.normal[0] +
+        (tri.a[1] - seg.p0[1]) * tri.normal[1] +
+        (tri.a[2] - seg.p0[2]) * tri.normal[2];
+      const tHit = num / denom;
+      if (tHit < -0.18 || tHit > seg.len + 0.18) {
+        next.push(tri);
+        continue;
+      }
+
+      let remaining: Vec3Tuple[] = [tri.a, tri.b, tri.c];
+      const keptPieces: Vec3Tuple[][] = [];
+      for (const [nx, ny, nz] of planes) {
+        if (remaining.length < 3) break;
+        const { outside, inside } = split3D(
+          remaining,
+          seg.p0,
+          nx,
+          ny,
+          nz,
+          apothem
+        );
+        if (outside.length >= 3) keptPieces.push(outside);
+        remaining = inside;
+      }
+
+      if (remaining.length < 3) {
+        // Did not intersect the hollow cylinder interior at all
+        next.push(tri);
+        continue;
+      }
+
+      for (const poly of keptPieces) {
+        for (let k = 1; k + 1 < poly.length; k++) {
+          const a = poly[0];
+          const b = poly[k];
+          const c = poly[k + 1];
+          const e1x = b[0] - a[0];
+          const e1y = b[1] - a[1];
+          const e1z = b[2] - a[2];
+          const e2x = c[0] - a[0];
+          const e2y = c[1] - a[1];
+          const e2z = c[2] - a[2];
+          const crx = e1y * e2z - e1z * e2y;
+          const cry = e1z * e2x - e1x * e2z;
+          const crz = e1x * e2y - e1y * e2x;
+          if (Math.hypot(crx, cry, crz) < 1e-6) continue;
+          next.push({
+            a,
+            b,
+            c,
+            normal: [...tri.normal],
+            material: tri.material,
+            smoothSeam: tri.smoothSeam,
+          });
+        }
+      }
+    }
+    current = next;
+  }
+
+  return current;
+}
+
+/**
  * Compiles a HoleDefinition (whether Clubhouse, built-in course, or Course Designer)
  * into batched Three.js render meshes AND unified deterministic physics triangles.
  */
 export function compileHole(
   hole: HoleDefinition,
-  terrainColorHex = '#7c624c'
+  terrainColorHex = '#7c624c',
+  groundColorHex?: string
 ): CompiledHole {
-  const materials = createMaterialLibrary(terrainColorHex);
+  const materials = createMaterialLibrary(terrainColorHex, groundColorHex);
   const renderGroup = new THREE.Group();
   renderGroup.name = `hole:${hole.id}`;
 
@@ -1216,7 +1497,12 @@ export function compileHole(
     }
   }
 
+  const shapedPipeSplineIds = new Set<string>();
   for (const spline of hole.splines) {
+    const profile = spline.profile ?? 'flat';
+    if (profile === 'half_pipe' || profile === 'tube') {
+      shapedPipeSplineIds.add(spline.id);
+    }
     const built = buildSplineTrack(spline, { deferCurbs: true });
     ownerTriangles.set(spline.id, [...built.surfaceTriangles]);
     ownerSkirts.set(spline.id, [...built.skirtTriangles]);
@@ -1227,16 +1513,20 @@ export function compileHole(
 
     if (!spline.closed && spline.points.length >= 2) {
       const surface = spline.surface ?? 'fairway';
-      const bumperMat = spline.bumperMaterial ?? 'wood_bumper';
+      const bumperMat =
+        spline.bumperMaterial ??
+        (profile === 'cliff_ledge' || profile === 'tube' ? 'stone' : 'wood_bumper');
       const bumperWidth = spline.bumperWidth ?? 0.08;
       const bumperHeight = spline.bumperHeight ?? 0.12;
-      const thickness = spline.thickness ?? 0.35;
+      const thickness =
+        spline.thickness ?? (profile === 'cliff_ledge' ? 3.6 : 0.35);
+      const isPipe = profile === 'half_pipe' || profile === 'tube';
       const p0 = spline.points[0];
       const p1 = spline.points[1];
       const pPrev = spline.points[spline.points.length - 2];
       const pLast = spline.points[spline.points.length - 1];
 
-      if (!spline.startCapBumper) {
+      if (!spline.startCapBumper && !(profile === 'tube' && spline.entryHole)) {
         const dx = p1.position[0] - p0.position[0];
         const dz = p1.position[2] - p0.position[2];
         const len = Math.hypot(dx, dz) || 1;
@@ -1249,11 +1539,11 @@ export function compileHole(
             p0.position,
             [-dx / len, -dz / len],
             p0.width,
-            p0.rightBumper !== false,
-            p0.leftBumper !== false,
+            !isPipe && p0.rightBumper !== false,
+            !isPipe && p0.leftBumper !== false,
             surface,
             bumperMat,
-            thickness,
+            isPipe ? 0 : thickness,
             startFlat,
             bumperWidth,
             bumperHeight
@@ -1273,11 +1563,11 @@ export function compileHole(
             pLast.position,
             [dx / len, dz / len],
             pLast.width,
-            pLast.leftBumper !== false,
-            pLast.rightBumper !== false,
+            !isPipe && pLast.leftBumper !== false,
+            !isPipe && pLast.rightBumper !== false,
             surface,
             bumperMat,
-            thickness,
+            isPipe ? 0 : thickness,
             endFlat,
             bumperWidth,
             bumperHeight
@@ -1309,6 +1599,8 @@ export function compileHole(
   //    (so exact boundary vertices are created right ON the mating plane dPlane = 0!).
   let clippedCurbs: CurbSegment[] = allCurbSegments;
   for (const clip of junctionRes.groundClips) {
+    // Preserve 3D U-channel/tube cross-sections intact while still allowing them to open parent walls!
+    if (shapedPipeSplineIds.has(clip.ownerId)) continue;
     const clipMaxDeltaY = clip.maxDeltaY ?? 0.85;
     const tris = ownerTriangles.get(clip.ownerId);
     if (tris) {
@@ -1352,6 +1644,7 @@ export function compileHole(
   // 2. Height-match sloped/raised joining segments AFTER clipping so EVERY clipped boundary
   //    vertex right at dPlane = 0 sits at EXACT parent elevation (0.000 mm vertical step in floor & bumper!).
   for (const blend of junctionRes.heightBlends) {
+    if (shapedPipeSplineIds.has(blend.ownerId)) continue;
     const tris = ownerTriangles.get(blend.ownerId);
     const skirts = ownerSkirts.get(blend.ownerId);
     if (tris && skirts) {
@@ -1394,6 +1687,24 @@ export function compileHole(
       mergedCurbs,
       hole.elevationNodes
     );
+  }
+
+  // 4b. Apply per-polygon flat Water Trap / Ice Sheet basin fills AFTER elevation sculpting
+  //     so depressed valleys/bowls cleanly fill with motionless elevated water or mirror-flat ice!
+  for (const poly of hole.polygons) {
+    if (
+      (poly.fillMaterial === 'water' || poly.fillMaterial === 'ice') &&
+      typeof poly.fillElevation === 'number' &&
+      Number.isFinite(poly.fillElevation)
+    ) {
+      const tris = ownerTriangles.get(poly.id);
+      if (tris && tris.length > 0) {
+        ownerTriangles.set(
+          poly.id,
+          applyPolygonBasinFill(tris, poly.fillMaterial, poly.fillElevation)
+        );
+      }
+    }
   }
 
   for (const tris of ownerTriangles.values()) {
@@ -1499,7 +1810,7 @@ export function compileHole(
         const y =
           oy +
           (holeElevNodes.length > 0
-            ? evalElevation(ox, oz, holeElevNodes)
+            ? evalElevationForTarget(ox, oz, holeElevNodes, 'green')
             : 0);
         pushQuad(
           workTriangles,
@@ -1548,6 +1859,42 @@ export function compileHole(
     );
   }
 
+  // Cut real circular floor holes into playable greens for in-green Pipe Hole tubes (`entryHole: true`)
+  const pipeHoleVisuals: Array<{
+    pos: Vec3Tuple;
+    normal: Vec3Tuple;
+    radius: number;
+  }> = [];
+  for (const spline of hole.splines) {
+    if (
+      spline.profile === 'tube' &&
+      spline.entryHole &&
+      !spline.closed &&
+      spline.points.length >= 2
+    ) {
+      const p0 = spline.points[0].position;
+      const holeR = Math.max(
+        0.055,
+        Math.min(0.16, spline.entryHoleRadius ?? 0.075)
+      );
+      const sampled = sampleSurfaceAtXZ(p0[0], p0[2], p0[1], workTriangles);
+      const holePos: Vec3Tuple = [
+        p0[0],
+        sampled ? sampled.y : p0[1],
+        p0[2],
+      ];
+      const holeNormal: Vec3Tuple = sampled ? [...sampled.normal] : [0, 1, 0];
+      cutTriangles = cutCupHoleFromTriangles(
+        cutTriangles,
+        holePos[0],
+        holePos[1],
+        holePos[2],
+        holeR
+      );
+      pipeHoleVisuals.push({ pos: holePos, normal: holeNormal, radius: holeR });
+    }
+  }
+
   // Batch static course triangles by surface material (keeps VR draw calls low!)
   const buckets = new Map<SurfaceMaterialId, PhysicsTriangle[]>();
   for (const tri of cutTriangles) {
@@ -1576,8 +1923,12 @@ export function compileHole(
     renderGroup.add(mesh);
   }
 
-  if (skirtTriangles.length > 0) {
-    const skirtGeo = buildBufferGeometryFromTriangles(skirtTriangles);
+  const cutSkirtTriangles = cutTubePortalsFromSkirts(
+    skirtTriangles,
+    hole.splines
+  );
+  if (cutSkirtTriangles.length > 0) {
+    const skirtGeo = buildBufferGeometryFromTriangles(cutSkirtTriangles);
     geometriesToDispose.push(skirtGeo);
     const skirtMesh = new THREE.Mesh(skirtGeo, materials.skirt);
     skirtMesh.receiveShadow = true;
@@ -1623,6 +1974,34 @@ export function compileHole(
   teeMesh.name = 'tee-mat';
   renderGroup.add(teeMesh);
 
+  // Cup-like rim collars for in-green Pipe Hole tubes (visually distinct metallic sky-ring, no flagpole)
+  for (const ph of pipeHoleVisuals) {
+    const rimGeo = new THREE.RingGeometry(
+      ph.radius * 0.96,
+      ph.radius + 0.016,
+      CUP_CUTOUT_SIDES
+    );
+    rimGeo.rotateX(-Math.PI / 2);
+    geometriesToDispose.push(rimGeo);
+    const rimMat = applyCameraOcclusionFade(
+      new THREE.MeshLambertMaterial({
+        color: 0x38bdf8,
+        flatShading: true,
+        side: THREE.DoubleSide,
+      })
+    );
+    const rimMesh = new THREE.Mesh(rimGeo, rimMat);
+    rimMesh.position.set(ph.pos[0], ph.pos[1] + 0.0018, ph.pos[2]);
+    const phNorm = new THREE.Vector3(
+      ph.normal[0],
+      ph.normal[1],
+      ph.normal[2]
+    ).normalize();
+    rimMesh.quaternion.setFromUnitVectors(new THREE.Vector3(0, 1, 0), phNorm);
+    rimMesh.name = 'pipe-hole-rim';
+    renderGroup.add(rimMesh);
+  }
+
   // Cups & flags (sitting inside the real cut cylindrical holes!)
   const compiledCups: CompiledCup[] = [];
   for (const sc of sampledCups) {
@@ -1665,10 +2044,12 @@ export function compileHole(
     }
   }
 
-  const skirtColliderTriangles: PhysicsTriangle[] = skirtTriangles.map((t) => ({
-    ...t,
-    material: 'stone',
-  }));
+  const skirtColliderTriangles: PhysicsTriangle[] = cutSkirtTriangles.map(
+    (t) => ({
+      ...t,
+      material: 'stone',
+    })
+  );
 
   const allColliderTriangles = [
     ...cutTriangles,

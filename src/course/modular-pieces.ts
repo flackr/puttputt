@@ -235,6 +235,8 @@ export function buildContinuousCurb(
     pushQuad(surfaceTriangles, i0t, o0t, o1t, i1t, material, false);
     // Outer vertical face (facing outward)
     pushQuad(surfaceTriangles, o0b, o1b, o1t, o0t, material, false);
+    // Bottom rail cap (-Y) so bumpers are solid when viewed from lower ledges/cliffs
+    pushQuad(surfaceTriangles, i0b, i1b, o1b, o0b, material, false);
   }
 
   // Emit crisp vertical step faces wherever adjacent mitered wall heights differ

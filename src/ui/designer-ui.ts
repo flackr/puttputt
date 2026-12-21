@@ -5,6 +5,8 @@ import {
   type CourseThemeId,
   type ObstacleKind,
   type PropKind,
+  type SplineProfileKind,
+  type WeatherEffectKind,
 } from '../course/schema.ts';
 import { COURSE_THEMES } from '../course/storage.ts';
 import type {
@@ -43,6 +45,7 @@ const POLYGON_PRESETS: Array<{ id: PolygonPresetId; label: string }> = [
   { id: 'ice_overlay', label: 'Ice (Flush)' },
   { id: 'boost_overlay', label: 'Boost (Flush)' },
   { id: 'island_lawn', label: 'Island Lawn' },
+  { id: 'cliff_mesa', label: 'Cliff Land / Mesa' },
 ];
 
 const OBSTACLE_PRESETS: Array<{ id: ObstacleKind; label: string }> = [
@@ -61,13 +64,22 @@ const OBSTACLE_PRESETS: Array<{ id: ObstacleKind; label: string }> = [
 const PROP_PRESETS: Array<{ id: PropKind; label: string }> = [
   { id: 'palm_tree', label: 'Palm Tree' },
   { id: 'pine_tree', label: 'Pine Tree' },
+  { id: 'snow_pine', label: 'Snow Pine' },
   { id: 'boulder', label: 'Boulder' },
+  { id: 'mesa_pillar', label: 'Mesa Spire' },
   { id: 'bench', label: 'Bench' },
   { id: 'lantern', label: 'Lantern' },
   { id: 'wooden_fence', label: 'Fence' },
   { id: 'flower_cluster', label: 'Flowers' },
   { id: 'clubhouse_pavilion', label: 'Pavilion' },
   { id: 'island_cliff', label: 'Cliff' },
+];
+
+const SPLINE_PROFILES: Array<{ id: SplineProfileKind; label: string }> = [
+  { id: 'flat', label: 'Flat Track' },
+  { id: 'half_pipe', label: 'Half-Pipe' },
+  { id: 'tube', label: 'Pipe / Tube' },
+  { id: 'cliff_ledge', label: 'Cliff Ledge' },
 ];
 
 export function renderDesignerLibraryTab(state: AppUiState): string {
@@ -164,17 +176,26 @@ function renderSubPalette(state: AppUiState): string {
   }
 
   if (snap.tool === 'place_spline') {
+    const profileChips = SPLINE_PROFILES.map((p) => {
+      const active =
+        snap.splineProfile === p.id && !(p.id === 'tube' && snap.splineEntryHole);
+      return `<button class="des-sub-btn ${active ? 'active' : ''}" data-des-spline-profile="${p.id}">${esc(p.label)}</button>`;
+    }).join('');
+    const pipeHoleActive = snap.splineProfile === 'tube' && snap.splineEntryHole;
     return `
       <div class="des-sub-section">
-        <div class="des-sub-title">3D Curved Spline</div>
+        <div class="des-sub-title">3D Splines, Pipes &amp; Cliffs</div>
+        <div class="des-chip-grid">
+          ${profileChips}
+          <button class="des-sub-btn ${pipeHoleActive ? 'active' : ''}" data-des-spline-profile="tube" data-des-spline-hole="1">🕳 Pipe Hole</button>
+        </div>
         <label class="checkbox-row small">
           <input id="des-socket-snap" type="checkbox" ${snap.socketSnap ? 'checked' : ''} />
-          <span>🧲 Snap to Sockets & Walls</span>
+          <span>🧲 Snap to Sockets &amp; Walls</span>
         </label>
         <button class="secondary-btn compact-btn" data-action="des-clear-sel">+ Start New Spline</button>
         <p class="muted small">
-          Click near a cyan socket OR any side wall to connect flush (walls & ground auto-miter!).
-          Drag points to angle or raise into a curved ramp.
+          Click to place &amp; extend 3D control points. Use <strong>Half-Pipe</strong> (green/ice/stone), <strong>Pipe / Tube</strong>, <strong>Pipe Hole</strong> (cuts a floor hole straight into a pipe!), or <strong>Cliff Ledge</strong>!
         </p>
       </div>
     `;
@@ -280,7 +301,17 @@ function renderSubPalette(state: AppUiState): string {
           <span>Radius (${snap.sculptRadius.toFixed(2)}m)</span>
           <input id="des-sculpt-rad" type="range" min="0.45" max="3.0" step="0.05" value="${snap.sculptRadius}" />
         </label>
-        <p class="muted small">Click ANY existing piece, spline, or green to sculpt smooth mounds or bowls — no new piece needed!</p>
+        <div class="des-check-grid">
+          <label class="checkbox-row small">
+            <input id="des-sculpt-green" type="checkbox" ${snap.sculptAffectGreen ? 'checked' : ''} />
+            <span>Sculpt Green</span>
+          </label>
+          <label class="checkbox-row small">
+            <input id="des-sculpt-island" type="checkbox" ${snap.sculptAffectIsland ? 'checked' : ''} />
+            <span>Sculpt Island</span>
+          </label>
+        </div>
+        <p class="muted small">Toggle Green and/or Island Lawn targets to raise hills, snowbanks, or sunken basins!</p>
       </div>
     `;
   }
@@ -470,6 +501,39 @@ function renderSelectionInspector(state: AppUiState): string {
         `
             : ''
         }
+        <label class="des-inline-field">
+          <span>Profile</span>
+          <select class="select-input compact" data-sel-str="profile">
+            ${SPLINE_PROFILES.map(
+              (p) =>
+                `<option value="${p.id}" ${(sp.profile ?? 'flat') === p.id ? 'selected' : ''}>${esc(p.label)}</option>`
+            ).join('')}
+          </select>
+        </label>
+        <label class="des-inline-field">
+          <span>Surface</span>
+          <select class="select-input compact" data-sel-str="surface">
+            <option value="fairway" ${(sp.surface ?? 'fairway') === 'fairway' ? 'selected' : ''}>Green Fairway</option>
+            <option value="ice" ${sp.surface === 'ice' ? 'selected' : ''}>Glacier Ice</option>
+            <option value="stone" ${sp.surface === 'stone' ? 'selected' : ''}>Stone</option>
+            <option value="sand" ${sp.surface === 'sand' ? 'selected' : ''}>Sand</option>
+            <option value="boost" ${sp.surface === 'boost' ? 'selected' : ''}>Boost</option>
+          </select>
+        </label>
+        ${
+          sp.profile === 'tube'
+            ? `
+          <div class="des-check-grid">
+            ${checkField('Floor Entry Hole', 'entryHole', Boolean(sp.entryHole))}
+          </div>
+          ${
+            sp.entryHole
+              ? `<div class="des-num-grid">${numField('Hole R', 'entryHoleRadius', sp.entryHoleRadius ?? 0.078, 0.01)}</div>`
+              : ''
+          }
+        `
+            : ''
+        }
         <div class="des-check-grid">
           ${checkField('Start Cap', 'startCapBumper', Boolean(sp.startCapBumper))}
           ${checkField('End Cap', 'endCapBumper', Boolean(sp.endCapBumper))}
@@ -571,6 +635,19 @@ function renderSelectionInspector(state: AppUiState): string {
                 .join('')}
             </select>
           </label>
+          <label class="des-inline-field">
+            <span>Basin Fill</span>
+            <select class="select-input compact" data-sel-str="fillMaterial">
+              <option value="none" ${!poly.fillMaterial ? 'selected' : ''}>None</option>
+              <option value="water" ${poly.fillMaterial === 'water' ? 'selected' : ''}>Water Trap</option>
+              <option value="ice" ${poly.fillMaterial === 'ice' ? 'selected' : ''}>Ice Sheet</option>
+            </select>
+          </label>
+          ${
+            poly.fillMaterial
+              ? `<div class="des-num-grid">${numField('Fill Y', 'fillElevation', poly.fillElevation ?? poly.position[1] - 0.18, 0.05)}</div>`
+              : ''
+          }
         `
         }
         <div class="des-hole-ops">
@@ -710,6 +787,14 @@ function renderSelectionInspector(state: AppUiState): string {
             <option value="flat_top" ${falloff === 'flat_top' ? 'selected' : ''}>Flat Plateau</option>
           </select>
         </label>
+        ${
+          sel.kind === 'hole_elevation'
+            ? `<div class="des-check-grid">
+                 ${checkField('Sculpt Green', 'affectGreen', node.affectGreen !== false)}
+                 ${checkField('Sculpt Island', 'affectIsland', node.affectIsland === true)}
+               </div>`
+            : ''
+        }
       </div>
     `;
   }
@@ -939,6 +1024,13 @@ export function renderDesignerStudioHtml(
           <span>Theme</span>
           <select id="des-theme" class="select-input compact">${themeOpts}</select>
         </label>
+        <label class="des-inline-field">
+          <span>Weather</span>
+          <select id="des-weather" class="select-input compact">
+            <option value="none" ${(course.environment.weather ?? 'none') === 'none' ? 'selected' : ''}>Clear</option>
+            <option value="snow" ${course.environment.weather === 'snow' ? 'selected' : ''}>Light Snow</option>
+          </select>
+        </label>
         <div class="des-hole-ops">
           <button class="chip-btn" data-action="des-dup-hole">Duplicate</button>
           <button class="chip-btn" data-action="des-move-left" ${snap.activeHoleIndex === 0 ? 'disabled' : ''}>◀</button>
@@ -1080,6 +1172,15 @@ export function attachDesignerEvents(
       return;
     }
 
+    const splineProfBtn = target.closest<HTMLElement>('[data-des-spline-profile]');
+    if (splineProfBtn?.dataset.desSplineProfile) {
+      handlers.designerSetSplineProfile?.(
+        splineProfBtn.dataset.desSplineProfile as SplineProfileKind,
+        splineProfBtn.dataset.desSplineHole === '1'
+      );
+      return;
+    }
+
     const polyModeBtn = target.closest<HTMLElement>('[data-des-poly-mode]');
     if (polyModeBtn?.dataset.desPolyMode) {
       handlers.designerSetPolygonDrawOptions?.({
@@ -1184,13 +1285,24 @@ export function attachDesignerEvents(
       return;
     }
 
-    if (el.id === 'des-sculpt-dy' || el.id === 'des-sculpt-rad') {
+    if (
+      el.id === 'des-sculpt-dy' ||
+      el.id === 'des-sculpt-rad' ||
+      el.id === 'des-sculpt-green' ||
+      el.id === 'des-sculpt-island'
+    ) {
       const sculptDy = root.querySelector<HTMLInputElement>('#des-sculpt-dy');
       const sculptRad = root.querySelector<HTMLInputElement>('#des-sculpt-rad');
+      const sculptGreen =
+        root.querySelector<HTMLInputElement>('#des-sculpt-green');
+      const sculptIsland =
+        root.querySelector<HTMLInputElement>('#des-sculpt-island');
       const cur = store.getState().designer.snapshot;
       handlers.designerSetSculptBrush?.(
         Number(sculptDy?.value ?? cur?.sculptDeltaY ?? 0.24),
-        Number(sculptRad?.value ?? cur?.sculptRadius ?? 1.15)
+        Number(sculptRad?.value ?? cur?.sculptRadius ?? 1.15),
+        sculptGreen?.checked ?? cur?.sculptAffectGreen ?? true,
+        sculptIsland?.checked ?? cur?.sculptAffectIsland ?? false
       );
       return;
     }
@@ -1240,6 +1352,14 @@ export function attachDesignerEvents(
       const sel = el as HTMLSelectElement;
       handlers.designerUpdateCourseMeta?.({
         theme: sel.value as CourseThemeId,
+      });
+      return;
+    }
+
+    if (el.id === 'des-weather') {
+      const sel = el as HTMLSelectElement;
+      handlers.designerUpdateCourseMeta?.({
+        weather: sel.value as WeatherEffectKind,
       });
     }
   };

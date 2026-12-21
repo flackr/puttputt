@@ -652,6 +652,7 @@ export class PhysicsWorld {
     let maxBounceSpeed = 0;
     let bounceMaterial: SurfaceMaterialId = 'fairway';
     let hitHazard = false;
+    let hitWaterHazard = false;
 
     const recordGroundContact = (
       nx: number,
@@ -774,10 +775,10 @@ export class PhysicsWorld {
       let ny = this.scratchHit.normalY;
       let nz = this.scratchHit.normalZ;
 
-      // Smooth-seam suppression when rolling smoothly across coplanar shared edges
+      // Smooth-seam suppression when rolling smoothly across coplanar/curved shared edges
       const alignWithFace =
         nx * tri.normal[0] + ny * tri.normal[1] + nz * tri.normal[2];
-      if (tri.smoothSeam && tri.normal[1] > 0.5 && alignWithFace > 0.55) {
+      if (tri.smoothSeam && alignWithFace > 0.62) {
         nx = tri.normal[0];
         ny = tri.normal[1];
         nz = tri.normal[2];
@@ -790,6 +791,9 @@ export class PhysicsWorld {
       const props = SURFACE_PHYSICS[tri.material];
       if (props.isHazard) {
         hitHazard = true;
+        if (tri.material === 'water') {
+          hitWaterHazard = true;
+        }
       }
 
       // Apply impact bounce / restitution right at the collision point
@@ -901,6 +905,9 @@ export class PhysicsWorld {
         const props = SURFACE_PHYSICS[tri.material];
         if (props.isHazard) {
           hitHazard = true;
+          if (tri.material === 'water') {
+            hitWaterHazard = true;
+          }
         }
 
         const vn =
@@ -1107,12 +1114,14 @@ export class PhysicsWorld {
       (typeof this.waterLevel === 'number' &&
         ball.position[1] < this.waterLevel + BALL_RADIUS)
     ) {
-      const reason: 'fall' | 'water' | 'hazard' = hitHazard
-        ? 'hazard'
-        : typeof this.waterLevel === 'number' &&
-            ball.position[1] < this.waterLevel + BALL_RADIUS
-          ? 'water'
-          : 'fall';
+      const reason: 'fall' | 'water' | 'hazard' = hitWaterHazard
+        ? 'water'
+        : hitHazard
+          ? 'hazard'
+          : typeof this.waterLevel === 'number' &&
+              ball.position[1] < this.waterLevel + BALL_RADIUS
+            ? 'water'
+            : 'fall';
       this.resetBallOob(ball, reason);
     }
   }

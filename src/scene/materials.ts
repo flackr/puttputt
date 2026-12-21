@@ -10,7 +10,7 @@ export const SURFACE_PALETTE: Record<SurfaceMaterialId, SurfacePaletteEntry> = {
   fairway: { color: 0x46b864 },
   rough: { color: 0x2d8a4e },
   sand: { color: 0xe9cf96 },
-  ice: { color: 0x9de6ff },
+  ice: { color: 0xb8efff },
   wood_bumper: { color: 0xb67b4b },
   stone: { color: 0x8e99a4 },
   boost: { color: 0xf59e0b },
@@ -129,7 +129,8 @@ function createBoostPadTexture(): THREE.DataTexture {
 }
 
 export function createMaterialLibrary(
-  terrainColorHex = '#7c624c'
+  terrainColorHex = '#7c624c',
+  groundColorHex?: string
 ): MaterialLibrary {
   const surfaces = {} as Record<SurfaceMaterialId, THREE.MeshLambertMaterial>;
   const turfMap = createTurfGridTexture();
@@ -139,12 +140,20 @@ export function createMaterialLibrary(
     const matId = key as SurfaceMaterialId;
     const isFairway = matId === 'fairway';
     const isBoost = matId === 'boost';
+    const isWater = matId === 'water';
+    const baseColor =
+      matId === 'rough' && groundColorHex
+        ? new THREE.Color(groundColorHex)
+        : isFairway || isBoost
+          ? 0xffffff
+          : entry.color;
     surfaces[matId] = new THREE.MeshLambertMaterial({
       // Fairway combines world-space mowed grid texture + strong slope vertex shading;
-      // boost uses crisp omnidirectional speed-diamond tiles.
-      color: isFairway || isBoost ? 0xffffff : entry.color,
+      // boost uses crisp omnidirectional speed-diamond tiles; water traps render glossy translucent.
+      color: baseColor,
       ...(isFairway && turfMap ? { map: turfMap } : {}),
       ...(isBoost && boostMap ? { map: boostMap } : {}),
+      ...(isWater ? { transparent: true, opacity: 0.78 } : {}),
       flatShading: !isFairway,
       vertexColors: isFairway,
     });

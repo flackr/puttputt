@@ -1665,7 +1665,9 @@ export function compileHole(
           clip.radius,
           false,
           clipMaxDeltaY,
-          clip.convexPlanes
+          clip.convexPlanes,
+          clip.inwardDir,
+          clip.halfWidth
         )
       );
     }
@@ -1683,7 +1685,9 @@ export function compileHole(
           clip.radius,
           true,
           clipMaxDeltaY,
-          clip.convexPlanes
+          clip.convexPlanes,
+          clip.inwardDir,
+          clip.halfWidth
         )
       );
     }

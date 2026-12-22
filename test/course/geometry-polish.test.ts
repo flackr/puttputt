@@ -556,4 +556,73 @@ describe('Course geometry polish: sloped spline side-joins & regular sculpted me
     expect(maxX).toBeGreaterThan(2.5);
     compiled.dispose();
   });
+
+  it('keeps high-arc (180°–360°) curved ramps level across their width without junction blends pulling down the inner edge', () => {
+    for (const cfg of [
+      { angleDeg: 180, y0: 0, yawDeg: 180 },
+      { angleDeg: 360, y0: 0, yawDeg: 180 },
+      { angleDeg: 360, y0: 0.25, yawDeg: 180 },
+      { angleDeg: 360, y0: 0, yawDeg: 155 },
+    ]) {
+      const hole: HoleDefinition = {
+        id: `spiral-ramp-${cfg.angleDeg}-${cfg.y0}-${cfg.yawDeg}`,
+        name: 'Spiral Ramp Test',
+        par: 3,
+        tee: { position: [0, 0, 2.0], yawDeg: 0 },
+        cups: [{ id: 'cup-1', position: [0, 0, -2.0] }],
+        pieces: [
+          {
+            id: 'pc-curve_ramp_up-e20l',
+            kind: 'curve',
+            position: [0, cfg.y0, 3.2],
+            yawDeg: cfg.yawDeg,
+            radius: 2.5,
+            angleDeg: cfg.angleDeg,
+            width: 2,
+            deltaY: 1.5,
+            surface: 'fairway',
+            bumperInner: true,
+            bumperOuter: true,
+            bumperBack: false,
+          },
+        ],
+        splines: [],
+        polygons: [
+          {
+            id: 'poly-start',
+            position: [0, 0, 0],
+            surface: 'fairway',
+            thickness: 0.4,
+            bumperHeight: 0.12,
+            bumperMaterial: 'wood_bumper',
+            vertices: [
+              { x: -1.5, z: 3.2, wallHeightToNext: 0.12, skirtHeightToNext: 0.4 },
+              { x: 1.5, z: 3.2, wallHeightToNext: 0.12, skirtHeightToNext: 0.4 },
+              { x: 1.5, z: -3.2, wallHeightToNext: 0.12, skirtHeightToNext: 0.4 },
+              { x: -1.5, z: -3.2, wallHeightToNext: 0.12, skirtHeightToNext: 0.4 },
+            ],
+          },
+        ],
+        obstacles: [],
+        props: [],
+        oobMinY: -4,
+      };
+      const compiled = compileHole(hole);
+      const fw = compiled.staticTriangles.filter(
+        (t) => t.material === 'fairway'
+      );
+      const maxY = Math.max(...fw.flatMap((t) => [t.a[1], t.b[1], t.c[1]]));
+      // Full ramp climb (y0 + 1.5 m) must reach the top without dropping back toward y = 0
+      expect(maxY).toBeCloseTo(cfg.y0 + 1.5, 2);
+      // No fairway triangle should suffer a cliff-like inner-edge drop toward ground
+      let worstTriYSpread = 0;
+      for (const t of fw) {
+        const spread =
+          Math.max(t.a[1], t.b[1], t.c[1]) - Math.min(t.a[1], t.b[1], t.c[1]);
+        if (spread > worstTriYSpread) worstTriYSpread = spread;
+      }
+      expect(worstTriYSpread).toBeLessThan(0.18);
+      compiled.dispose();
+    }
+  });
 });

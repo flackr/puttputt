@@ -782,14 +782,18 @@ export function addElevationNodeToHole(
   radius = 1.15,
   falloff: ElevationNode['falloff'] = 'smoothstep',
   affectGreen = true,
-  affectIsland = false
+  affectIsland = false,
+  baseY = 0
 ): number {
   if (!hole.elevationNodes) {
     hole.elevationNodes = [];
   }
+  const id = `el-${Math.random().toString(36).slice(2, 6)}`;
   hole.elevationNodes.push({
+    id,
     x: Number(worldX.toFixed(3)),
     z: Number(worldZ.toFixed(3)),
+    ...(Math.abs(baseY) > 1e-4 ? { baseY: Number(baseY.toFixed(3)) } : {}),
     radius,
     deltaY,
     falloff,

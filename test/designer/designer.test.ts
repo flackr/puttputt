@@ -1528,4 +1528,211 @@ describe('Hybrid 3D Course Designer engine, snapping, craft checks & storage', (
     expect(findNearestWallTarget(lowHole, [1.0, 0], 0.6, undefined, 0)).not.toBeNull();
     expect(findNearestWallTarget(lowHole, [1.0, 0], 0.6, undefined, 1.2)).toBeNull();
   });
+
+  it('supports asymmetric parent-child anchoring, rotation/exit propagation, cycle checks, and explicit anchor/unanchor', () => {
+    const engine = new CourseDesignerEngine(
+      createNewCustomCourse('Anchor Hierarchy Test'),
+      createMemoryStorage()
+    );
+    const hole = engine.getActiveHole();
+    const island = hole.polygons.find((p) => p.surface === 'rough')!;
+    const startTrack = hole.pieces[0];
+
+    // 1. Placing a tree on the island auto-anchors it to the island (asymmetric!)
+    engine.setPropKind('palm_tree');
+    const treeId = engine.placePropAt([3.5, -0.06, 1.5], 0);
+    const tree = hole.props.find((p) => p.id === treeId)!;
+    expect(tree.anchorId).toBe(island.id);
+
+    // Moving the island moves the anchored tree by the same delta
+    const islandStart = [...island.position];
+    const treeStart = [...tree.position];
+    engine.setSelection({ kind: 'polygon', id: island.id });
+    engine.moveSelectedTo([islandStart[0] + 2.0, islandStart[1], islandStart[2] - 1.0]);
+    expect(tree.position[0]).toBeCloseTo(treeStart[0] + 2.0, 3);
+    expect(tree.position[2]).toBeCloseTo(treeStart[2] - 1.0, 3);
+
+    // Moving the tree does NOT move the island (changes attachment offset on island!)
+    const islandAfterMove = [...island.position];
+    engine.setSelection({ kind: 'prop', id: tree.id });
+    engine.moveSelectedTo([tree.position[0] + 1.0, tree.position[1], tree.position[2] + 0.5]);
+    expect(island.position[0]).toBeCloseTo(islandAfterMove[0], 3);
+    expect(island.position[2]).toBeCloseTo(islandAfterMove[2], 3);
+
+    // Moving the island again carries the tree from its NEW attachment offset!
+    const treeNewPos = [...tree.position];
+    const islandYBefore = island.position[1];
+    engine.setSelection({ kind: 'polygon', id: island.id });
+    engine.applyGizmoDrag('move_y', [island.position[0], islandYBefore + 0.5, island.position[2]]);
+    const actualDeltaY = island.position[1] - islandYBefore;
+    expect(actualDeltaY).toBeGreaterThan(0.45);
+    expect(tree.position[1]).toBeCloseTo(treeNewPos[1] + actualDeltaY, 3);
+
+    // 2. Placing a flush ice surface on a Track auto-anchors to the Track (never vice versa!)
+    engine.setPolygonDrawOptions({ mode: 'preset' });
+    engine.setPolygonPreset('ice_overlay');
+    const iceId = engine.placePolygonAt([0, 0, 0]);
+    const ice = hole.polygons.find((p) => p.id === iceId)!;
+    expect(ice.anchorId).toBe(startTrack.id);
+    expect(startTrack.anchorId).toBeUndefined();
+
+    // Moving the flush ice does NOT move the Track
+    const trackBeforeIceMove = [...startTrack.position];
+    engine.setSelection({ kind: 'polygon', id: ice.id });
+    engine.moveSelectedTo([0.25, 0, -0.5]);
+    expect(startTrack.position).toEqual(trackBeforeIceMove);
+
+    // Rotating the parent Track by +90° rotates the flush ice's position AND local vertices!
+    const icePosBeforeRot = [...ice.position];
+    const iceVert0Before = { ...ice.vertices[0] };
+    engine.setSelection({ kind: 'piece', id: startTrack.id });
+    engine.updateSelected({ yawDeg: startTrack.yawDeg + 90 });
+    // Relative vector (dx, dz) rotated by +90° around Y: (dx, dz) -> (dz, -dx)
+    const relX = icePosBeforeRot[0] - startTrack.position[0];
+    const relZ = icePosBeforeRot[2] - startTrack.position[2];
+    expect(ice.position[0]).toBeCloseTo(startTrack.position[0] + relZ, 2);
+    expect(ice.position[2]).toBeCloseTo(startTrack.position[2] - relX, 2);
+    expect(ice.vertices[0].x).toBeCloseTo(iceVert0Before.z, 2);
+    expect(ice.vertices[0].z).toBeCloseTo(-iceVert0Before.x, 2);
+
+    // Rotate Track back to 0° for next chain test
+    engine.updateSelected({ yawDeg: 0 });
+
+    // 3. Multi-level recursive chain: startTrack -> snapped trackB -> bumper_pin
+    //    Stretching & raising startTrack propagates its exit-socket delta to trackB & its pin!
+    engine.setPiecePreset('straight');
+    const trackBId = engine.placeModularPieceAt([0, 0, -3.4], 0, false);
+    const trackB = hole.pieces.find((p) => p.id === trackBId)!;
+    expect(trackB.anchorId).toBe(startTrack.id);
+
+    engine.setObstacleKind('bumper_pin');
+    const pinId = engine.placeObstacleAt([trackB.position[0], trackB.position[1], trackB.position[2] - 1.0]);
+    const pin = hole.obstacles.find((o) => o.id === pinId)!;
+    expect(pin.anchorId).toBe(trackB.id);
+
+    const trackBStartZ = trackB.position[2];
+    const trackBStartY = trackB.position[1];
+    const pinStartZ = pin.position[2];
+    const pinStartY = pin.position[1];
+
+    // Stretch startTrack length by +1.5m and raise deltaY by +0.6m
+    engine.setSelection({ kind: 'piece', id: startTrack.id });
+    engine.updateSelected({ length: (startTrack.length ?? 6.4) + 1.5, deltaY: 0.6 });
+    expect(trackB.position[2]).toBeCloseTo(trackBStartZ - 1.5, 2);
+    expect(trackB.position[1]).toBeCloseTo(trackBStartY + 0.6, 2);
+    expect(pin.position[2]).toBeCloseTo(pinStartZ - 1.5, 2);
+    expect(pin.position[1]).toBeCloseTo(pinStartY + 0.6, 2);
+
+    // 4. Cycle prevention: cannot anchor startTrack to trackB or to pin!
+    engine.setSelection({ kind: 'piece', id: startTrack.id });
+    expect(engine.setSelectedAnchor(trackB.id)).toBe(false);
+    expect(engine.setSelectedAnchor(pin.id)).toBe(false);
+    expect(engine.setSelectedAnchor(startTrack.id)).toBe(false);
+    expect(startTrack.anchorId).toBeUndefined();
+
+    // 5. Explicit unanchor & pick_anchor 3D workflow
+    engine.setSelection({ kind: 'prop', id: tree.id });
+    expect(engine.setSelectedAnchor(null)).toBe(true);
+    expect(tree.anchorId).toBeUndefined();
+
+    // Moving island no longer moves unanchored tree
+    const treeBeforeIslandShift = [...tree.position];
+    engine.setSelection({ kind: 'polygon', id: island.id });
+    engine.moveSelectedTo([island.position[0] - 1.0, island.position[1], island.position[2]]);
+    expect(tree.position).toEqual(treeBeforeIslandShift);
+
+    // Re-anchor tree to startTrack via interactive pick_anchor mode!
+    engine.setSelection({ kind: 'prop', id: tree.id });
+    expect(engine.startPickAnchor()).toBe(true);
+    expect(engine.getSnapshot().tool).toBe('pick_anchor');
+    expect(engine.completePickAnchorAt({ kind: 'piece', id: startTrack.id })).toBe(true);
+    expect(engine.getSnapshot().tool).toBe('select');
+    expect(tree.anchorId).toBe(startTrack.id);
+
+    // 6. Deleting intermediate parent (trackB) re-parents its child (pin) onto trackB's parent (startTrack)!
+    engine.setSelection({ kind: 'piece', id: trackB.id });
+    expect(engine.deleteSelected()).toBe(true);
+    expect(pin.anchorId).toBe(startTrack.id);
+
+    // 7. Shift+Click (suppressSnap = true) skips auto-anchoring on placement
+    engine.setPropKind('boulder');
+    const freeBoulderId = engine.placePropAt([2.0, -0.06, 2.0], 0, true);
+    const freeBoulder = hole.props.find((p) => p.id === freeBoulderId)!;
+    expect(freeBoulder.anchorId).toBeUndefined();
+
+    // 8. Moving objects onto a different surface automatically re-anchors them to what they landed on!
+    //    (and moving into open air unanchors them)
+    engine.setSelection({ kind: 'prop', id: freeBoulder.id });
+    // Move boulder onto startTrack -> auto-anchors to startTrack!
+    engine.moveSelectedTo([startTrack.position[0], startTrack.position[1], startTrack.position[2] - 1.0]);
+    expect(freeBoulder.anchorId).toBe(startTrack.id);
+
+    // Move boulder out into empty space far away from island & tracks -> unanchors!
+    engine.moveSelectedTo([35.0, 0, 35.0]);
+    expect(freeBoulder.anchorId).toBeUndefined();
+
+    // Move cup onto a brand-new fairway green -> cup auto-anchors to that green!
+    engine.setPolygonDrawOptions({ mode: 'preset' });
+    engine.setPolygonPreset('fairway_green');
+    const greenId = engine.placePolygonAt([5.0, 0.5, -5.0], true);
+    const green = hole.polygons.find((p) => p.id === greenId)!;
+    engine.moveCupTo([5.0, 0.5, -5.0]);
+    expect(hole.cups[0].anchorId).toBe(green.id);
+
+    // Moving the green now carries the auto-anchored cup along with it!
+    engine.setSelection({ kind: 'polygon', id: green.id });
+    engine.moveSelectedTo([7.0, 0.5, -5.0]);
+    expect(hole.cups[0].position[0]).toBeCloseTo(7.0, 3);
+
+    // Moving a flush ice surface onto the new green re-anchors it from startTrack to green!
+    engine.setSelection({ kind: 'polygon', id: ice.id });
+    engine.updateSelected({ x: 7.0, y: 0.5, z: -5.0 });
+    expect(ice.anchorId).toBe(green.id);
+
+    // 9. Sculpt nodes auto-anchor to terrain / greens, follow parent moves & rotations,
+    //    re-anchor when moved onto another surface, and support explicit unanchor!
+    // Sculpt Island mound on island terrain -> anchors to island!
+    engine.setSculptBrush(0.4, 1.2, false, true);
+    engine.sculptElevationAt([island.position[0] + 3.0, island.position[1], island.position[2] + 1.0]);
+    const islandSculptIdx = hole.elevationNodes!.length - 1;
+    const islandSculpt = hole.elevationNodes![islandSculptIdx];
+    expect(islandSculpt.anchorId).toBe(island.id);
+
+    // Moving the island carries the anchored sculpt node with it!
+    const sculptBeforeX = islandSculpt.x;
+    const sculptBeforeZ = islandSculpt.z;
+    engine.setSelection({ kind: 'polygon', id: island.id });
+    engine.moveSelectedTo([island.position[0] + 1.0, island.position[1], island.position[2] - 0.5]);
+    expect(islandSculpt.x).toBeCloseTo(sculptBeforeX + 1.0, 3);
+    expect(islandSculpt.z).toBeCloseTo(sculptBeforeZ - 0.5, 3);
+
+    // Sculpt Green mound on startTrack -> anchors to startTrack and rotates with it!
+    engine.setSculptBrush(0.25, 1.0, true, false);
+    engine.sculptElevationAt([startTrack.position[0], startTrack.position[1], startTrack.position[2] - 2.0]);
+    const greenSculptIdx = hole.elevationNodes!.length - 1;
+    const greenSculpt = hole.elevationNodes![greenSculptIdx];
+    expect(greenSculpt.anchorId).toBe(startTrack.id);
+
+    const gSculptBeforeX = greenSculpt.x;
+    const gSculptBeforeZ = greenSculpt.z;
+    engine.setSelection({ kind: 'piece', id: startTrack.id });
+    engine.updateSelected({ yawDeg: startTrack.yawDeg + 90 });
+    const gRelX = gSculptBeforeX - startTrack.position[0];
+    const gRelZ = gSculptBeforeZ - startTrack.position[2];
+    expect(greenSculpt.x).toBeCloseTo(startTrack.position[0] + gRelZ, 2);
+    expect(greenSculpt.z).toBeCloseTo(startTrack.position[2] - gRelX, 2);
+
+    // Moving the sculpt node onto the new green re-anchors it to that green!
+    engine.setSelection({ kind: 'hole_elevation', id: 'hole', subIndex: greenSculptIdx });
+    engine.moveSelectedTo([green.position[0], green.position[1], green.position[2]]);
+    expect(greenSculpt.anchorId).toBe(green.id);
+
+    // Toggling Sculpt Green / Sculpt Island checkboxes must NOT alter its anchor!
+    engine.updateSelected({ affectGreen: false, affectIsland: true });
+    expect(greenSculpt.anchorId).toBe(green.id);
+
+    // Explicit unanchor works on sculpt nodes too
+    expect(engine.setSelectedAnchor(null)).toBe(true);
+    expect(greenSculpt.anchorId).toBeUndefined();
+  });
 });

@@ -39,6 +39,13 @@ export interface CupDefinition {
   label?: string;
   flagColor?: string;
   showFlag?: boolean;
+  /** Optional parent object ID this cup moves/rotates with in the Course Designer */
+  anchorId?: string;
+}
+
+export interface TeeDefinition extends Transform3D {
+  /** Optional parent object ID this tee moves/rotates with in the Course Designer */
+  anchorId?: string;
 }
 
 export type SlopeProfileKind =
@@ -94,6 +101,8 @@ export interface ModularPieceInstance {
   thickness?: number;
   /** Whether to generate a solid underside bottom face across the bottom of the skirt (default: true) */
   bottomCap?: boolean;
+  /** Optional parent object ID this piece moves/rotates with in the Course Designer */
+  anchorId?: string;
 }
 
 export interface SplineControlPoint {
@@ -143,6 +152,8 @@ export interface SplineTrack {
   /** For `profile: 'walkway'`: decorative edge style on ground-level path spans (default: 'rock_wall') */
   walkwayGroundBorder?: WalkwayGroundBorderKind;
   points: SplineControlPoint[];
+  /** Optional parent object ID this spline moves/rotates with in the Course Designer */
+  anchorId?: string;
 }
 
 export interface PolygonVertex {
@@ -199,8 +210,12 @@ export function resolvePolygonEdgeSkirtHeight(
 }
 
 export interface ElevationNode {
+  /** Optional stable ID for Course Designer anchoring */
+  id?: string;
   x: number;
   z: number;
+  /** Optional reference surface elevation Y (used by Course Designer gizmos & anchoring) */
+  baseY?: number;
   radius: number;
   deltaY: number;
   falloff?: 'smoothstep' | 'cone' | 'flat_top';
@@ -208,6 +223,8 @@ export interface ElevationNode {
   affectGreen?: boolean;
   /** Whether this node sculpts the rough island lawn (undefined = legacy lower-only for bowls; true = sculpt up & down; false = never touch island) */
   affectIsland?: boolean;
+  /** Optional parent object ID this sculpt node moves/rotates with in the Course Designer */
+  anchorId?: string;
 }
 
 export interface PolygonSurface {
@@ -231,6 +248,8 @@ export interface PolygonSurface {
   fillMaterial?: 'water' | 'ice';
   /** World-space elevation Y of the flat water/ice fill sheet for this polygon */
   fillElevation?: number;
+  /** Optional parent object ID this polygon moves/rotates with in the Course Designer */
+  anchorId?: string;
 }
 
 export type ObstacleKind =
@@ -268,6 +287,8 @@ export interface ObstacleInstance {
   pointB?: Vec3Tuple;
   /** Fraction of span filled by sliding gate blade (0.15..0.85, default 0.42) */
   gateRatio?: number;
+  /** Optional parent object ID this obstacle moves/rotates with in the Course Designer */
+  anchorId?: string;
 }
 
 export interface ResolvedSlidingGateSpec {
@@ -358,6 +379,8 @@ export interface PropInstance {
   color?: string;
   label?: string;
   gltfUrl?: string;
+  /** Optional parent object ID this prop moves/rotates with in the Course Designer */
+  anchorId?: string;
 }
 
 export interface BumperPath {
@@ -369,6 +392,8 @@ export interface BumperPath {
   closed?: boolean;
   samplesPerSegment?: number;
   points: Vec3Tuple[];
+  /** Optional parent object ID this bumper moves/rotates with in the Course Designer */
+  anchorId?: string;
 }
 
 export interface WallOpening {
@@ -379,6 +404,8 @@ export interface WallOpening {
   pointB: Vec3Tuple;
   /** Optional piece, spline, or polygon owner ID to target */
   ownerId?: string;
+  /** Optional parent object ID this wall opening moves/rotates with in the Course Designer */
+  anchorId?: string;
 }
 
 export interface HoleDefinition {
@@ -386,7 +413,7 @@ export interface HoleDefinition {
   name: string;
   par: number;
   maxStrokes?: number;
-  tee: Transform3D;
+  tee: TeeDefinition;
   cups: CupDefinition[];
   oobMinY: number;
   pieces: ModularPieceInstance[];

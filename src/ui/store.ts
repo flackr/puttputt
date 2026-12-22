@@ -230,6 +230,8 @@ export interface UiActionHandlers {
     oobMinY?: number;
   }): void;
   designerUpdateSelected(patch: Record<string, number | boolean | string | null>): void;
+  designerSetAnchor(parentId: string | null): void;
+  designerStartPickAnchor(): void;
   designerInsertSubPoint(): void;
   designerDeleteSelected(): void;
   designerDeleteParent(): void;

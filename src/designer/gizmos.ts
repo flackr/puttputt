@@ -2,6 +2,10 @@ import * as THREE from 'three';
 import type { Vec3Tuple } from '../core/types.ts';
 import { buildModularPiece } from '../course/modular-pieces.ts';
 import { resolveSlidingGateSpec, type HoleDefinition } from '../course/schema.ts';
+import {
+  getAnchorableIdFromSelection,
+  listAnchorableObjects,
+} from './anchors.ts';
 import type {
   DesignerSelection,
   DesignerToolMode,
@@ -143,6 +147,25 @@ export class DesignerGizmos {
     transparent: true,
     opacity: 0.75,
     depthTest: false,
+  });
+  private readonly matAnchorParentLine = new THREE.LineBasicMaterial({
+    color: 0x22d3ee,
+    transparent: true,
+    opacity: 0.95,
+    depthTest: false,
+  });
+  private readonly matAnchorChildLine = new THREE.LineBasicMaterial({
+    color: 0x34d399,
+    transparent: true,
+    opacity: 0.72,
+    depthTest: false,
+  });
+  private readonly matAnchorParentRing = new THREE.MeshBasicMaterial({
+    color: 0x22d3ee,
+    side: THREE.DoubleSide,
+    depthTest: false,
+    transparent: true,
+    opacity: 0.9,
   });
 
   private readonly raycaster = new THREE.Raycaster();
@@ -495,12 +518,13 @@ export class DesignerGizmos {
           ? hole.elevationNodes?.[selection.subIndex]
           : poly?.elevationNodes?.[selection.subIndex];
       if (node) {
+        const baseY = poly ? poly.position[1] : (node.baseY ?? 0);
         const cx = poly ? poly.position[0] + node.x : node.x;
-        const cy = (poly ? poly.position[1] : 0) + node.deltaY;
+        const cy = baseY + node.deltaY;
         const cz = poly ? poly.position[2] + node.z : node.z;
         addElevArrow([cx, cy, cz]);
         // ◆ Radius handle sitting right on the purple radius ring!
-        const rPos: Vec3Tuple = [cx + node.radius, poly ? poly.position[1] : 0, cz];
+        const rPos: Vec3Tuple = [cx + node.radius, baseY, cz];
         this.addActionHandle(
           [rPos[0], rPos[1] + 0.2, rPos[2]],
           rPos,
@@ -828,8 +852,9 @@ export class DesignerGizmos {
     if (hole.elevationNodes) {
       for (let i = 0; i < hole.elevationNodes.length; i++) {
         const node = hole.elevationNodes[i];
+        const baseY = node.baseY ?? 0;
         const wx = node.x;
-        const wy = Math.max(0, node.deltaY);
+        const wy = baseY + Math.max(0, node.deltaY);
         const wz = node.z;
         this.addHandle(
           [wx, wy, wz],
@@ -841,12 +866,12 @@ export class DesignerGizmos {
         );
 
         const pin = new THREE.Mesh(this.pinGeo, this.matElevation);
-        pin.position.set(wx, 0.21, wz);
+        pin.position.set(wx, baseY + 0.21, wz);
         pin.renderOrder = 20;
         this.dynamicGroup.add(pin);
 
         const rRing = new THREE.Mesh(this.radiusRingGeo, this.matElevationRing);
-        rRing.position.set(wx, 0.03, wz);
+        rRing.position.set(wx, baseY + 0.03, wz);
         rRing.scale.setScalar(Math.max(0.3, node.radius));
         rRing.renderOrder = 20;
         this.dynamicGroup.add(rRing);
@@ -993,6 +1018,69 @@ export class DesignerGizmos {
     // 8. Contextual visual parameter handles around ONLY the active selection
     if (selection) {
       this.addContextualSelectionHandles(hole, selection);
+
+      // 8b. Anchor hierarchy tether lines (cyan to parent, emerald to direct children)
+      const selAnchorId = getAnchorableIdFromSelection(selection, hole);
+      if (selAnchorId) {
+        const allObjs = listAnchorableObjects(hole);
+        const byId = new Map(allObjs.map((o) => [o.id, o]));
+        const selObj = byId.get(selAnchorId);
+        if (selObj) {
+          if (selObj.anchorId) {
+            const parentObj = byId.get(selObj.anchorId);
+            if (parentObj) {
+              const geo = new THREE.BufferGeometry().setFromPoints([
+                new THREE.Vector3(
+                  selObj.position[0],
+                  selObj.position[1] + 0.34,
+                  selObj.position[2]
+                ),
+                new THREE.Vector3(
+                  parentObj.position[0],
+                  parentObj.position[1] + 0.34,
+                  parentObj.position[2]
+                ),
+              ]);
+              this.lineGeos.push(geo);
+              const tether = new THREE.Line(geo, this.matAnchorParentLine);
+              tether.renderOrder = 27;
+              this.dynamicGroup.add(tether);
+
+              const parentRing = new THREE.Mesh(
+                this.ringGeo,
+                this.matAnchorParentRing
+              );
+              parentRing.position.set(
+                parentObj.position[0],
+                parentObj.position[1] + 0.05,
+                parentObj.position[2]
+              );
+              parentRing.scale.setScalar(1.4);
+              parentRing.renderOrder = 26;
+              this.dynamicGroup.add(parentRing);
+            }
+          }
+          for (const obj of allObjs) {
+            if (obj.anchorId !== selAnchorId) continue;
+            const geo = new THREE.BufferGeometry().setFromPoints([
+              new THREE.Vector3(
+                selObj.position[0],
+                selObj.position[1] + 0.34,
+                selObj.position[2]
+              ),
+              new THREE.Vector3(
+                obj.position[0],
+                obj.position[1] + 0.34,
+                obj.position[2]
+              ),
+            ]);
+            this.lineGeos.push(geo);
+            const childTether = new THREE.Line(geo, this.matAnchorChildLine);
+            childTether.renderOrder = 26;
+            this.dynamicGroup.add(childTether);
+          }
+        }
+      }
     }
   }
 
@@ -1145,6 +1233,9 @@ export class DesignerGizmos {
     this.matRingSelected.dispose();
     this.matElevationRing.dispose();
     this.matLine.dispose();
+    this.matAnchorParentLine.dispose();
+    this.matAnchorChildLine.dispose();
+    this.matAnchorParentRing.dispose();
     this.gridHelper.geometry.dispose();
   }
 }

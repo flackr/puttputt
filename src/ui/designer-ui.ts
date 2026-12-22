@@ -4,14 +4,22 @@ import {
   resolvePolygonEdgeWallHeight,
   resolveSlidingGateSpec,
   type CourseThemeId,
+  type HoleDefinition,
   type ObstacleKind,
   type PropKind,
   type SplineProfileKind,
   type WeatherEffectKind,
 } from '../course/schema.ts';
 import { COURSE_THEMES } from '../course/storage.ts';
+import {
+  getAnchorableIdFromSelection,
+  getObjectAnchorId,
+  listDirectAnchoredChildren,
+  listValidAnchorTargets,
+} from '../designer/anchors.ts';
 import type {
   BumperToolMode,
+  DesignerSelection,
   DesignerToolMode,
 } from '../designer/editor-state.ts';
 import {
@@ -363,6 +371,18 @@ function renderSubPalette(state: AppUiState): string {
     `;
   }
 
+  if (snap.tool === 'pick_anchor') {
+    return `
+      <div class="des-sub-section">
+        <div class="des-sub-title">📌 Pick Anchor Parent</div>
+        <p class="muted small">
+          Click any track, shape, spline, ground, or handle in 3D to anchor the selected object to it. Moving or rotating the parent will carry this object along. Press <strong>Esc</strong> to cancel.
+        </p>
+        <button class="secondary-btn compact-btn" data-action="des-pick-anchor">✕ Cancel Pick</button>
+      </div>
+    `;
+  }
+
   return `
     <div class="des-sub-section">
       <div class="des-sub-title">Select &amp; Direct Edit</div>
@@ -410,6 +430,55 @@ function checkField(label: string, key: string, checked: boolean): string {
   `;
 }
 
+function renderAnchorCard(
+  hole: HoleDefinition,
+  sel: DesignerSelection,
+  isPickingAnchor: boolean
+): string {
+  const childId = getAnchorableIdFromSelection(sel, hole);
+  if (!childId) return '';
+  const currentParentId = getObjectAnchorId(hole, childId) ?? '';
+  const targets = listValidAnchorTargets(hole, childId);
+  const children = listDirectAnchoredChildren(hole, childId);
+
+  const options = [
+    `<option value="" ${currentParentId === '' ? 'selected' : ''}>None (Free)</option>`,
+    ...targets.map(
+      (t) =>
+        `<option value="${esc(t.id)}" ${currentParentId === t.id ? 'selected' : ''}>${esc(t.label)}</option>`
+    ),
+  ].join('');
+
+  return `
+    <div class="des-sel-card">
+      <div class="des-sel-header">
+        <strong>⚓ Anchor Parent</strong>
+      </div>
+      <label class="des-inline-field">
+        <span>Follows</span>
+        <select class="select-input compact" data-sel-anchor>
+          ${options}
+        </select>
+      </label>
+      <div class="des-hole-ops">
+        <button class="chip-btn ${isPickingAnchor ? 'chip-accent' : ''}" data-action="des-pick-anchor">
+          ${isPickingAnchor ? '✕ Cancel Pick' : '📌 Pick in 3D'}
+        </button>
+        ${
+          currentParentId
+            ? '<button class="chip-btn" data-action="des-unanchor">✕ Unanchor</button>'
+            : ''
+        }
+      </div>
+      ${
+        children.length > 0
+          ? `<div class="muted small">↳ ${children.length} anchored ${children.length === 1 ? 'part follows' : 'parts follow'} this</div>`
+          : ''
+      }
+    </div>
+  `;
+}
+
 function renderSelectionInspector(state: AppUiState): string {
   const snap = state.designer.snapshot;
   if (!snap || !snap.selection) {
@@ -418,6 +487,16 @@ function renderSelectionInspector(state: AppUiState): string {
   const sel = snap.selection;
   const hole = snap.course.holes[snap.activeHoleIndex];
   if (!hole) return '';
+
+  const mainCard = renderSelectionInspectorCard(hole, sel);
+  if (!mainCard) return '';
+  return `${mainCard}${renderAnchorCard(hole, sel, snap.tool === 'pick_anchor')}`;
+}
+
+function renderSelectionInspectorCard(
+  hole: HoleDefinition,
+  sel: DesignerSelection
+): string {
 
   if (sel.kind === 'tee') {
     return `
@@ -1214,7 +1293,11 @@ export function renderDesignerStudioHtml(
     </aside>
 
     <div class="roam-hint des-hint" data-key="des-hint">
-      Left-click: Place / Select & Drag • Right-drag: Orbit • Scroll: Zoom • WASD: Pan • Q/E: Rotate • 📍 Drop Ball to Playtest
+      ${
+        snap.tool === 'pick_anchor'
+          ? '📌 Click any track, shape, ground, or handle in 3D to set as Anchor Parent • Press Esc to cancel'
+          : 'Left-click: Place / Select & Drag • Right-drag: Orbit • Scroll: Zoom • WASD: Pan • Q/E: Rotate • 📍 Drop Ball to Playtest'
+      }
     </div>
   `;
 }
@@ -1300,6 +1383,12 @@ export function attachDesignerEvents(
           return;
         case 'des-round-corner':
           handlers.designerRoundCorner?.();
+          return;
+        case 'des-pick-anchor':
+          handlers.designerStartPickAnchor?.();
+          return;
+        case 'des-unanchor':
+          handlers.designerSetAnchor?.(null);
           return;
       }
     }
@@ -1509,6 +1598,12 @@ export function attachDesignerEvents(
     if (el.dataset.selStr) {
       const sel = el as HTMLSelectElement;
       handlers.designerUpdateSelected?.({ [el.dataset.selStr]: sel.value });
+      return;
+    }
+
+    if (el.dataset.selAnchor !== undefined) {
+      const sel = el as HTMLSelectElement;
+      handlers.designerSetAnchor?.(sel.value || null);
       return;
     }
 

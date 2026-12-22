@@ -329,6 +329,13 @@ async function boot(): Promise<void> {
         return;
       }
       if (!stNow.putting.active) {
+        if (
+          e.code === 'Escape' &&
+          designerEngine.getSnapshot().tool === 'pick_anchor'
+        ) {
+          designerEngine.setTool('select');
+          return;
+        }
         if (e.code === 'Delete' || e.code === 'Backspace') {
           designerEngine.deleteSelected();
           return;
@@ -347,6 +354,8 @@ async function boot(): Promise<void> {
           } else if (sel?.kind === 'prop') {
             const pr = hole.props.find((x) => x.id === sel.id);
             if (pr) designerEngine.updateSelected({ yawDeg: ((pr.yawDeg ?? 0) + delta) % 360 });
+          } else if (sel?.kind === 'tee') {
+            designerEngine.updateSelected({ yawDeg: (hole.tee.yawDeg + delta) % 360 });
           }
           return;
         }
@@ -1554,6 +1563,31 @@ async function boot(): Promise<void> {
         return;
       }
 
+      if (dSnap.tool === 'pick_anchor') {
+        const pickedHandle = designerGizmos.pickHandle(
+          ndcX,
+          ndcY,
+          sceneRenderer.camera
+        );
+        if (pickedHandle) {
+          designerEngine.completePickAnchorAt(pickedHandle.selection);
+          return;
+        }
+        const surfHit = designerGizmos.pickSurfaceOrPlane(
+          ndcX,
+          ndcY,
+          sceneRenderer.camera,
+          activeHole.renderGroup,
+          0
+        );
+        const objHit =
+          surfHit && surfHit.hitSurface
+            ? pickHoleObjectAt(designerEngine.getActiveHole(), surfHit.position)
+            : null;
+        designerEngine.completePickAnchorAt(objHit?.selection ?? null);
+        return;
+      }
+
       if (dSnap.tool === 'select') {
         const picked = designerGizmos.pickHandle(
           ndcX,
@@ -1653,15 +1687,15 @@ async function boot(): Promise<void> {
       } else if (dSnap.tool === 'place_spline') {
         designerEngine.placeOrExtendSplineAt(hit.position, e.shiftKey);
       } else if (dSnap.tool === 'place_polygon') {
-        designerEngine.placePolygonAt(hit.position);
+        designerEngine.placePolygonAt(hit.position, e.shiftKey);
       } else if (dSnap.tool === 'place_bumper') {
-        designerEngine.placeOrExtendBumperAt(hit.position);
+        designerEngine.placeOrExtendBumperAt(hit.position, e.shiftKey);
       } else if (dSnap.tool === 'sculpt') {
-        designerEngine.sculptElevationAt(hit.position);
+        designerEngine.sculptElevationAt(hit.position, e.shiftKey);
       } else if (dSnap.tool === 'place_obstacle') {
-        designerEngine.placeObstacleAt(hit.position);
+        designerEngine.placeObstacleAt(hit.position, 0, e.shiftKey);
       } else if (dSnap.tool === 'place_prop') {
-        designerEngine.placePropAt(hit.position);
+        designerEngine.placePropAt(hit.position, 0, e.shiftKey);
       } else if (dSnap.tool === 'move_tee') {
         designerEngine.moveTeeTo(hit.position);
       } else if (dSnap.tool === 'move_cup') {
@@ -2930,6 +2964,14 @@ async function boot(): Promise<void> {
 
     designerUpdateSelected(patch) {
       designerEngine.updateSelected(patch);
+    },
+
+    designerSetAnchor(parentId) {
+      designerEngine.setSelectedAnchor(parentId);
+    },
+
+    designerStartPickAnchor() {
+      designerEngine.startPickAnchor();
     },
 
     designerInsertSubPoint() {

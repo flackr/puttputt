@@ -26,6 +26,19 @@ import {
   saveDesignerDraft,
 } from '../course/storage.ts';
 import {
+  autoAnchorMovedObject,
+  captureAnchorFrame,
+  findBestAutoAnchor,
+  getAnchorableIdFromSelection,
+  getObjectAnchorId,
+  holeElevationNodeId,
+  propagateAnchorDelta,
+  reparentChildrenOnDelete,
+  setObjectAnchorId,
+  TEE_ANCHOR_ID,
+  wouldCreateAnchorCycle,
+} from './anchors.ts';
+import {
   createPieceFromPreset,
   findNearestSocket,
   findNearestWallTarget,
@@ -82,6 +95,7 @@ export type GizmoActionKind =
 
 export type DesignerToolMode =
   | 'select'
+  | 'pick_anchor'
   | 'place_piece'
   | 'place_spline'
   | 'place_polygon'
@@ -438,6 +452,9 @@ export class CourseDesignerEngine {
     if (selection === null) {
       this.pendingWallPointA = null;
       this.polygonInsertAnchor = null;
+      if (this.tool === 'pick_anchor') {
+        this.tool = 'select';
+      }
     } else if (
       this.polygonInsertAnchor &&
       selection.id !== this.polygonInsertAnchor.polyId
@@ -445,6 +462,87 @@ export class CourseDesignerEngine {
       this.polygonInsertAnchor = null;
     }
     this.emit(false);
+  }
+
+  private getWholeObjectAnchorId(
+    sel: DesignerSelection | null,
+    hole?: HoleDefinition | null
+  ): string | null {
+    if (!sel) return null;
+    if (sel.kind === 'tee') return TEE_ANCHOR_ID;
+    if (sel.kind === 'hole_elevation') {
+      if (sel.subIndex === undefined) return null;
+      const node = hole?.elevationNodes?.[sel.subIndex];
+      return node ? holeElevationNodeId(node, sel.subIndex) : null;
+    }
+    if (
+      sel.kind === 'cup' ||
+      sel.kind === 'piece' ||
+      sel.kind === 'spline' ||
+      sel.kind === 'polygon' ||
+      sel.kind === 'bumper' ||
+      sel.kind === 'wall_opening' ||
+      sel.kind === 'obstacle' ||
+      sel.kind === 'prop'
+    ) {
+      return sel.id;
+    }
+    return null;
+  }
+
+  setSelectedAnchor(parentId: string | null): boolean {
+    const holeNow = this.getActiveHole();
+    const childId = getAnchorableIdFromSelection(this.selection, holeNow);
+    if (!childId) return false;
+    const target = parentId && parentId.trim() ? parentId.trim() : null;
+    if (target !== null && wouldCreateAnchorCycle(holeNow, childId, target)) {
+      return false;
+    }
+    if ((getObjectAnchorId(holeNow, childId) ?? null) === target) {
+      return true;
+    }
+    let ok = false;
+    this.mutateCourse((_, hole) => {
+      ok = setObjectAnchorId(hole, childId, target);
+    });
+    return ok;
+  }
+
+  startPickAnchor(): boolean {
+    if (this.tool === 'pick_anchor') {
+      this.tool = 'select';
+      this.emit(false);
+      return true;
+    }
+    const childId = getAnchorableIdFromSelection(
+      this.selection,
+      this.getActiveHole()
+    );
+    if (!childId) return false;
+    this.tool = 'pick_anchor';
+    this.emit(false);
+    return true;
+  }
+
+  completePickAnchorAt(targetSelection: DesignerSelection | null): boolean {
+    const holeNow = this.getActiveHole();
+    const childId = getAnchorableIdFromSelection(this.selection, holeNow);
+    const targetId = getAnchorableIdFromSelection(targetSelection, holeNow);
+    this.tool = 'select';
+    if (
+      !childId ||
+      !targetId ||
+      childId === targetId ||
+      wouldCreateAnchorCycle(holeNow, childId, targetId)
+    ) {
+      this.emit(false);
+      return false;
+    }
+    let ok = false;
+    this.mutateCourse((_, hole) => {
+      ok = setObjectAnchorId(hole, childId, targetId);
+    });
+    return ok;
   }
 
   setPlaytesting(playtesting: boolean): void {
@@ -686,6 +784,7 @@ export class CourseDesignerEngine {
         yawDeg
       );
 
+      let snappedOwnerId: string | undefined;
       if (this.socketSnap && !suppressSnap) {
         const match = findNearestSocket(
           hole,
@@ -696,6 +795,7 @@ export class CourseDesignerEngine {
         );
         if (match) {
           snapPieceToSocket(piece, match, hole);
+          snappedOwnerId = match.pieceId;
         } else {
           const wall = findNearestWallTarget(
             hole,
@@ -706,8 +806,17 @@ export class CourseDesignerEngine {
           );
           if (wall) {
             snapPieceToWall(piece, wall);
+            snappedOwnerId = wall.ownerId;
           }
         }
+      }
+
+      if (!suppressSnap) {
+        const autoParent = findBestAutoAnchor(hole, 'track', piece.position, {
+          excludeId: piece.id,
+          snappedOwnerId,
+        });
+        if (autoParent) piece.anchorId = autoParent;
       }
 
       hole.pieces.push(piece);
@@ -771,6 +880,7 @@ export class CourseDesignerEngine {
       const created = createSplineAt(pt, this.splineProfile, {
         entryHole: this.splineEntryHole,
       });
+      let snappedOwnerId: string | undefined;
       if (
         this.socketSnap &&
         !suppressSnap &&
@@ -786,6 +896,7 @@ export class CourseDesignerEngine {
         );
         if (match) {
           snapSplineStartToSocket(created, match, hole);
+          snappedOwnerId = match.pieceId;
         } else {
           const wall = findNearestWallTarget(
             hole,
@@ -796,8 +907,17 @@ export class CourseDesignerEngine {
           );
           if (wall) {
             snapSplineStartToWall(created, wall);
+            snappedOwnerId = wall.ownerId;
           }
         }
+      }
+      if (!suppressSnap) {
+        const anchorPos = created.points[0]?.position ?? pt;
+        const autoParent = findBestAutoAnchor(hole, 'spline', anchorPos, {
+          excludeId: created.id,
+          snappedOwnerId,
+        });
+        if (autoParent) created.anchorId = autoParent;
       }
       hole.splines.push(created);
       splineId = created.id;
@@ -810,7 +930,7 @@ export class CourseDesignerEngine {
     return splineId;
   }
 
-  placeOrExtendBumperAt(worldPos: Vec3Tuple): string {
+  placeOrExtendBumperAt(worldPos: Vec3Tuple, suppressSnap = false): string {
     // Two-point perimeter wall editing on existing course pieces:
     // Click 1 sets Point A on a course piece wall; Click 2 removes or restores the wall span!
     if (this.bumperKind === 'remove_span' || this.bumperKind === 'add_span') {
@@ -864,6 +984,9 @@ export class CourseDesignerEngine {
             pt,
             resolvedOwner
           );
+          if (resolvedOwner) {
+            opening.anchorId = resolvedOwner;
+          }
           activeHole.wallOpenings.push(opening);
           resultId = opening.id;
           this.selection = { kind: 'wall_opening', id: opening.id };
@@ -937,6 +1060,12 @@ export class CourseDesignerEngine {
         this.bumperKind === 'spline' ? 'spline' : 'line',
         pt
       );
+      if (!suppressSnap) {
+        const autoParent = findBestAutoAnchor(hole, 'bumper', pt, {
+          excludeId: created.id,
+        });
+        if (autoParent) created.anchorId = autoParent;
+      }
       hole.bumpers.push(created);
       bumperId = created.id;
       this.selection = {
@@ -948,7 +1077,7 @@ export class CourseDesignerEngine {
     return bumperId;
   }
 
-  placePolygonAt(worldPos: Vec3Tuple): string {
+  placePolygonAt(worldPos: Vec3Tuple, suppressSnap = false): string {
     const holeForY = this.getActiveHole();
     const resolvedY =
       this.polygonPreset === 'fairway_green'
@@ -959,6 +1088,15 @@ export class CourseDesignerEngine {
       resolvedY,
       this.snapScalar(worldPos[2]),
     ];
+    const isFlushPreset =
+      this.polygonPreset === 'sand_overlay' ||
+      this.polygonPreset === 'ice_overlay' ||
+      this.polygonPreset === 'boost_overlay';
+    const autoCategory = isFlushPreset
+      ? ('flush_overlay' as const)
+      : this.polygonPreset === 'fairway_green'
+        ? ('fairway_polygon' as const)
+        : null;
 
     // In Draw mode (default):
     // 1. If we don't have an active insertion anchor yet, clicking near any wall of an
@@ -1055,6 +1193,12 @@ export class CourseDesignerEngine {
         }
 
         const started = createDrawnPolygonStart(this.polygonPreset, pt);
+        if (!suppressSnap && autoCategory) {
+          const autoParent = findBestAutoAnchor(hole, autoCategory, pt, {
+            excludeId: started.id,
+          });
+          if (autoParent) started.anchorId = autoParent;
+        }
         hole.polygons.push(started);
         polyId = started.id;
         this.polygonInsertAnchor = {
@@ -1074,6 +1218,12 @@ export class CourseDesignerEngine {
     let polyId = '';
     this.mutateCourse((_, hole) => {
       const poly = createPolygonAt(this.polygonPreset, pt);
+      if (!suppressSnap && autoCategory) {
+        const autoParent = findBestAutoAnchor(hole, autoCategory, pt, {
+          excludeId: poly.id,
+        });
+        if (autoParent) poly.anchorId = autoParent;
+      }
       hole.polygons.push(poly);
       polyId = poly.id;
       this.selection = { kind: 'polygon', id: poly.id };
@@ -1081,21 +1231,38 @@ export class CourseDesignerEngine {
     return polyId;
   }
 
-  sculptElevationAt(worldPos: Vec3Tuple): boolean {
+  sculptElevationAt(worldPos: Vec3Tuple, suppressSnap = false): boolean {
     let sculpted = false;
     this.mutateCourse((_, hole) => {
       // Sculpt ANY existing piece, spline, or polygon in-place via hole-wide
       // elevation nodes — never forces creating a new polygon!
+      const sx = this.snapScalar(worldPos[0]);
+      const sz = this.snapScalar(worldPos[2]);
+      const sy = Number(worldPos[1].toFixed(3));
       const nodeIdx = addElevationNodeToHole(
         hole,
-        this.snapScalar(worldPos[0]),
-        this.snapScalar(worldPos[2]),
+        sx,
+        sz,
         this.sculptDeltaY,
         this.sculptRadius,
         'smoothstep',
         this.sculptAffectGreen,
-        this.sculptAffectIsland
+        this.sculptAffectIsland,
+        sy
       );
+      const node = hole.elevationNodes?.[nodeIdx];
+      if (node && !suppressSnap) {
+        const nid = holeElevationNodeId(node, nodeIdx);
+        const autoParent = findBestAutoAnchor(
+          hole,
+          'sculpt',
+          [sx, sy, sz],
+          { excludeId: nid }
+        );
+        if (autoParent) {
+          node.anchorId = autoParent;
+        }
+      }
       this.selection = {
         kind: 'hole_elevation',
         id: 'hole',
@@ -1106,7 +1273,11 @@ export class CourseDesignerEngine {
     return sculpted;
   }
 
-  placeObstacleAt(worldPos: Vec3Tuple, yawDeg = 0): string {
+  placeObstacleAt(
+    worldPos: Vec3Tuple,
+    yawDeg = 0,
+    suppressSnap = false
+  ): string {
     let obsId = '';
     this.mutateCourse((_, hole) => {
       const obs = createObstacleAt(
@@ -1118,6 +1289,12 @@ export class CourseDesignerEngine {
         ],
         yawDeg
       );
+      if (!suppressSnap) {
+        const autoParent = findBestAutoAnchor(hole, 'obstacle', obs.position, {
+          excludeId: obs.id,
+        });
+        if (autoParent) obs.anchorId = autoParent;
+      }
       hole.obstacles.push(obs);
       obsId = obs.id;
       this.selection = { kind: 'obstacle', id: obs.id };
@@ -1125,18 +1302,28 @@ export class CourseDesignerEngine {
     return obsId;
   }
 
-  placePropAt(worldPos: Vec3Tuple, yawDeg = 0): string {
+  placePropAt(
+    worldPos: Vec3Tuple,
+    yawDeg = 0,
+    suppressSnap = false
+  ): string {
     let propId = '';
     this.mutateCourse((_, hole) => {
+      const propY =
+        worldPos[1] > -0.03
+          ? Number(worldPos[1].toFixed(3))
+          : Number(Math.min(worldPos[1], -0.06).toFixed(3));
       const prop = createPropAt(
         this.propKind,
-        [
-          this.snapScalar(worldPos[0]),
-          Number(Math.min(worldPos[1], -0.06).toFixed(3)),
-          this.snapScalar(worldPos[2]),
-        ],
+        [this.snapScalar(worldPos[0]), propY, this.snapScalar(worldPos[2])],
         yawDeg
       );
+      if (!suppressSnap) {
+        const autoParent = findBestAutoAnchor(hole, 'prop', prop.position, {
+          excludeId: prop.id,
+        });
+        if (autoParent) prop.anchorId = autoParent;
+      }
       hole.props.push(prop);
       propId = prop.id;
       this.selection = { kind: 'prop', id: prop.id };
@@ -1146,11 +1333,16 @@ export class CourseDesignerEngine {
 
   moveTeeTo(worldPos: Vec3Tuple): void {
     this.mutateCourse((_, hole) => {
+      const beforeFrame = captureAnchorFrame(hole, TEE_ANCHOR_ID);
       hole.tee.position = [
         this.snapScalar(worldPos[0]),
         Number(worldPos[1].toFixed(3)),
         this.snapScalar(worldPos[2]),
       ];
+      if (beforeFrame) {
+        propagateAnchorDelta(hole, TEE_ANCHOR_ID, beforeFrame);
+      }
+      autoAnchorMovedObject(hole, TEE_ANCHOR_ID);
       this.selection = { kind: 'tee', id: 'tee' };
     });
   }
@@ -1163,13 +1355,24 @@ export class CourseDesignerEngine {
         this.snapScalar(worldPos[2]),
       ];
       if (hole.cups.length === 0) {
+        const id = `${hole.id}-cup`;
+        const autoParent = findBestAutoAnchor(hole, 'cup', targetPos, {
+          excludeId: id,
+        });
         hole.cups.push({
-          id: `${hole.id}-cup`,
+          id,
           position: targetPos,
           flagColor: '#ef4444',
+          ...(autoParent ? { anchorId: autoParent } : {}),
         });
       } else {
-        hole.cups[0].position = targetPos;
+        const cup = hole.cups[0];
+        const beforeFrame = captureAnchorFrame(hole, cup.id);
+        cup.position = targetPos;
+        if (beforeFrame) {
+          propagateAnchorDelta(hole, cup.id, beforeFrame);
+        }
+        autoAnchorMovedObject(hole, cup.id);
       }
       this.selection = { kind: 'cup', id: hole.cups[0].id };
     });
@@ -1183,6 +1386,10 @@ export class CourseDesignerEngine {
     let moved = false;
 
     this.mutateCourse((_, hole) => {
+      const anchorOwnerId = this.getWholeObjectAnchorId(sel, hole);
+      const beforeFrame = anchorOwnerId
+        ? captureAnchorFrame(hole, anchorOwnerId)
+        : null;
       if (sel.kind === 'tee') {
         hole.tee.position = [sx, Number(worldPos[1].toFixed(3)), sz];
         moved = true;
@@ -1401,6 +1608,10 @@ export class CourseDesignerEngine {
           moved = true;
         }
       }
+      if (moved && anchorOwnerId && beforeFrame) {
+        propagateAnchorDelta(hole, anchorOwnerId, beforeFrame);
+        autoAnchorMovedObject(hole, anchorOwnerId);
+      }
     }, recordUndo);
 
     return moved;
@@ -1428,6 +1639,11 @@ export class CourseDesignerEngine {
         : Number(v.toFixed(3));
 
     this.mutateCourse((_, hole) => {
+      const anchorOwnerId = this.getWholeObjectAnchorId(sel, hole);
+      const beforeFrame = anchorOwnerId
+        ? captureAnchorFrame(hole, anchorOwnerId)
+        : null;
+      try {
       if (action === 'move_y') {
         const ty = snapY(worldPos[1]);
         if (sel.kind === 'tee') {
@@ -1487,7 +1703,10 @@ export class CourseDesignerEngine {
         } else if (sel.kind === 'hole_elevation' && sel.subIndex !== undefined) {
           const node = hole.elevationNodes?.[sel.subIndex];
           if (node) {
-            node.deltaY = Math.max(-1.2, Math.min(1.8, ty));
+            node.deltaY = Math.max(
+              -1.2,
+              Math.min(1.8, Number((ty - (node.baseY ?? 0)).toFixed(3)))
+            );
             changed = true;
           }
         } else if (sel.kind === 'elevation' && sel.subIndex !== undefined) {
@@ -1729,6 +1948,14 @@ export class CourseDesignerEngine {
           }
         }
       }
+      } finally {
+        if (changed && anchorOwnerId && beforeFrame) {
+          propagateAnchorDelta(hole, anchorOwnerId, beforeFrame);
+          if (action === 'move_y' && sel.kind !== 'hole_elevation') {
+            autoAnchorMovedObject(hole, anchorOwnerId);
+          }
+        }
+      }
     }, recordUndo);
 
     return changed;
@@ -1758,6 +1985,10 @@ export class CourseDesignerEngine {
     };
 
     this.mutateCourse((_, hole) => {
+      const anchorOwnerId = this.getWholeObjectAnchorId(sel, hole);
+      const beforeFrame = anchorOwnerId
+        ? captureAnchorFrame(hole, anchorOwnerId)
+        : null;
       if (sel.kind === 'tee') {
         const x = num('x');
         const y = num('y');
@@ -2372,6 +2603,16 @@ export class CourseDesignerEngine {
           updated = true;
         }
       }
+      if (updated && anchorOwnerId && beforeFrame) {
+        propagateAnchorDelta(hole, anchorOwnerId, beforeFrame);
+        if (
+          patch.x !== undefined ||
+          patch.y !== undefined ||
+          patch.z !== undefined
+        ) {
+          autoAnchorMovedObject(hole, anchorOwnerId);
+        }
+      }
     });
 
     return updated;
@@ -2384,6 +2625,10 @@ export class CourseDesignerEngine {
 
     let deleted = false;
     this.mutateCourse((_, hole) => {
+      const deletedAnchorId = getAnchorableIdFromSelection(sel, hole);
+      const prevAnchor = deletedAnchorId
+        ? getObjectAnchorId(hole, deletedAnchorId)
+        : undefined;
       if (sel.kind === 'piece') {
         const before = hole.pieces.length;
         hole.pieces = hole.pieces.filter((p) => p.id !== sel.id);
@@ -2502,6 +2747,9 @@ export class CourseDesignerEngine {
         deleted = hole.props.length < before;
       }
       if (deleted) {
+        if (deletedAnchorId && sel.kind !== 'elevation') {
+          reparentChildrenOnDelete(hole, deletedAnchorId, prevAnchor);
+        }
         this.selection = null;
       }
     });
@@ -2519,6 +2767,10 @@ export class CourseDesignerEngine {
 
     let deleted = false;
     this.mutateCourse((_, hole) => {
+      const deletedAnchorId = getAnchorableIdFromSelection(sel, hole);
+      const prevAnchor = deletedAnchorId
+        ? getObjectAnchorId(hole, deletedAnchorId)
+        : undefined;
       if (sel.kind === 'spline' || sel.kind === 'spline_point') {
         const before = hole.splines.length;
         hole.splines = hole.splines.filter((s) => s.id !== sel.id);
@@ -2568,6 +2820,9 @@ export class CourseDesignerEngine {
         deleted = hole.props.length < before;
       }
       if (deleted) {
+        if (deletedAnchorId) {
+          reparentChildrenOnDelete(hole, deletedAnchorId, prevAnchor);
+        }
         this.selection = null;
       }
     });

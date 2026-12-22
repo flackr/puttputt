@@ -1,3 +1,4 @@
+import { resolvePieceRailHeights } from '../course/modular-pieces.ts';
 import {
   resolvePolygonEdgeSkirtHeight,
   resolvePolygonEdgeWallHeight,
@@ -13,7 +14,10 @@ import type {
   BumperToolMode,
   DesignerToolMode,
 } from '../designer/editor-state.ts';
-import { PIECE_PRESETS, type PiecePresetId } from '../designer/piece-palette.ts';
+import {
+  CORE_PIECE_PRESETS,
+  type PiecePresetId,
+} from '../designer/piece-palette.ts';
 import type { PolygonPresetId } from '../designer/shape-tools.ts';
 import type { AppStore, AppUiState } from './store.ts';
 
@@ -27,8 +31,8 @@ function esc(text: unknown): string {
 
 const TOOL_BUTTONS: Array<{ id: DesignerToolMode; icon: string; label: string }> = [
   { id: 'select', icon: '↖', label: 'Select' },
-  { id: 'place_piece', icon: '🧱', label: 'Pieces' },
-  { id: 'place_spline', icon: '〰', label: 'Spline' },
+  { id: 'place_piece', icon: '🧱', label: 'Track' },
+  { id: 'place_spline', icon: '〰', label: 'Path' },
   { id: 'place_polygon', icon: '⬟', label: 'Shapes' },
   { id: 'place_bumper', icon: '🪵', label: 'Walls' },
   { id: 'sculpt', icon: '⛰', label: 'Sculpt' },
@@ -51,6 +55,7 @@ const POLYGON_PRESETS: Array<{ id: PolygonPresetId; label: string }> = [
 const OBSTACLE_PRESETS: Array<{ id: ObstacleKind; label: string }> = [
   { id: 'bumper_block', label: 'Wood Bumper' },
   { id: 'bumper_cylinder', label: 'Stone Pillar' },
+  { id: 'bumper_pin', label: '🔴 Pinball Pin' },
   { id: 'wedge_ramp', label: 'Mini Ramp' },
   { id: 'bank_ramp', label: 'Bumper Ramp' },
   { id: 'bounce_rock', label: 'Bounce Rock' },
@@ -59,6 +64,7 @@ const OBSTACLE_PRESETS: Array<{ id: ObstacleKind; label: string }> = [
   { id: 'rotating_windmill', label: 'Windmill' },
   { id: 'sliding_gate', label: 'Sliding Gate' },
   { id: 'pendulum_blocker', label: 'Pendulum' },
+  { id: 'rotating_sweeper', label: '🌀 Sweeper Bar' },
 ];
 
 const PROP_PRESETS: Array<{ id: PropKind; label: string }> = [
@@ -152,17 +158,20 @@ function renderSubPalette(state: AppUiState): string {
   if (!snap) return '';
 
   if (snap.tool === 'place_piece') {
-    const chips = PIECE_PRESETS.map(
+    const chips = CORE_PIECE_PRESETS.map(
       (p) =>
         `<button class="des-sub-btn ${snap.piecePreset === p.id ? 'active' : ''}" data-des-piece="${p.id}">${esc(p.shortLabel)}</button>`
     ).join('');
     return `
       <div class="des-sub-section">
-        <div class="des-sub-title">Modular Pieces</div>
+        <div class="des-sub-title">Parametric Track Segments</div>
         <div class="des-chip-grid">${chips}</div>
+        <p class="muted small">
+          Any Track segment can bend (±360°), climb/drop, bank, launch-jump, or toggle side rails into a bridge right in the inspector!
+        </p>
         <label class="checkbox-row small">
           <input id="des-socket-snap" type="checkbox" ${snap.socketSnap ? 'checked' : ''} />
-          <span>🧲 Snap to Sockets</span>
+          <span>🧲 Snap to Nearby Sockets</span>
         </label>
         <label class="des-inline-field">
           <span>Grid</span>
@@ -356,9 +365,9 @@ function renderSubPalette(state: AppUiState): string {
 
   return `
     <div class="des-sub-section">
-      <div class="des-sub-title">Select & Drag</div>
+      <div class="des-sub-title">Select &amp; Direct Edit</div>
       <p class="muted small">
-        Click any colored 3D handle to select & drag. Press <strong>Q/E</strong> to rotate or <strong>Del</strong> to remove.
+        Click <strong>anywhere</strong> on a piece, shape, obstacle, or handle to select &amp; drag. Drag <strong>▲ arrows</strong> for height/rise/bank, <strong>↻ cyan ring</strong> to rotate, <strong>◆ diamonds</strong> to stretch/resize, or hold <strong>Shift</strong> while dragging to move vertically (<strong>Q/E</strong> rotates, <strong>Del</strong> removes).
       </p>
     </div>
   `;
@@ -423,32 +432,83 @@ function renderSelectionInspector(state: AppUiState): string {
   if (sel.kind === 'piece') {
     const p = hole.pieces.find((item) => item.id === sel.id);
     if (!p) return '';
-    const extraNums = [
-      p.length !== undefined ? numField('Len', 'length', p.length, 0.2) : '',
-      p.width !== undefined ? numField('Wid', 'width', p.width, 0.1) : '',
-      p.deltaY !== undefined || p.kind === 'curve'
-        ? numField('Rise', 'deltaY', p.deltaY ?? 0, 0.05)
-        : '',
-      p.peakHeight !== undefined ? numField('Peak', 'peakHeight', p.peakHeight, 0.05) : '',
-      p.radius !== undefined ? numField('Rad', 'radius', p.radius, 0.1) : '',
-      p.angleDeg !== undefined ? numField('Arc°', 'angleDeg', p.angleDeg, 15) : '',
-    ].join('');
+    const isPad = p.kind === 'green_pad';
+    const rawAngle = p.angleDeg ?? (p.kind === 'curve' ? 90 : 0);
+    const isCurved = !isPad && Math.abs(rawAngle) > 0.5;
+    const slopeProfile =
+      p.slopeProfile ?? (p.kind === 'hill' ? 'hill' : 'smooth');
+    const effDeltaY = p.deltaY ?? (p.kind === 'ramp' ? 0.45 : 0);
+    const { leftH, rightH, backH, frontH, defaultH } =
+      resolvePieceRailHeights(p);
+    const hasLeft = leftH > 0.001;
+    const hasRight = rightH > 0.001;
+    const hasBack = backH > 0.001;
+    const hasFront = frontH > 0.001;
+    const effThickness = p.thickness ?? 0.35;
 
-    const railChecks =
-      p.kind === 'curve'
-        ? `${checkField('Inner Rail', 'bumperInner', p.bumperInner !== false)}
-           ${checkField('Outer Rail', 'bumperOuter', p.bumperOuter !== false)}`
-        : p.kind === 'green_pad'
-          ? checkField('Outer Rail', 'bumperOuter', p.bumperOuter !== false)
-          : `${checkField('Left Rail', 'bumperLeft', p.bumperLeft !== false)}
-             ${checkField('Right Rail', 'bumperRight', p.bumperRight !== false)}
-             ${checkField('Back Cap', 'bumperBack', Boolean(p.bumperBack))}
-             ${checkField('Front Cap', 'bumperFront', Boolean(p.bumperFront))}`;
+    const absRad = (Math.abs(rawAngle) * Math.PI) / 180;
+    const minCurveR = (p.width ?? 2.0) * 0.5 + 0.35;
+    const effLen = isCurved
+      ? p.length !== undefined
+        ? Math.max(p.length, minCurveR * absRad)
+        : Math.max(minCurveR, p.radius ?? 2.4) * absRad
+      : (p.length ?? 3.0);
+
+    const extraNums = isPad
+      ? numField('Rad', 'radius', p.radius ?? 2.2, 0.1)
+      : [
+          numField('Len', 'length', effLen, 0.2),
+          numField('Wid', 'width', p.width ?? 2.0, 0.1),
+          numField('Arc°', 'angleDeg', rawAngle, 15),
+          numField('Rise', 'deltaY', effDeltaY, 0.05),
+          numField('Bank°', 'bankDeg', p.bankDeg ?? 0, 2),
+          slopeProfile === 'hill'
+            ? numField('Peak', 'peakHeight', p.peakHeight ?? 0.35, 0.05)
+            : '',
+        ].join('');
+
+    const railChecks = isPad
+      ? checkField(
+          'Outer Rail',
+          'bumperOuter',
+          p.bumperOuter !== false && defaultH > 0.001
+        )
+      : `${checkField('Left Rail', 'bumperLeft', hasLeft)}
+         ${checkField('Right Rail', 'bumperRight', hasRight)}
+         ${checkField('Back Cap', 'bumperBack', hasBack)}
+         ${checkField('Front Cap', 'bumperFront', hasFront)}`;
+
+    const advancedHeights = isPad
+      ? `
+        <details class="des-advanced" data-key="adv-piece-heights">
+          <summary>Advanced: Rail &amp; Skirt Heights</summary>
+          <div class="des-num-grid">
+            ${numField('Rail H', 'bumperHeight', p.bumperOuter === false ? 0 : defaultH, 0.02)}
+            ${numField('Skirt H', 'thickness', effThickness, 0.05)}
+          </div>
+          <div class="des-check-grid">
+            ${checkField('Bottom Face', 'bottomCap', p.bottomCap !== false)}
+          </div>
+        </details>`
+      : `
+        <details class="des-advanced" data-key="adv-piece-heights">
+          <summary>Advanced: Rail &amp; Skirt Heights</summary>
+          <div class="des-num-grid">
+            ${numField('Left H', 'bumperLeftHeight', leftH, 0.02)}
+            ${numField('Right H', 'bumperRightHeight', rightH, 0.02)}
+            ${numField('Back H', 'bumperBackHeight', backH, 0.02)}
+            ${numField('Front H', 'bumperFrontHeight', frontH, 0.02)}
+            ${numField('Skirt H', 'thickness', effThickness, 0.05)}
+          </div>
+          <div class="des-check-grid">
+            ${checkField('Bottom Face', 'bottomCap', p.bottomCap !== false)}
+          </div>
+        </details>`;
 
     return `
       <div class="des-sel-card">
         <div class="des-sel-header">
-          <strong>🧱 ${esc(p.kind)}</strong>
+          <strong>🧱 ${isPad ? 'Green Pad' : isCurved ? 'Curved Track' : 'Track Segment'}</strong>
           <button class="text-btn danger-text" data-action="des-delete-sel">Delete</button>
         </div>
         <div class="des-num-grid">
@@ -458,9 +518,36 @@ function renderSelectionInspector(state: AppUiState): string {
           ${numField('Yaw°', 'yawDeg', p.yawDeg, 15)}
           ${extraNums}
         </div>
-        <div class="des-check-grid">${railChecks}</div>
         ${
-          p.kind === 'green_pad'
+          !isPad
+            ? `
+          <label class="des-inline-field">
+            <span>Slope</span>
+            <select class="select-input compact" data-sel-str="slopeProfile">
+              <option value="smooth" ${slopeProfile === 'smooth' ? 'selected' : ''}>Smooth Ramp</option>
+              <option value="linear" ${slopeProfile === 'linear' ? 'selected' : ''}>Linear Slope</option>
+              <option value="launch_quarter" ${slopeProfile === 'launch_quarter' ? 'selected' : ''}>Quarter Jump</option>
+              <option value="hill" ${slopeProfile === 'hill' ? 'selected' : ''}>Arch Hill</option>
+            </select>
+          </label>
+          <label class="des-inline-field">
+            <span>Surface</span>
+            <select class="select-input compact" data-sel-str="surface">
+              ${(['fairway', 'sand', 'ice', 'boost', 'stone'] as const)
+                .map(
+                  (m) =>
+                    `<option value="${m}" ${(p.surface ?? 'fairway') === m ? 'selected' : ''}>${m}</option>`
+                )
+                .join('')}
+            </select>
+          </label>
+        `
+            : ''
+        }
+        <div class="des-check-grid">${railChecks}</div>
+        ${advancedHeights}
+        ${
+          isPad
             ? `<div class="des-hole-ops">
                  <button class="chip-btn" data-sel-quick-str="openEdgesMode:entry">Open Entry</button>
                  <button class="chip-btn" data-sel-quick-str="openEdgesMode:all_closed">All Walls</button>
@@ -559,6 +646,16 @@ function renderSelectionInspector(state: AppUiState): string {
           ${checkField('Start Cap', 'startCapBumper', Boolean(sp.startCapBumper))}
           ${checkField('End Cap', 'endCapBumper', Boolean(sp.endCapBumper))}
         </div>
+        <details class="des-advanced" data-key="adv-spline-heights">
+          <summary>Advanced: Rail &amp; Skirt Heights</summary>
+          <div class="des-num-grid">
+            ${numField('Rail H', 'bumperHeight', sp.bumperHeight ?? 0.12, 0.02)}
+            ${numField('Skirt H', 'thickness', sp.thickness ?? (sp.profile === 'cliff_ledge' ? 3.6 : 0.35), 0.05)}
+          </div>
+          <div class="des-check-grid">
+            ${checkField('Bottom Face', 'bottomCap', sp.bottomCap !== false)}
+          </div>
+        </details>
         <div class="des-hole-ops">
           <button class="chip-btn" data-sel-quick-bool="allRails:true">All Rails</button>
           <button class="chip-btn" data-sel-quick-bool="allRails:false">No Walls</button>
@@ -609,10 +706,18 @@ function renderSelectionInspector(state: AppUiState): string {
           <div class="des-num-grid">
             ${numField('Curve X', 'cx', poly.position[0] + (v.curveControl?.[0] ?? v.x))}
             ${numField('Curve Z', 'cz', poly.position[2] + (v.curveControl?.[1] ?? v.z))}
-            ${numField('Wall H', 'wallHeightToNext', edgeWallH, 0.02)}
-            ${numField('Skirt H', 'skirtHeightToNext', edgeSkirtH, 0.05)}
           </div>
-          <p class="muted small">Edge height to next vertex (0 = none).</p>
+          <div class="des-check-grid">
+            ${checkField('Edge Wall', 'bumperToNext', edgeWallH > 0.001)}
+            ${checkField('Edge Skirt', 'skirtToNext', edgeSkirtH > 0.001)}
+          </div>
+          <details class="des-advanced" data-key="adv-poly-edge-heights">
+            <summary>Advanced: Edge Heights</summary>
+            <div class="des-num-grid">
+              ${numField('Wall H', 'wallHeightToNext', edgeWallH, 0.02)}
+              ${numField('Skirt H', 'skirtHeightToNext', edgeSkirtH, 0.05)}
+            </div>
+          </details>
           <div class="des-hole-ops">
             <button class="secondary-btn compact-btn" data-action="des-toggle-curve">📏 Straighten Edge</button>
           </div>
@@ -621,11 +726,20 @@ function renderSelectionInspector(state: AppUiState): string {
               ? `
           <div class="des-num-grid">
             ${numField('X', 'x', poly.position[0] + v.x)}
+            ${numField('Y', 'y', poly.position[1] + (v.y ?? 0))}
             ${numField('Z', 'z', poly.position[2] + v.z)}
-            ${numField('Wall H', 'wallHeightToNext', edgeWallH, 0.02)}
-            ${numField('Skirt H', 'skirtHeightToNext', edgeSkirtH, 0.05)}
           </div>
-          <p class="muted small">Wall &amp; skirt height to next vertex (0 = none).</p>
+          <div class="des-check-grid">
+            ${checkField('Edge Wall', 'bumperToNext', edgeWallH > 0.001)}
+            ${checkField('Edge Skirt', 'skirtToNext', edgeSkirtH > 0.001)}
+          </div>
+          <details class="des-advanced" data-key="adv-poly-edge-heights">
+            <summary>Advanced: Edge Heights</summary>
+            <div class="des-num-grid">
+              ${numField('Wall H', 'wallHeightToNext', edgeWallH, 0.02)}
+              ${numField('Skirt H', 'skirtHeightToNext', edgeSkirtH, 0.05)}
+            </div>
+          </details>
           <div class="des-hole-ops">
             <button class="secondary-btn compact-btn" data-action="des-toggle-curve">
               ${hasCurve ? '📏 Straighten Edge' : '〰 Curve Edge'}
@@ -642,9 +756,19 @@ function renderSelectionInspector(state: AppUiState): string {
             ${numField('X', 'x', poly.position[0])}
             ${numField('Y', 'y', poly.position[1])}
             ${numField('Z', 'z', poly.position[2])}
-            ${numField('Wall H', 'bumperHeight', poly.bumperHeight ?? 0.12, 0.02)}
-            ${numField('Skirt H', 'thickness', poly.thickness ?? 0.25, 0.05)}
+            ${numField('Tilt X°', 'tiltXDeg', poly.tiltXDeg ?? 0, 1)}
+            ${numField('Tilt Z°', 'tiltZDeg', poly.tiltZDeg ?? 0, 1)}
           </div>
+          <details class="des-advanced" data-key="adv-poly-heights">
+            <summary>Advanced: Rail &amp; Skirt Heights</summary>
+            <div class="des-num-grid">
+              ${numField('Wall H', 'bumperHeight', poly.bumperHeight ?? 0.12, 0.02)}
+              ${numField('Skirt H', 'thickness', poly.thickness ?? 0.4, 0.05)}
+            </div>
+            <div class="des-check-grid">
+              ${checkField('Bottom Face', 'bottomCap', poly.bottomCap !== false)}
+            </div>
+          </details>
           <label class="des-inline-field">
             <span>Surface</span>
             <select class="select-input compact" data-sel-str="surface">
@@ -875,9 +999,12 @@ function renderSelectionInspector(state: AppUiState): string {
           ${numField('Y', 'y', obs.position[1])}
           ${numField('Z', 'z', obs.position[2])}
           ${numField('Yaw°', 'yawDeg', obs.yawDeg ?? 0, 15)}
+          ${obs.radius !== undefined ? numField('Rad', 'radius', obs.radius, 0.05) : ''}
+          ${obs.height !== undefined ? numField('Ht', 'height', obs.height, 0.02) : ''}
           ${obs.speed !== undefined ? numField('Speed', 'speed', obs.speed, 0.15) : ''}
+          ${obs.speed !== undefined ? numField('Phase', 'phaseOffset', obs.phaseOffset ?? 0, 0.25) : ''}
           ${obs.amplitude !== undefined ? numField('Amp', 'amplitude', obs.amplitude, 0.1) : ''}
-          ${obs.size ? numField('W', 'sizeX', obs.size[0], 0.1) : ''}
+          ${obs.size && obs.kind !== 'rotating_sweeper' ? numField('W', 'sizeX', obs.size[0], 0.1) : ''}
           ${obs.size ? numField('H', 'sizeY', obs.size[1], 0.05) : ''}
           ${obs.size ? numField('D', 'sizeZ', obs.size[2], 0.1) : ''}
         </div>
@@ -889,6 +1016,7 @@ function renderSelectionInspector(state: AppUiState): string {
             <select class="select-input compact" data-sel-str="material">
               <option value="fairway" ${obs.material === 'fairway' ? 'selected' : ''}>Turf Green</option>
               <option value="wood_bumper" ${(obs.material ?? 'wood_bumper') === 'wood_bumper' ? 'selected' : ''}>Wood Bumper</option>
+              <option value="elastic_bumper" ${obs.material === 'elastic_bumper' ? 'selected' : ''}>Elastic Red</option>
               <option value="stone" ${obs.material === 'stone' ? 'selected' : ''}>Stone Rock</option>
               <option value="ice" ${obs.material === 'ice' ? 'selected' : ''}>Ice</option>
             </select>

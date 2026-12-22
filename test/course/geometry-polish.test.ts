@@ -1,12 +1,16 @@
 import { describe, expect, it } from '@jest/globals';
 import * as THREE from 'three';
 import type { PhysicsTriangle } from '../../src/core/types.ts';
+import { getBuiltinCourseById } from '../../src/course/builtin/catalog.ts';
 import { compileHole } from '../../src/course/compiler.ts';
 import {
   buildPolygonSurface,
   buildSplineTrack,
 } from '../../src/course/freeform-geometry.ts';
-import { buildStitchedCurbs } from '../../src/course/modular-pieces.ts';
+import {
+  buildModularPiece,
+  buildStitchedCurbs,
+} from '../../src/course/modular-pieces.ts';
 import type { HoleDefinition } from '../../src/course/schema.ts';
 import { FIXED_PHYSICS_DT } from '../../src/physics/constants.ts';
 import { PhysicsWorld } from '../../src/physics/world.ts';
@@ -624,5 +628,746 @@ describe('Course geometry polish: sloped spline side-joins & regular sculpted me
       expect(worstTriYSpread).toBeLessThan(0.18);
       compiled.dispose();
     }
+  });
+
+  it('does not snap a small raised 270° arcing track exit back down onto its source piece underneath', () => {
+    const hole: HoleDefinition = {
+      id: 'raised-270-overpass',
+      name: 'Raised 270 Overpass',
+      par: 3,
+      tee: { position: [0, 0, 2.5], yawDeg: 0 },
+      cups: [{ id: 'cup-1', position: [0, 0, -2.5] }],
+      pieces: [
+        {
+          id: 'src-straight',
+          kind: 'straight',
+          position: [0, 0, 3.2],
+          yawDeg: 0,
+          length: 4.5,
+          width: 2.0,
+          surface: 'fairway',
+          bumperLeft: true,
+          bumperRight: true,
+          bumperBack: true,
+        },
+        {
+          // Small raised 270° arc whose exit at (1.35, 1.0, 0.05) passes right next to
+          // src-straight's side wall at x = 1.0, y = 0 — must stay cleanly at y = 1.0!
+          id: 'small-270-arc',
+          kind: 'straight',
+          position: [0, 0, -1.3],
+          yawDeg: 0,
+          length: 4.0,
+          width: 2.0,
+          angleDeg: 270,
+          deltaY: 1.0,
+          surface: 'fairway',
+          bumperLeft: true,
+          bumperRight: true,
+        },
+      ],
+      splines: [],
+      polygons: [],
+      obstacles: [],
+      props: [],
+      oobMinY: -4,
+    };
+
+    const compiled = compileHole(hole);
+    const fw = compiled.staticTriangles.filter((t) => t.material === 'fairway');
+    const maxY = Math.max(...fw.flatMap((t) => [t.a[1], t.b[1], t.c[1]]));
+    expect(maxY).toBeCloseTo(1.0, 2);
+
+    // Source straightaway's right bumper wall at x = +1.0, y = 0 must NOT be cut open!
+    const srcRightRail = compiled.staticTriangles.filter(
+      (t) =>
+        t.material === 'wood_bumper' &&
+        Math.abs((t.a[0] + t.b[0] + t.c[0]) / 3 - 1.04) < 0.12 &&
+        Math.abs((t.a[2] + t.b[2] + t.c[2]) / 3 - 0.05) < 0.4 &&
+        Math.max(t.a[1], t.b[1], t.c[1]) < 0.25
+    );
+    expect(srcRightRail.length).toBeGreaterThan(0);
+    compiled.dispose();
+  });
+
+  it('preserves all upper-deck triangles, rails, and skirts on low-rise (0.60–0.85 m) 270°–360° spiral ramps', () => {
+    for (const cfg of [
+      { angleDeg: 270, radius: 1.35, yawDeg: 0, rise: 0.85 },
+      { angleDeg: 360, radius: 1.5, yawDeg: 0, rise: 0.85 },
+      { angleDeg: 360, radius: 1.5, yawDeg: 20, rise: 0.85 },
+      { angleDeg: 360, radius: 1.5, yawDeg: 0, rise: 0.6 },
+    ]) {
+      const rampPiece = {
+        id: 'spiral-ramp',
+        kind: 'curve' as const,
+        position: [0, 0, -2.5] as [number, number, number],
+        yawDeg: cfg.yawDeg,
+        radius: cfg.radius,
+        angleDeg: cfg.angleDeg,
+        width: 2.0,
+        deltaY: cfg.rise,
+        surface: 'fairway' as const,
+        bumperInner: true,
+        bumperOuter: true,
+        bumperBack: false,
+      };
+      const hole: HoleDefinition = {
+        id: `low-rise-${cfg.angleDeg}-${cfg.yawDeg}-${cfg.rise}`,
+        name: 'Low Rise Spiral',
+        par: 3,
+        tee: { position: [0, 0, 2.0], yawDeg: 0 },
+        cups: [{ id: 'cup-1', position: [0, 0, 0.5] }],
+        pieces: [
+          {
+            id: 'starter-base',
+            kind: 'straight',
+            position: [0, 0, 2.5],
+            yawDeg: 0,
+            length: 5.0,
+            width: 2.0,
+            surface: 'fairway',
+            bumperLeft: true,
+            bumperRight: true,
+            bumperBack: true,
+            bumperFront: true,
+          },
+          rampPiece,
+        ],
+        splines: [],
+        polygons: [],
+        obstacles: [],
+        props: [],
+        oobMinY: -4,
+      };
+
+      const raw = buildModularPiece(rampPiece);
+      const compiled = compileHole(hole);
+      const rawHighFw = raw.surfaceTriangles.filter(
+        (t) => t.material === 'fairway' && (t.a[1] + t.b[1] + t.c[1]) / 3 > 0.35
+      );
+      const compHighFw = compiled.staticTriangles.filter(
+        (t) => t.material === 'fairway' && (t.a[1] + t.b[1] + t.c[1]) / 3 > 0.35
+      );
+      const rawHighRails = raw.surfaceTriangles.filter(
+        (t) =>
+          t.material === 'wood_bumper' && (t.a[1] + t.b[1] + t.c[1]) / 3 > 0.45
+      );
+      const compHighRails = compiled.staticTriangles.filter(
+        (t) =>
+          t.material === 'wood_bumper' && (t.a[1] + t.b[1] + t.c[1]) / 3 > 0.45
+      );
+
+      expect(compHighFw.length).toBeGreaterThanOrEqual(rawHighFw.length);
+      expect(compHighRails.length).toBeGreaterThanOrEqual(rawHighRails.length);
+      const maxY = Math.max(
+        ...compHighFw.flatMap((t) => [t.a[1], t.b[1], t.c[1]])
+      );
+      expect(maxY).toBeCloseTo(cfg.rise, 2);
+      compiled.dispose();
+    }
+  });
+
+  it('auto-extends wider track floors and side rails cleanly into octagon diagonal walls (closed or openEdges)', () => {
+    const cb = getBuiltinCourseById('coastal-breeze')!;
+    const sc = getBuiltinCourseById('sunset-canyon')!;
+
+    // 1. Coastal Breeze Hole 2: banked 10° turn stays strictly above surrounding lawn
+    const cbH2 = compileHole(cb.holes[1]);
+    const minFwH2 = Math.min(
+      ...cbH2.staticTriangles
+        .filter((t) => t.material === 'fairway')
+        .flatMap((t) => [t.a[1], t.b[1], t.c[1]])
+    );
+    const maxRoughH2 = Math.max(
+      ...cbH2.staticTriangles
+        .filter((t) => t.material === 'rough' && t.normal[1] > 0.5)
+        .flatMap((t) => [t.a[1], t.b[1], t.c[1]])
+    );
+    expect(minFwH2).toBeGreaterThan(maxRoughH2 + 0.04);
+    cbH2.dispose();
+
+    // 2. Coastal Breeze Hole 4: unconnected open jump landing stays completely open (no curb!)
+    const cbH4 = compileHole(cb.holes[3]);
+    const h4JumpLipCurbs = cbH4.staticTriangles.filter(
+      (t) =>
+        t.material === 'wood_bumper' &&
+        (t.a[1] + t.b[1] + t.c[1]) / 3 > 0.45 &&
+        (t.a[2] + t.b[2] + t.c[2]) / 3 > -2.3 &&
+        (t.a[2] + t.b[2] + t.c[2]) / 3 < -2.1 &&
+        Math.abs((t.a[0] + t.b[0] + t.c[0]) / 3) < 0.8
+    );
+    expect(h4JumpLipCurbs).toHaveLength(0);
+    cbH4.dispose();
+
+    // 3. Coastal Breeze Hole 6 (both default & explicit openEdges:[1]): zero floor gaps
+    //    across the full 2.0 m bridge-to-octagon doorway and extended side rails onto diagonals!
+    for (const openEdges of [undefined, [1]]) {
+      const hole6 = structuredClone(cb.holes[5]);
+      const pad = hole6.pieces.find((p) => p.id === 'h6-top')!;
+      if (openEdges) pad.openEdges = openEdges;
+      else delete pad.openEdges;
+      const comp = compileHole(hole6);
+      for (let z = 1.98; z <= 3.82; z += 0.12) {
+        for (let x = -3.35; x <= -2.85; x += 0.08) {
+          const y = sampleSurfaceY(comp.staticTriangles, x, z);
+          expect(y).not.toBeNull();
+          expect(y!).toBeCloseTo(0.75, 2);
+        }
+      }
+      // Side rails auto-extend past x = -3.10 to meet the octagon's diagonal segments (~x = -3.29)
+      const extendedNorthRail = comp.staticTriangles.filter(
+        (t) =>
+          t.material === 'wood_bumper' &&
+          (t.a[1] + t.b[1] + t.c[1]) / 3 > 0.72 &&
+          (t.a[0] + t.b[0] + t.c[0]) / 3 < -3.11 &&
+          (t.a[0] + t.b[0] + t.c[0]) / 3 > -3.35 &&
+          Math.abs((t.a[2] + t.b[2] + t.c[2]) / 3 - 1.86) < 0.12
+      );
+      expect(extendedNorthRail.length).toBeGreaterThan(0);
+      comp.dispose();
+    }
+
+    // 4. Sunset Canyon Hole 5: zero floor gaps across the full 1.9 m runout-to-octagon doorway
+    const scH5 = compileHole(sc.holes[4]);
+    for (let x = 1.32; x <= 3.08; x += 0.12) {
+      for (let z = -2.75; z <= -2.25; z += 0.08) {
+        const y = sampleSurfaceY(scH5.staticTriangles, x, z);
+        expect(y).not.toBeNull();
+        expect(Math.abs(y!)).toBeLessThan(0.03);
+      }
+    }
+    scH5.dispose();
+  });
+
+  it('bounds groundClip behind/lateral corridor so a compact flat 270° arc rejoining its source wall never clips its own entry', () => {
+    const hole: HoleDefinition = {
+      id: 'ramp360-repro',
+      name: 'Ramp360 Repro',
+      par: 3,
+      oobMinY: -3,
+      tee: { position: [0, 0, 2.5], yawDeg: 0 },
+      cups: [{ id: 'cup-1', position: [0, 0, -2.5] }],
+      pieces: [
+        {
+          id: 'h1-nfg5-start',
+          kind: 'straight',
+          position: [0, 0, 3],
+          yawDeg: 0,
+          length: 6.4,
+          width: 2,
+          surface: 'fairway',
+          bumperLeft: true,
+          bumperRight: true,
+          bumperBack: true,
+          bumperFront: true,
+        },
+        {
+          id: 'pc-straight-355a',
+          kind: 'straight',
+          position: [0, 0, 3],
+          yawDeg: 180,
+          length: 3.2,
+          width: 1.2,
+          surface: 'fairway',
+          bumperLeft: true,
+          bumperRight: true,
+          bumperBack: false,
+          bumperFront: false,
+          deltaY: 0,
+          bankDeg: 0,
+          angleDeg: 270,
+          radius: 2.4,
+          slopeProfile: 'smooth',
+        },
+      ],
+      splines: [],
+      polygons: [],
+      obstacles: [],
+      props: [],
+    };
+
+    const compiled = compileHole(hole);
+    // Entry doorway at z in [2.9, 3.3], x in [-0.55, 0.55] must have ZERO gaps!
+    for (let z = 2.9; z <= 3.35; z += 0.06) {
+      for (let x = -0.55; x <= 0.55; x += 0.06) {
+        expect(sampleSurfaceY(compiled.staticTriangles, x, z)).not.toBeNull();
+      }
+    }
+    // Exit doorway at x in [-1.25, -0.8], z in [1.5, 2.6] must also have ZERO gaps!
+    for (let z = 1.5; z <= 2.6; z += 0.08) {
+      for (let x = -1.25; x <= -0.8; x += 0.08) {
+        expect(sampleSurfaceY(compiled.staticTriangles, x, z)).not.toBeNull();
+      }
+    }
+    compiled.dispose();
+  });
+
+  it('keeps uniform constant banking all the way around a self-connecting 360° flat ring for conical funnels', () => {
+    const built = buildModularPiece(
+      {
+        id: 'cone-ring',
+        kind: 'straight',
+        position: [-3.5, 0.6, 0.25],
+        yawDeg: 0,
+        length: 3.2,
+        width: 1.2,
+        surface: 'fairway',
+        bumperLeft: true,
+        bumperRight: false,
+        angleDeg: 360,
+        bankDeg: 22,
+      },
+      { deferCurbs: true }
+    );
+
+    const expectedLift = Math.sin((22 * Math.PI) / 180) * 0.6;
+    const expectedOuterY = 0.6 + expectedLift;
+    const expectedInnerY = 0.6 - expectedLift;
+
+    const fw = built.surfaceTriangles.filter((t) => t.material === 'fairway');
+    expect(fw.length).toBeGreaterThanOrEqual(40);
+    // Every single fairway triangle around all 360° spans exact [expectedInnerY, expectedOuterY]
+    for (const tri of fw) {
+      for (const v of [tri.a, tri.b, tri.c]) {
+        const isOuter = Math.abs(v[1] - expectedOuterY) < 1e-4;
+        const isInner = Math.abs(v[1] - expectedInnerY) < 1e-4;
+        expect(isOuter || isInner).toBe(true);
+      }
+    }
+    // Outer bumper stitches into one closed 360° mitered loop (0 open end caps)
+    const stitched: PhysicsTriangle[] = [];
+    buildStitchedCurbs(stitched, built.curbSegments);
+    expect(stitched).toHaveLength(built.curbSegments.length * 8);
+  });
+
+  it('keeps uniform bank on freestanding 90° curves and blends connected banked pieces smoothly between their bank values', () => {
+    // 1. Freestanding 90° banked curve (no neighbors): uniform full 20° bank from entry to exit
+    const freeHole: HoleDefinition = {
+      id: 'free-90-bank',
+      name: 'Free 90 Bank',
+      par: 2,
+      tee: { position: [0, 0, 0], yawDeg: 0 },
+      cups: [{ id: 'c1', position: [2, 0, -2] }],
+      pieces: [
+        {
+          id: 'c-free',
+          kind: 'curve',
+          position: [0, 0, 0],
+          yawDeg: 0,
+          radius: 2.2,
+          angleDeg: 90,
+          width: 2.0,
+          bankDeg: 20,
+          surface: 'fairway',
+          bumperInner: true,
+          bumperOuter: true,
+        },
+      ],
+      splines: [],
+      polygons: [],
+      obstacles: [],
+      props: [],
+      oobMinY: -4,
+    };
+    const compFree = compileHole(freeHole);
+    const lift20 = Math.sin((20 * Math.PI) / 180) * 1.0;
+    // Entry outer edge at x = -1, z = 0 must sit at +lift20 (NOT flattened to 0!)
+    const entryOuterY = sampleSurfaceY(compFree.staticTriangles, -0.95, -0.05);
+    const entryInnerY = sampleSurfaceY(compFree.staticTriangles, 0.95, -0.05);
+    expect(entryOuterY).not.toBeNull();
+    expect(entryInnerY).not.toBeNull();
+    expect(entryOuterY! - entryInnerY!).toBeGreaterThan(lift20 * 1.75);
+    compFree.dispose();
+
+    // 2. Two connected right-curving banked pieces (10° -> 30°): meet seamlessly at the average
+    //    cross-slope (~19.7°, NOT 0°!) right at their shared seam (x = 2.2, z = -2.2)!
+    const joinedBankHole: HoleDefinition = {
+      id: 'joined-10-to-30',
+      name: 'Joined Banked Curves',
+      par: 3,
+      tee: { position: [0, 0, 0], yawDeg: 0 },
+      cups: [{ id: 'c1', position: [4.2, 0, -0.2] }],
+      pieces: [
+        {
+          id: 'c-10',
+          kind: 'curve',
+          position: [0, 0, 0],
+          yawDeg: 0,
+          radius: 2.2,
+          angleDeg: 90,
+          width: 2.0,
+          bankDeg: 10,
+          surface: 'fairway',
+          bumperInner: true,
+          bumperOuter: true,
+        },
+        {
+          id: 'c-30',
+          kind: 'curve',
+          position: [2.2, 0, -2.2],
+          yawDeg: -90,
+          radius: 2.2,
+          angleDeg: 90,
+          width: 2.0,
+          bankDeg: 30,
+          surface: 'fairway',
+          bumperInner: true,
+          bumperOuter: true,
+        },
+      ],
+      splines: [],
+      polygons: [],
+      obstacles: [],
+      props: [],
+      oobMinY: -4,
+    };
+    const compJoined = compileHole(joinedBankHole);
+    const expectedMidSin =
+      0.5 * (Math.sin((10 * Math.PI) / 180) + Math.sin((30 * Math.PI) / 180));
+    // Sample just before & just after the seam at x = 2.2 along outer (z = -3.15) & inner (z = -1.25)
+    const beforeOuter = sampleSurfaceY(compJoined.staticTriangles, 2.15, -3.15);
+    const afterOuter = sampleSurfaceY(compJoined.staticTriangles, 2.25, -3.15);
+    const beforeInner = sampleSurfaceY(compJoined.staticTriangles, 2.15, -1.25);
+    const afterInner = sampleSurfaceY(compJoined.staticTriangles, 2.25, -1.25);
+    expect(beforeOuter).not.toBeNull();
+    expect(afterOuter).not.toBeNull();
+    expect(beforeInner).not.toBeNull();
+    expect(afterInner).not.toBeNull();
+    // Both sides match each other smoothly at the seam AND sit at the averaged ~19.7° bank!
+    expect(Math.abs(beforeOuter! - afterOuter!)).toBeLessThan(0.02);
+    expect(Math.abs(beforeInner! - afterInner!)).toBeLessThan(0.02);
+    expect(beforeOuter!).toBeCloseTo(expectedMidSin * 0.95, 1);
+    expect(beforeInner!).toBeCloseTo(-expectedMidSin * 0.95, 1);
+    compJoined.dispose();
+
+    // 3. Connected S-curve (+15° right -> +15° left): inflects smoothly through 0° at the seam!
+    const sCurveHole: HoleDefinition = {
+      id: 'joined-s-curve',
+      name: 'Banked S-Curve',
+      par: 3,
+      tee: { position: [0, 0, 0], yawDeg: 0 },
+      cups: [{ id: 'c1', position: [4.2, 0, -4.2] }],
+      pieces: [
+        {
+          id: 's-right',
+          kind: 'curve',
+          position: [0, 0, 0],
+          yawDeg: 0,
+          radius: 2.2,
+          angleDeg: 90,
+          width: 2.0,
+          bankDeg: 15,
+          surface: 'fairway',
+          bumperInner: true,
+          bumperOuter: true,
+        },
+        {
+          id: 's-left',
+          kind: 'curve',
+          position: [2.2, 0, -2.2],
+          yawDeg: -90,
+          radius: 2.2,
+          angleDeg: -90,
+          width: 2.0,
+          bankDeg: 15,
+          surface: 'fairway',
+          bumperInner: true,
+          bumperOuter: true,
+        },
+      ],
+      splines: [],
+      polygons: [],
+      obstacles: [],
+      props: [],
+      oobMinY: -4,
+    };
+    const compS = compileHole(sCurveHole);
+    const sSeamNorth = sampleSurfaceY(compS.staticTriangles, 2.2, -3.1);
+    const sSeamSouth = sampleSurfaceY(compS.staticTriangles, 2.2, -1.3);
+    expect(sSeamNorth).not.toBeNull();
+    expect(sSeamSouth).not.toBeNull();
+    expect(Math.abs(sSeamNorth!)).toBeLessThan(0.02);
+    expect(Math.abs(sSeamSouth!)).toBeLessThan(0.02);
+    compS.dispose();
+  });
+
+  it('supports per-side Track rail heights, skirt thickness, and toggleable underside bottom faces on tracks & polygons', () => {
+    // 1. Track piece with custom per-side rail heights (Left 0.30 m, Right 0.06 m, Back 0.24 m, Front 0)
+    //    and custom skirt thickness 0.50 m -> emits exact rail heights + solid downward bottom cap!
+    const customTrack = buildModularPiece({
+      id: 'trk-heights',
+      kind: 'straight',
+      position: [0, 1.5, 0],
+      yawDeg: 0,
+      length: 3.0,
+      width: 2.0,
+      surface: 'fairway',
+      thickness: 0.5,
+      bumperLeftHeight: 0.3,
+      bumperRightHeight: 0.06,
+      bumperBackHeight: 0.24,
+      bumperFrontHeight: 0,
+    });
+    const leftRailMaxY = Math.max(
+      ...customTrack.surfaceTriangles
+        .filter(
+          (t) =>
+            t.material === 'wood_bumper' &&
+            (t.a[0] + t.b[0] + t.c[0]) / 3 < -0.95
+        )
+        .flatMap((t) => [t.a[1], t.b[1], t.c[1]])
+    );
+    const rightRailMaxY = Math.max(
+      ...customTrack.surfaceTriangles
+        .filter(
+          (t) =>
+            t.material === 'wood_bumper' &&
+            (t.a[0] + t.b[0] + t.c[0]) / 3 > 0.95 &&
+            (t.a[2] + t.b[2] + t.c[2]) / 3 < -0.2
+        )
+        .flatMap((t) => [t.a[1], t.b[1], t.c[1]])
+    );
+    expect(leftRailMaxY).toBeCloseTo(1.8, 3);
+    expect(rightRailMaxY).toBeCloseTo(1.56, 3);
+
+    const trackBottoms = customTrack.skirtTriangles.filter(
+      (t) => t.normal[1] < -0.8
+    );
+    expect(trackBottoms.length).toBeGreaterThanOrEqual(4);
+    for (const tri of trackBottoms) {
+      expect(tri.a[1]).toBeCloseTo(1.0, 3); // 1.5 - 0.5 thickness
+    }
+
+    // Open front end (bumperFrontHeight: 0) STILL has an end-cap skirt closing the box!
+    const openFrontEndSkirts = customTrack.skirtTriangles.filter(
+      (t) =>
+        Math.abs(t.normal[1]) < 0.2 &&
+        t.normal[2] < -0.9 &&
+        Math.abs((t.a[2] + t.b[2] + t.c[2]) / 3 + 3.0) < 0.05
+    );
+    expect(openFrontEndSkirts).toHaveLength(2);
+
+    // When two tracks join end-to-end, internal mating end-cap skirt partitions are removed
+    // while both outer open ends remain cleanly sealed!
+    const joinedTwo: HoleDefinition = {
+      id: 'joined-end-skirts',
+      name: 'Joined End Skirts',
+      par: 2,
+      tee: { position: [0, 1, 2.5], yawDeg: 0 },
+      cups: [{ id: 'c1', position: [0, 1, -2.5] }],
+      pieces: [
+        {
+          id: 'trk-a',
+          kind: 'straight',
+          position: [0, 1, 3],
+          yawDeg: 0,
+          length: 3,
+          width: 2,
+          thickness: 0.4,
+          bumperBack: false,
+          bumperFront: false,
+        },
+        {
+          id: 'trk-b',
+          kind: 'straight',
+          position: [0, 1, 0],
+          yawDeg: 0,
+          length: 3,
+          width: 2,
+          thickness: 0.4,
+          bumperBack: false,
+          bumperFront: false,
+        },
+      ],
+      splines: [],
+      polygons: [],
+      obstacles: [],
+      props: [],
+      oobMinY: -4,
+    };
+    const compJoinedEnd = compileHole(joinedTwo);
+    const skirtMesh = compJoinedEnd.renderGroup.getObjectByName(
+      'surface:skirt'
+    ) as THREE.Mesh | undefined;
+    expect(skirtMesh).toBeDefined();
+    const sPos = skirtMesh!.geometry.getAttribute(
+      'position'
+    ) as THREE.BufferAttribute;
+    let internalSeamSkirts = 0;
+    let outerEndSkirts = 0;
+    for (let i = 0; i < sPos.count; i += 3) {
+      const z0 = sPos.getZ(i);
+      const z1 = sPos.getZ(i + 1);
+      const z2 = sPos.getZ(i + 2);
+      const yMax = Math.max(sPos.getY(i), sPos.getY(i + 1), sPos.getY(i + 2));
+      const yMin = Math.min(sPos.getY(i), sPos.getY(i + 1), sPos.getY(i + 2));
+      if (yMax - yMin < 0.1) continue; // skip horizontal bottom cap
+      if (Math.abs(z0) < 0.05 && Math.abs(z1) < 0.05 && Math.abs(z2) < 0.05) {
+        internalSeamSkirts++;
+      }
+      if (
+        (Math.abs(z0 - 3) < 0.05 && Math.abs(z1 - 3) < 0.05 && Math.abs(z2 - 3) < 0.05) ||
+        (Math.abs(z0 + 3) < 0.05 && Math.abs(z1 + 3) < 0.05 && Math.abs(z2 + 3) < 0.05)
+      ) {
+        outerEndSkirts++;
+      }
+    }
+    expect(internalSeamSkirts).toBe(0);
+    expect(outerEndSkirts).toBe(4); // 2 tris at z = +3, 2 tris at z = -3
+    compJoinedEnd.dispose();
+
+    // Opting out with bottomCap: false removes downward bottom faces cleanly
+    const openBottomTrack = buildModularPiece({
+      id: 'trk-open-bot',
+      kind: 'straight',
+      position: [0, 1.5, 0],
+      yawDeg: 0,
+      length: 3.0,
+      width: 2.0,
+      surface: 'fairway',
+      thickness: 0.5,
+      bottomCap: false,
+    });
+    expect(
+      openBottomTrack.skirtTriangles.filter((t) => t.normal[1] < -0.8)
+    ).toHaveLength(0);
+
+    // 2. Polygon with mixed skirt heights (0.25 m shortest, 0.80 m longest) places bottom cap
+    //    at shortest positive skirt height (y - 0.25 m), while bottomCap: false omits it!
+    const mixedPoly = buildPolygonSurface({
+      id: 'poly-mixed-skirt',
+      position: [0, 2.0, 0],
+      surface: 'fairway',
+      thickness: 0.4,
+      vertices: [
+        { x: -2, z: -2, wallHeightToNext: 0.12, skirtHeightToNext: 0.25 },
+        { x: 2, z: -2, wallHeightToNext: 0.12, skirtHeightToNext: 0.8 },
+        { x: 2, z: 2, wallHeightToNext: 0.12, skirtHeightToNext: 0.4 },
+        { x: -2, z: 2, wallHeightToNext: 0.12, skirtHeightToNext: 0.8 },
+      ],
+    });
+    const polyBottoms = mixedPoly.skirtTriangles.filter(
+      (t) => t.normal[1] < -0.8
+    );
+    expect(polyBottoms.length).toBeGreaterThanOrEqual(2);
+    for (const tri of polyBottoms) {
+      expect(tri.a[1]).toBeCloseTo(1.75, 3); // 2.0 - 0.25 shortest skirt
+    }
+
+    const noBotPoly = buildPolygonSurface({
+      id: 'poly-no-bot',
+      position: [0, 2.0, 0],
+      surface: 'fairway',
+      thickness: 0.4,
+      bottomCap: false,
+      vertices: [
+        { x: -2, z: -2, wallHeightToNext: 0.12, skirtHeightToNext: 0.4 },
+        { x: 2, z: -2, wallHeightToNext: 0.12, skirtHeightToNext: 0.4 },
+        { x: 2, z: 2, wallHeightToNext: 0.12, skirtHeightToNext: 0.4 },
+        { x: -2, z: 2, wallHeightToNext: 0.12, skirtHeightToNext: 0.4 },
+      ],
+    });
+    expect(
+      noBotPoly.skirtTriangles.filter((t) => t.normal[1] < -0.8)
+    ).toHaveLength(0);
+  });
+
+  it('imprints flush ice overlays cleanly onto steep ramps (> 0.85 m rise) and elevated tracks without disappearing', () => {
+    // 1. Flush ice drawn along a steep ramp climbing from y = 0.0 to y = 2.0
+    const rampHole: HoleDefinition = {
+      id: 'high-ramp-ice',
+      name: 'High Ramp Ice',
+      par: 3,
+      tee: { position: [0, 0, 2.5], yawDeg: 0 },
+      cups: [{ id: 'c1', position: [0, 2.0, -3.5] }],
+      pieces: [
+        {
+          id: 'steep-ramp',
+          kind: 'straight',
+          position: [0, 0, 3],
+          yawDeg: 0,
+          length: 7.0,
+          width: 2.0,
+          deltaY: 2.0,
+          slopeProfile: 'linear',
+          surface: 'fairway',
+        },
+      ],
+      splines: [],
+      polygons: [
+        {
+          id: 'ice-on-ramp',
+          position: [0, 0, 2.5],
+          surface: 'ice',
+          thickness: 0,
+          vertices: [
+            { x: -0.7, y: 0, z: 0 },
+            { x: 0.7, y: 0, z: 0 },
+            { x: 0.7, y: 1.85, z: -6.0 },
+            { x: -0.7, y: 1.85, z: -6.0 },
+          ],
+        },
+      ],
+      obstacles: [],
+      props: [],
+      oobMinY: -4,
+    };
+    const compRamp = compileHole(rampHole);
+    const iceTrisRamp = compRamp.staticTriangles.filter(
+      (t) => t.material === 'ice'
+    );
+    const maxIceY = Math.max(
+      ...iceTrisRamp.flatMap((t) => [t.a[1], t.b[1], t.c[1]])
+    );
+    expect(iceTrisRamp.length).toBeGreaterThan(4);
+    expect(maxIceY).toBeGreaterThan(1.65);
+    compRamp.dispose();
+
+    // 2. Flush ice placed at y = 0 on a track that was later raised to y = 2.4 still imprints on the raised track!
+    const raisedTrackHole: HoleDefinition = {
+      id: 'raised-track-ice',
+      name: 'Raised Track Ice',
+      par: 2,
+      tee: { position: [0, 2.4, 2.0], yawDeg: 0 },
+      cups: [{ id: 'c1', position: [0, 2.4, -2.0] }],
+      pieces: [
+        {
+          id: 'high-track',
+          kind: 'straight',
+          position: [0, 2.4, 3.0],
+          yawDeg: 0,
+          length: 6.0,
+          width: 2.0,
+          surface: 'fairway',
+        },
+      ],
+      splines: [],
+      polygons: [
+        {
+          id: 'ice-legacy-y0',
+          position: [0, 0, 0],
+          surface: 'ice',
+          thickness: 0,
+          vertices: [
+            { x: -0.7, z: 1.5 },
+            { x: 0.7, z: 1.5 },
+            { x: 0.7, z: -1.5 },
+            { x: -0.7, z: -1.5 },
+          ],
+        },
+      ],
+      obstacles: [],
+      props: [],
+      oobMinY: -4,
+    };
+    const compRaised = compileHole(raisedTrackHole);
+    const iceTrisRaised = compRaised.staticTriangles.filter(
+      (t) => t.material === 'ice'
+    );
+    expect(iceTrisRaised.length).toBeGreaterThan(0);
+    for (const tri of iceTrisRaised) {
+      expect(tri.a[1]).toBeCloseTo(2.4, 2);
+    }
+    compRaised.dispose();
   });
 });

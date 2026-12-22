@@ -3,6 +3,8 @@ import {
   buildPolygonSurface,
   buildSplineTrack,
   evalElevation,
+  pointInPolygon2D,
+  samplePolygonPerimeter,
 } from '../course/freeform-geometry.ts';
 import {
   buildModularPiece,
@@ -10,6 +12,7 @@ import {
 } from '../course/modular-pieces.ts';
 import {
   resolvePolygonEdgeWallHeight,
+  resolveSlidingGateSpec,
   type BumperPath,
   type ElevationNode,
   type HoleDefinition,
@@ -23,6 +26,7 @@ import {
   type SplineTrack,
   type WallOpening,
 } from '../course/schema.ts';
+import type { DesignerSelection } from './editor-state.ts';
 
 export type PolygonPresetId =
   | 'fairway_green'
@@ -342,10 +346,13 @@ export function findNearestPolygonEdgeAnchor(
   options: {
     preferredPolyId?: string;
     includeRough?: boolean;
+    targetSurface?: SurfaceMaterialId;
     maxDist?: number;
+    maxDeltaY?: number;
   } = {}
 ): PolygonEdgeAnchorHit | null {
   const maxDist = options.maxDist ?? 0.78;
+  const maxDeltaY = options.maxDeltaY ?? 0.75;
   let best: PolygonEdgeAnchorHit | null = null;
   let bestScore = maxDist;
 
@@ -358,8 +365,30 @@ export function findNearestPolygonEdgeAnchor(
     ) {
       continue;
     }
+    if (
+      options.targetSurface &&
+      poly.surface !== options.targetSurface &&
+      poly.id !== options.preferredPolyId
+    ) {
+      continue;
+    }
     const n = poly.vertices.length;
     if (n < 2) continue;
+
+    // Respect 3D elevation so lower-level polygons never hijack clicks on raised tracks!
+    let minPolyY = poly.position[1];
+    let maxPolyY = poly.position[1];
+    for (const vert of poly.vertices) {
+      const vy = poly.position[1] + (vert.y ?? 0);
+      if (vy < minPolyY) minPolyY = vy;
+      if (vy > maxPolyY) maxPolyY = vy;
+    }
+    if (
+      worldPos[1] < minPolyY - maxDeltaY ||
+      worldPos[1] > maxPolyY + maxDeltaY
+    ) {
+      continue;
+    }
 
     const lx = worldPos[0] - poly.position[0];
     const lz = worldPos[2] - poly.position[2];
@@ -518,10 +547,12 @@ export function appendPolygonVertex(
   const inheritedBumper = srcVert?.bumperToNext ?? defaultBumper;
   const inheritedWallH = srcVert?.wallHeightToNext;
   const inheritedSkirtH = srcVert?.skirtHeightToNext;
+  const relY = Number((worldPos[1] - poly.position[1]).toFixed(3));
 
   poly.vertices.splice(insertPos, 0, {
     x: lx,
     z: lz,
+    ...(Math.abs(relY) > 0.01 ? { y: relY } : {}),
     bumperToNext: selfJoined ? false : inheritedBumper,
     ...(selfJoined
       ? { wallHeightToNext: 0, skirtHeightToNext: 0 }
@@ -791,6 +822,10 @@ export function createObstacleAt(
     base.radius = 0.22;
     base.height = 0.24;
     base.material = 'stone';
+  } else if (kind === 'bumper_pin') {
+    base.radius = 0.16;
+    base.height = 0.22;
+    base.material = 'elastic_bumper';
   } else if (kind === 'wedge_ramp') {
     base.size = [0.85, 0.22, 0.95];
     base.material = 'fairway';
@@ -834,6 +869,12 @@ export function createObstacleAt(
     base.size = [0.46, 0.18, 0.16];
     base.speed = 1.6;
     base.amplitude = 0.72;
+    base.material = 'wood_bumper';
+  } else if (kind === 'rotating_sweeper') {
+    base.radius = 0.85;
+    base.size = [1.7, 0.14, 0.12];
+    base.speed = 1.35;
+    base.phaseOffset = 0;
     base.material = 'wood_bumper';
   }
   return base;
@@ -1029,6 +1070,7 @@ export function collectAllHolePerimeterSegments(
       { deferCurbs: true }
     );
     for (const s of built.curbSegments) {
+      if (s.virtualOpen) continue;
       segs.push({
         ...s,
         ownerId: piece.id,
@@ -1306,4 +1348,254 @@ export function restoreWallBetweenPoints(
   };
   hole.bumpers.push(bm);
   return { action: 'added_bumper', id: bm.id };
+}
+
+function pointToSegDistXZ(
+  px: number,
+  pz: number,
+  ax: number,
+  az: number,
+  bx: number,
+  bz: number
+): { dist: number; t: number } {
+  const dx = bx - ax;
+  const dz = bz - az;
+  const lenSq = dx * dx + dz * dz;
+  const t =
+    lenSq > 1e-8
+      ? Math.max(0, Math.min(1, ((px - ax) * dx + (pz - az) * dz) / lenSq))
+      : 0;
+  return { dist: Math.hypot(px - (ax + dx * t), pz - (az + dz * t)), t };
+}
+
+function pointInTriXZ(
+  px: number,
+  pz: number,
+  a: Vec3Tuple,
+  b: Vec3Tuple,
+  c: Vec3Tuple
+): boolean {
+  const det = (b[2] - c[2]) * (a[0] - c[0]) + (c[0] - b[0]) * (a[2] - c[2]);
+  if (Math.abs(det) < 1e-8) return false;
+  const w1 = ((b[2] - c[2]) * (px - c[0]) + (c[0] - b[0]) * (pz - c[2])) / det;
+  const w2 = ((c[2] - a[2]) * (px - c[0]) + (a[0] - c[0]) * (pz - c[2])) / det;
+  const w3 = 1 - w1 - w2;
+  return w1 >= -0.02 && w2 >= -0.02 && w3 >= -0.02;
+}
+
+/**
+ * Resolves a 3D surface click anywhere on a hole back to the underlying
+ * editable object (Tee, Cup, Obstacle, Prop, Bumper Wall, Track Piece, Spline,
+ * or Polygon — preferring playable greens over background island terrain).
+ */
+export function pickHoleObjectAt(
+  hole: HoleDefinition,
+  hitPos: Vec3Tuple
+): { selection: DesignerSelection; anchorPos: Vec3Tuple } | null {
+  const [hx, hy, hz] = hitPos;
+
+  // 1. Tee & Cups
+  if (
+    Math.hypot(hx - hole.tee.position[0], hz - hole.tee.position[2]) < 0.45 &&
+    Math.abs(hy - hole.tee.position[1]) < 0.6
+  ) {
+    return {
+      selection: { kind: 'tee', id: 'tee' },
+      anchorPos: [...hole.tee.position],
+    };
+  }
+  for (const cup of hole.cups) {
+    if (
+      Math.hypot(hx - cup.position[0], hz - cup.position[2]) < 0.42 &&
+      Math.abs(hy - cup.position[1]) < 0.6
+    ) {
+      return {
+        selection: { kind: 'cup', id: cup.id },
+        anchorPos: [...cup.position],
+      };
+    }
+  }
+
+  // 2. Obstacles
+  let bestObs: { obs: ObstacleInstance; dist: number } | null = null;
+  for (const obs of hole.obstacles) {
+    if (obs.kind === 'sliding_gate') {
+      const spec = resolveSlidingGateSpec(obs);
+      const rad = (spec.yawDeg * Math.PI) / 180;
+      const rx = Math.cos(rad) * spec.postOffset;
+      const rz = -Math.sin(rad) * spec.postOffset;
+      const d = pointToSegDistXZ(
+        hx,
+        hz,
+        spec.center[0] - rx,
+        spec.center[2] - rz,
+        spec.center[0] + rx,
+        spec.center[2] + rz
+      );
+      if (d.dist < 0.35 && Math.abs(hy - spec.center[1]) < 0.7) {
+        if (!bestObs || d.dist < bestObs.dist) {
+          bestObs = { obs, dist: d.dist };
+        }
+      }
+      continue;
+    }
+    const maxR =
+      obs.kind === 'rotating_sweeper'
+        ? Math.max(0.4, obs.radius ?? 0.85)
+        : obs.kind === 'rotating_windmill'
+          ? 0.95
+          : obs.kind === 'pendulum_blocker'
+            ? 0.9
+            : obs.radius !== undefined
+              ? Math.max(0.28, obs.radius + 0.12)
+              : Math.max(
+                  0.35,
+                  Math.hypot(
+                    (obs.size?.[0] ?? 0.8) * 0.5,
+                    (obs.size?.[2] ?? 0.4) * 0.5
+                  ) + 0.1
+                );
+    const dist = Math.hypot(hx - obs.position[0], hz - obs.position[2]);
+    if (dist <= maxR && Math.abs(hy - obs.position[1]) < 1.2) {
+      if (!bestObs || dist < bestObs.dist) {
+        bestObs = { obs, dist };
+      }
+    }
+  }
+  if (bestObs) {
+    return {
+      selection: { kind: 'obstacle', id: bestObs.obs.id },
+      anchorPos: [...bestObs.obs.position],
+    };
+  }
+
+  // 3. Props
+  let bestProp: { prop: PropInstance; dist: number } | null = null;
+  for (const prop of hole.props) {
+    const sc =
+      typeof prop.scale === 'number' ? prop.scale : (prop.scale?.[0] ?? 1);
+    const dist = Math.hypot(hx - prop.position[0], hz - prop.position[2]);
+    if (
+      dist <= Math.max(0.45, 0.55 * sc) &&
+      Math.abs(hy - prop.position[1]) < 2.2
+    ) {
+      if (!bestProp || dist < bestProp.dist) {
+        bestProp = { prop, dist };
+      }
+    }
+  }
+  if (bestProp) {
+    return {
+      selection: { kind: 'prop', id: bestProp.prop.id },
+      anchorPos: [...bestProp.prop.position],
+    };
+  }
+
+  // 4. Standalone Bumper Walls
+  if (hole.bumpers) {
+    for (const bm of hole.bumpers) {
+      const segs = bm.closed ? bm.points.length : bm.points.length - 1;
+      for (let i = 0; i < segs; i++) {
+        const a = bm.points[i];
+        const b = bm.points[(i + 1) % bm.points.length];
+        const d = pointToSegDistXZ(hx, hz, a[0], a[2], b[0], b[2]);
+        const segY = a[1] + (b[1] - a[1]) * d.t;
+        if (d.dist < 0.25 && Math.abs(hy - segY) < 0.4) {
+          return {
+            selection: { kind: 'bumper', id: bm.id },
+            anchorPos: [hx, segY, hz],
+          };
+        }
+      }
+    }
+  }
+
+  // 5. Modular Track Pieces
+  let bestPiece: { id: string; pos: Vec3Tuple; dy: number } | null = null;
+  for (const piece of hole.pieces) {
+    const built = buildModularPiece(piece, { deferCurbs: true });
+    for (const tri of built.surfaceTriangles) {
+      if (tri.normal[1] < 0.2) continue;
+      if (pointInTriXZ(hx, hz, tri.a, tri.b, tri.c)) {
+        const ty = (tri.a[1] + tri.b[1] + tri.c[1]) / 3;
+        const dy = Math.abs(hy - ty);
+        if (dy < 0.65 && (!bestPiece || dy < bestPiece.dy)) {
+          bestPiece = { id: piece.id, pos: [...piece.position], dy };
+        }
+      }
+    }
+  }
+  if (bestPiece) {
+    return {
+      selection: { kind: 'piece', id: bestPiece.id },
+      anchorPos: bestPiece.pos,
+    };
+  }
+
+  // 6. Splines
+  let bestSpline: { id: string; pos: Vec3Tuple; score: number } | null = null;
+  for (const sp of hole.splines) {
+    const segs = sp.closed ? sp.points.length : sp.points.length - 1;
+    for (let i = 0; i < segs; i++) {
+      const a = sp.points[i];
+      const b = sp.points[(i + 1) % sp.points.length];
+      const d = pointToSegDistXZ(
+        hx,
+        hz,
+        a.position[0],
+        a.position[2],
+        b.position[0],
+        b.position[2]
+      );
+      const hw = (a.width + b.width) * 0.275;
+      const segY = a.position[1] + (b.position[1] - a.position[1]) * d.t;
+      const dy = Math.abs(hy - segY);
+      if (d.dist <= Math.max(0.45, hw) && dy < 0.85) {
+        const score = dy * 2 + d.dist;
+        if (!bestSpline || score < bestSpline.score) {
+          bestSpline = {
+            id: sp.id,
+            pos: [hx, segY, hz],
+            score,
+          };
+        }
+      }
+    }
+  }
+  if (bestSpline) {
+    return {
+      selection: { kind: 'spline', id: bestSpline.id },
+      anchorPos: bestSpline.pos,
+    };
+  }
+
+  // 7. Polygons (prefer flush overlays & playable greens over background rough island)
+  let bestPoly: { poly: PolygonSurface; priority: number; dy: number } | null =
+    null;
+  for (const poly of hole.polygons) {
+    const sampled = samplePolygonPerimeter(poly);
+    if (sampled.length < 3) continue;
+    const lx = hx - poly.position[0];
+    const lz = hz - poly.position[2];
+    if (!pointInPolygon2D(lx, lz, sampled)) continue;
+    const isBackdrop = poly.surface === 'rough' || poly.surface === 'oob';
+    const isFlush = (poly.thickness ?? 0.4) <= 0.01;
+    const priority = isFlush ? 0 : isBackdrop ? 2 : 1;
+    const dy = Math.abs(hy - poly.position[1]);
+    if (
+      !bestPoly ||
+      priority < bestPoly.priority ||
+      (priority === bestPoly.priority && dy < bestPoly.dy)
+    ) {
+      bestPoly = { poly, priority, dy };
+    }
+  }
+  if (bestPoly) {
+    return {
+      selection: { kind: 'polygon', id: bestPoly.poly.id },
+      anchorPos: [...bestPoly.poly.position],
+    };
+  }
+
+  return null;
 }

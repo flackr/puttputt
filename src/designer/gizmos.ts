@@ -1,9 +1,11 @@
 import * as THREE from 'three';
 import type { Vec3Tuple } from '../core/types.ts';
+import { buildModularPiece } from '../course/modular-pieces.ts';
 import { resolveSlidingGateSpec, type HoleDefinition } from '../course/schema.ts';
 import type {
   DesignerSelection,
   DesignerToolMode,
+  GizmoActionKind,
 } from './editor-state.ts';
 import { collectHoleSockets } from './piece-palette.ts';
 import {
@@ -13,7 +15,8 @@ import {
 
 interface HandleUserData {
   selection: DesignerSelection;
-  anchorY: number;
+  anchorPos: Vec3Tuple;
+  action: GizmoActionKind;
 }
 
 /**
@@ -33,6 +36,10 @@ export class DesignerGizmos {
   // Shared geometries & materials (zero per-rebuild GPU buffer churn)
   private readonly sphereGeo = new THREE.SphereGeometry(0.14, 12, 10);
   private readonly smallSphereGeo = new THREE.SphereGeometry(0.11, 10, 8);
+  private readonly coneGeo = new THREE.ConeGeometry(0.12, 0.28, 10);
+  private readonly octaGeo = new THREE.OctahedronGeometry(0.14, 0);
+  private readonly torusKnobGeo = new THREE.TorusGeometry(0.13, 0.04, 8, 16);
+  private readonly barGeo = new THREE.BoxGeometry(0.24, 0.09, 0.14);
   private readonly ringGeo = new THREE.RingGeometry(0.18, 0.27, 20);
   private readonly socketRingGeo = new THREE.RingGeometry(0.16, 0.25, 16);
   private readonly radiusRingGeo = new THREE.RingGeometry(0.94, 1.0, 28);
@@ -141,7 +148,11 @@ export class DesignerGizmos {
   private readonly raycaster = new THREE.Raycaster();
   private readonly scratchNdc = new THREE.Vector2();
   private readonly scratchPlane = new THREE.Plane(new THREE.Vector3(0, 1, 0), 0);
+  private readonly scratchVertPlane = new THREE.Plane(new THREE.Vector3(0, 0, 1), 0);
   private readonly scratchHit = new THREE.Vector3();
+  private readonly scratchCamDir = new THREE.Vector3();
+  private readonly scratchVertNormal = new THREE.Vector3();
+  private readonly scratchAnchor = new THREE.Vector3();
   private readonly lineGeos: THREE.BufferGeometry[] = [];
 
   constructor() {
@@ -151,6 +162,7 @@ export class DesignerGizmos {
     this.ringGeo.rotateX(-Math.PI / 2);
     this.socketRingGeo.rotateX(-Math.PI / 2);
     this.radiusRingGeo.rotateX(-Math.PI / 2);
+    this.torusKnobGeo.rotateX(-Math.PI / 2);
 
     this.gridHelper = new THREE.GridHelper(28, 28, 0x38bdf8, 0x1e293b);
     this.gridHelper.position.y = -0.045;
@@ -205,7 +217,8 @@ export class DesignerGizmos {
     }
     const data: HandleUserData = {
       selection,
-      anchorY: pos[1],
+      anchorPos: [...pos],
+      action: 'move_xz',
     };
     mesh.userData = data;
     this.dynamicGroup.add(mesh);
@@ -217,6 +230,327 @@ export class DesignerGizmos {
       ring.scale.setScalar(1.55);
       ring.renderOrder = 25;
       this.dynamicGroup.add(ring);
+    }
+  }
+
+  /**
+   * Adds a contextual shape-hinted parameter handle (▲ elevation cone, ↻ yaw knob,
+   * ◆ stretch/radius diamond, ▬ width/bank/tilt bar) tied to the active selection.
+   */
+  private addActionHandle(
+    handlePos: Vec3Tuple,
+    anchorPos: Vec3Tuple,
+    selection: DesignerSelection,
+    action: GizmoActionKind,
+    shape: 'cone' | 'octa' | 'torus' | 'bar',
+    mat: THREE.Material,
+    stemFrom?: Vec3Tuple
+  ): void {
+    const geo =
+      shape === 'cone'
+        ? this.coneGeo
+        : shape === 'octa'
+          ? this.octaGeo
+          : shape === 'torus'
+            ? this.torusKnobGeo
+            : this.barGeo;
+    const mesh = new THREE.Mesh(geo, mat);
+    mesh.position.set(handlePos[0], handlePos[1], handlePos[2]);
+    mesh.renderOrder = 28;
+    const data: HandleUserData = {
+      selection,
+      anchorPos: [...anchorPos],
+      action,
+    };
+    mesh.userData = data;
+    this.dynamicGroup.add(mesh);
+    this.pickables.push(mesh);
+
+    if (stemFrom) {
+      const stemGeo = new THREE.BufferGeometry().setFromPoints([
+        new THREE.Vector3(stemFrom[0], stemFrom[1], stemFrom[2]),
+        new THREE.Vector3(handlePos[0], handlePos[1], handlePos[2]),
+      ]);
+      this.lineGeos.push(stemGeo);
+      const stem = new THREE.Line(stemGeo, this.matLine);
+      stem.renderOrder = 27;
+      this.dynamicGroup.add(stem);
+    }
+  }
+
+  private addContextualSelectionHandles(
+    hole: HoleDefinition,
+    selection: DesignerSelection
+  ): void {
+    const addElevArrow = (base: Vec3Tuple): void => {
+      const top: Vec3Tuple = [base[0], base[1] + 0.78, base[2]];
+      this.addActionHandle(
+        top,
+        base,
+        selection,
+        'move_y',
+        'cone',
+        this.matTee,
+        [base[0], base[1] + 0.22, base[2]]
+      );
+    };
+
+    const addYawKnob = (base: Vec3Tuple, yawDeg: number, dist = 1.15): void => {
+      const rad = (yawDeg * Math.PI) / 180;
+      const fx = -Math.sin(rad);
+      const fz = -Math.cos(rad);
+      const knob: Vec3Tuple = [
+        base[0] + fx * dist,
+        base[1] + 0.24,
+        base[2] + fz * dist,
+      ];
+      this.addActionHandle(
+        knob,
+        base,
+        selection,
+        'rotate_yaw',
+        'torus',
+        this.matSpline,
+        [base[0], base[1] + 0.24, base[2]]
+      );
+    };
+
+    if (selection.kind === 'tee') {
+      addElevArrow(hole.tee.position);
+      addYawKnob(hole.tee.position, hole.tee.yawDeg, 0.95);
+      return;
+    }
+
+    if (selection.kind === 'cup') {
+      const cup =
+        hole.cups.find((c) => c.id === selection.id) ?? hole.cups[0];
+      if (cup) addElevArrow(cup.position);
+      return;
+    }
+
+    if (selection.kind === 'piece') {
+      const p = hole.pieces.find((x) => x.id === selection.id);
+      if (!p) return;
+      addElevArrow(p.position);
+      addYawKnob(p.position, p.yawDeg, 1.1);
+      if (p.kind !== 'green_pad') {
+        const built = buildModularPiece(p, { deferCurbs: true });
+        const exitSocket = built.sockets.find((s) => s.name === 'exit');
+        if (exitSocket) {
+          const ex = exitSocket.position;
+          // ◆ Exit stretch / curve handle
+          this.addActionHandle(
+            [ex[0], ex[1] + 0.24, ex[2]],
+            ex,
+            selection,
+            'piece_exit',
+            'octa',
+            this.matPiece,
+            [ex[0], ex[1] + 0.04, ex[2]]
+          );
+          // ▲ Exit rise (deltaY) arrow right above exit!
+          this.addActionHandle(
+            [ex[0], ex[1] + 0.72, ex[2]],
+            ex,
+            selection,
+            'piece_rise',
+            'cone',
+            this.matTee,
+            [ex[0], ex[1] + 0.26, ex[2]]
+          );
+        }
+        // Side Width (▬ horizontal) & Bank (▲ vertical) handles on right/left edges at midpoint!
+        const yawRad = (p.yawDeg * Math.PI) / 180;
+        const cosY = Math.cos(yawRad);
+        const sinY = Math.sin(yawRad);
+        const hw = (p.width ?? 2.0) * 0.5;
+        const midLen = (p.length ?? 3.0) * 0.5;
+        const midY = p.position[1] + (p.deltaY ?? 0) * 0.5;
+        const isCurved = Math.abs(p.angleDeg ?? (p.kind === 'curve' ? 90 : 0)) > 0.5;
+        if (!isCurved) {
+          const rightMid: Vec3Tuple = [
+            p.position[0] + hw * cosY - midLen * sinY,
+            midY,
+            p.position[2] - hw * sinY - midLen * cosY,
+          ];
+          const leftMid: Vec3Tuple = [
+            p.position[0] - hw * cosY - midLen * sinY,
+            midY,
+            p.position[2] + hw * sinY - midLen * cosY,
+          ];
+          this.addActionHandle(
+            [rightMid[0], rightMid[1] + 0.22, rightMid[2]],
+            rightMid,
+            selection,
+            'piece_width',
+            'bar',
+            this.matBumper
+          );
+          this.addActionHandle(
+            [leftMid[0], leftMid[1] + 0.52, leftMid[2]],
+            leftMid,
+            selection,
+            'piece_bank',
+            'cone',
+            this.matElevation,
+            [leftMid[0], leftMid[1] + 0.08, leftMid[2]]
+          );
+        }
+      }
+      return;
+    }
+
+    if (selection.kind === 'spline') {
+      const sp = hole.splines.find((x) => x.id === selection.id);
+      if (sp && sp.points.length > 0) {
+        const mid = sp.points[Math.floor(sp.points.length / 2)].position;
+        addElevArrow(mid);
+      }
+      return;
+    }
+
+    if (selection.kind === 'spline_point' && selection.subIndex !== undefined) {
+      const sp = hole.splines.find((x) => x.id === selection.id);
+      const pt = sp?.points[selection.subIndex];
+      if (pt) addElevArrow(pt.position);
+      return;
+    }
+
+    if (selection.kind === 'polygon') {
+      const poly = hole.polygons.find((x) => x.id === selection.id);
+      if (!poly) return;
+      addElevArrow(poly.position);
+      // Tilt X & Tilt Z bars at +X and +Z offsets for visual plane tilting!
+      const tiltXSlope = Math.tan(((poly.tiltXDeg ?? 0) * Math.PI) / 180);
+      const tiltZSlope = Math.tan(((poly.tiltZDeg ?? 0) * Math.PI) / 180);
+      const spanX = Math.min(
+        2.2,
+        Math.max(0.85, Math.max(...poly.vertices.map((v) => Math.abs(v.x))) * 0.7)
+      );
+      const spanZ = Math.min(
+        2.2,
+        Math.max(0.85, Math.max(...poly.vertices.map((v) => Math.abs(v.z))) * 0.7)
+      );
+      const txPos: Vec3Tuple = [
+        poly.position[0] + spanX,
+        poly.position[1] + spanX * tiltXSlope,
+        poly.position[2],
+      ];
+      const tzPos: Vec3Tuple = [
+        poly.position[0],
+        poly.position[1] + spanZ * tiltZSlope,
+        poly.position[2] + spanZ,
+      ];
+      this.addActionHandle(
+        [txPos[0], txPos[1] + 0.36, txPos[2]],
+        txPos,
+        selection,
+        'poly_tilt_x',
+        'bar',
+        this.matElevation,
+        [poly.position[0], poly.position[1] + 0.26, poly.position[2]]
+      );
+      this.addActionHandle(
+        [tzPos[0], tzPos[1] + 0.36, tzPos[2]],
+        tzPos,
+        selection,
+        'poly_tilt_z',
+        'bar',
+        this.matSpline,
+        [poly.position[0], poly.position[1] + 0.26, poly.position[2]]
+      );
+      return;
+    }
+
+    if (selection.kind === 'polygon_vertex' && selection.subIndex !== undefined) {
+      const poly = hole.polygons.find((x) => x.id === selection.id);
+      const v = poly?.vertices[selection.subIndex];
+      if (poly && v) {
+        const tiltXSlope = Math.tan(((poly.tiltXDeg ?? 0) * Math.PI) / 180);
+        const tiltZSlope = Math.tan(((poly.tiltZDeg ?? 0) * Math.PI) / 180);
+        const wy =
+          poly.position[1] + (v.y ?? 0) + v.x * tiltXSlope + v.z * tiltZSlope;
+        addElevArrow([poly.position[0] + v.x, wy, poly.position[2] + v.z]);
+      }
+      return;
+    }
+
+    if (selection.kind === 'bumper_point' && selection.subIndex !== undefined) {
+      const bm = hole.bumpers?.find((x) => x.id === selection.id);
+      const pt = bm?.points[selection.subIndex];
+      if (pt) addElevArrow(pt);
+      return;
+    }
+
+    if (
+      (selection.kind === 'hole_elevation' || selection.kind === 'elevation') &&
+      selection.subIndex !== undefined
+    ) {
+      const poly =
+        selection.kind === 'elevation'
+          ? hole.polygons.find((x) => x.id === selection.id)
+          : null;
+      const node =
+        selection.kind === 'hole_elevation'
+          ? hole.elevationNodes?.[selection.subIndex]
+          : poly?.elevationNodes?.[selection.subIndex];
+      if (node) {
+        const cx = poly ? poly.position[0] + node.x : node.x;
+        const cy = (poly ? poly.position[1] : 0) + node.deltaY;
+        const cz = poly ? poly.position[2] + node.z : node.z;
+        addElevArrow([cx, cy, cz]);
+        // ◆ Radius handle sitting right on the purple radius ring!
+        const rPos: Vec3Tuple = [cx + node.radius, poly ? poly.position[1] : 0, cz];
+        this.addActionHandle(
+          [rPos[0], rPos[1] + 0.2, rPos[2]],
+          rPos,
+          selection,
+          'sculpt_radius',
+          'octa',
+          this.matElevation
+        );
+      }
+      return;
+    }
+
+    if (selection.kind === 'obstacle') {
+      const obs = hole.obstacles.find((x) => x.id === selection.id);
+      if (!obs) return;
+      addElevArrow(obs.position);
+      if (obs.kind !== 'sliding_gate' && obs.kind !== 'bumper_pin') {
+        addYawKnob(obs.position, obs.yawDeg ?? 0, 1.0);
+      }
+      if (
+        obs.radius !== undefined ||
+        obs.kind === 'bumper_block' ||
+        obs.kind === 'rotating_sweeper'
+      ) {
+        const r =
+          obs.radius ?? Math.max(0.35, (obs.size?.[0] ?? 1.0) * 0.5);
+        const rPos: Vec3Tuple = [
+          obs.position[0] + r,
+          obs.position[1],
+          obs.position[2],
+        ];
+        this.addActionHandle(
+          [rPos[0], rPos[1] + 0.24, rPos[2]],
+          rPos,
+          selection,
+          'obstacle_radius',
+          'octa',
+          this.matObstacle,
+          [obs.position[0], obs.position[1] + 0.24, obs.position[2]]
+        );
+      }
+      return;
+    }
+
+    if (selection.kind === 'prop') {
+      const pr = hole.props.find((x) => x.id === selection.id);
+      if (pr) {
+        addElevArrow(pr.position);
+        addYawKnob(pr.position, pr.yawDeg ?? 0, 0.95);
+      }
     }
   }
 
@@ -335,13 +669,22 @@ export class DesignerGizmos {
         poly.surface === 'boost';
 
       if (showVerts) {
+        const tiltXSlope = Math.tan(
+          (Math.max(-35, Math.min(35, poly.tiltXDeg ?? 0)) * Math.PI) / 180
+        );
+        const tiltZSlope = Math.tan(
+          (Math.max(-35, Math.min(35, poly.tiltZDeg ?? 0)) * Math.PI) / 180
+        );
+        const polyVertY = (vx: number, vz: number, vy = 0): number =>
+          poly.position[1] + vy + vx * tiltXSlope + vz * tiltZSlope;
+
         // Draw polygon perimeter guide (especially helpful while drawing points 1..3!)
         if (poly.vertices.length >= 2) {
           const outlinePts = poly.vertices.map(
             (v) =>
               new THREE.Vector3(
                 poly.position[0] + v.x,
-                poly.position[1] + 0.16,
+                polyVertY(v.x, v.z, v.y ?? 0) + 0.16,
                 poly.position[2] + v.z
               )
           );
@@ -370,13 +713,15 @@ export class DesignerGizmos {
           const vStart = poly.vertices[startIdx];
           const vNext = poly.vertices[nextIdx];
           const sx = poly.position[0] + vStart.x;
+          const sy = polyVertY(vStart.x, vStart.z, vStart.y ?? 0);
           const sz = poly.position[2] + vStart.z;
           const nx = poly.position[0] + vNext.x;
+          const ny = polyVertY(vNext.x, vNext.z, vNext.y ?? 0);
           const nz = poly.position[2] + vNext.z;
 
           const activeGeo = new THREE.BufferGeometry().setFromPoints([
-            new THREE.Vector3(sx, poly.position[1] + 0.24, sz),
-            new THREE.Vector3(nx, poly.position[1] + 0.24, nz),
+            new THREE.Vector3(sx, sy + 0.24, sz),
+            new THREE.Vector3(nx, ny + 0.24, nz),
           ]);
           this.lineGeos.push(activeGeo);
           const activeLine = new THREE.Line(activeGeo, this.matBumperLine);
@@ -391,7 +736,7 @@ export class DesignerGizmos {
           const sideDot = new THREE.Mesh(this.smallSphereGeo, this.matSelected);
           sideDot.position.set(
             sx + dx * offsetFrac,
-            poly.position[1] + 0.25,
+            sy + (ny - sy) * offsetFrac + 0.25,
             sz + dz * offsetFrac
           );
           sideDot.scale.setScalar(0.85);
@@ -402,9 +747,10 @@ export class DesignerGizmos {
         for (let i = 0; i < poly.vertices.length; i++) {
           const v = poly.vertices[i];
           const wx = poly.position[0] + v.x;
+          const wy = polyVertY(v.x, v.z, v.y ?? 0);
           const wz = poly.position[2] + v.z;
           this.addHandle(
-            [wx, poly.position[1], wz],
+            [wx, wy, wz],
             { kind: 'polygon_vertex', id: poly.id, subIndex: i },
             selection,
             this.matPolygon,
@@ -417,12 +763,18 @@ export class DesignerGizmos {
             const nextV = poly.vertices[(i + 1) % poly.vertices.length];
             const cx = poly.position[0] + v.curveControl[0];
             const cz = poly.position[2] + v.curveControl[1];
+            const cy = polyVertY(
+              v.curveControl[0],
+              v.curveControl[1],
+              ((v.y ?? 0) + (nextV.y ?? 0)) * 0.5
+            );
+            const nextY = polyVertY(nextV.x, nextV.z, nextV.y ?? 0);
             const cGeo = new THREE.BufferGeometry().setFromPoints([
-              new THREE.Vector3(wx, poly.position[1] + 0.19, wz),
-              new THREE.Vector3(cx, poly.position[1] + 0.22, cz),
+              new THREE.Vector3(wx, wy + 0.19, wz),
+              new THREE.Vector3(cx, cy + 0.22, cz),
               new THREE.Vector3(
                 poly.position[0] + nextV.x,
-                poly.position[1] + 0.19,
+                nextY + 0.19,
                 poly.position[2] + nextV.z
               ),
             ]);
@@ -432,7 +784,7 @@ export class DesignerGizmos {
             this.dynamicGroup.add(cLine);
 
             this.addHandle(
-              [cx, poly.position[1], cz],
+              [cx, cy, cz],
               { kind: 'polygon_curve', id: poly.id, subIndex: i },
               selection,
               this.matSpline,
@@ -637,6 +989,11 @@ export class DesignerGizmos {
         0.38
       );
     }
+
+    // 8. Contextual visual parameter handles around ONLY the active selection
+    if (selection) {
+      this.addContextualSelectionHandles(hole, selection);
+    }
   }
 
   /**
@@ -646,7 +1003,12 @@ export class DesignerGizmos {
     ndcX: number,
     ndcY: number,
     camera: THREE.Camera
-  ): { selection: DesignerSelection; anchorY: number } | null {
+  ): {
+    selection: DesignerSelection;
+    anchorPos: Vec3Tuple;
+    anchorY: number;
+    action: GizmoActionKind;
+  } | null {
     if (!this.group.visible || this.pickables.length === 0) return null;
     this.scratchNdc.set(ndcX, ndcY);
     this.raycaster.setFromCamera(this.scratchNdc, camera);
@@ -654,7 +1016,44 @@ export class DesignerGizmos {
     if (hits.length === 0) return null;
     const data = hits[0].object.userData as HandleUserData | undefined;
     if (!data?.selection) return null;
-    return { selection: data.selection, anchorY: data.anchorY };
+    return {
+      selection: data.selection,
+      anchorPos: [...data.anchorPos],
+      anchorY: data.anchorPos[1],
+      action: data.action,
+    };
+  }
+
+  /**
+   * Intersects pointer ray with a camera-facing vertical plane through `anchorPos`
+   * for smooth 1:1 world-meter elevation / vertical parameter drags from any camera angle.
+   */
+  pickVerticalAxis(
+    ndcX: number,
+    ndcY: number,
+    camera: THREE.Camera,
+    anchorPos: Vec3Tuple
+  ): Vec3Tuple | null {
+    this.scratchNdc.set(ndcX, ndcY);
+    this.raycaster.setFromCamera(this.scratchNdc, camera);
+    camera.getWorldDirection(this.scratchCamDir);
+    this.scratchVertNormal.set(this.scratchCamDir.x, 0, this.scratchCamDir.z);
+    if (this.scratchVertNormal.lengthSq() < 1e-4) {
+      this.scratchVertNormal.set(0, 0, 1);
+    } else {
+      this.scratchVertNormal.normalize();
+    }
+    this.scratchAnchor.set(anchorPos[0], anchorPos[1], anchorPos[2]);
+    this.scratchVertPlane.setFromNormalAndCoplanarPoint(
+      this.scratchVertNormal,
+      this.scratchAnchor
+    );
+    const hit = this.raycaster.ray.intersectPlane(
+      this.scratchVertPlane,
+      this.scratchHit
+    );
+    if (!hit) return null;
+    return [anchorPos[0], hit.y, anchorPos[2]];
   }
 
   /**
@@ -684,6 +1083,7 @@ export class DesignerGizmos {
       }
     }
 
+    this.scratchPlane.normal.set(0, 1, 0);
     this.scratchPlane.constant = -fallbackY;
     const hit = this.raycaster.ray.intersectPlane(
       this.scratchPlane,
@@ -707,6 +1107,7 @@ export class DesignerGizmos {
   ): Vec3Tuple | null {
     this.scratchNdc.set(ndcX, ndcY);
     this.raycaster.setFromCamera(this.scratchNdc, camera);
+    this.scratchPlane.normal.set(0, 1, 0);
     this.scratchPlane.constant = -planeY;
     const hit = this.raycaster.ray.intersectPlane(
       this.scratchPlane,
@@ -720,6 +1121,10 @@ export class DesignerGizmos {
     this.clearDynamic();
     this.sphereGeo.dispose();
     this.smallSphereGeo.dispose();
+    this.coneGeo.dispose();
+    this.octaGeo.dispose();
+    this.torusKnobGeo.dispose();
+    this.barGeo.dispose();
     this.ringGeo.dispose();
     this.socketRingGeo.dispose();
     this.radiusRingGeo.dispose();

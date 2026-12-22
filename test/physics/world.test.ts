@@ -20,6 +20,7 @@ import {
   SURFACE_PHYSICS,
   computeEffectiveRollingFriction,
 } from '../../src/physics/constants.ts';
+import { MovingObstaclePhysics } from '../../src/physics/moving-obstacles.ts';
 import {
   createDefaultPutterState,
   resolvePutterImpact,
@@ -914,5 +915,67 @@ describe('Deterministic 240 Hz mini-golf physics & cup cutouts', () => {
     expect(world.canResetBallToLastSafe('p1')).toBe(false);
     expect(world.resetBallToLastSafe('p1')).toBe(false);
     expect(ball.strokes).toBe(6);
+  });
+
+  it('imparts moving-obstacle velocity from a rotating sweeper and waits until the ball actually stops rolling', () => {
+    const obstacles = new MovingObstaclePhysics([
+      {
+        id: 'sweeper-1',
+        kind: 'rotating_sweeper',
+        position: [0, 0, 0],
+        yawDeg: 0,
+        radius: 0.9,
+        size: [1.8, 0.14, 0.12],
+        speed: 1.5,
+        phaseOffset: 0,
+        material: 'wood_bumper',
+      },
+    ]);
+    const world = new PhysicsWorld({
+      triangles: makeFlatGreen(12),
+      cups: [],
+      oobMinY: -2,
+    });
+    world.setDynamicTriangles(obstacles.dynamicTriangles);
+
+    // Roll a gentle ball right into the rotating sweeper's sweep path
+    const ball = world.spawnBall('p1', [0.55, 0, -0.35]);
+    world.applyBallImpulse('p1', [0, 0, 0.35], true);
+
+    let timeSec = 0;
+    let maxSpeedAfterHit = 0;
+    let everSettledWhileMoving = false;
+    let prevPos: [number, number, number] = [...ball.position];
+
+    for (let step = 0; step < 1800; step++) {
+      timeSec += FIXED_PHYSICS_DT;
+      obstacles.update(timeSec);
+      world.step(FIXED_PHYSICS_DT);
+
+      const disp = Math.hypot(
+        ball.position[0] - prevPos[0],
+        ball.position[2] - prevPos[2]
+      );
+      const realSpd = disp / FIXED_PHYSICS_DT;
+      const spd = Math.hypot(ball.velocity[0], ball.velocity[2]);
+
+      if (timeSec > 0.15 && spd > maxSpeedAfterHit) {
+        maxSpeedAfterHit = spd;
+      }
+      if (ball.atRest && realSpd > 0.08) {
+        everSettledWhileMoving = true;
+      }
+      prevPos = [...ball.position];
+      if (ball.atRest) break;
+    }
+
+    // Sweeper must impart real momentum (> 0.6 m/s) to the slow ball, wait until it
+    // rolls out cleanly, and never declare rest while actively moving!
+    expect(everSettledWhileMoving).toBe(false);
+    expect(maxSpeedAfterHit).toBeGreaterThan(0.6);
+    expect(ball.atRest).toBe(true);
+    expect(
+      Math.hypot(ball.position[0] - 0.55, ball.position[2] + 0.35)
+    ).toBeGreaterThan(0.5);
   });
 });

@@ -13,6 +13,7 @@ export type SurfaceMaterialId =
   | 'sand'
   | 'ice'
   | 'wood_bumper'
+  | 'elastic_bumper'
   | 'stone'
   | 'boost'
   | 'oob'
@@ -38,6 +39,15 @@ export type ScoringMode = 'strokes' | 'ranked';
 
 export type SpatialVoiceMode = 'spatial' | 'global';
 
+export interface DynamicSurfaceMotion {
+  /** World-space linear velocity (m/s) of the moving obstacle body/pivot */
+  linearVel: Vec3Tuple;
+  /** World-space rotation pivot point (used with `angularVel x (contact - pivot)`) */
+  pivot: Vec3Tuple;
+  /** World-space angular velocity vector (rad/s) */
+  angularVel: Vec3Tuple;
+}
+
 export interface PhysicsTriangle {
   a: Vec3Tuple;
   b: Vec3Tuple;
@@ -52,4 +62,6 @@ export interface PhysicsTriangle {
   /** True for non-course structures (e.g. pedestrian walkways) so stopping on them resets OOB */
   offCourse?: boolean;
   boostDirection?: Vec3Tuple;
+  /** Analytical world-space surface velocity for animated dynamic obstacle triangles */
+  motion?: DynamicSurfaceMotion;
 }

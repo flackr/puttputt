@@ -27,8 +27,12 @@ import {
   saveCustomCourse,
   serializeCourseJson,
 } from './course/storage.ts';
-import { CourseDesignerEngine } from './designer/editor-state.ts';
+import {
+  CourseDesignerEngine,
+  type GizmoActionKind,
+} from './designer/editor-state.ts';
 import { DesignerGizmos } from './designer/gizmos.ts';
+import { pickHoleObjectAt } from './designer/shape-tools.ts';
 import {
   SoloMatchSession,
   canLocalPlayerPutt,
@@ -204,6 +208,9 @@ async function boot(): Promise<void> {
   let designerPublishTimer: number | null = null;
   let designerDragActive = false;
   let designerDragPlaneY = 0;
+  let designerDragAction: GizmoActionKind = 'move_xz';
+  let designerDragAnchor: Vec3Tuple = [0, 0, 0];
+  let designerDragOffset: Vec3Tuple = [0, 0, 0];
 
   // 4. Cross-Platform Unified Physical Putting Inputs
   const mouseSwing = new MouseSwingInput(canvas);
@@ -1553,13 +1560,81 @@ async function boot(): Promise<void> {
           ndcY,
           sceneRenderer.camera
         );
+        const isVerticalAction = (act: GizmoActionKind): boolean =>
+          act === 'move_y' ||
+          act === 'piece_rise' ||
+          act === 'piece_bank' ||
+          act === 'poly_tilt_x' ||
+          act === 'poly_tilt_z';
+
         if (picked) {
           designerEngine.setSelection(picked.selection);
           designerEngine.beginDragUndo();
           designerDragActive = true;
           designerDragPlaneY = picked.anchorY;
+          designerDragAnchor = [...picked.anchorPos];
+          designerDragAction =
+            picked.action === 'move_xz' && e.shiftKey
+              ? 'move_y'
+              : picked.action;
+          designerDragOffset = [0, 0, 0];
+          if (isVerticalAction(designerDragAction)) {
+            const vHit = designerGizmos.pickVerticalAxis(
+              ndcX,
+              ndcY,
+              sceneRenderer.camera,
+              designerDragAnchor
+            );
+            if (vHit) {
+              designerDragOffset[1] = vHit[1] - designerDragAnchor[1];
+            }
+          }
         } else {
-          designerEngine.setSelection(null);
+          // Click-anywhere direct object selection on the 3D hole!
+          const surfHit = designerGizmos.pickSurfaceOrPlane(
+            ndcX,
+            ndcY,
+            sceneRenderer.camera,
+            activeHole.renderGroup,
+            0
+          );
+          const objHit =
+            surfHit && surfHit.hitSurface
+              ? pickHoleObjectAt(designerEngine.getActiveHole(), surfHit.position)
+              : null;
+          if (objHit) {
+            designerEngine.setSelection(objHit.selection);
+            designerEngine.beginDragUndo();
+            designerDragActive = true;
+            designerDragPlaneY = objHit.anchorPos[1];
+            designerDragAnchor = [...objHit.anchorPos];
+            designerDragAction = e.shiftKey ? 'move_y' : 'move_xz';
+            designerDragOffset = [0, 0, 0];
+            if (designerDragAction === 'move_y') {
+              const vHit = designerGizmos.pickVerticalAxis(
+                ndcX,
+                ndcY,
+                sceneRenderer.camera,
+                designerDragAnchor
+              );
+              if (vHit) {
+                designerDragOffset[1] = vHit[1] - designerDragAnchor[1];
+              }
+            } else {
+              const hHit = designerGizmos.pickHorizontalPlane(
+                ndcX,
+                ndcY,
+                sceneRenderer.camera,
+                designerDragPlaneY
+              );
+              if (hHit) {
+                designerDragOffset[0] = hHit[0] - designerDragAnchor[0];
+                designerDragOffset[2] = hHit[2] - designerDragAnchor[2];
+              }
+            }
+          } else {
+            designerEngine.setSelection(null);
+          }
         }
         return;
       }
@@ -1574,9 +1649,9 @@ async function boot(): Promise<void> {
       if (!hit) return;
 
       if (dSnap.tool === 'place_piece') {
-        designerEngine.placeModularPieceAt(hit.position);
+        designerEngine.placeModularPieceAt(hit.position, 0, e.shiftKey);
       } else if (dSnap.tool === 'place_spline') {
-        designerEngine.placeOrExtendSplineAt(hit.position);
+        designerEngine.placeOrExtendSplineAt(hit.position, e.shiftKey);
       } else if (dSnap.tool === 'place_polygon') {
         designerEngine.placePolygonAt(hit.position);
       } else if (dSnap.tool === 'place_bumper') {
@@ -1602,6 +1677,34 @@ async function boot(): Promise<void> {
       return;
     }
     const [ndcX, ndcY] = getCanvasNdc(e);
+    const activeAction: GizmoActionKind =
+      designerDragAction === 'move_xz' && e.shiftKey
+        ? 'move_y'
+        : designerDragAction;
+    const isVert =
+      activeAction === 'move_y' ||
+      activeAction === 'piece_rise' ||
+      activeAction === 'piece_bank' ||
+      activeAction === 'poly_tilt_x' ||
+      activeAction === 'poly_tilt_z';
+
+    if (isVert) {
+      const vPos = designerGizmos.pickVerticalAxis(
+        ndcX,
+        ndcY,
+        sceneRenderer.camera,
+        designerDragAnchor
+      );
+      if (vPos) {
+        designerEngine.applyGizmoDrag(
+          activeAction,
+          [vPos[0], vPos[1] - designerDragOffset[1], vPos[2]],
+          false
+        );
+      }
+      return;
+    }
+
     const pos = designerGizmos.pickHorizontalPlane(
       ndcX,
       ndcY,
@@ -1609,7 +1712,15 @@ async function boot(): Promise<void> {
       designerDragPlaneY
     );
     if (pos) {
-      designerEngine.moveSelectedTo(pos, false);
+      designerEngine.applyGizmoDrag(
+        activeAction,
+        [
+          pos[0] - designerDragOffset[0],
+          pos[1],
+          pos[2] - designerDragOffset[2],
+        ],
+        false
+      );
     }
   });
 

@@ -1,6 +1,10 @@
 import type { StorageLike } from '../core/settings.ts';
-import type { Vec3Tuple } from '../core/types.ts';
+import type { SurfaceMaterialId, Vec3Tuple } from '../core/types.ts';
 import type { CompiledHole } from '../course/compiler.ts';
+import {
+  pointInPolygon2D,
+  samplePolygonPerimeter,
+} from '../course/freeform-geometry.ts';
 import {
   resolveSlidingGateSpec,
   validateCourseDefinition,
@@ -62,6 +66,19 @@ import {
 } from './shape-tools.ts';
 
 export type BumperToolMode = 'line' | 'spline' | 'remove_span' | 'add_span';
+
+export type GizmoActionKind =
+  | 'move_xz'
+  | 'move_y'
+  | 'rotate_yaw'
+  | 'piece_exit'
+  | 'piece_rise'
+  | 'piece_width'
+  | 'piece_bank'
+  | 'poly_tilt_x'
+  | 'poly_tilt_z'
+  | 'sculpt_radius'
+  | 'obstacle_radius';
 
 export type DesignerToolMode =
   | 'select'
@@ -631,24 +648,62 @@ export class CourseDesignerEngine {
 
   // --- Authoring Actions (Modular, Spline, Polygon, Sculpt, Obstacles, Props) ---
 
-  placeModularPieceAt(worldPos: Vec3Tuple, yawDeg = 0): string {
+  /**
+   * When placing a solid playable fairway green, Track piece, or spline directly onto
+   * a `rough` island lawn (e.g. y = -0.06) or elevated cliff mesa (e.g. y = 2.34),
+   * lifts it +6 cm cleanly above the rough terrain so it never z-clips with the ground!
+   */
+  private resolvePlayablePlacementY(
+    hole: HoleDefinition,
+    worldPos: Vec3Tuple
+  ): number {
+    const [wx, wy, wz] = worldPos;
+    for (const poly of hole.polygons) {
+      if (poly.surface !== 'rough' && poly.surface !== 'oob') continue;
+      if (Math.abs(wy - poly.position[1]) > 0.04) continue;
+      const sampled = samplePolygonPerimeter(poly);
+      if (sampled.length < 3) continue;
+      if (pointInPolygon2D(wx - poly.position[0], wz - poly.position[2], sampled)) {
+        return Number((wy + 0.06).toFixed(3));
+      }
+    }
+    return Number(wy.toFixed(3));
+  }
+
+  placeModularPieceAt(
+    worldPos: Vec3Tuple,
+    yawDeg = 0,
+    suppressSnap = false
+  ): string {
     let createdId = '';
     this.mutateCourse((_, hole) => {
       const sx = this.snapScalar(worldPos[0]);
       const sz = this.snapScalar(worldPos[2]);
-      const sy = Number(Math.max(0, worldPos[1]).toFixed(3));
+      const sy = this.resolvePlayablePlacementY(hole, worldPos);
       const piece = createPieceFromPreset(
         this.piecePreset,
         [sx, sy, sz],
         yawDeg
       );
 
-      if (this.socketSnap) {
-        const match = findNearestSocket(hole, [worldPos[0], worldPos[2]], 1.45);
+      if (this.socketSnap && !suppressSnap) {
+        const match = findNearestSocket(
+          hole,
+          [worldPos[0], worldPos[2]],
+          0.85,
+          undefined,
+          sy
+        );
         if (match) {
           snapPieceToSocket(piece, match, hole);
         } else {
-          const wall = findNearestWallTarget(hole, [worldPos[0], worldPos[2]], 0.95);
+          const wall = findNearestWallTarget(
+            hole,
+            [worldPos[0], worldPos[2]],
+            0.6,
+            undefined,
+            sy
+          );
           if (wall) {
             snapPieceToWall(piece, wall);
           }
@@ -662,12 +717,17 @@ export class CourseDesignerEngine {
     return createdId;
   }
 
-  placeOrExtendSplineAt(worldPos: Vec3Tuple): string {
+  placeOrExtendSplineAt(
+    worldPos: Vec3Tuple,
+    suppressSnap = false
+  ): string {
     let splineId = '';
     this.mutateCourse((_, hole) => {
       const pt: Vec3Tuple = [
         this.snapScalar(worldPos[0]),
-        Number(Math.max(0, worldPos[1]).toFixed(3)),
+        this.splineProfile === 'walkway'
+          ? Number(worldPos[1].toFixed(3))
+          : this.resolvePlayablePlacementY(hole, worldPos),
         this.snapScalar(worldPos[2]),
       ];
       // If a spline is currently selected, append a new control point onto it!
@@ -679,12 +739,13 @@ export class CourseDesignerEngine {
         const sp = hole.splines.find((s) => s.id === this.selection!.id);
         if (sp) {
           const idx = appendSplineControlPoint(sp, pt);
-          if (this.socketSnap) {
+          if (this.socketSnap && !suppressSnap) {
             const match = findNearestSocket(
               hole,
               [worldPos[0], worldPos[2]],
-              1.35,
-              sp.id
+              0.85,
+              sp.id,
+              pt[1]
             );
             if (match) {
               snapSplinePointToSocket(sp, idx, match, hole);
@@ -692,8 +753,9 @@ export class CourseDesignerEngine {
               const wall = findNearestWallTarget(
                 hole,
                 [worldPos[0], worldPos[2]],
-                0.95,
-                sp.id
+                0.6,
+                sp.id,
+                pt[1]
               );
               if (wall) {
                 snapSplinePointToWall(sp, idx, wall);
@@ -711,17 +773,26 @@ export class CourseDesignerEngine {
       });
       if (
         this.socketSnap &&
+        !suppressSnap &&
         !this.splineEntryHole &&
         this.splineProfile !== 'walkway'
       ) {
-        const match = findNearestSocket(hole, [worldPos[0], worldPos[2]], 1.45);
+        const match = findNearestSocket(
+          hole,
+          [worldPos[0], worldPos[2]],
+          0.85,
+          undefined,
+          pt[1]
+        );
         if (match) {
           snapSplineStartToSocket(created, match, hole);
         } else {
           const wall = findNearestWallTarget(
             hole,
             [worldPos[0], worldPos[2]],
-            0.95
+            0.6,
+            undefined,
+            pt[1]
           );
           if (wall) {
             snapSplineStartToWall(created, wall);
@@ -878,9 +949,14 @@ export class CourseDesignerEngine {
   }
 
   placePolygonAt(worldPos: Vec3Tuple): string {
+    const holeForY = this.getActiveHole();
+    const resolvedY =
+      this.polygonPreset === 'fairway_green'
+        ? this.resolvePlayablePlacementY(holeForY, worldPos)
+        : Number(worldPos[1].toFixed(3));
     const pt: Vec3Tuple = [
       this.snapScalar(worldPos[0]),
-      Number(Math.max(0, worldPos[1]).toFixed(3)),
+      resolvedY,
       this.snapScalar(worldPos[2]),
     ];
 
@@ -892,11 +968,35 @@ export class CourseDesignerEngine {
     // 3. Clicking open space (away from existing polygon walls) starts a fresh drawn shape!
     if (this.polygonDrawMode === 'draw') {
       const holeNow = this.getActiveHole();
-      const anchoredPoly = this.polygonInsertAnchor
+      const targetSurface: SurfaceMaterialId =
+        this.polygonPreset === 'sand_overlay'
+          ? 'sand'
+          : this.polygonPreset === 'ice_overlay'
+            ? 'ice'
+            : this.polygonPreset === 'boost_overlay'
+              ? 'boost'
+              : this.polygonPreset === 'island_lawn' ||
+                  this.polygonPreset === 'cliff_mesa'
+                ? 'rough'
+                : 'fairway';
+      let anchoredPoly = this.polygonInsertAnchor
         ? holeNow.polygons.find(
             (p) => p.id === this.polygonInsertAnchor!.polyId
           )
         : null;
+
+      // Release stale draw anchor if switching surface types or clicking on a different
+      // vertical deck once the previous shape already has >= 3 vertices!
+      if (anchoredPoly) {
+        const surfaceMismatch = anchoredPoly.surface !== targetSurface;
+        const farVertically =
+          anchoredPoly.vertices.length >= 3 &&
+          Math.abs(pt[1] - anchoredPoly.position[1]) > 1.25;
+        if (surfaceMismatch || farVertically) {
+          anchoredPoly = null;
+          this.polygonInsertAnchor = null;
+        }
+      }
 
       if (!anchoredPoly) {
         this.polygonInsertAnchor = null;
@@ -907,10 +1007,12 @@ export class CourseDesignerEngine {
             this.selection.kind === 'polygon_curve')
             ? this.selection.id
             : undefined;
-        const edgeHit = findNearestPolygonEdgeAnchor(holeNow, worldPos, {
+        const edgeHit = findNearestPolygonEdgeAnchor(holeNow, pt, {
           preferredPolyId,
           includeRough: this.polygonPreset === 'island_lawn',
+          targetSurface,
           maxDist: 0.78,
+          maxDeltaY: 0.75,
         });
         if (edgeHit) {
           this.polygonInsertAnchor = {
@@ -1121,7 +1223,13 @@ export class CourseDesignerEngine {
           const isEnd = sel.subIndex === 0 || sel.subIndex === sp.points.length - 1;
           const sock =
             isEnd && this.socketSnap
-              ? findNearestSocket(hole, [worldPos[0], worldPos[2]], 0.75, sp.id)
+              ? findNearestSocket(
+                  hole,
+                  [worldPos[0], worldPos[2]],
+                  0.75,
+                  sp.id,
+                  pt.position[1]
+                )
               : null;
           if (sock) {
             snapSplinePointToSocket(sp, sel.subIndex, sock, hole);
@@ -1132,7 +1240,8 @@ export class CourseDesignerEngine {
                     hole,
                     [worldPos[0], worldPos[2]],
                     0.55,
-                    sp.id
+                    sp.id,
+                    pt.position[1]
                   )
                 : null;
             if (wall) {
@@ -1298,6 +1407,327 @@ export class CourseDesignerEngine {
   }
 
   /**
+   * Direct 3D visual gizmo manipulation (elevation Y, yaw rotation, Track stretch/curve/rise/width/bank,
+   * Polygon tilt X/Z, sculpt radius, and obstacle radius) — works identically on Desktop, Touch, and VR!
+   */
+  applyGizmoDrag(
+    action: GizmoActionKind,
+    worldPos: Vec3Tuple,
+    recordUndo = false
+  ): boolean {
+    if (!this.selection) return false;
+    if (action === 'move_xz') {
+      return this.moveSelectedTo(worldPos, recordUndo);
+    }
+
+    const sel = this.selection;
+    let changed = false;
+    const snapY = (v: number): number =>
+      this.gridSnap > 0
+        ? Number((Math.round(v / 0.05) * 0.05).toFixed(3))
+        : Number(v.toFixed(3));
+
+    this.mutateCourse((_, hole) => {
+      if (action === 'move_y') {
+        const ty = snapY(worldPos[1]);
+        if (sel.kind === 'tee') {
+          hole.tee.position[1] = ty;
+          changed = true;
+        } else if (sel.kind === 'cup') {
+          const cup = hole.cups.find((c) => c.id === sel.id) ?? hole.cups[0];
+          if (cup) {
+            cup.position[1] = ty;
+            changed = true;
+          }
+        } else if (sel.kind === 'piece') {
+          const p = hole.pieces.find((x) => x.id === sel.id);
+          if (p) {
+            p.position[1] = ty;
+            changed = true;
+          }
+        } else if (sel.kind === 'spline') {
+          const sp = hole.splines.find((x) => x.id === sel.id);
+          if (sp && sp.points.length > 0) {
+            const avgY =
+              sp.points.reduce((acc, pt) => acc + pt.position[1], 0) /
+              sp.points.length;
+            const dy = ty - avgY;
+            for (const pt of sp.points) {
+              pt.position[1] = Number((pt.position[1] + dy).toFixed(3));
+            }
+            changed = true;
+          }
+        } else if (sel.kind === 'spline_point' && sel.subIndex !== undefined) {
+          const sp = hole.splines.find((x) => x.id === sel.id);
+          const pt = sp?.points[sel.subIndex];
+          if (pt) {
+            pt.position[1] = ty;
+            changed = true;
+          }
+        } else if (sel.kind === 'polygon') {
+          const poly = hole.polygons.find((x) => x.id === sel.id);
+          if (poly) {
+            poly.position[1] = ty;
+            changed = true;
+          }
+        } else if (sel.kind === 'polygon_vertex' && sel.subIndex !== undefined) {
+          const poly = hole.polygons.find((x) => x.id === sel.id);
+          const v = poly?.vertices[sel.subIndex];
+          if (poly && v) {
+            v.y = Number((ty - poly.position[1]).toFixed(3));
+            changed = true;
+          }
+        } else if (sel.kind === 'bumper_point' && sel.subIndex !== undefined) {
+          const bm = hole.bumpers?.find((x) => x.id === sel.id);
+          const pt = bm?.points[sel.subIndex];
+          if (pt) {
+            pt[1] = ty;
+            changed = true;
+          }
+        } else if (sel.kind === 'hole_elevation' && sel.subIndex !== undefined) {
+          const node = hole.elevationNodes?.[sel.subIndex];
+          if (node) {
+            node.deltaY = Math.max(-1.2, Math.min(1.8, ty));
+            changed = true;
+          }
+        } else if (sel.kind === 'elevation' && sel.subIndex !== undefined) {
+          const poly = hole.polygons.find((x) => x.id === sel.id);
+          const node = poly?.elevationNodes?.[sel.subIndex];
+          if (poly && node) {
+            node.deltaY = Math.max(
+              -1.2,
+              Math.min(1.8, Number((ty - poly.position[1]).toFixed(3)))
+            );
+            changed = true;
+          }
+        } else if (sel.kind === 'obstacle') {
+          const obs = hole.obstacles.find((x) => x.id === sel.id);
+          if (obs) {
+            const dy = ty - obs.position[1];
+            obs.position[1] = ty;
+            if (obs.pointA && obs.pointB) {
+              obs.pointA[1] = Number((obs.pointA[1] + dy).toFixed(3));
+              obs.pointB[1] = Number((obs.pointB[1] + dy).toFixed(3));
+            }
+            changed = true;
+          }
+        } else if (sel.kind === 'obstacle_point' && sel.subIndex !== undefined) {
+          const obs = hole.obstacles.find((x) => x.id === sel.id);
+          if (obs && obs.pointA && obs.pointB) {
+            const target = sel.subIndex === 0 ? obs.pointA : obs.pointB;
+            target[1] = ty;
+            const spec = resolveSlidingGateSpec(obs);
+            obs.position = [...spec.center];
+            changed = true;
+          }
+        } else if (sel.kind === 'prop') {
+          const prop = hole.props.find((x) => x.id === sel.id);
+          if (prop) {
+            prop.position[1] = ty;
+            changed = true;
+          }
+        }
+        return;
+      }
+
+      if (action === 'rotate_yaw') {
+        const computeYaw = (ox: number, oz: number): number => {
+          const raw = (Math.atan2(-(worldPos[0] - ox), -(worldPos[2] - oz)) * 180) / Math.PI;
+          const snapped = this.gridSnap > 0 ? Math.round(raw / 5) * 5 : raw;
+          return Number(snapped.toFixed(1));
+        };
+        if (sel.kind === 'piece') {
+          const p = hole.pieces.find((x) => x.id === sel.id);
+          if (p) {
+            p.yawDeg = computeYaw(p.position[0], p.position[2]);
+            changed = true;
+          }
+        } else if (sel.kind === 'obstacle') {
+          const obs = hole.obstacles.find((x) => x.id === sel.id);
+          if (obs) {
+            obs.yawDeg = computeYaw(obs.position[0], obs.position[2]);
+            changed = true;
+          }
+        } else if (sel.kind === 'prop') {
+          const pr = hole.props.find((x) => x.id === sel.id);
+          if (pr) {
+            pr.yawDeg = computeYaw(pr.position[0], pr.position[2]);
+            changed = true;
+          }
+        } else if (sel.kind === 'tee') {
+          hole.tee.yawDeg = computeYaw(
+            hole.tee.position[0],
+            hole.tee.position[2]
+          );
+          changed = true;
+        }
+        return;
+      }
+
+      if (sel.kind === 'piece') {
+        const p = hole.pieces.find((x) => x.id === sel.id);
+        if (!p || p.kind === 'green_pad') return;
+        const yawRad = (p.yawDeg * Math.PI) / 180;
+        const cosY = Math.cos(yawRad);
+        const sinY = Math.sin(yawRad);
+        const dx = worldPos[0] - p.position[0];
+        const dz = worldPos[2] - p.position[2];
+        // Transform into piece local space (+X right, -Z forward)
+        const localX = dx * cosY - dz * sinY;
+        const localZ = dx * sinY + dz * cosY;
+
+        if (action === 'piece_exit') {
+          const rawAngle = p.angleDeg ?? (p.kind === 'curve' ? 90 : 0);
+          if (Math.abs(rawAngle) <= 0.5) {
+            // Straight track: stretch length along -localZ (and allow gentle bend if dragged far sideways!)
+            const fwdDist = Math.max(0.8, -localZ);
+            p.length = Number(
+              (this.gridSnap > 0
+                ? Math.round(fwdDist / 0.2) * 0.2
+                : fwdDist
+              ).toFixed(2)
+            );
+            changed = true;
+          } else {
+            // Curved track: drag exit point to adjust Arc° and arc Length visually!
+            const sign = rawAngle >= 0 ? 1 : -1;
+            const hw = (p.width ?? 1.8) * 0.5;
+            const minR = hw + 0.35;
+            const curAbsRad = (Math.abs(rawAngle) * Math.PI) / 180;
+            const rCur = Math.max(
+              minR,
+              p.length !== undefined
+                ? p.length / Math.max(1e-4, curAbsRad)
+                : (p.radius ?? 2.4)
+            );
+            const cx = sign * rCur;
+            const rx = localX - cx;
+            const rz = localZ;
+            const newRad = Math.max(
+              minR,
+              Math.min(16.0, Math.hypot(rx, rz))
+            );
+            // theta from entry radial vector (-sign, 0) to (rx, rz)
+            let theta = Math.atan2(-rz, -sign * rx);
+            if (theta < 0) theta += Math.PI * 2;
+            const deg = Math.max(15, Math.min(360, (theta * 180) / Math.PI));
+            const snappedDeg =
+              this.gridSnap > 0 ? Math.round(deg / 5) * 5 : deg;
+            const snappedRad = (snappedDeg * Math.PI) / 180;
+            p.angleDeg = Number((sign * snappedDeg).toFixed(1));
+            p.length = Number(
+              (Math.round(newRad * snappedRad * 10) / 10).toFixed(2)
+            );
+            delete p.radius;
+            changed = true;
+          }
+        } else if (action === 'piece_rise') {
+          const rise = snapY(worldPos[1] - p.position[1]);
+          p.deltaY = Math.max(-4.0, Math.min(4.0, rise));
+          changed = true;
+        } else if (action === 'piece_width') {
+          const newW = Math.max(0.6, Math.min(6.0, Math.abs(localX) * 2));
+          p.width = Number((Math.round(newW * 10) / 10).toFixed(2));
+          changed = true;
+        } else if (action === 'piece_bank') {
+          const hw = (p.width ?? 2.0) * 0.5;
+          const midElev =
+            p.position[1] + (p.deltaY ?? 0) * 0.5;
+          const bankLift = worldPos[1] - midElev;
+          const bankDeg = Math.max(
+            -35,
+            Math.min(35, (Math.asin(Math.max(-0.57, Math.min(0.57, -bankLift / Math.max(0.3, hw)))) * 180) / Math.PI)
+          );
+          p.bankDeg = Number(Math.round(bankDeg).toFixed(1));
+          changed = true;
+        }
+        return;
+      }
+
+      if (sel.kind === 'polygon') {
+        const poly = hole.polygons.find((x) => x.id === sel.id);
+        if (!poly) return;
+        const dy = worldPos[1] - poly.position[1];
+        if (action === 'poly_tilt_x') {
+          const span = Math.max(
+            0.8,
+            Math.max(...poly.vertices.map((v) => Math.abs(v.x)))
+          );
+          const deg = Math.max(
+            -30,
+            Math.min(30, (Math.atan2(dy, span) * 180) / Math.PI)
+          );
+          poly.tiltXDeg = Number(Math.round(deg).toFixed(1));
+          changed = true;
+        } else if (action === 'poly_tilt_z') {
+          const span = Math.max(
+            0.8,
+            Math.max(...poly.vertices.map((v) => Math.abs(v.z)))
+          );
+          const deg = Math.max(
+            -30,
+            Math.min(30, (Math.atan2(dy, span) * 180) / Math.PI)
+          );
+          poly.tiltZDeg = Number(Math.round(deg).toFixed(1));
+          changed = true;
+        }
+        return;
+      }
+
+      if (
+        action === 'sculpt_radius' &&
+        (sel.kind === 'hole_elevation' || sel.kind === 'elevation') &&
+        sel.subIndex !== undefined
+      ) {
+        const poly =
+          sel.kind === 'elevation'
+            ? hole.polygons.find((x) => x.id === sel.id)
+            : null;
+        const node =
+          sel.kind === 'hole_elevation'
+            ? hole.elevationNodes?.[sel.subIndex]
+            : poly?.elevationNodes?.[sel.subIndex];
+        if (node) {
+          const cx = poly ? poly.position[0] + node.x : node.x;
+          const cz = poly ? poly.position[2] + node.z : node.z;
+          const dist = Math.hypot(worldPos[0] - cx, worldPos[2] - cz);
+          node.radius = Number(
+            Math.max(0.35, Math.min(5.0, Math.round(dist * 20) / 20)).toFixed(2)
+          );
+          changed = true;
+        }
+        return;
+      }
+
+      if (action === 'obstacle_radius' && sel.kind === 'obstacle') {
+        const obs = hole.obstacles.find((x) => x.id === sel.id);
+        if (obs) {
+          const dist = Math.hypot(
+            worldPos[0] - obs.position[0],
+            worldPos[2] - obs.position[2]
+          );
+          if (obs.radius !== undefined) {
+            obs.radius = Number(
+              Math.max(0.1, Math.min(2.5, Math.round(dist * 20) / 20)).toFixed(2)
+            );
+            if (obs.kind === 'rotating_sweeper' && obs.size) {
+              obs.size[0] = Number((obs.radius * 2).toFixed(2));
+            }
+            changed = true;
+          } else if (obs.size) {
+            obs.size[0] = Number(
+              Math.max(0.25, Math.min(4.0, Math.round(dist * 2 * 20) / 20)).toFixed(2)
+            );
+            changed = true;
+          }
+        }
+      }
+    }, recordUndo);
+
+    return changed;
+  }
+
+  /**
    * Inspector mutation helper: updates numeric/boolean/string fields on the active selection.
    */
   updateSelected(patch: Record<string, number | boolean | string>): boolean {
@@ -1355,17 +1785,62 @@ export class CourseDesignerEngine {
           const peakHeight = num('peakHeight');
           const radius = num('radius');
           const angleDeg = num('angleDeg');
+          const bankDeg = num('bankDeg');
+          const slopeProfile = str('slopeProfile');
           const surface = str('surface');
           if (x !== undefined) p.position[0] = x;
           if (y !== undefined) p.position[1] = y;
           if (z !== undefined) p.position[2] = z;
           if (yawDeg !== undefined) p.yawDeg = yawDeg;
-          if (length !== undefined) p.length = Math.max(0.5, length);
+          if (length !== undefined) {
+            p.length = Math.max(0.5, length);
+            if (p.kind !== 'green_pad') {
+              delete p.radius;
+            }
+          }
           if (width !== undefined) p.width = Math.max(0.6, width);
           if (deltaY !== undefined) p.deltaY = deltaY;
           if (peakHeight !== undefined) p.peakHeight = peakHeight;
-          if (radius !== undefined) p.radius = Math.max(0.8, radius);
-          if (angleDeg !== undefined) p.angleDeg = angleDeg;
+          if (radius !== undefined) {
+            p.radius = Math.max(0.8, radius);
+            if (p.kind !== 'green_pad') {
+              delete p.length;
+            }
+          }
+          if (angleDeg !== undefined) {
+            const prevAngle = p.angleDeg ?? (p.kind === 'curve' ? 90 : 0);
+            if (
+              p.length === undefined &&
+              p.radius !== undefined &&
+              Math.abs(prevAngle) > 0.5
+            ) {
+              // Convert legacy radius-only curve smoothly into length-preserving arc
+              p.length = Number(
+                (p.radius * ((Math.abs(prevAngle) * Math.PI) / 180)).toFixed(2)
+              );
+              delete p.radius;
+            }
+            p.angleDeg = Math.max(-360, Math.min(360, angleDeg));
+          }
+          if (bankDeg !== undefined) {
+            p.bankDeg = Math.max(-35, Math.min(35, bankDeg));
+          }
+          if (
+            slopeProfile === 'smooth' ||
+            slopeProfile === 'linear' ||
+            slopeProfile === 'launch_quarter' ||
+            slopeProfile === 'hill'
+          ) {
+            p.slopeProfile = slopeProfile;
+            if (slopeProfile === 'hill' && p.peakHeight === undefined) {
+              p.peakHeight = 0.35;
+            } else if (
+              slopeProfile === 'launch_quarter' &&
+              Math.abs(p.deltaY ?? 0) < 0.05
+            ) {
+              p.deltaY = 0.6;
+            }
+          }
           if (surface !== undefined) {
             p.surface = surface as typeof p.surface;
           }
@@ -1378,7 +1853,56 @@ export class CourseDesignerEngine {
             'bumperOuter',
           ] as const) {
             const b = bool(flag);
-            if (b !== undefined) p[flag] = b;
+            if (b !== undefined) {
+              p[flag] = b;
+              const defH = p.bumperHeight ?? 0.12;
+              if (flag === 'bumperLeft') p.bumperLeftHeight = b ? defH : 0;
+              else if (flag === 'bumperRight')
+                p.bumperRightHeight = b ? defH : 0;
+              else if (flag === 'bumperBack') p.bumperBackHeight = b ? defH : 0;
+              else if (flag === 'bumperFront')
+                p.bumperFrontHeight = b ? defH : 0;
+            }
+          }
+          const bumperHeight = num('bumperHeight');
+          const thickness = num('thickness');
+          const bumperLeftHeight = num('bumperLeftHeight');
+          const bumperRightHeight = num('bumperRightHeight');
+          const bumperBackHeight = num('bumperBackHeight');
+          const bumperFrontHeight = num('bumperFrontHeight');
+          if (bumperHeight !== undefined) {
+            const h = Math.max(0, Math.min(1.2, bumperHeight));
+            p.bumperHeight = Number(h.toFixed(3));
+            if (p.kind === 'green_pad') p.bumperOuter = h > 0.001;
+          }
+          if (thickness !== undefined) {
+            p.thickness = Number(
+              Math.max(0, Math.min(12.0, thickness)).toFixed(3)
+            );
+          }
+          if (bumperLeftHeight !== undefined) {
+            const h = Math.max(0, Math.min(1.2, bumperLeftHeight));
+            p.bumperLeftHeight = Number(h.toFixed(3));
+            p.bumperLeft = h > 0.001;
+          }
+          if (bumperRightHeight !== undefined) {
+            const h = Math.max(0, Math.min(1.2, bumperRightHeight));
+            p.bumperRightHeight = Number(h.toFixed(3));
+            p.bumperRight = h > 0.001;
+          }
+          if (bumperBackHeight !== undefined) {
+            const h = Math.max(0, Math.min(1.2, bumperBackHeight));
+            p.bumperBackHeight = Number(h.toFixed(3));
+            p.bumperBack = h > 0.001;
+          }
+          if (bumperFrontHeight !== undefined) {
+            const h = Math.max(0, Math.min(1.2, bumperFrontHeight));
+            p.bumperFrontHeight = Number(h.toFixed(3));
+            p.bumperFront = h > 0.001;
+          }
+          const bottomCap = bool('bottomCap');
+          if (bottomCap !== undefined) {
+            p.bottomCap = bottomCap;
           }
           const openMode = str('openEdgesMode');
           if (openMode === 'entry') {
@@ -1399,9 +1923,23 @@ export class CourseDesignerEngine {
           const startCap = bool('startCapBumper');
           const endCap = bool('endCapBumper');
           const allRails = bool('allRails');
+          const bottomCap = bool('bottomCap');
+          const spThickness = num('thickness');
+          const spBumperH = num('bumperHeight');
           if (surface !== undefined) sp.surface = surface as typeof sp.surface;
           if (startCap !== undefined) sp.startCapBumper = startCap;
           if (endCap !== undefined) sp.endCapBumper = endCap;
+          if (bottomCap !== undefined) sp.bottomCap = bottomCap;
+          if (spThickness !== undefined) {
+            sp.thickness = Number(
+              Math.max(0, Math.min(12.0, spThickness)).toFixed(3)
+            );
+          }
+          if (spBumperH !== undefined) {
+            sp.bumperHeight = Number(
+              Math.max(0, Math.min(1.2, spBumperH)).toFixed(3)
+            );
+          }
           if (allRails !== undefined) {
             for (const p of sp.points) {
               p.leftBumper = allRails;
@@ -1495,6 +2033,9 @@ export class CourseDesignerEngine {
             const z = num('z');
             const thickness = num('thickness');
             const bumperHeight = num('bumperHeight');
+            const bottomCap = bool('bottomCap');
+            const tiltXDeg = num('tiltXDeg');
+            const tiltZDeg = num('tiltZDeg');
             const surface = str('surface');
             const fillMaterial = str('fillMaterial');
             const fillElevation = num('fillElevation');
@@ -1506,6 +2047,15 @@ export class CourseDesignerEngine {
             }
             if (bumperHeight !== undefined) {
               poly.bumperHeight = Math.max(0, Math.min(1.2, bumperHeight));
+            }
+            if (bottomCap !== undefined) {
+              poly.bottomCap = bottomCap;
+            }
+            if (tiltXDeg !== undefined) {
+              poly.tiltXDeg = Math.max(-35, Math.min(35, tiltXDeg));
+            }
+            if (tiltZDeg !== undefined) {
+              poly.tiltZDeg = Math.max(-35, Math.min(35, tiltZDeg));
             }
             if (surface !== undefined) {
               poly.surface = surface as typeof poly.surface;
@@ -1531,6 +2081,7 @@ export class CourseDesignerEngine {
               const cx = num('cx');
               const cz = num('cz');
               const bumperToNext = bool('bumperToNext');
+              const skirtToNext = bool('skirtToNext');
               const wallHeightToNext = num('wallHeightToNext');
               const skirtHeightToNext = num('skirtHeightToNext');
               if (cx !== undefined || cz !== undefined) {
@@ -1550,6 +2101,11 @@ export class CourseDesignerEngine {
                   ? (poly.bumperHeight ?? 0.12)
                   : 0;
               }
+              if (skirtToNext !== undefined) {
+                v.skirtHeightToNext = skirtToNext
+                  ? Math.max(0.1, poly.thickness ?? 0.4)
+                  : 0;
+              }
               if (wallHeightToNext !== undefined) {
                 const clamped = Math.max(0, Math.min(1.2, wallHeightToNext));
                 v.wallHeightToNext = Number(clamped.toFixed(3));
@@ -1564,16 +2120,24 @@ export class CourseDesignerEngine {
             const v = poly.vertices[sel.subIndex];
             if (v) {
               const x = num('x');
+              const y = num('y');
               const z = num('z');
               const bumperToNext = bool('bumperToNext');
+              const skirtToNext = bool('skirtToNext');
               const wallHeightToNext = num('wallHeightToNext');
               const skirtHeightToNext = num('skirtHeightToNext');
               if (x !== undefined) v.x = Number((x - poly.position[0]).toFixed(3));
+              if (y !== undefined) v.y = Number((y - poly.position[1]).toFixed(3));
               if (z !== undefined) v.z = Number((z - poly.position[2]).toFixed(3));
               if (bumperToNext !== undefined) {
                 v.bumperToNext = bumperToNext;
                 v.wallHeightToNext = bumperToNext
                   ? (poly.bumperHeight ?? 0.12)
+                  : 0;
+              }
+              if (skirtToNext !== undefined) {
+                v.skirtHeightToNext = skirtToNext
+                  ? Math.max(0.1, poly.thickness ?? 0.4)
                   : 0;
               }
               if (wallHeightToNext !== undefined) {
@@ -1689,6 +2253,7 @@ export class CourseDesignerEngine {
           const z = num('z');
           const yawDeg = num('yawDeg');
           const speed = num('speed');
+          const phaseOffset = num('phaseOffset');
           const amplitude = num('amplitude');
           const gateRatio = num('gateRatio');
           const radius = num('radius');
@@ -1700,6 +2265,7 @@ export class CourseDesignerEngine {
           if (
             material === 'fairway' ||
             material === 'wood_bumper' ||
+            material === 'elastic_bumper' ||
             material === 'stone' ||
             material === 'ice' ||
             material === 'sand'
@@ -1746,6 +2312,7 @@ export class CourseDesignerEngine {
           }
 
           if (speed !== undefined) obs.speed = speed;
+          if (phaseOffset !== undefined) obs.phaseOffset = phaseOffset;
           if (amplitude !== undefined) obs.amplitude = Math.max(0.05, amplitude);
           if (gateRatio !== undefined) {
             obs.gateRatio = Math.max(0.15, Math.min(0.85, gateRatio));

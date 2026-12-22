@@ -30,6 +30,9 @@ function syncElementAttributes(cur: Element, next: Element): void {
   const curAttrs = cur.attributes;
   for (let i = curAttrs.length - 1; i >= 0; i--) {
     const name = curAttrs[i].name;
+    if (name === 'open' && cur.tagName === 'DETAILS') {
+      continue;
+    }
     if (!next.hasAttribute(name)) {
       cur.removeAttribute(name);
     }

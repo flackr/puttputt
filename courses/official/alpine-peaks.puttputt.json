@@ -27,7 +27,7 @@
   "holes": [
     {
       "id": "ap-h1",
-      "name": "1. Powder Warmup",
+      "name": "1. Ice-Bank Warmup",
       "par": 2,
       "oobMinY": -3.5,
       "tee": {
@@ -161,6 +161,34 @@
               "skirtHeightToNext": 0.4
             }
           ]
+        },
+        {
+          "id": "ap-h1-ice",
+          "position": [
+            0,
+            0,
+            -0.4
+          ],
+          "surface": "ice",
+          "thickness": 0,
+          "vertices": [
+            {
+              "x": -1.15,
+              "z": 2.2
+            },
+            {
+              "x": 1.15,
+              "z": 2.2
+            },
+            {
+              "x": 1.15,
+              "z": -2
+            },
+            {
+              "x": -1.15,
+              "z": -2
+            }
+          ]
         }
       ],
       "elevationNodes": [
@@ -194,17 +222,49 @@
       ],
       "obstacles": [
         {
-          "id": "ap-h1-rock",
-          "kind": "bounce_rock",
+          "id": "ap-h1-pin",
+          "kind": "bumper_pin",
           "position": [
-            -0.65,
             0,
-            -1.2
+            0,
+            -0.6
           ],
-          "yawDeg": 20,
-          "radius": 0.28,
-          "height": 0.24,
-          "material": "stone"
+          "yawDeg": 0,
+          "radius": 0.17,
+          "height": 0.22,
+          "material": "elastic_bumper"
+        },
+        {
+          "id": "ap-h1-bank-l",
+          "kind": "bumper_block",
+          "position": [
+            -1.1,
+            0,
+            -1.7
+          ],
+          "yawDeg": -38,
+          "size": [
+            0.9,
+            0.15,
+            0.14
+          ],
+          "material": "wood_bumper"
+        },
+        {
+          "id": "ap-h1-bank-r",
+          "kind": "bumper_block",
+          "position": [
+            1.1,
+            0,
+            0.6
+          ],
+          "yawDeg": 38,
+          "size": [
+            0.9,
+            0.15,
+            0.14
+          ],
+          "material": "wood_bumper"
         }
       ],
       "props": [
@@ -935,7 +995,7 @@
     },
     {
       "id": "ap-h4",
-      "name": "4. Meltwater Crossing",
+      "name": "4. Meltwater Jump",
       "par": 3,
       "oobMinY": -3.5,
       "tee": {
@@ -957,7 +1017,25 @@
           "flagColor": "#38bdf8"
         }
       ],
-      "pieces": [],
+      "pieces": [
+        {
+          "id": "ap-h4-kicker",
+          "kind": "ramp",
+          "position": [
+            -1.35,
+            0.65,
+            3
+          ],
+          "yawDeg": 0,
+          "length": 1.4,
+          "width": 1.05,
+          "deltaY": 0.42,
+          "slopeProfile": "launch_quarter",
+          "surface": "fairway",
+          "bumperLeft": false,
+          "bumperRight": false
+        }
+      ],
       "splines": [],
       "polygons": [
         {
@@ -1632,13 +1710,13 @@
     },
     {
       "id": "ap-h6",
-      "name": "6. Ice Rink Ricochet",
+      "name": "6. Glacier Pinball",
       "par": 3,
       "oobMinY": -3.5,
       "tee": {
         "position": [
           0,
-          0,
+          0.154,
           4.4
         ],
         "yawDeg": 0
@@ -1648,7 +1726,7 @@
           "id": "ap-h6-cup",
           "position": [
             0,
-            0,
+            -0.147,
             -4.2
           ],
           "flagColor": "#38bdf8"
@@ -1776,7 +1854,8 @@
               "wallHeightToNext": 0.14,
               "skirtHeightToNext": 0.4
             }
-          ]
+          ],
+          "tiltZDeg": 2
         },
         {
           "id": "ap-h6-ice-sheet",
@@ -1809,46 +1888,88 @@
       ],
       "obstacles": [
         {
-          "id": "ap-h6-c1",
-          "kind": "bumper_block",
+          "id": "ap-h6-pin1",
+          "kind": "bumper_pin",
           "position": [
             0,
-            0,
-            0.2
+            0.042,
+            1.2
           ],
-          "yawDeg": 45,
+          "yawDeg": 0,
+          "radius": 0.18,
+          "height": 0.24,
+          "material": "elastic_bumper"
+        },
+        {
+          "id": "ap-h6-pin2",
+          "kind": "bumper_pin",
+          "position": [
+            -1.15,
+            -0.003,
+            -0.1
+          ],
+          "yawDeg": 0,
+          "radius": 0.18,
+          "height": 0.24,
+          "material": "elastic_bumper"
+        },
+        {
+          "id": "ap-h6-pin3",
+          "kind": "bumper_pin",
+          "position": [
+            1.15,
+            -0.003,
+            -0.1
+          ],
+          "yawDeg": 0,
+          "radius": 0.18,
+          "height": 0.24,
+          "material": "elastic_bumper"
+        },
+        {
+          "id": "ap-h6-pin4",
+          "kind": "bumper_pin",
+          "position": [
+            -0.65,
+            -0.049,
+            -1.4
+          ],
+          "yawDeg": 0,
+          "radius": 0.17,
+          "height": 0.24,
+          "material": "elastic_bumper"
+        },
+        {
+          "id": "ap-h6-pin5",
+          "kind": "bumper_pin",
+          "position": [
+            0.65,
+            -0.049,
+            -1.4
+          ],
+          "yawDeg": 0,
+          "radius": 0.17,
+          "height": 0.24,
+          "material": "elastic_bumper"
+        },
+        {
+          "id": "ap-h6-sweeper",
+          "kind": "rotating_sweeper",
+          "position": [
+            0,
+            -0.087,
+            -2.5
+          ],
+          "yawDeg": 0,
+          "radius": 0.85,
           "size": [
-            1.4,
-            0.18,
-            0.18
+            1.7,
+            0.14,
+            0.12
           ],
+          "speed": 1.3,
+          "phaseOffset": 0,
           "material": "wood_bumper"
-        },
-        {
-          "id": "ap-h6-r1",
-          "kind": "bounce_rock",
-          "position": [
-            -1.5,
-            0,
-            -1.6
-          ],
-          "yawDeg": 0,
-          "radius": 0.3,
-          "height": 0.25,
-          "material": "stone"
-        },
-        {
-          "id": "ap-h6-r2",
-          "kind": "bounce_rock",
-          "position": [
-            1.5,
-            0,
-            -1.6
-          ],
-          "yawDeg": 0,
-          "radius": 0.3,
-          "height": 0.25,
-          "material": "stone"
         }
       ],
       "props": [
@@ -1966,7 +2087,8 @@
           "bumperBack": false,
           "bumperFront": true,
           "bumperLeft": true,
-          "bumperRight": true
+          "bumperRight": true,
+          "bankDeg": 7
         }
       ],
       "splines": [],
@@ -2083,6 +2205,32 @@
           ],
           "yawDeg": 0,
           "speed": 1.15
+        },
+        {
+          "id": "ap-h7-pin-l",
+          "kind": "bumper_pin",
+          "position": [
+            -0.55,
+            0.55,
+            -4.1
+          ],
+          "yawDeg": 0,
+          "radius": 0.14,
+          "height": 0.22,
+          "material": "elastic_bumper"
+        },
+        {
+          "id": "ap-h7-pin-r",
+          "kind": "bumper_pin",
+          "position": [
+            0.55,
+            0.55,
+            -4.1
+          ],
+          "yawDeg": 0,
+          "radius": 0.14,
+          "height": 0.22,
+          "material": "elastic_bumper"
         }
       ],
       "props": [
@@ -2355,6 +2503,25 @@
           "radius": 0.28,
           "height": 0.24,
           "material": "stone"
+        },
+        {
+          "id": "ap-h8-sweeper",
+          "kind": "rotating_sweeper",
+          "position": [
+            0,
+            1.06,
+            0.55
+          ],
+          "yawDeg": 0,
+          "radius": 0.72,
+          "size": [
+            1.44,
+            0.14,
+            0.12
+          ],
+          "speed": -1.15,
+          "phaseOffset": 0.6,
+          "material": "wood_bumper"
         }
       ],
       "props": [
@@ -2859,5 +3026,5 @@
       ]
     }
   ],
-  "updatedAt": 1797886521219
+  "updatedAt": 1797900111561
 }

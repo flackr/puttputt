@@ -696,6 +696,10 @@ export class PhysicsWorld {
   }
 
   private stepSingleBall(ball: BallState, dt: number): void {
+    const prevPosX = ball.position[0];
+    const prevPosY = ball.position[1];
+    const prevPosZ = ball.position[2];
+
     // 1. Apply gravity
     ball.velocity[1] -= GRAVITY * dt;
 
@@ -719,6 +723,7 @@ export class PhysicsWorld {
     let bounceMaterial: SurfaceMaterialId = 'fairway';
     let hitHazard = false;
     let hitWaterHazard = false;
+    let hitDynamicObstacle = false;
 
     const recordGroundContact = (
       nx: number,
@@ -828,10 +833,13 @@ export class PhysicsWorld {
 
       // Advance ball right to the exact point of impact on the ray (minus tiny skin margin)
       const hitT = Math.max(0, this.scratchHit.t);
-      const tri =
-        this.scratchHit.triIndex < staticCount
-          ? this.bvh.triangles[this.scratchHit.triIndex]
-          : this.dynamicTriangles[this.scratchHit.triIndex - staticCount];
+      const isDynamicHit = this.scratchHit.triIndex >= staticCount;
+      const tri = isDynamicHit
+        ? this.dynamicTriangles[this.scratchHit.triIndex - staticCount]
+        : this.bvh.triangles[this.scratchHit.triIndex];
+      if (isDynamicHit) {
+        hitDynamicObstacle = true;
+      }
       let nx = this.scratchHit.normalX;
       let ny = this.scratchHit.normalY;
       let nz = this.scratchHit.normalZ;
@@ -857,25 +865,41 @@ export class PhysicsWorld {
         }
       }
 
-      // Apply impact bounce / restitution right at the collision point
-      const vn =
-        ball.velocity[0] * nx + ball.velocity[1] * ny + ball.velocity[2] * nz;
-      if (vn < 0) {
-        const impactSpeed = -vn;
+      // Compute moving-obstacle surface velocity at contact point (zero for static surfaces)
+      let ovx = 0;
+      let ovy = 0;
+      let ovz = 0;
+      if (tri.motion) {
+        const m = tri.motion;
+        const rx = ball.position[0] - nx * BALL_RADIUS - m.pivot[0];
+        const ry = ball.position[1] - ny * BALL_RADIUS - m.pivot[1];
+        const rz = ball.position[2] - nz * BALL_RADIUS - m.pivot[2];
+        ovx = m.linearVel[0] + (m.angularVel[1] * rz - m.angularVel[2] * ry);
+        ovy = m.linearVel[1] + (m.angularVel[2] * rx - m.angularVel[0] * rz);
+        ovz = m.linearVel[2] + (m.angularVel[0] * ry - m.angularVel[1] * rx);
+      }
+
+      // Apply impact bounce / restitution right at the collision point using relative velocity
+      const relVn =
+        (ball.velocity[0] - ovx) * nx +
+        (ball.velocity[1] - ovy) * ny +
+        (ball.velocity[2] - ovz) * nz;
+      if (relVn < 0) {
+        const impactSpeed = -relVn;
         const restitution = impactSpeed < 0.25 ? 0 : props.restitution;
 
-        ball.velocity[0] -= (1 + restitution) * vn * nx;
-        ball.velocity[1] -= (1 + restitution) * vn * ny;
-        ball.velocity[2] -= (1 + restitution) * vn * nz;
+        ball.velocity[0] -= (1 + restitution) * relVn * nx;
+        ball.velocity[1] -= (1 + restitution) * relVn * ny;
+        ball.velocity[2] -= (1 + restitution) * relVn * nz;
 
         if (impactSpeed > 0.35 && props.tangentialDamping > 0) {
-          const newVn =
-            ball.velocity[0] * nx +
-            ball.velocity[1] * ny +
-            ball.velocity[2] * nz;
-          const tvx = ball.velocity[0] - newVn * nx;
-          const tvy = ball.velocity[1] - newVn * ny;
-          const tvz = ball.velocity[2] - newVn * nz;
+          const newRelVn =
+            (ball.velocity[0] - ovx) * nx +
+            (ball.velocity[1] - ovy) * ny +
+            (ball.velocity[2] - ovz) * nz;
+          const tvx = ball.velocity[0] - ovx - newRelVn * nx;
+          const tvy = ball.velocity[1] - ovy - newRelVn * ny;
+          const tvz = ball.velocity[2] - ovz - newRelVn * nz;
           const damp = props.tangentialDamping;
           ball.velocity[0] -= tvx * damp;
           ball.velocity[1] -= tvy * damp;
@@ -911,10 +935,10 @@ export class PhysicsWorld {
       const totalCands =
         this.candidateIndices.length + this.dynamicTriangles.length;
       for (let i = 0; i < totalCands; i++) {
-        const tri =
-          i < this.candidateIndices.length
-            ? this.bvh.triangles[this.candidateIndices[i]]
-            : this.dynamicTriangles[i - this.candidateIndices.length];
+        const isDynamicTri = i >= this.candidateIndices.length;
+        const tri = isDynamicTri
+          ? this.dynamicTriangles[i - this.candidateIndices.length]
+          : this.bvh.triangles[this.candidateIndices[i]];
         closestPointOnTriangle(
           ball.position[0],
           ball.position[1],
@@ -950,6 +974,10 @@ export class PhysicsWorld {
           nx * tri.normal[0] + ny * tri.normal[1] + nz * tri.normal[2];
         if (alignWithFace < -0.15) continue;
 
+        if (isDynamicTri) {
+          hitDynamicObstacle = true;
+        }
+
         if (tri.smoothSeam && tri.normal[1] > 0.5 && alignWithFace > 0.55) {
           nx = tri.normal[0];
           ny = tri.normal[1];
@@ -971,14 +999,29 @@ export class PhysicsWorld {
           }
         }
 
-        const vn =
-          ball.velocity[0] * nx + ball.velocity[1] * ny + ball.velocity[2] * nz;
-        if (vn < 0) {
-          const impactSpeed = -vn;
+        let ovx = 0;
+        let ovy = 0;
+        let ovz = 0;
+        if (tri.motion) {
+          const m = tri.motion;
+          const rx = this.scratchClosest[0] - m.pivot[0];
+          const ry = this.scratchClosest[1] - m.pivot[1];
+          const rz = this.scratchClosest[2] - m.pivot[2];
+          ovx = m.linearVel[0] + (m.angularVel[1] * rz - m.angularVel[2] * ry);
+          ovy = m.linearVel[1] + (m.angularVel[2] * rx - m.angularVel[0] * rz);
+          ovz = m.linearVel[2] + (m.angularVel[0] * ry - m.angularVel[1] * rx);
+        }
+
+        const relVn =
+          (ball.velocity[0] - ovx) * nx +
+          (ball.velocity[1] - ovy) * ny +
+          (ball.velocity[2] - ovz) * nz;
+        if (relVn < 0) {
+          const impactSpeed = -relVn;
           const restitution = impactSpeed < 0.25 ? 0 : props.restitution;
-          ball.velocity[0] -= (1 + restitution) * vn * nx;
-          ball.velocity[1] -= (1 + restitution) * vn * ny;
-          ball.velocity[2] -= (1 + restitution) * vn * nz;
+          ball.velocity[0] -= (1 + restitution) * relVn * nx;
+          ball.velocity[1] -= (1 + restitution) * relVn * ny;
+          ball.velocity[2] -= (1 + restitution) * relVn * nz;
           if (impactSpeed > maxBounceSpeed) {
             maxBounceSpeed = impactSpeed;
             bounceMaterial = tri.material;
@@ -1057,14 +1100,25 @@ export class PhysicsWorld {
       // Two-tier sleep detection:
       // 1. Quick crisp rest on flat/gentle greens (0.24 s below 0.018 m/s)
       // 2. Subtle-creep / valley-oscillation settle (1.0 s below 0.055 m/s even on slopes)
+      // Never accumulate sleep while actively contacted/pushed by a moving obstacle or
+      // while the ball's actual position is still translating across the green!
       const slopeSin = Math.hypot(nx, nz);
       const currSpeed = Math.hypot(
         ball.velocity[0],
         ball.velocity[1],
         ball.velocity[2]
       );
+      const actualSpeed =
+        Math.hypot(
+          ball.position[0] - prevPosX,
+          ball.position[1] - prevPosY,
+          ball.position[2] - prevPosZ
+        ) / Math.max(1e-6, dt);
+      const effectiveSpeed = Math.max(currSpeed, actualSpeed);
+
       if (
-        currSpeed < SLEEP_SPEED_THRESHOLD &&
+        !hitDynamicObstacle &&
+        effectiveSpeed < SLEEP_SPEED_THRESHOLD &&
         slopeSin < props.staticSlopeThreshold
       ) {
         ball.sleepTimer += dt;
@@ -1072,7 +1126,7 @@ export class PhysicsWorld {
         ball.sleepTimer = 0;
       }
 
-      if (currSpeed < SLOW_SETTLE_SPEED_THRESHOLD) {
+      if (!hitDynamicObstacle && effectiveSpeed < SLOW_SETTLE_SPEED_THRESHOLD) {
         ball.slowSettleTimer += dt;
       } else {
         ball.slowSettleTimer = 0;

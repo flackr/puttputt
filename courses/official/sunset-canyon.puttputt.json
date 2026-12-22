@@ -27,7 +27,7 @@
   "holes": [
     {
       "id": "sc-h1",
-      "name": "1. Red Rock Overlook",
+      "name": "1. Red Rock Ricochet",
       "par": 2,
       "oobMinY": -5,
       "tee": {
@@ -194,16 +194,48 @@
       ],
       "obstacles": [
         {
-          "id": "sc-h1-rock",
-          "kind": "bounce_rock",
+          "id": "sc-h1-pin",
+          "kind": "bumper_pin",
           "position": [
-            -0.6,
+            0,
             0.4,
-            -0.9
+            -0.7
           ],
-          "yawDeg": 35,
-          "radius": 0.3,
-          "height": 0.26,
+          "yawDeg": 0,
+          "radius": 0.17,
+          "height": 0.22,
+          "material": "elastic_bumper"
+        },
+        {
+          "id": "sc-h1-bank-l",
+          "kind": "bank_ramp",
+          "position": [
+            -1.15,
+            0.4,
+            -1.8
+          ],
+          "yawDeg": -42,
+          "size": [
+            1,
+            0.22,
+            0.36
+          ],
+          "material": "stone"
+        },
+        {
+          "id": "sc-h1-bank-r",
+          "kind": "bank_ramp",
+          "position": [
+            1.15,
+            0.4,
+            0.5
+          ],
+          "yawDeg": 42,
+          "size": [
+            1,
+            0.22,
+            0.36
+          ],
           "material": "stone"
         }
       ],
@@ -279,7 +311,7 @@
     },
     {
       "id": "sc-h2",
-      "name": "2. Three-Tier Mesa Drop",
+      "name": "2. Mesa Hop",
       "par": 3,
       "oobMinY": -5,
       "tee": {
@@ -301,7 +333,25 @@
           "flagColor": "#f97316"
         }
       ],
-      "pieces": [],
+      "pieces": [
+        {
+          "id": "sc-h2-kicker",
+          "kind": "ramp",
+          "position": [
+            0,
+            2.8,
+            4.1
+          ],
+          "yawDeg": 0,
+          "length": 1.4,
+          "width": 1.6,
+          "deltaY": 0.38,
+          "slopeProfile": "launch_quarter",
+          "surface": "fairway",
+          "bumperLeft": false,
+          "bumperRight": false
+        }
+      ],
       "splines": [
         {
           "id": "sc-h2-walkway",
@@ -690,30 +740,30 @@
       ],
       "obstacles": [
         {
-          "id": "sc-h2-r1",
-          "kind": "bounce_rock",
+          "id": "sc-h2-pin1",
+          "kind": "bumper_pin",
           "position": [
-            -0.9,
+            -0.85,
             1.4,
             0.2
           ],
-          "yawDeg": 15,
-          "radius": 0.3,
-          "height": 0.26,
-          "material": "stone"
+          "yawDeg": 0,
+          "radius": 0.17,
+          "height": 0.22,
+          "material": "elastic_bumper"
         },
         {
-          "id": "sc-h2-r2",
-          "kind": "bounce_rock",
+          "id": "sc-h2-pin2",
+          "kind": "bumper_pin",
           "position": [
-            0.9,
+            0.85,
             1.4,
             0.2
           ],
-          "yawDeg": -15,
-          "radius": 0.3,
-          "height": 0.26,
-          "material": "stone"
+          "yawDeg": 0,
+          "radius": 0.17,
+          "height": 0.22,
+          "material": "elastic_bumper"
         }
       ],
       "props": [
@@ -959,7 +1009,27 @@
           ]
         }
       ],
-      "obstacles": [],
+      "obstacles": [
+        {
+          "id": "sc-h3-sweeper",
+          "kind": "rotating_sweeper",
+          "position": [
+            -0.05,
+            1.5,
+            0.05
+          ],
+          "yawDeg": 0,
+          "radius": 0.72,
+          "size": [
+            1.44,
+            0.14,
+            0.12
+          ],
+          "speed": 1.2,
+          "phaseOffset": 0.4,
+          "material": "wood_bumper"
+        }
+      ],
       "props": [
         {
           "id": "sc-h3-m1",
@@ -1023,7 +1093,7 @@
     },
     {
       "id": "sc-h4",
-      "name": "4. Oasis Basin",
+      "name": "4. Oasis Turntable",
       "par": 3,
       "oobMinY": -5,
       "tee": {
@@ -1230,6 +1300,44 @@
       ],
       "obstacles": [
         {
+          "id": "sc-h4-sw-l",
+          "kind": "rotating_sweeper",
+          "position": [
+            -2.1,
+            0.8,
+            0
+          ],
+          "yawDeg": 0,
+          "radius": 0.65,
+          "size": [
+            1.3,
+            0.14,
+            0.12
+          ],
+          "speed": 1.25,
+          "phaseOffset": 0,
+          "material": "wood_bumper"
+        },
+        {
+          "id": "sc-h4-sw-r",
+          "kind": "rotating_sweeper",
+          "position": [
+            2.1,
+            0.8,
+            0
+          ],
+          "yawDeg": 0,
+          "radius": 0.65,
+          "size": [
+            1.3,
+            0.14,
+            0.12
+          ],
+          "speed": -1.25,
+          "phaseOffset": 1.57,
+          "material": "wood_bumper"
+        },
+        {
           "id": "sc-h4-b1",
           "kind": "bumper_block",
           "position": [
@@ -1300,14 +1408,14 @@
     },
     {
       "id": "sc-h5",
-      "name": "5. Sandstone Sluice",
+      "name": "5. Corkscrew Butte",
       "par": 3,
       "oobMinY": -5,
       "tee": {
         "position": [
-          2.8,
+          2.2,
           2.4,
-          4.4
+          4.7
         ],
         "yawDeg": 0
       },
@@ -1315,58 +1423,85 @@
         {
           "id": "sc-h5-cup",
           "position": [
-            -2.4,
+            2.2,
             0,
-            -4.6
+            -4.9
           ],
           "flagColor": "#f97316"
         }
       ],
-      "pieces": [],
-      "splines": [
+      "pieces": [
         {
-          "id": "sc-h5-sluice",
-          "profile": "half_pipe",
-          "surface": "stone",
+          "id": "sc-h5-tee-run",
+          "kind": "straight",
+          "position": [
+            2.2,
+            2.4,
+            5.4
+          ],
+          "yawDeg": 0,
+          "length": 2.8,
+          "width": 1.9,
+          "surface": "fairway",
           "bumperMaterial": "stone",
-          "samplesPerSegment": 14,
-          "startCapBumper": false,
-          "endCapBumper": false,
-          "points": [
-            {
-              "position": [
-                2.8,
-                2.4,
-                2.4
-              ],
-              "width": 1.3
-            },
-            {
-              "position": [
-                2.2,
-                1.65,
-                0.2
-              ],
-              "width": 1.3
-            },
-            {
-              "position": [
-                -0.8,
-                0.75,
-                -0.7
-              ],
-              "width": 1.3
-            },
-            {
-              "position": [
-                -2.4,
-                0,
-                -2.4
-              ],
-              "width": 1.3
-            }
-          ]
+          "bumperLeft": true,
+          "bumperRight": true,
+          "bumperBack": true,
+          "thickness": 0.35
         },
+        {
+          "id": "sc-h5-corkscrew",
+          "kind": "curve",
+          "position": [
+            2.2,
+            2.4,
+            2.6
+          ],
+          "yawDeg": 0,
+          "radius": 2.2,
+          "angleDeg": -360,
+          "width": 1.9,
+          "deltaY": -2.4,
+          "bankDeg": 12,
+          "surface": "fairway",
+          "bumperMaterial": "stone",
+          "bumperInner": true,
+          "bumperOuter": true,
+          "slopeProfile": "linear"
+        },
+        {
+          "id": "sc-h5-runout",
+          "kind": "straight",
+          "position": [
+            2.2,
+            0,
+            2.6
+          ],
+          "yawDeg": 0,
+          "length": 5,
+          "width": 1.9,
+          "surface": "fairway",
+          "bumperMaterial": "stone",
+          "bumperLeft": true,
+          "bumperRight": true
+        },
+        {
+          "id": "sc-h5-green",
+          "kind": "green_pad",
+          "position": [
+            2.2,
+            0,
+            -4.43
+          ],
+          "yawDeg": 0,
+          "shape": "octagon",
+          "radius": 2.2,
+          "surface": "fairway",
+          "bumperMaterial": "stone",
+          "bumperOuter": true
+        }
+      ],
+      "splines": [
         {
           "id": "sc-h5-walkway",
           "profile": "walkway",
@@ -1382,9 +1517,9 @@
           "points": [
             {
               "position": [
-                0.75,
-                2.4,
-                3.75
+                4.5,
+                2.35,
+                5.6
               ],
               "width": 1.1,
               "leftBumper": true,
@@ -1392,9 +1527,9 @@
             },
             {
               "position": [
-                -1.5,
-                1.65,
-                2.7
+                5.4,
+                1.5,
+                1.8
               ],
               "width": 1.1,
               "leftBumper": true,
@@ -1402,9 +1537,9 @@
             },
             {
               "position": [
-                -3.7,
-                0.75,
-                0.2
+                5.4,
+                0.55,
+                -1.2
               ],
               "width": 1.1,
               "leftBumper": true,
@@ -1412,19 +1547,9 @@
             },
             {
               "position": [
-                -4.75,
+                4.7,
                 -0.08,
-                -2.25
-              ],
-              "width": 1.1,
-              "leftBumper": true,
-              "rightBumper": true
-            },
-            {
-              "position": [
-                -4.9,
-                -0.08,
-                -4
+                -3.8
               ],
               "width": 1.1,
               "leftBumper": true,
@@ -1509,136 +1634,36 @@
         {
           "id": "sc-h5-mesa",
           "position": [
-            3,
+            3.4,
             2.34,
-            3.8
+            6.1
           ],
           "surface": "rough",
           "thickness": 6.8,
           "vertices": [
             {
-              "x": 2.73,
-              "z": 0,
-              "wallHeightToNext": 0,
-              "skirtHeightToNext": 6.8
-            },
-            {
-              "x": 1.85,
-              "z": 1.56,
-              "wallHeightToNext": 0,
-              "skirtHeightToNext": 6.8
-            },
-            {
-              "x": 0,
-              "z": 2.08,
-              "wallHeightToNext": 0,
-              "skirtHeightToNext": 6.8
-            },
-            {
               "x": -2,
-              "z": 1.69,
+              "z": 1,
               "wallHeightToNext": 0,
               "skirtHeightToNext": 6.8
             },
             {
-              "x": -2.38,
-              "z": 0,
+              "x": 1.8,
+              "z": 1,
               "wallHeightToNext": 0,
               "skirtHeightToNext": 6.8
             },
             {
-              "x": -1.92,
-              "z": -1.63,
+              "x": 1.8,
+              "z": -0.9,
               "wallHeightToNext": 0,
               "skirtHeightToNext": 6.8
             },
             {
-              "x": 0,
-              "z": -1.3,
+              "x": -1.8,
+              "z": -0.9,
               "wallHeightToNext": 0,
               "skirtHeightToNext": 6.8
-            },
-            {
-              "x": 1.73,
-              "z": -1.46,
-              "wallHeightToNext": 0,
-              "skirtHeightToNext": 6.8
-            }
-          ]
-        },
-        {
-          "id": "sc-h5-top",
-          "position": [
-            2.8,
-            2.4,
-            3.6
-          ],
-          "surface": "fairway",
-          "thickness": 0.45,
-          "bumperHeight": 0.12,
-          "bumperMaterial": "stone",
-          "vertices": [
-            {
-              "x": -1.3,
-              "z": 1.2,
-              "wallHeightToNext": 0.12,
-              "skirtHeightToNext": 0.45
-            },
-            {
-              "x": 1.3,
-              "z": 1.2,
-              "wallHeightToNext": 0.12,
-              "skirtHeightToNext": 0.45
-            },
-            {
-              "x": 1.3,
-              "z": -1.2,
-              "wallHeightToNext": 0.12,
-              "skirtHeightToNext": 0.45
-            },
-            {
-              "x": -1.3,
-              "z": -1.2,
-              "wallHeightToNext": 0.12,
-              "skirtHeightToNext": 0.45
-            }
-          ]
-        },
-        {
-          "id": "sc-h5-bot",
-          "position": [
-            -2.4,
-            0,
-            -4.2
-          ],
-          "surface": "fairway",
-          "thickness": 0.5,
-          "bumperHeight": 0.12,
-          "bumperMaterial": "stone",
-          "vertices": [
-            {
-              "x": -2,
-              "z": 1.9,
-              "wallHeightToNext": 0.12,
-              "skirtHeightToNext": 0.5
-            },
-            {
-              "x": 2,
-              "z": 1.9,
-              "wallHeightToNext": 0.12,
-              "skirtHeightToNext": 0.5
-            },
-            {
-              "x": 2,
-              "z": -1.9,
-              "wallHeightToNext": 0.12,
-              "skirtHeightToNext": 0.5
-            },
-            {
-              "x": -2,
-              "z": -1.9,
-              "wallHeightToNext": 0.12,
-              "skirtHeightToNext": 0.5
             }
           ]
         }
@@ -1654,72 +1679,69 @@
           "affectIsland": true
         }
       ],
-      "obstacles": [],
+      "obstacles": [
+        {
+          "id": "sc-h5-pin-bot",
+          "kind": "bumper_pin",
+          "position": [
+            2.2,
+            0,
+            -3.55
+          ],
+          "yawDeg": 0,
+          "radius": 0.16,
+          "height": 0.22,
+          "material": "elastic_bumper"
+        }
+      ],
       "props": [
         {
-          "id": "sc-h5-m1",
+          "id": "sc-h5-spire",
           "kind": "mesa_pillar",
           "position": [
-            6.8,
+            0,
             -0.1,
-            2.5
+            2.6
           ],
+          "yawDeg": 0,
           "scale": [
-            1.5,
-            1.8,
-            1.5
+            1.1,
+            2.1,
+            1.1
           ]
-        },
-        {
-          "id": "sc-h5-m2",
-          "kind": "mesa_pillar",
-          "position": [
-            -7.75,
-            -0.1,
-            -2.5
-          ],
-          "scale": [
-            1.4,
-            1.5,
-            1.4
-          ],
-          "yawDeg": 15
         },
         {
           "id": "sc-h5-b1",
           "kind": "boulder",
           "position": [
-            -2.8,
+            -5.5,
             -0.1,
-            2.8
+            -3.4
           ],
+          "yawDeg": 20,
           "scale": [
-            2.3,
             2,
-            2.1
+            1.7,
+            1.9
           ],
           "color": "#9a3412"
         },
         {
-          "id": "sc-h5-b2",
-          "kind": "boulder",
+          "id": "sc-h5-p1",
+          "kind": "palm_tree",
           "position": [
-            3.6,
+            5.5,
             -0.1,
-            -3.5
+            -5
           ],
-          "scale": [
-            2,
-            1.8,
-            1.8
-          ],
-          "color": "#b45309"
+          "yawDeg": 0,
+          "scale": 1.2
         }
       ]
     },
     {
       "id": "sc-h6",
-      "name": "6. Rattlesnake Tunnel",
+      "name": "6. Twin-Gate Causeway",
       "par": 3,
       "oobMinY": -5,
       "tee": {
@@ -2070,26 +2092,52 @@
       ],
       "obstacles": [
         {
-          "id": "sc-h6-gate",
+          "id": "sc-h6-gate1",
           "kind": "sliding_gate",
           "position": [
             0,
             1.8,
-            3.2
+            3.45
           ],
           "yawDeg": 0,
           "pointA": [
-            -1.25,
+            -1.15,
             1.8,
-            3.2
+            3.45
           ],
           "pointB": [
-            1.25,
+            1.15,
             1.8,
-            3.2
+            3.45
           ],
-          "gateRatio": 0.38,
-          "speed": 1.35
+          "gateRatio": 0.42,
+          "speed": 1.65,
+          "phaseOffset": 0,
+          "material": "wood_bumper"
+        },
+        {
+          "id": "sc-h6-gate2",
+          "kind": "sliding_gate",
+          "position": [
+            0,
+            1.8,
+            2.45
+          ],
+          "yawDeg": 0,
+          "pointA": [
+            -1.15,
+            1.8,
+            2.45
+          ],
+          "pointB": [
+            1.15,
+            1.8,
+            2.45
+          ],
+          "gateRatio": 0.42,
+          "speed": 1.65,
+          "phaseOffset": 3.14159,
+          "material": "wood_bumper"
         }
       ],
       "props": [
@@ -2641,7 +2689,7 @@
     },
     {
       "id": "sc-h8",
-      "name": "8. Sunburst Pendulum",
+      "name": "8. Slot Canyon Pinball",
       "par": 4,
       "oobMinY": -5,
       "tee": {
@@ -2952,34 +3000,66 @@
             0.8
           ],
           "yawDeg": 0,
-          "speed": 1.55,
-          "amplitude": 0.65
+          "size": [
+            0.48,
+            0.18,
+            0.16
+          ],
+          "speed": 1.7,
+          "amplitude": 0.76,
+          "material": "wood_bumper"
         },
         {
-          "id": "sc-h8-r1",
-          "kind": "bounce_rock",
+          "id": "sc-h8-pin1",
+          "kind": "bumper_pin",
           "position": [
-            -0.95,
+            -0.9,
             0,
-            -3.4
+            -2.8
           ],
           "yawDeg": 0,
-          "radius": 0.32,
-          "height": 0.26,
-          "material": "stone"
+          "radius": 0.17,
+          "height": 0.24,
+          "material": "elastic_bumper"
         },
         {
-          "id": "sc-h8-r2",
-          "kind": "bounce_rock",
+          "id": "sc-h8-pin2",
+          "kind": "bumper_pin",
           "position": [
-            0.95,
+            0.9,
             0,
-            -3.4
+            -2.8
           ],
           "yawDeg": 0,
-          "radius": 0.32,
-          "height": 0.26,
-          "material": "stone"
+          "radius": 0.17,
+          "height": 0.24,
+          "material": "elastic_bumper"
+        },
+        {
+          "id": "sc-h8-pin3",
+          "kind": "bumper_pin",
+          "position": [
+            -0.5,
+            0,
+            -4
+          ],
+          "yawDeg": 0,
+          "radius": 0.16,
+          "height": 0.24,
+          "material": "elastic_bumper"
+        },
+        {
+          "id": "sc-h8-pin4",
+          "kind": "bumper_pin",
+          "position": [
+            0.5,
+            0,
+            -4
+          ],
+          "yawDeg": 0,
+          "radius": 0.16,
+          "height": 0.24,
+          "material": "elastic_bumper"
         }
       ],
       "props": [
@@ -3614,5 +3694,5 @@
       ]
     }
   ],
-  "updatedAt": 1797887664684
+  "updatedAt": 1797900111562
 }

@@ -12,6 +12,7 @@ export const SURFACE_PALETTE: Record<SurfaceMaterialId, SurfacePaletteEntry> = {
   sand: { color: 0xe9cf96 },
   ice: { color: 0xb8efff },
   wood_bumper: { color: 0xb67b4b },
+  elastic_bumper: { color: 0xef4444 },
   stone: { color: 0x8e99a4 },
   boost: { color: 0xf59e0b },
   oob: { color: 0x5c6b73 },
@@ -158,7 +159,11 @@ export function createMaterialLibrary(
       flatShading: !isFairway,
       vertexColors: isFairway,
     });
-    if (matId === 'wood_bumper' || matId === 'stone') {
+    if (
+      matId === 'wood_bumper' ||
+      matId === 'elastic_bumper' ||
+      matId === 'stone'
+    ) {
       applyCameraOcclusionFade(surfaces[matId]);
     } else if (matId !== 'water') {
       // Playable ground surfaces (fairway, sand, ice, boost, rough, oob) only fade
@@ -171,6 +176,7 @@ export function createMaterialLibrary(
     new THREE.MeshLambertMaterial({
       color: new THREE.Color(terrainColorHex),
       flatShading: true,
+      side: THREE.DoubleSide,
     })
   );
 

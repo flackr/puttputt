@@ -86,6 +86,13 @@ export const SURFACE_PHYSICS: Record<SurfaceMaterialId, SurfacePhysicsProps> = {
     restitution: 0.76,
     tangentialDamping: 0.05,
   },
+  elastic_bumper: {
+    rollingFriction: 0.05,
+    lowSpeedFrictionRatio: 0.5,
+    staticSlopeThreshold: 0.04,
+    restitution: 0.94,
+    tangentialDamping: 0.02,
+  },
   stone: {
     rollingFriction: 0.05,
     lowSpeedFrictionRatio: 0.5,

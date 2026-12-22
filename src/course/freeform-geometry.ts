@@ -6,6 +6,7 @@ import type {
 import {
   addEdgeSkirt,
   buildStitchedCurbs,
+  computeNormal,
   pushCurbSegment,
   pushQuad,
   pushTri,
@@ -1989,6 +1990,18 @@ export function buildSplineTrack(
           );
         }
       }
+      // Solid underside cap across the bottom of the flared cliff-ledge spline
+      if (track.bottomCap !== false) {
+        pushQuad(
+          skirtTriangles,
+          leftBot[i],
+          leftBot[j],
+          rightBot[j],
+          rightBot[i],
+          'oob',
+          false
+        );
+      }
     }
 
     // Close capped open ends with matching 2-tier rock faces so no cliff end shows an open seam
@@ -2034,6 +2047,21 @@ export function buildSplineTrack(
           false
         );
       }
+    }
+  }
+
+  if (profile !== 'cliff_ledge' && thickness > 0.001 && track.bottomCap !== false) {
+    for (let i = 0; i < quadCount; i++) {
+      const j = (i + 1) % frames.length;
+      pushQuad(
+        skirtTriangles,
+        [leftPts[i][0], leftPts[i][1] - thickness, leftPts[i][2]],
+        [leftPts[j][0], leftPts[j][1] - thickness, leftPts[j][2]],
+        [rightPts[j][0], rightPts[j][1] - thickness, rightPts[j][2]],
+        [rightPts[i][0], rightPts[i][1] - thickness, rightPts[i][2]],
+        'oob',
+        false
+      );
     }
   }
 
@@ -3029,10 +3057,16 @@ export function buildPolygonSurface(
   const bumperW = poly.bumperWidth ?? 0.08;
   const bumperMat: SurfaceMaterialId = poly.bumperMaterial ?? 'wood_bumper';
   const [ox, oy, oz] = poly.position;
+  const tiltXSlope = Math.tan(
+    (Math.max(-35, Math.min(35, poly.tiltXDeg ?? 0)) * Math.PI) / 180
+  );
+  const tiltZSlope = Math.tan(
+    (Math.max(-35, Math.min(35, poly.tiltZDeg ?? 0)) * Math.PI) / 180
+  );
 
   const worldVert = (x: number, z: number, baseY = 0): Vec3Tuple => [
     ox + x,
-    oy + baseY + evalElevation(x, z, nodes),
+    oy + baseY + x * tiltXSlope + z * tiltZSlope + evalElevation(x, z, nodes),
     oz + z,
   ];
 
@@ -3199,6 +3233,22 @@ export function buildPolygonSurface(
         );
       }
     }
+    // Solid underside cap connecting across the bottom of the flared island rock ring
+    if (poly.bottomCap !== false) {
+      const botXZ = botRing.map((v) => ({ x: v[0], z: v[2] }));
+      const botTris = triangulatePolygonXZ(botXZ);
+      for (const [ia, ib, ic] of botTris) {
+        const p0 = botRing[ia];
+        const p1 = botRing[ib];
+        const p2 = botRing[ic];
+        const nrm = computeNormal(p0, p1, p2);
+        if (nrm[1] <= 0) {
+          pushTri(skirtTriangles, p0, p1, p2, 'oob', false);
+        } else {
+          pushTri(skirtTriangles, p0, p2, p1, 'oob', false);
+        }
+      }
+    }
   } else {
     for (let i = 0; i < perimeterForEdges.length; i++) {
       const next = (i + 1) % perimeterForEdges.length;
@@ -3233,6 +3283,28 @@ export function buildPolygonSurface(
           edgeWallHeights[i],
           bumperMat
         );
+      }
+    }
+    // Solid underside cap at the shortest positive skirt height (longer skirts extend
+    // cleanly below as 2-sided walls, while the cap matches sculpted/tilted tops cleanly!).
+    if (maxSkirtDepth > 0.001 && poly.bottomCap !== false) {
+      let minPosSkirt = Infinity;
+      for (const h of edgeSkirtHeights) {
+        if (h > 0.001 && h < minPosSkirt) minPosSkirt = h;
+      }
+      const capDepth = Number.isFinite(minPosSkirt) ? minPosSkirt : thickness;
+      if (capDepth > 0.001 && surfaceTriangles.length > 0) {
+        for (const tri of surfaceTriangles) {
+          if (tri.normal[1] < 0.25) continue;
+          pushTri(
+            skirtTriangles,
+            [tri.a[0], tri.a[1] - capDepth, tri.a[2]],
+            [tri.c[0], tri.c[1] - capDepth, tri.c[2]],
+            [tri.b[0], tri.b[1] - capDepth, tri.b[2]],
+            'oob',
+            false
+          );
+        }
       }
     }
   }
@@ -3623,10 +3695,13 @@ export function applyHoleElevationSculpt(
       const minY = Math.min(s.a[1], s.b[1], s.c[1]);
       const maxY = Math.max(s.a[1], s.b[1], s.c[1]);
       const ySpan = Math.max(1e-4, maxY - minY);
+      const isBottomCap = s.normal[1] < -0.45;
 
       const adjustVert = (x: number, y: number, z: number): Vec3Tuple => {
         const rawDy = evalElevationForTarget(x, z, nodes, skirtTarget);
-        const tTop = Math.max(0, Math.min(1, (y - minY) / ySpan));
+        const tTop = isBottomCap
+          ? 0
+          : Math.max(0, Math.min(1, (y - minY) / ySpan));
         const dy = isRough
           ? tTop * rawDy
           : tTop * rawDy + (1 - tTop) * Math.min(0, rawDy);

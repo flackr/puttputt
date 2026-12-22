@@ -22,6 +22,7 @@ export type PiecePresetId =
   | 'curve_ramp_down'
   | 'ramp_up'
   | 'ramp_down'
+  | 'launch_ramp'
   | 'hill'
   | 'bridge'
   | 'green_octagon'
@@ -165,6 +166,24 @@ export const PIECE_PRESETS: readonly PiecePresetMeta[] = [
     }),
   },
   {
+    id: 'launch_ramp',
+    label: 'Quarter Jump Ramp (+0.60m)',
+    shortLabel: 'Jump Ramp',
+    create: (id, pos, yawDeg) => ({
+      id,
+      kind: 'ramp',
+      position: [...pos],
+      yawDeg,
+      length: 2.2,
+      width: 2.0,
+      deltaY: 0.6,
+      slopeProfile: 'launch_quarter',
+      surface: 'fairway',
+      bumperLeft: true,
+      bumperRight: true,
+    }),
+  },
+  {
     id: 'hill',
     label: 'Arch Hill',
     shortLabel: 'Hill',
@@ -247,6 +266,21 @@ export const PIECE_PRESETS: readonly PiecePresetMeta[] = [
   },
 ];
 
+/**
+ * Simplified generic Track presets exposed in the Designer UI: every straight,
+ * curve, spiral, banked lane, ramp, hill, bridge, or jump is authored cleanly
+ * from these 4 presets plus Track inspector parameters.
+ */
+export const CORE_PIECE_PRESETS: ReadonlyArray<{
+  id: PiecePresetId;
+  shortLabel: string;
+}> = [
+  { id: 'straight', shortLabel: 'Track' },
+  { id: 'curve_right', shortLabel: 'Curved' },
+  { id: 'launch_ramp', shortLabel: 'Jump Ramp' },
+  { id: 'green_octagon', shortLabel: 'Green Pad' },
+];
+
 function headingToYawDeg(dx: number, dz: number): number {
   const len = Math.hypot(dx, dz);
   if (len < 1e-6) return 0;
@@ -320,26 +354,34 @@ export function findNearestSocket(
   hole: HoleDefinition,
   targetXZ: [number, number],
   snapRadius = 1.25,
-  excludeId?: string
+  excludeId?: string,
+  targetY?: number,
+  maxDeltaY = 0.75
 ): SocketMatch | null {
   const all = collectHoleSockets(hole);
   let best: SocketMatch | null = null;
+  let bestScore = Infinity;
 
   for (const item of all) {
     if (excludeId && item.pieceId === excludeId) continue;
     if (item.socket.name !== 'exit' && item.socket.name !== 'entry') continue;
-    const dist = Math.hypot(
-      item.socket.position[0] - targetXZ[0],
-      item.socket.position[2] - targetXZ[1]
-    );
+    const dx = item.socket.position[0] - targetXZ[0];
+    const dz = item.socket.position[2] - targetXZ[1];
+    const distXZ = Math.hypot(dx, dz);
+    if (distXZ > snapRadius) continue;
+    const dy =
+      targetY !== undefined ? Math.abs(item.socket.position[1] - targetY) : 0;
+    if (targetY !== undefined && dy > maxDeltaY) continue;
+    const dist3D = Math.hypot(distXZ, dy);
     // Slightly prefer exit sockets over entry sockets when equidistant
     const bias = item.socket.name === 'exit' ? 0 : 0.05;
-    if (dist <= snapRadius && (!best || dist + bias < best.distance)) {
+    if (dist3D + bias < bestScore) {
+      bestScore = dist3D + bias;
       best = {
         sourceKind: item.sourceKind,
         pieceId: item.pieceId,
         socket: item.socket,
-        distance: dist,
+        distance: dist3D,
       };
     }
   }
@@ -515,7 +557,9 @@ export function findNearestWallTarget(
   hole: HoleDefinition,
   targetXZ: [number, number],
   snapRadius = 0.95,
-  excludeId?: string
+  excludeId?: string,
+  targetY?: number,
+  maxDeltaY = 0.75
 ): WallEdgeMatch | null {
   const allSegs: Array<{ ownerId: string; seg: CurbSegment }> = [];
 
@@ -556,7 +600,11 @@ export function findNearestWallTarget(
     const qx = seg.p0[0] + t * dx;
     const qy = seg.p0[1] + t * (seg.p1[1] - seg.p0[1]);
     const qz = seg.p0[2] + t * dz;
-    const d = Math.hypot(targetXZ[0] - qx, targetXZ[1] - qz);
+    const dXZ = Math.hypot(targetXZ[0] - qx, targetXZ[1] - qz);
+    if (dXZ > snapRadius) continue;
+    const dy = targetY !== undefined ? Math.abs(qy - targetY) : 0;
+    if (targetY !== undefined && dy > maxDeltaY) continue;
+    const d = Math.hypot(dXZ, dy);
     if (d <= bestDist) {
       bestDist = d;
       best = {

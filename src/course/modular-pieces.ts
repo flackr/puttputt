@@ -3,7 +3,10 @@ import type {
   SurfaceMaterialId,
   Vec3Tuple,
 } from '../core/types.ts';
-import type { ModularPieceInstance } from './schema.ts';
+import type {
+  ModularPieceInstance,
+  SlopeProfileKind,
+} from './schema.ts';
 
 export interface PieceSocket {
   name: string;
@@ -20,10 +23,115 @@ export interface CurbSegment {
   height: number;
   material: SurfaceMaterialId;
   ownerId?: string;
+  /**
+   * True for explicitly open edges (e.g. `green_pad.openEdges`): excluded from
+   * rendered bumper curbs when unconnected, but exposed to `resolveHoleJunctions`
+   * so any wider track meeting the open edge still auto-extends its floor, skirts,
+   * and side rails seamlessly into the adjacent diagonal walls.
+   */
+  virtualOpen?: boolean;
 }
 
 export interface CurbBuildOptions {
   deferCurbs?: boolean;
+  /** Signed left-side-up bank angle (radians) at entry (t = 0). Defaults to uniform piece bank. */
+  startLeftBankRad?: number;
+  /** Signed left-side-up bank angle (radians) at exit (t = 1). Defaults to uniform piece bank. */
+  endLeftBankRad?: number;
+}
+
+/**
+ * Returns a Track piece's canonical left-side-up bank angle in radians looking
+ * forward along the piece from entry to exit.
+ * (Curved tracks turning left have outer edge on the right, so positive `bankDeg`
+ * raises the right edge -> negative left-side-up bank.)
+ */
+export function getPieceLeftBankRad(piece: ModularPieceInstance): number {
+  const bankRad = ((piece.bankDeg ?? 0) * Math.PI) / 180;
+  if (Math.abs(bankRad) < 1e-6) return 0;
+  const rawAngle = piece.angleDeg ?? (piece.kind === 'curve' ? 90 : 0);
+  return Math.abs(rawAngle) > 0.5 && rawAngle < 0 ? -bankRad : bankRad;
+}
+
+/**
+ * Resolves effective per-side rail heights for any modular Track piece,
+ * honoring explicit `bumper*Height` overrides first and falling back to the
+ * simple boolean toggles (`bumperLeft/Right/Back/Front/Inner/Outer`) * `bumperHeight`.
+ */
+export function resolvePieceRailHeights(piece: ModularPieceInstance): {
+  leftH: number;
+  rightH: number;
+  backH: number;
+  frontH: number;
+  defaultH: number;
+} {
+  const defaultH = Math.max(0, piece.bumperHeight ?? 0.12);
+  const rawAngle = piece.angleDeg ?? (piece.kind === 'curve' ? 90 : 0);
+  const isCurved = Math.abs(rawAngle) > 0.5;
+  const sign = rawAngle >= 0 ? 1 : -1;
+  const defaultSide = piece.kind !== 'bridge';
+
+  const leftBool =
+    piece.bumperLeft ??
+    (isCurved
+      ? sign > 0
+        ? (piece.bumperOuter ?? defaultSide)
+        : (piece.bumperInner ?? defaultSide)
+      : defaultSide);
+  const rightBool =
+    piece.bumperRight ??
+    (isCurved
+      ? sign > 0
+        ? (piece.bumperInner ?? defaultSide)
+        : (piece.bumperOuter ?? defaultSide)
+      : defaultSide);
+
+  const leftH =
+    typeof piece.bumperLeftHeight === 'number' &&
+    Number.isFinite(piece.bumperLeftHeight)
+      ? Math.max(0, piece.bumperLeftHeight)
+      : leftBool
+        ? defaultH
+        : 0;
+  const rightH =
+    typeof piece.bumperRightHeight === 'number' &&
+    Number.isFinite(piece.bumperRightHeight)
+      ? Math.max(0, piece.bumperRightHeight)
+      : rightBool
+        ? defaultH
+        : 0;
+  const backH =
+    typeof piece.bumperBackHeight === 'number' &&
+    Number.isFinite(piece.bumperBackHeight)
+      ? Math.max(0, piece.bumperBackHeight)
+      : piece.bumperBack
+        ? defaultH
+        : 0;
+  const frontH =
+    typeof piece.bumperFrontHeight === 'number' &&
+    Number.isFinite(piece.bumperFrontHeight)
+      ? Math.max(0, piece.bumperFrontHeight)
+      : piece.bumperFront
+        ? defaultH
+        : 0;
+
+  return { leftH, rightH, backH, frontH, defaultH };
+}
+
+function evalBankLift(
+  t: number,
+  startLift: number,
+  midLift: number,
+  endLift: number
+): number {
+  if (t <= 0.5) {
+    const u = t * 2;
+    const s = u * u * (3 - 2 * u);
+    return startLift + (midLift - startLift) * s;
+  }
+  const u = (t - 0.5) * 2;
+  const s = u * u * (3 - 2 * u);
+  return midLift + (endLift - midLift) * s;
 }
 
 export interface GeneratedPieceGeometry {
@@ -448,6 +556,7 @@ export function buildStitchedCurbs(
 
   const groups = new Map<string, CurbSegment[]>();
   for (const seg of segments) {
+    if (seg.virtualOpen) continue;
     const key = `${seg.material}|${seg.width.toFixed(4)}`;
     let list = groups.get(key);
     if (!list) {
@@ -661,31 +770,74 @@ export function buildModularPiece(
     -x * sinY + z * cosY,
   ];
 
-  if (
+  const evalTrackY = (
+    t: number,
+    deltaY: number,
+    peakHeight: number,
+    profile: SlopeProfileKind
+  ): number => {
+    if (profile === 'linear') {
+      return deltaY * t;
+    }
+    if (profile === 'launch_quarter') {
+      // Concave upward launch curve: 0° tangent at entry (seamless transition from flat),
+      // accelerating upward to exit slope `2 * deltaY / length` for crisp air jumps!
+      return deltaY * (t * t);
+    }
+    if (profile === 'hill') {
+      const s = t * t * (3 - 2 * t);
+      return peakHeight * Math.sin(Math.PI * t) + deltaY * s;
+    }
+    const s = t * t * (3 - 2 * t);
+    return deltaY * s;
+  };
+
+  const isTrackKind =
     piece.kind === 'straight' ||
+    piece.kind === 'curve' ||
     piece.kind === 'ramp' ||
     piece.kind === 'hill' ||
     piece.kind === 'bridge' ||
-    piece.kind === 'tee_pad'
-  ) {
+    piece.kind === 'tee_pad';
+  const rawAngleDeg =
+    piece.angleDeg ?? (piece.kind === 'curve' ? 90 : 0);
+  const isCurvedTrack = isTrackKind && Math.abs(rawAngleDeg) > 0.5;
+
+  if (isTrackKind && !isCurvedTrack) {
     const length = piece.length ?? (piece.kind === 'tee_pad' ? 1.8 : 3.0);
     const width = piece.width ?? 1.8;
     const hw = width * 0.5;
+    const slopeProfile: SlopeProfileKind =
+      piece.slopeProfile ?? (piece.kind === 'hill' ? 'hill' : 'smooth');
+    const deltaY =
+      piece.deltaY ?? (piece.kind === 'ramp' ? 0.45 : 0);
+    const peakHeight =
+      piece.peakHeight ??
+      (piece.kind === 'hill' || slopeProfile === 'hill' ? 0.35 : 0);
+    const bankRad = ((piece.bankDeg ?? 0) * Math.PI) / 180;
+    const midLeftBankRad = bankRad;
+    const startLeftBankRad = options?.startLeftBankRad ?? midLeftBankRad;
+    const endLeftBankRad = options?.endLeftBankRad ?? midLeftBankRad;
+    const startBankLift = Math.sin(startLeftBankRad) * hw;
+    const midBankLift = Math.sin(midLeftBankRad) * hw;
+    const endBankLift = Math.sin(endLeftBankRad) * hw;
+    const hasElevation =
+      Math.abs(deltaY) > 1e-4 ||
+      Math.abs(peakHeight) > 1e-4 ||
+      Math.abs(bankRad) > 1e-4 ||
+      Math.abs(startLeftBankRad) > 1e-4 ||
+      Math.abs(endLeftBankRad) > 1e-4;
     const segments =
-      piece.kind === 'hill' ? 12 : piece.kind === 'ramp' ? 10 : 2;
-    const deltaY = piece.kind === 'ramp' ? (piece.deltaY ?? 0.45) : 0;
-    const peakHeight = piece.kind === 'hill' ? (piece.peakHeight ?? 0.35) : 0;
+      slopeProfile === 'launch_quarter'
+        ? 14
+        : slopeProfile === 'hill'
+          ? 12
+          : hasElevation
+            ? 12
+            : 2;
 
-    const evalY = (t: number): number => {
-      if (piece.kind === 'ramp') {
-        const s = t * t * (3 - 2 * t);
-        return deltaY * s;
-      }
-      if (piece.kind === 'hill') {
-        return peakHeight * Math.sin(Math.PI * t);
-      }
-      return 0;
-    };
+    const evalY = (t: number): number =>
+      evalTrackY(t, deltaY, peakHeight, slopeProfile);
 
     const leftPts: Vec3Tuple[] = [];
     const rightPts: Vec3Tuple[] = [];
@@ -693,14 +845,19 @@ export function buildModularPiece(
       const t = i / segments;
       const z = -t * length;
       const y = evalY(t);
-      leftPts.push(W([-hw, y, z]));
-      rightPts.push(W([hw, y, z]));
+      const bankLift = evalBankLift(t, startBankLift, midBankLift, endBankLift);
+      leftPts.push(W([-hw, y + bankLift, z]));
+      rightPts.push(W([hw, y - bankLift, z]));
     }
 
     const leftOut = WDir(-1, 0);
     const rightOut = WDir(1, 0);
     const backOut = WDir(0, 1);
     const frontOut = WDir(0, -1);
+
+    const { leftH, rightH, backH, frontH } = resolvePieceRailHeights(piece);
+    const hasSkirt = thickness > 0.001;
+    const emitBottomCap = hasSkirt && piece.bottomCap !== false;
 
     for (let i = 0; i < segments; i++) {
       pushQuad(
@@ -712,32 +869,49 @@ export function buildModularPiece(
         surface,
         true
       );
-      addEdgeSkirt(
-        skirtTriangles,
-        leftPts[i + 1],
-        leftPts[i],
-        leftOut[0],
-        leftOut[1],
-        thickness
-      );
-      addEdgeSkirt(
-        skirtTriangles,
-        rightPts[i],
-        rightPts[i + 1],
-        rightOut[0],
-        rightOut[1],
-        thickness
-      );
+      if (hasSkirt) {
+        addEdgeSkirt(
+          skirtTriangles,
+          leftPts[i + 1],
+          leftPts[i],
+          leftOut[0],
+          leftOut[1],
+          thickness
+        );
+        addEdgeSkirt(
+          skirtTriangles,
+          rightPts[i],
+          rightPts[i + 1],
+          rightOut[0],
+          rightOut[1],
+          thickness
+        );
+        if (emitBottomCap) {
+          // Solid underside cap connecting across the bottom of the skirt edges
+          pushQuad(
+            skirtTriangles,
+            [leftPts[i][0], leftPts[i][1] - thickness, leftPts[i][2]],
+            [
+              leftPts[i + 1][0],
+              leftPts[i + 1][1] - thickness,
+              leftPts[i + 1][2],
+            ],
+            [
+              rightPts[i + 1][0],
+              rightPts[i + 1][1] - thickness,
+              rightPts[i + 1][2],
+            ],
+            [rightPts[i][0], rightPts[i][1] - thickness, rightPts[i][2]],
+            'oob',
+            false
+          );
+        }
+      }
     }
 
     // Emit canonical curb segments along active edges so compileHole can stitch
     // them seamlessly across adjacent polygons, ramps, splines, and green pads!
-    const hasLeft = piece.bumperLeft ?? piece.kind !== 'bridge';
-    const hasRight = piece.bumperRight ?? piece.kind !== 'bridge';
-    const hasBack = Boolean(piece.bumperBack);
-    const hasFront = Boolean(piece.bumperFront);
-
-    if (hasLeft) {
+    if (leftH > 0.001) {
       for (let i = 0; i < segments; i++) {
         pushCurbSegment(
           curbSegments,
@@ -746,12 +920,12 @@ export function buildModularPiece(
           leftOut[0],
           leftOut[1],
           bumperW,
-          bumperH,
+          leftH,
           bumperMat
         );
       }
     }
-    if (hasRight) {
+    if (rightH > 0.001) {
       for (let i = 0; i < segments; i++) {
         pushCurbSegment(
           curbSegments,
@@ -760,12 +934,12 @@ export function buildModularPiece(
           rightOut[0],
           rightOut[1],
           bumperW,
-          bumperH,
+          rightH,
           bumperMat
         );
       }
     }
-    if (hasBack) {
+    if (backH > 0.001) {
       pushCurbSegment(
         curbSegments,
         leftPts[0],
@@ -773,9 +947,11 @@ export function buildModularPiece(
         backOut[0],
         backOut[1],
         bumperW,
-        bumperH,
+        backH,
         bumperMat
       );
+    }
+    if (hasSkirt) {
       addEdgeSkirt(
         skirtTriangles,
         leftPts[0],
@@ -785,7 +961,7 @@ export function buildModularPiece(
         thickness
       );
     }
-    if (hasFront) {
+    if (frontH > 0.001) {
       pushCurbSegment(
         curbSegments,
         rightPts[segments],
@@ -793,9 +969,21 @@ export function buildModularPiece(
         frontOut[0],
         frontOut[1],
         bumperW,
-        bumperH,
+        frontH,
         bumperMat
       );
+    }
+    if (slopeProfile === 'launch_quarter' && deltaY > 0.05) {
+      // Seal the front face underneath a raised launch-jump ramp lip
+      addEdgeSkirt(
+        skirtTriangles,
+        rightPts[segments],
+        leftPts[segments],
+        frontOut[0],
+        frontOut[1],
+        Math.max(thickness, deltaY + 0.15)
+      );
+    } else if (hasSkirt) {
       addEdgeSkirt(
         skirtTriangles,
         rightPts[segments],
@@ -815,16 +1003,42 @@ export function buildModularPiece(
         width,
       }
     );
-  } else if (piece.kind === 'curve') {
+  } else if (isCurvedTrack) {
     const width = piece.width ?? 1.8;
     const hw = width * 0.5;
-    const radius = Math.max(hw + 0.35, piece.radius ?? 2.4);
-    const angleDeg = piece.angleDeg ?? 90;
+    const angleDeg = rawAngleDeg;
     const sign = angleDeg >= 0 ? 1 : -1;
     const absRad = (Math.abs(angleDeg) * Math.PI) / 180;
-    const segments = Math.max(8, Math.ceil(Math.abs(angleDeg) / 7.5));
+    const minRadius = hw + 0.35;
+    // When `length` is provided on a Track segment, sweep gently over that exact arc
+    // length (`radius = length / absRad`), expanding only to `minRadius` when needed
+    // to complete a tight/high-degree arc cleanly without self-intersection!
+    const rawRadius =
+      piece.length !== undefined
+        ? piece.length / Math.max(1e-4, absRad)
+        : (piece.radius ?? 2.4);
+    const radius = Math.max(minRadius, rawRadius);
+    const arcLen = radius * absRad;
+    const slopeProfile: SlopeProfileKind =
+      piece.slopeProfile ?? (piece.kind === 'hill' ? 'hill' : 'smooth');
+    const segments = Math.min(
+      72,
+      Math.max(
+        slopeProfile === 'launch_quarter' ? 14 : 8,
+        Math.ceil(Math.abs(angleDeg) / 7.5),
+        Math.ceil(arcLen / 0.45)
+      )
+    );
     const bankRad = ((piece.bankDeg ?? 0) * Math.PI) / 180;
+    const midLeftBankRad = sign > 0 ? bankRad : -bankRad;
+    const startLeftBankRad = options?.startLeftBankRad ?? midLeftBankRad;
+    const endLeftBankRad = options?.endLeftBankRad ?? midLeftBankRad;
+    const startBankLift = Math.sin(startLeftBankRad) * hw;
+    const midBankLift = Math.sin(midLeftBankRad) * hw;
+    const endBankLift = Math.sin(endLeftBankRad) * hw;
     const deltaY = piece.deltaY ?? 0;
+    const peakHeight =
+      piece.peakHeight ?? (slopeProfile === 'hill' ? 0.35 : 0);
 
     const cx = sign * radius;
     const leftPts: Vec3Tuple[] = [];
@@ -837,8 +1051,8 @@ export function buildModularPiece(
       const theta = t * absRad;
       const rx = -sign * Math.cos(theta);
       const rz = -Math.sin(theta);
-      const bankLift = Math.sin(Math.PI * t) * Math.sin(bankRad) * hw;
-      const elevY = deltaY * (t * t * (3 - 2 * t));
+      const bankLift = evalBankLift(t, startBankLift, midBankLift, endBankLift);
+      const elevY = evalTrackY(t, deltaY, peakHeight, slopeProfile);
 
       const innerR = radius - hw;
       const outerR = radius + hw;
@@ -847,12 +1061,16 @@ export function buildModularPiece(
       const rxp = sign > 0 ? cx + rx * innerR : cx + rx * outerR;
       const rzp = sign > 0 ? rz * innerR : rz * outerR;
 
-      const ly = elevY + (sign > 0 ? bankLift : -bankLift);
-      const ry = elevY + (sign > 0 ? -bankLift : bankLift);
+      const ly = elevY + bankLift;
+      const ry = elevY - bankLift;
 
       leftPts.push(W([lx, ly, lz]));
       rightPts.push(W([rxp, ry, rzp]));
     }
+
+    const { leftH, rightH, backH, frontH } = resolvePieceRailHeights(piece);
+    const hasSkirt = thickness > 0.001;
+    const emitBottomCap = hasSkirt && piece.bottomCap !== false;
 
     for (let i = 0; i < segments; i++) {
       pushQuad(
@@ -872,30 +1090,47 @@ export function buildModularPiece(
       leftSegOuts.push(lOut);
       rightSegOuts.push(rOut);
 
-      addEdgeSkirt(
-        skirtTriangles,
-        leftPts[i + 1],
-        leftPts[i],
-        lOut[0],
-        lOut[1],
-        thickness
-      );
-      addEdgeSkirt(
-        skirtTriangles,
-        rightPts[i],
-        rightPts[i + 1],
-        rOut[0],
-        rOut[1],
-        thickness
-      );
+      if (hasSkirt) {
+        addEdgeSkirt(
+          skirtTriangles,
+          leftPts[i + 1],
+          leftPts[i],
+          lOut[0],
+          lOut[1],
+          thickness
+        );
+        addEdgeSkirt(
+          skirtTriangles,
+          rightPts[i],
+          rightPts[i + 1],
+          rOut[0],
+          rOut[1],
+          thickness
+        );
+        if (emitBottomCap) {
+          // Solid underside cap connecting across the bottom of the inner & outer skirts
+          pushQuad(
+            skirtTriangles,
+            [leftPts[i][0], leftPts[i][1] - thickness, leftPts[i][2]],
+            [
+              leftPts[i + 1][0],
+              leftPts[i + 1][1] - thickness,
+              leftPts[i + 1][2],
+            ],
+            [
+              rightPts[i + 1][0],
+              rightPts[i + 1][1] - thickness,
+              rightPts[i + 1][2],
+            ],
+            [rightPts[i][0], rightPts[i][1] - thickness, rightPts[i][2]],
+            'oob',
+            false
+          );
+        }
+      }
     }
 
-    const hasLeftBumper =
-      sign > 0 ? (piece.bumperOuter ?? true) : (piece.bumperInner ?? true);
-    const hasRightBumper =
-      sign > 0 ? (piece.bumperInner ?? true) : (piece.bumperOuter ?? true);
-
-    if (hasLeftBumper) {
+    if (leftH > 0.001) {
       for (let i = 0; i < segments; i++) {
         pushCurbSegment(
           curbSegments,
@@ -904,12 +1139,12 @@ export function buildModularPiece(
           leftSegOuts[i][0],
           leftSegOuts[i][1],
           bumperW,
-          bumperH,
+          leftH,
           bumperMat
         );
       }
     }
-    if (hasRightBumper) {
+    if (rightH > 0.001) {
       for (let i = 0; i < segments; i++) {
         pushCurbSegment(
           curbSegments,
@@ -918,10 +1153,69 @@ export function buildModularPiece(
           rightSegOuts[i][0],
           rightSegOuts[i][1],
           bumperW,
-          bumperH,
+          rightH,
           bumperMat
         );
       }
+    }
+    const isClosedRing =
+      Math.abs(Math.abs(angleDeg) - 360) < 0.5 &&
+      Math.abs(deltaY) < 1e-4 &&
+      Math.abs(peakHeight) < 1e-4;
+    const backOut = WDir(0, 1);
+    const endOut = WDir(sign * Math.sin(absRad), -Math.cos(absRad));
+    if (backH > 0.001) {
+      pushCurbSegment(
+        curbSegments,
+        leftPts[0],
+        rightPts[0],
+        backOut[0],
+        backOut[1],
+        bumperW,
+        backH,
+        bumperMat
+      );
+    }
+    if (hasSkirt && !isClosedRing) {
+      addEdgeSkirt(
+        skirtTriangles,
+        leftPts[0],
+        rightPts[0],
+        backOut[0],
+        backOut[1],
+        thickness
+      );
+    }
+    if (frontH > 0.001) {
+      pushCurbSegment(
+        curbSegments,
+        rightPts[segments],
+        leftPts[segments],
+        endOut[0],
+        endOut[1],
+        bumperW,
+        frontH,
+        bumperMat
+      );
+    }
+    if (slopeProfile === 'launch_quarter' && deltaY > 0.05) {
+      addEdgeSkirt(
+        skirtTriangles,
+        rightPts[segments],
+        leftPts[segments],
+        endOut[0],
+        endOut[1],
+        Math.max(thickness, deltaY + 0.15)
+      );
+    } else if (hasSkirt && !isClosedRing) {
+      addEdgeSkirt(
+        skirtTriangles,
+        rightPts[segments],
+        leftPts[segments],
+        endOut[0],
+        endOut[1],
+        thickness
+      );
     }
 
     const endX = cx - sign * Math.cos(absRad) * radius;
@@ -930,7 +1224,7 @@ export function buildModularPiece(
       { name: 'entry', position: W([0, 0, 0]), yawDeg: piece.yawDeg, width },
       {
         name: 'exit',
-        position: W([endX, deltaY, endZ]),
+        position: W([endX, evalTrackY(1, deltaY, peakHeight, slopeProfile), endZ]),
         yawDeg: piece.yawDeg - angleDeg,
         width,
       }
@@ -949,17 +1243,31 @@ export function buildModularPiece(
     }
 
     const openEdgeSet = new Set(piece.openEdges ?? []);
+    const hasPadSkirt = thickness > 0.001;
+    const emitPadBottom = hasPadSkirt && piece.bottomCap !== false;
+    const centerBot: Vec3Tuple = [center[0], center[1] - thickness, center[2]];
 
     for (let i = 0; i < sides; i++) {
       const next = (i + 1) % sides;
       pushTri(surfaceTriangles, center, ring[next], ring[i], surface, true);
+      if (emitPadBottom) {
+        // Solid underside cap connecting across the bottom of the green pad skirt
+        pushTri(
+          skirtTriangles,
+          centerBot,
+          [ring[i][0], ring[i][1] - thickness, ring[i][2]],
+          [ring[next][0], ring[next][1] - thickness, ring[next][2]],
+          'oob',
+          false
+        );
+      }
 
       const mx = (ring[i][0] + ring[next][0]) * 0.5 - center[0];
       const mz = (ring[i][2] + ring[next][2]) * 0.5 - center[2];
       const mlen = Math.hypot(mx, mz) || 1;
       const out: [number, number] = [mx / mlen, mz / mlen];
       const isOpen = openEdgeSet.has(i);
-      const hasCurb = (piece.bumperOuter ?? true) && !isOpen;
+      const hasCurb = (piece.bumperOuter ?? true) && !isOpen && bumperH > 0.001;
       if (hasCurb) {
         pushCurbSegment(
           curbSegments,
@@ -971,8 +1279,20 @@ export function buildModularPiece(
           bumperH,
           bumperMat
         );
+      } else if (isOpen) {
+        pushCurbSegment(
+          curbSegments,
+          ring[i],
+          ring[next],
+          out[0],
+          out[1],
+          bumperW,
+          bumperH,
+          bumperMat
+        );
+        curbSegments[curbSegments.length - 1].virtualOpen = true;
       }
-      if (!isOpen) {
+      if (!isOpen && hasPadSkirt) {
         addEdgeSkirt(skirtTriangles, ring[i], ring[next], out[0], out[1], thickness);
       }
     }

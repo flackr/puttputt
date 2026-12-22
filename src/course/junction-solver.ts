@@ -41,6 +41,8 @@ export interface CurbCutout {
   y: number;
   /** True when opened by a zero-thickness half-pipe/tube so parent vertical cliff skirts remain solid */
   preserveSkirt?: boolean;
+  /** True when only removing an internal end-cap skirt partition across a joined open doorway (never cuts curbs) */
+  skirtOnly?: boolean;
 }
 
 export interface HalfPlane2D {
@@ -63,6 +65,10 @@ export interface PlaneClipZone {
   inwardDir?: [number, number];
   /** Half-width of the entry corridor perpendicular to inwardDir so curving/spiral ramps never clip their far loop. */
   halfWidth?: number;
+  /** Max distance behind `center` along `-inwardDir` affected by this clip (prevents tight 270° loops from clipping their opposite end). */
+  maxBehind?: number;
+  /** Max distance ahead of `center` along `+inwardDir` affected by this clip. */
+  maxAhead?: number;
   /**
    * When clipping against a convex curved parent wall, holds each outward wall plane.
    * Keeps the UNION of outward half-planes (`d_k >= 0` for at least one k) and removes
@@ -94,6 +100,8 @@ export interface HeightBlendZone {
   halfWidth?: number;
   /** Max vertical distance from targetY affected by this blend (prevents upper stories of 360° spirals from dropping to entry height). */
   maxDeltaY?: number;
+  /** Max signed distance behind the mating plane affected by this blend (prevents upper stories looping behind the parent wall from being pulled down). */
+  maxBehind?: number;
   blendDist: number;
   center: Vec3Tuple;
   radius: number;
@@ -115,14 +123,24 @@ function pushUpwardTri(
   a: Vec3Tuple,
   b: Vec3Tuple,
   c: Vec3Tuple,
-  material: SurfaceMaterialId
+  material: SurfaceMaterialId,
+  bottomSkirtList?: PhysicsTriangle[],
+  bottomThickness = 0
 ): void {
   const n = computeNormal(a, b, c);
   if (Math.abs(n[1]) < 1e-5) return;
-  if (n[1] >= 0) {
-    pushTri(list, a, b, c, material, true);
-  } else {
-    pushTri(list, a, c, b, material, true);
+  const p1 = n[1] >= 0 ? b : c;
+  const p2 = n[1] >= 0 ? c : b;
+  pushTri(list, a, p1, p2, material, true);
+  if (bottomSkirtList && bottomThickness > 0.001) {
+    pushTri(
+      bottomSkirtList,
+      [a[0], a[1] - bottomThickness, a[2]],
+      [p2[0], p2[1] - bottomThickness, p2[2]],
+      [p1[0], p1[1] - bottomThickness, p1[2]],
+      'oob',
+      false
+    );
   }
 }
 
@@ -544,6 +562,29 @@ export function resolveHoleJunctions(
   let wallBranchCount = 0;
 
   const matchedEndIndices = new Set<number>();
+  // Track transitive connected track components via Union-Find so multi-story spirals
+  // & overpasses (even with intermediate bridge pieces) never snap down onto lower levels.
+  const ufParent = new Map<string, string>();
+  const findRoot = (id: string): string => {
+    let cur = id;
+    while (ufParent.has(cur) && ufParent.get(cur) !== cur) {
+      cur = ufParent.get(cur)!;
+    }
+    let node = id;
+    while (ufParent.has(node) && ufParent.get(node) !== cur) {
+      const next = ufParent.get(node)!;
+      ufParent.set(node, cur);
+      node = next;
+    }
+    return cur;
+  };
+  const unionOwners = (a: string, b: string): void => {
+    const ra = findRoot(a);
+    const rb = findRoot(b);
+    if (ra !== rb) ufParent.set(ra, rb);
+  };
+  const sameComponent = (a: string, b: string): boolean =>
+    findRoot(a) === findRoot(b);
 
   // --- Stage 1: Angled End-to-End Socket Miter Joins ---
   for (let i = 0; i < openEnds.length; i++) {
@@ -560,10 +601,13 @@ export function resolveHoleJunctions(
         rawA.center[2] - rawB.center[2]
       );
       const distY = Math.abs(rawA.center[1] - rawB.center[1]);
-      if (distXZ > 0.25 || distY > 1.5) continue;
+      const alreadyLinked = sameComponent(rawA.ownerId, rawB.ownerId);
+      const maxStage1Y = alreadyLinked ? 0.25 : 0.72;
+      if (distXZ > 0.25 || distY > maxStage1Y) continue;
 
       matchedEndIndices.add(i);
       matchedEndIndices.add(j);
+      unionOwners(rawA.ownerId, rawB.ownerId);
 
       // Prefer the flat segment as reference A so raised/sloped spline B blends smoothly onto A!
       const endA = rawB.isFlat && !rawA.isFlat ? rawB : rawA;
@@ -591,12 +635,51 @@ export function resolveHoleJunctions(
           targetY: flatY,
           inwardDir: vB,
           halfWidth: endB.width * 0.5 + 0.55,
-          maxDeltaY: Math.max(0.65, distY + 0.45),
+          maxDeltaY: Math.max(0.32, distY + 0.26),
+          maxBehind: Math.max(0.45, endB.width * 0.55),
           blendDist: stage1BlendDist,
           center: [endA.center[0], flatY, endA.center[2]],
           radius: Math.max(stage1BlendDist + endB.width * 1.4, 3.6),
         });
       }
+
+      // Remove internal end-cap skirt partitions across the mated open doorway
+      // (preserve exposed shoulder skirts if one track is wider than the other!)
+      const sharedHW = Math.min(endA.width, endB.width) * 0.5;
+      const lxA = endA.outDir[1];
+      const lzA = -endA.outDir[0];
+      cutouts.push({
+        ownerId: endA.ownerId,
+        a: [
+          endA.center[0] + lxA * sharedHW,
+          endA.center[1],
+          endA.center[2] + lzA * sharedHW,
+        ],
+        b: [
+          endA.center[0] - lxA * sharedHW,
+          endA.center[1],
+          endA.center[2] - lzA * sharedHW,
+        ],
+        y: endA.center[1],
+        skirtOnly: true,
+      });
+      const lxB = endB.outDir[1];
+      const lzB = -endB.outDir[0];
+      cutouts.push({
+        ownerId: endB.ownerId,
+        a: [
+          endB.center[0] + lxB * sharedHW,
+          endB.center[1],
+          endB.center[2] + lzB * sharedHW,
+        ],
+        b: [
+          endB.center[0] - lxB * sharedHW,
+          endB.center[1],
+          endB.center[2] - lzB * sharedHW,
+        ],
+        y: endB.center[1],
+        skirtOnly: true,
+      });
 
       if (Math.abs(sinAng) <= 0.04 || cosAng <= -0.25) break;
 
@@ -631,9 +714,25 @@ export function resolveHoleJunctions(
         const M = inter.point;
 
         if (inter.tA > 0.01 && inter.tB > 0.01) {
-          // OUTSIDE of the bend: extend ground wedge + outer wall + outer skirt at flatY!
-          pushUpwardTri(addedSurfaceTriangles, ptA, M, flatCenterA, endA.surface);
-          pushUpwardTri(addedSurfaceTriangles, M, ptB, flatCenterA, endB.surface);
+          // OUTSIDE of the bend: extend ground wedge + outer wall + outer skirt + underside at flatY!
+          pushUpwardTri(
+            addedSurfaceTriangles,
+            ptA,
+            M,
+            flatCenterA,
+            endA.surface,
+            addedSkirtTriangles,
+            endA.thickness
+          );
+          pushUpwardTri(
+            addedSurfaceTriangles,
+            M,
+            ptB,
+            flatCenterA,
+            endB.surface,
+            addedSkirtTriangles,
+            endB.thickness
+          );
           if (endA.thickness > 0.001) {
             addEdgeSkirt(
               addedSkirtTriangles,
@@ -695,15 +794,23 @@ export function resolveHoleJunctions(
             y: flatY,
           });
           // Slice off B's acute inner floor AND stone skirt behind A's end plane
+          // Center vertically on endB's pre-blend entry height so upper levels of
+          // compact 270°–360° spirals are never clipped by a ground-level miter plane!
+          const halfCrossSlopeB =
+            0.5 * Math.abs(endB.leftPt[1] - endB.rightPt[1]);
           groundClips.push({
             ownerId: endB.ownerId,
             px: flatCenterA[0],
             pz: flatCenterA[2],
             nx: uA[0],
             nz: uA[1],
-            center: flatCenterA,
-            radius: Math.max(endA.width, endB.width) * 1.65,
-            maxDeltaY: Math.max(0.85, distY + 0.75),
+            center: [flatCenterA[0], endB.center[1], flatCenterA[2]],
+            radius: Math.max(endA.width, endB.width) * 1.15,
+            maxDeltaY: Math.max(0.28, halfCrossSlopeB + 0.22),
+            inwardDir: vB,
+            halfWidth: endB.width * 0.5 + 0.18,
+            maxBehind: Math.max(endA.width, endB.width) * 0.65,
+            maxAhead: Math.max(endA.width, endB.width) * 0.75,
           });
           // Bridge the non-overlapping outside-of-A corner wedge (ptA -> M -> crossOnA) at flatY
           const crossOnA = intersectLinesXZ(
@@ -719,7 +826,9 @@ export function resolveHoleJunctions(
               ptA,
               M,
               crossOnA.point,
-              endB.surface
+              endB.surface,
+              addedSkirtTriangles,
+              endB.thickness
             );
             if (endB.thickness > 0.001) {
               addEdgeSkirt(
@@ -795,12 +904,16 @@ export function resolveHoleJunctions(
       );
       if (proj.distSq > maxXZDistSq) continue;
       const dy = Math.abs(proj.proj[1] - endB.center[1]);
-      if (dy > 2.5) continue;
+      // Prevent elevated 270°/360° arcs & overpasses from snapping back down onto
+      // a lower track (especially the same source piece they already connect to!).
+      const alreadyLinked = sameComponent(endB.ownerId, seg.ownerId);
+      const maxWallDY = alreadyLinked ? 0.25 : 0.72;
+      if (dy > maxWallDY) continue;
 
       const outDot = vB[0] * seg.out[0] + vB[1] * seg.out[1];
       if (outDot <= 0.22) continue;
 
-      const score = proj.distSq + 0.04 * dy * dy;
+      const score = proj.distSq + 0.25 * dy * dy;
       if (score < bestScore) {
         bestScore = score;
         bestWall = seg;
@@ -809,6 +922,7 @@ export function resolveHoleJunctions(
     }
 
     if (!bestWall || !bestWall.ownerId) continue;
+    unionOwners(endB.ownerId, bestWall.ownerId);
 
     // Collect the connected parent wall polyline so curved AND sloped parent splines
     // match elevation continuously across the entire doorway width!
@@ -880,6 +994,7 @@ export function resolveHoleJunctions(
     let blendedLeftB: Vec3Tuple = [...endB.leftPt];
     let blendedRightB: Vec3Tuple = [...endB.rightPt];
 
+    const maxProtrudeBehind = Math.max(0, -rawDLeftWall, -rawDRightWall);
     if (needsBranchBlend) {
       const branchBlendDist = Math.min(
         6.0,
@@ -899,7 +1014,8 @@ export function resolveHoleJunctions(
         signedDistFn: chainEval.signedDist,
         inwardDir: vB,
         halfWidth: endB.width * 0.5 + 0.55,
-        maxDeltaY: Math.max(0.65, deltaY + 0.45),
+        maxDeltaY: Math.max(0.32, deltaY + 0.26),
+        maxBehind: maxProtrudeBehind + 0.35,
         blendDist: branchBlendDist,
         center: wallCenter,
         radius: Math.max(branchBlendDist + endB.width * 1.6, 3.8),
@@ -938,6 +1054,14 @@ export function resolveHoleJunctions(
         preserveSkirt: endB.thickness <= 0.01,
       });
     }
+    // Also remove endB's internal open-end skirt partition right at the joined doorway
+    cutouts.push({
+      ownerId: endB.ownerId,
+      a: blendedLeftB,
+      b: blendedRightB,
+      y: (blendedLeftB[1] + blendedRightB[1]) * 0.5,
+      skirtOnly: true,
+    });
 
     // 3. Exact bridge ground & wall extension on the obtuse side(s); trim acute side(s) cleanly!
     const dLeftWall = chainEval.signedDist(blendedLeftB[0], blendedLeftB[2]);
@@ -958,7 +1082,9 @@ export function resolveHoleJunctions(
               blendedLeftB,
               doorwayChain[k],
               doorwayChain[k + 1],
-              endB.surface
+              endB.surface,
+              addedSkirtTriangles,
+              endB.thickness
             );
           }
           pushUpwardTri(
@@ -966,7 +1092,9 @@ export function resolveHoleJunctions(
             blendedLeftB,
             doorwayChain[doorwayChain.length - 1],
             blendedRightB,
-            endB.surface
+            endB.surface,
+            addedSkirtTriangles,
+            endB.thickness
           );
         }
       }
@@ -987,7 +1115,9 @@ export function resolveHoleJunctions(
             blendedLeftB,
             leftChain[k],
             leftChain[k + 1],
-            endB.surface
+            endB.surface,
+            addedSkirtTriangles,
+            endB.thickness
           );
         }
       }
@@ -1005,7 +1135,9 @@ export function resolveHoleJunctions(
             blendedRightB,
             rightChain[k + 1],
             rightChain[k],
-            endB.surface
+            endB.surface,
+            addedSkirtTriangles,
+            endB.thickness
           );
         }
       }
@@ -1028,7 +1160,9 @@ export function resolveHoleJunctions(
             blendedLeftB,
             leftChain[k],
             leftChain[k + 1],
-            endB.surface
+            endB.surface,
+            addedSkirtTriangles,
+            endB.thickness
           );
         }
       }
@@ -1046,7 +1180,9 @@ export function resolveHoleJunctions(
             blendedRightB,
             rightChain[k + 1],
             rightChain[k],
-            endB.surface
+            endB.surface,
+            addedSkirtTriangles,
+            endB.thickness
           );
         }
       }
@@ -1097,11 +1233,8 @@ export function resolveHoleJunctions(
     handleBranchWall(hitRight, blendedRightB, rightOutB, endB.hasRightWall);
 
     // 4. Slice off ANY acute floor AND stone skirt of endB extending past wall into parent!
-    const clipMaxDeltaY = Math.max(0.85, deltaY + 0.75);
-    const clipRadius = Math.max(2.6, endB.width * 1.9);
-    // If parent wall bows convexly outward toward endB, subtract the exact convex
-    // parent region (UNION of outward half-planes) so branch floor, curbs, and skirts
-    // stay 100% intact right up to the curved parent wall without tangent over-clipping!
+    //    Skip emitting a clip plane completely when endB sits flush/outside a flat wall
+    //    (prevents raised 270°–360° spiral ramps from ever having their upper deck clipped!).
     let maxBulgeOut = 0;
     let isConvexCurve = doorwayChain.length > 2;
     const convexPlanes: HalfPlane2D[] = [];
@@ -1112,49 +1245,70 @@ export function resolveHoleJunctions(
         (v[2] - hitLeft.point[2]) * nChordZ;
       if (bulge > maxBulgeOut) maxBulgeOut = bulge;
     }
-    if (isConvexCurve && maxBulgeOut > 0.005) {
-      for (let k = 0; k + 1 < doorwayChain.length; k++) {
-        const a = doorwayChain[k];
-        const b = doorwayChain[k + 1];
-        const sdx = b[0] - a[0];
-        const sdz = b[2] - a[2];
-        const sLen = Math.hypot(sdx, sdz);
-        if (sLen < 1e-4) continue;
-        let snx = -sdz / sLen;
-        let snz = sdx / sLen;
-        if (snx * nChordX + snz * nChordZ < 0) {
-          snx = -snx;
-          snz = -snz;
-        }
-        // Verify convexity: all other chain vertices must sit on the inward (<= 0) side
-        for (let m = 0; m < doorwayChain.length; m++) {
-          const vm = doorwayChain[m];
-          const d = (vm[0] - a[0]) * snx + (vm[2] - a[2]) * snz;
-          if (d > 0.015) {
-            isConvexCurve = false;
-            break;
-          }
-        }
-        if (!isConvexCurve) break;
-        convexPlanes.push({ px: a[0], pz: a[2], nx: snx, nz: snz });
-      }
-    } else {
-      isConvexCurve = false;
-    }
+    const protrudesPastWall =
+      rawDLeftWall < -0.005 || rawDRightWall < -0.005 || maxBulgeOut > 0.005;
 
-    groundClips.push({
-      ownerId: endB.ownerId,
-      px: hitLeft.point[0],
-      pz: hitLeft.point[2],
-      nx: nChordX,
-      nz: nChordZ,
-      center: wallCenter,
-      radius: clipRadius,
-      maxDeltaY: clipMaxDeltaY,
-      inwardDir: vB,
-      halfWidth: endB.width * 0.5 + 0.55,
-      ...(isConvexCurve && convexPlanes.length >= 2 ? { convexPlanes } : {}),
-    });
+    if (protrudesPastWall) {
+      // Ground clips run BEFORE heightBlends, so center vertically on endB's pre-blend
+      // entry height with a tight vertical window so upper spiral levels stay 100% intact.
+      const halfCrossSlope = 0.5 * Math.abs(endB.leftPt[1] - endB.rightPt[1]);
+      const clipMaxDeltaY = Math.max(0.28, halfCrossSlope + 0.22);
+      const maxProtrude = Math.max(maxProtrudeBehind, maxBulgeOut);
+      const halfSpanAlong = 0.5 * Math.abs(hitRight.tA - hitLeft.tA);
+      const alongReach = Math.max(maxProtrude, halfSpanAlong);
+      const clipRadius = Math.max(
+        1.0,
+        endB.width * 0.75 + alongReach + 0.45
+      );
+      // If parent wall bows convexly outward toward endB, subtract the exact convex
+      // parent region (UNION of outward half-planes) so branch floor, curbs, and skirts
+      // stay 100% intact right up to the curved parent wall without tangent over-clipping!
+      if (isConvexCurve && maxBulgeOut > 0.005) {
+        for (let k = 0; k + 1 < doorwayChain.length; k++) {
+          const a = doorwayChain[k];
+          const b = doorwayChain[k + 1];
+          const sdx = b[0] - a[0];
+          const sdz = b[2] - a[2];
+          const sLen = Math.hypot(sdx, sdz);
+          if (sLen < 1e-4) continue;
+          let snx = -sdz / sLen;
+          let snz = sdx / sLen;
+          if (snx * nChordX + snz * nChordZ < 0) {
+            snx = -snx;
+            snz = -snz;
+          }
+          // Verify convexity: all other chain vertices must sit on the inward (<= 0) side
+          for (let m = 0; m < doorwayChain.length; m++) {
+            const vm = doorwayChain[m];
+            const d = (vm[0] - a[0]) * snx + (vm[2] - a[2]) * snz;
+            if (d > 0.015) {
+              isConvexCurve = false;
+              break;
+            }
+          }
+          if (!isConvexCurve) break;
+          convexPlanes.push({ px: a[0], pz: a[2], nx: snx, nz: snz });
+        }
+      } else {
+        isConvexCurve = false;
+      }
+
+      groundClips.push({
+        ownerId: endB.ownerId,
+        px: hitLeft.point[0],
+        pz: hitLeft.point[2],
+        nx: nChordX,
+        nz: nChordZ,
+        center: [wallCenter[0], endB.center[1], wallCenter[2]],
+        radius: clipRadius,
+        maxDeltaY: clipMaxDeltaY,
+        inwardDir: vB,
+        halfWidth: endB.width * 0.5 + 0.18,
+        maxBehind: alongReach + 0.3,
+        maxAhead: alongReach + 0.6,
+        ...(isConvexCurve && convexPlanes.length >= 2 ? { convexPlanes } : {}),
+      });
+    }
 
     wallBranchCount++;
   }
@@ -1192,6 +1346,7 @@ function evalBlendedY(
     ? blend.signedDistFn(x, z)
     : (x - blend.px) * blend.nx + (z - blend.pz) * blend.nz;
   if (dPlane >= blend.blendDist) return y;
+  if (blend.maxBehind !== undefined && dPlane < -blend.maxBehind) return y;
   const targetY = blend.targetYFn ? blend.targetYFn(x, z) : blend.targetY;
   if (
     blend.maxDeltaY !== undefined &&
@@ -1386,9 +1541,12 @@ export function applyHeightBlendsToOwner(
       const minY = Math.min(tri.a[1], tri.b[1], tri.c[1]);
       const maxY = Math.max(tri.a[1], tri.b[1], tri.c[1]);
       const ySpan = Math.max(1e-4, maxY - minY);
+      const isBottomCap = tri.normal[1] < -0.45;
 
       const adjustSkirtVert = (x: number, y: number, z: number): Vec3Tuple => {
-        const tTop = Math.max(0, Math.min(1, (y - minY) / ySpan));
+        const tTop = isBottomCap
+          ? 0
+          : Math.max(0, Math.min(1, (y - minY) / ySpan));
         const topBlended = evalBlendedY(x, maxY, z, blend);
         const dy = topBlended - maxY;
         // Top edge tracks blended floor; bottom edge stays grounded (or extends down when lowered)
@@ -1458,11 +1616,13 @@ export function applyCurbCutouts(
   segments: readonly CurbSegment[],
   cutouts: readonly CurbCutout[]
 ): CurbSegment[] {
-  if (cutouts.length === 0) return [...segments];
+  const realSegments = segments.filter((s) => !s.virtualOpen);
+  if (cutouts.length === 0) return realSegments;
 
-  let current: CurbSegment[] = [...segments];
+  let current: CurbSegment[] = realSegments;
 
   for (const cut of cutouts) {
+    if (cut.skirtOnly) continue;
     const cdx = cut.b[0] - cut.a[0];
     const cdz = cut.b[2] - cut.a[2];
     const cLen = Math.hypot(cdx, cdz);
@@ -1480,7 +1640,7 @@ export function applyCurbCutouts(
       }
 
       const segY = (seg.p0[1] + seg.p1[1]) * 0.5;
-      if (Math.abs(segY - cut.y) > 0.55) {
+      if (Math.abs(segY - cut.y) > 0.32) {
         nextList.push(seg);
         continue;
       }
@@ -1926,8 +2086,10 @@ export function clipCurbsByHalfPlaneNear(
     if (clip.inwardDir && clip.halfWidth !== undefined) {
       const dAlong = dx * clip.inwardDir[0] + dz * clip.inwardDir[1];
       const dLat = Math.abs(-dx * clip.inwardDir[1] + dz * clip.inwardDir[0]);
-      const allowedHalfW = clip.halfWidth + Math.max(0, dAlong) * 0.45;
-      if (dLat > allowedHalfW || dAlong < -(clip.halfWidth + 0.8)) {
+      const allowedHalfW = clip.halfWidth + Math.max(0, dAlong) * 0.25;
+      const minAlong = -(clip.maxBehind ?? clip.halfWidth + 0.8);
+      const maxAlong = clip.maxAhead ?? Infinity;
+      if (dLat > allowedHalfW || dAlong < minAlong || dAlong > maxAlong) {
         out.push(seg);
         continue;
       }
@@ -2166,7 +2328,9 @@ export function clipTrianglesByHalfPlaneNear(
   maxDeltaY = 0.85,
   convexPlanes?: readonly HalfPlane2D[],
   inwardDir?: [number, number],
-  halfWidth?: number
+  halfWidth?: number,
+  maxBehind?: number,
+  maxAhead?: number
 ): PhysicsTriangle[] {
   const out: PhysicsTriangle[] = [];
   const rSq = radius * radius;
@@ -2178,18 +2342,37 @@ export function clipTrianglesByHalfPlaneNear(
     }
     const cx = (tri.a[0] + tri.b[0] + tri.c[0]) / 3;
     const cz = (tri.a[2] + tri.b[2] + tri.c[2]) / 3;
-    const cy = (tri.a[1] + tri.b[1] + tri.c[1]) / 3;
+    const isBottomCap = includeVertical && tri.normal[1] < -0.45;
+    const refY = includeVertical
+      ? Math.max(tri.a[1], tri.b[1], tri.c[1])
+      : (tri.a[1] + tri.b[1] + tri.c[1]) / 3;
     const dx = cx - center[0];
     const dz = cz - center[2];
-    if (dx * dx + dz * dz > rSq || Math.abs(cy - center[1]) > maxDeltaY) {
+    const yAbove = refY - center[1];
+    const minYAllowed = isBottomCap ? -(maxDeltaY + 0.5) : -maxDeltaY;
+    if (dx * dx + dz * dz > rSq || yAbove > maxDeltaY || yAbove < minYAllowed) {
       out.push(tri);
       continue;
     }
+    const triInCorridor = (
+      px: number,
+      pz: number,
+      inward: [number, number],
+      hw: number,
+      minA: number,
+      maxA: number
+    ): boolean => {
+      const lx = px - center[0];
+      const lz = pz - center[2];
+      const dAlong = lx * inward[0] + lz * inward[1];
+      const dLat = Math.abs(-lx * inward[1] + lz * inward[0]);
+      const allowedHalfW = hw + Math.max(0, dAlong) * 0.25;
+      return dLat <= allowedHalfW && dAlong >= minA && dAlong <= maxA;
+    };
     if (inwardDir && halfWidth !== undefined) {
-      const dAlong = dx * inwardDir[0] + dz * inwardDir[1];
-      const dLat = Math.abs(-dx * inwardDir[1] + dz * inwardDir[0]);
-      const allowedHalfW = halfWidth + Math.max(0, dAlong) * 0.45;
-      if (dLat > allowedHalfW || dAlong < -(halfWidth + 0.8)) {
+      const minAlong = -(maxBehind ?? halfWidth + 0.8);
+      const maxAlong = maxAhead ?? Infinity;
+      if (!triInCorridor(cx, cz, inwardDir, halfWidth, minAlong, maxAlong)) {
         out.push(tri);
         continue;
       }
@@ -2244,7 +2427,7 @@ export function applySkirtCutouts(
         (tri.c[0] - cut.a[0]) * nx + (tri.c[2] - cut.a[2]) * nz
       );
       const maxY = Math.max(tri.a[1], tri.b[1], tri.c[1]);
-      if (dA > 0.1 || dB > 0.1 || dC > 0.1 || Math.abs(maxY - cut.y) > 0.7) {
+      if (dA > 0.1 || dB > 0.1 || dC > 0.1 || Math.abs(maxY - cut.y) > 0.38) {
         nextList.push(tri);
         continue;
       }

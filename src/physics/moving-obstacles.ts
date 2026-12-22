@@ -1,5 +1,6 @@
 import * as THREE from 'three';
 import type {
+  DynamicSurfaceMotion,
   PhysicsTriangle,
   SurfaceMaterialId,
   Vec3Tuple,
@@ -25,21 +26,31 @@ interface BoxPart {
 }
 
 interface PhysicsObstacleEntry {
-  kind: 'rotating_windmill' | 'sliding_gate' | 'pendulum_blocker';
+  kind:
+    | 'rotating_windmill'
+    | 'sliding_gate'
+    | 'pendulum_blocker'
+    | 'rotating_sweeper';
   speed: number;
   phaseOffset: number;
   amplitude: number;
+  rootYawRad: number;
   pivotBasePos: Vec3Tuple;
   rootMat: THREE.Matrix4;
   pivotMat: THREE.Matrix4;
   worldMat: THREE.Matrix4;
+  motion: DynamicSurfaceMotion;
   parts: BoxPart[];
 }
 
 interface AnimatedObstacleVisualEntry {
   root: THREE.Group;
   movingPivot: THREE.Group;
-  kind: 'rotating_windmill' | 'sliding_gate' | 'pendulum_blocker';
+  kind:
+    | 'rotating_windmill'
+    | 'sliding_gate'
+    | 'pendulum_blocker'
+    | 'rotating_sweeper';
   speed: number;
   phaseOffset: number;
   amplitude: number;
@@ -148,13 +159,15 @@ export class MovingObstaclePhysics {
   private readonly scratchAB = new THREE.Vector3();
   private readonly scratchAC = new THREE.Vector3();
   private readonly scratchN = new THREE.Vector3();
+  private readonly scratchPivot = new THREE.Vector3();
 
   constructor(obstacles: readonly ObstacleInstance[]) {
     for (const obs of obstacles) {
       if (
         obs.kind !== 'rotating_windmill' &&
         obs.kind !== 'sliding_gate' &&
-        obs.kind !== 'pendulum_blocker'
+        obs.kind !== 'pendulum_blocker' &&
+        obs.kind !== 'rotating_sweeper'
       ) {
         continue;
       }
@@ -208,10 +221,24 @@ export class MovingObstaclePhysics {
         const [bx, by, bz] = obs.size ?? [0.42, 0.18, 0.16];
         const bobY = -(pivotH - by * 0.5 - 0.02);
         parts.push(createBoxPart(bx, by, bz, 0, bobY, 0, matId));
+      } else if (obs.kind === 'rotating_sweeper') {
+        // Low horizontal rotating crossbar sweeping flush across the green
+        const span = Math.max(0.5, (obs.radius ?? 0.85) * 2);
+        const armH = obs.size?.[1] ?? 0.14;
+        const armD = obs.size?.[2] ?? 0.12;
+        pivotBasePos = [0, armH * 0.5 + 0.015, 0];
+        parts.push(createBoxPart(span, armH, armD, 0, 0, 0, matId));
       }
+
+      const motion: DynamicSurfaceMotion = {
+        linearVel: [0, 0, 0],
+        pivot: [0, 0, 0],
+        angularVel: [0, 0, 0],
+      };
 
       for (const part of parts) {
         for (const tri of part.triangles) {
+          tri.motion = motion;
           this.dynamicTriangles.push(tri);
         }
       }
@@ -221,10 +248,12 @@ export class MovingObstaclePhysics {
         speed,
         phaseOffset,
         amplitude,
+        rootYawRad,
         pivotBasePos,
         rootMat,
         pivotMat: new THREE.Matrix4(),
         worldMat: new THREE.Matrix4(),
+        motion,
         parts,
       });
     }
@@ -243,6 +272,25 @@ export class MovingObstaclePhysics {
       const entry = this.entries[eIdx];
       const phase = elapsedSec * entry.speed + entry.phaseOffset;
 
+      const cosYaw = Math.cos(entry.rootYawRad);
+      const sinYaw = Math.sin(entry.rootYawRad);
+      this.scratchPivot
+        .set(
+          entry.pivotBasePos[0],
+          entry.pivotBasePos[1],
+          entry.pivotBasePos[2]
+        )
+        .applyMatrix4(entry.rootMat);
+      entry.motion.pivot[0] = this.scratchPivot.x;
+      entry.motion.pivot[1] = this.scratchPivot.y;
+      entry.motion.pivot[2] = this.scratchPivot.z;
+      entry.motion.linearVel[0] = 0;
+      entry.motion.linearVel[1] = 0;
+      entry.motion.linearVel[2] = 0;
+      entry.motion.angularVel[0] = 0;
+      entry.motion.angularVel[1] = 0;
+      entry.motion.angularVel[2] = 0;
+
       if (entry.kind === 'rotating_windmill') {
         entry.pivotMat
           .makeRotationZ(phase)
@@ -251,8 +299,13 @@ export class MovingObstaclePhysics {
             entry.pivotBasePos[1],
             entry.pivotBasePos[2]
           );
+        entry.motion.angularVel[0] = sinYaw * entry.speed;
+        entry.motion.angularVel[2] = cosYaw * entry.speed;
       } else if (entry.kind === 'sliding_gate') {
         entry.pivotMat.makeTranslation(Math.sin(phase) * entry.amplitude, 0, 0);
+        const vLocal = Math.cos(phase) * entry.amplitude * entry.speed;
+        entry.motion.linearVel[0] = cosYaw * vLocal;
+        entry.motion.linearVel[2] = -sinYaw * vLocal;
       } else if (entry.kind === 'pendulum_blocker') {
         entry.pivotMat
           .makeRotationZ(Math.sin(phase) * entry.amplitude)
@@ -261,6 +314,18 @@ export class MovingObstaclePhysics {
             entry.pivotBasePos[1],
             entry.pivotBasePos[2]
           );
+        const omega = Math.cos(phase) * entry.amplitude * entry.speed;
+        entry.motion.angularVel[0] = sinYaw * omega;
+        entry.motion.angularVel[2] = cosYaw * omega;
+      } else if (entry.kind === 'rotating_sweeper') {
+        entry.pivotMat
+          .makeRotationY(phase)
+          .setPosition(
+            entry.pivotBasePos[0],
+            entry.pivotBasePos[1],
+            entry.pivotBasePos[2]
+          );
+        entry.motion.angularVel[1] = entry.speed;
       }
 
       entry.worldMat.multiplyMatrices(entry.rootMat, entry.pivotMat);
@@ -358,7 +423,8 @@ export class MovingObstacleController {
       if (
         obs.kind !== 'rotating_windmill' &&
         obs.kind !== 'sliding_gate' &&
-        obs.kind !== 'pendulum_blocker'
+        obs.kind !== 'pendulum_blocker' &&
+        obs.kind !== 'rotating_sweeper'
       ) {
         continue;
       }
@@ -484,6 +550,25 @@ export class MovingObstacleController {
         movingPivot.add(bob);
 
         this.disposables.push(postGeo, beamGeo, rodGeo, bobGeo);
+      } else if (obs.kind === 'rotating_sweeper') {
+        // Horizontal rotating crossbar (static center stone hub is compiled by `compiler.ts`)
+        const radius = Math.max(0.25, obs.radius ?? 0.85);
+        const armH = obs.size?.[1] ?? 0.14;
+        const armD = obs.size?.[2] ?? 0.12;
+        const armLen = Math.max(0.12, radius - 0.14);
+        const armOffset = 0.14 + armLen * 0.5;
+        movingPivot.position.set(0, armH * 0.5 + 0.015, 0);
+        const armGeo = new THREE.BoxGeometry(armLen, armH, armD);
+        const armL = new THREE.Mesh(armGeo, accentMat);
+        armL.position.set(-armOffset, 0, 0);
+        armL.castShadow = true;
+        armL.receiveShadow = true;
+        const armR = new THREE.Mesh(armGeo, accentMat);
+        armR.position.set(armOffset, 0, 0);
+        armR.castShadow = true;
+        armR.receiveShadow = true;
+        movingPivot.add(armL, armR);
+        this.disposables.push(armGeo);
       }
 
       root.add(movingPivot);
@@ -533,6 +618,8 @@ export class MovingObstacleController {
         entry.movingPivot.position.x = Math.sin(phase) * entry.amplitude;
       } else if (entry.kind === 'pendulum_blocker') {
         entry.movingPivot.rotation.z = Math.sin(phase) * entry.amplitude;
+      } else if (entry.kind === 'rotating_sweeper') {
+        entry.movingPivot.rotation.y = phase;
       }
     }
   }

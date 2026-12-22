@@ -1,4 +1,5 @@
 import { describe, expect, it } from '@jest/globals';
+import * as THREE from 'three';
 import type { StorageLike } from '../../src/core/settings.ts';
 import {
   compileHole,
@@ -22,7 +23,13 @@ import {
   serializeCourseJson,
 } from '../../src/course/storage.ts';
 import { CourseDesignerEngine } from '../../src/designer/editor-state.ts';
-import { collectHoleSockets } from '../../src/designer/piece-palette.ts';
+import { DesignerGizmos } from '../../src/designer/gizmos.ts';
+import {
+  collectHoleSockets,
+  findNearestSocket,
+  findNearestWallTarget,
+} from '../../src/designer/piece-palette.ts';
+import { pickHoleObjectAt } from '../../src/designer/shape-tools.ts';
 
 function createMemoryStorage(): StorageLike {
   const map = new Map<string, string>();
@@ -580,7 +587,7 @@ describe('Hybrid 3D Course Designer engine, snapping, craft checks & storage', (
     expect(q.valid).toBe(true);
     expect(q.invertedPlayableTris).toBe(0);
 
-    // 1. Verify NO skirt triangle protrudes inside the straightaway interior (x in [-0.9, +0.95], z in [-2.8, +2.8])!
+    // 1. Verify NO vertical skirt wall protrudes inside the straightaway interior (x in [-0.9, +0.95], z in [-2.8, +2.8])!
     const skirtMesh = compiled.renderGroup.getObjectByName('surface:skirt') as
       | { geometry?: { attributes?: { position?: { array: Float32Array; count: number } } } }
       | undefined;
@@ -590,8 +597,10 @@ describe('Hybrid 3D Course Designer engine, snapping, craft checks & storage', (
     let intrudingSkirtTris = 0;
     for (let i = 0; i < triCount; i++) {
       const cx = (posArr[i * 9] + posArr[i * 9 + 3] + posArr[i * 9 + 6]) / 3;
+      const maxY = Math.max(posArr[i * 9 + 1], posArr[i * 9 + 4], posArr[i * 9 + 7]);
       const cz = (posArr[i * 9 + 2] + posArr[i * 9 + 5] + posArr[i * 9 + 8]) / 3;
-      if (cx > -0.92 && cx < 0.94 && cz > -2.8 && cz < 2.8) {
+      // Exclude the straightaway's own solid underside bottom cap at y = -0.35
+      if (maxY > -0.15 && cx > -0.92 && cx < 0.94 && cz > -2.8 && cz < 2.8) {
         intrudingSkirtTris++;
       }
     }
@@ -1201,5 +1210,322 @@ describe('Hybrid 3D Course Designer engine, snapping, craft checks & storage', (
     expect(ballSide.atRest).toBe(true);
 
     compiled.dispose();
+  });
+
+  it('supports parametric Track curves/banking/quarter-jump ramps, polygon tilt & per-vertex Y, gentler snapping, pinball pins, and rotating sweepers', () => {
+    const engine = new CourseDesignerEngine(
+      createNewCustomCourse('Generic Primitives Test'),
+      createMemoryStorage()
+    );
+
+    // 1. Place a Track piece with Alt/suppressSnap and convert it parametrically
+    //    into a curved banked ramp, then into a green quarter-ramp launch jump!
+    engine.setPiecePreset('straight');
+    const trackId = engine.placeModularPieceAt([0, 0, -4.5], 0, true);
+    const track = engine.getActiveHole().pieces.find((p) => p.id === trackId)!;
+    expect(track.position[2]).toBeCloseTo(-4.5, 2); // did NOT aggressively snap to starter exit (-3.2)!
+
+    // Bend & bank parametrically right on the Track piece
+    engine.setSelection({ kind: 'piece', id: trackId });
+    engine.updateSelected({
+      angleDeg: 90,
+      bankDeg: 14,
+      deltaY: 0.4,
+      bumperLeft: false,
+      bumperRight: false,
+    });
+    expect(track.angleDeg).toBe(90);
+    expect(track.bankDeg).toBe(14);
+    expect(track.bumperLeft).toBe(false);
+
+    // 2. Green Quarter-Ramp Jump (`launch_quarter`) actually launches a ball airborne across a gap!
+    const jumpHole = compileHole({
+      id: 'quarter-jump-test',
+      name: 'Quarter Jump',
+      par: 2,
+      tee: { position: [0, 0, 2.0], yawDeg: 0 },
+      cups: [{ id: 'c1', position: [0, 0, -5.5] }],
+      pieces: [
+        {
+          id: 'runup',
+          kind: 'straight',
+          position: [0, 0, 2.5],
+          yawDeg: 0,
+          length: 2.5,
+          width: 2.0,
+        },
+        {
+          id: 'kicker',
+          kind: 'ramp',
+          position: [0, 0, 0],
+          yawDeg: 0,
+          length: 2.0,
+          width: 2.0,
+          deltaY: 0.65,
+          slopeProfile: 'launch_quarter',
+          bumperLeft: true,
+          bumperRight: true,
+        },
+        {
+          id: 'landing',
+          kind: 'straight',
+          position: [0, 0, -3.5],
+          yawDeg: 0,
+          length: 3.5,
+          width: 2.6,
+          bumperFront: true,
+        },
+      ],
+      splines: [],
+      polygons: [],
+      obstacles: [],
+      props: [],
+      oobMinY: -4,
+    });
+    const jumpWorld = new PhysicsWorld({
+      triangles: jumpHole.staticTriangles,
+      cups: [],
+      oobMinY: -4,
+    });
+    const jb = jumpWorld.spawnBall('p1', [0, 0, 1.8]);
+    jumpWorld.applyBallImpulse('p1', [0, 0, -6.2]);
+    let peakY = 0;
+    let reachedLanding = false;
+    for (let i = 0; i < 600; i++) {
+      jumpWorld.step(1 / 240);
+      if (jb.position[1] > peakY) peakY = jb.position[1];
+      if (jb.position[2] < -3.6 && jb.grounded && jb.groundMaterial === 'fairway') {
+        reachedLanding = true;
+        break;
+      }
+    }
+    expect(peakY).toBeGreaterThan(0.85); // launched well above the 0.65m lip!
+    expect(reachedLanding).toBe(true);
+    jumpHole.dispose();
+
+    // 3. Polygon whole-shape tilt (`tiltXDeg`) and per-vertex `y` elevation
+    engine.setPolygonDrawOptions({ mode: 'preset' });
+    engine.setPolygonPreset('fairway_green');
+    const polyId = engine.placePolygonAt([6, 0, 0]);
+    engine.setSelection({ kind: 'polygon', id: polyId });
+    engine.updateSelected({ tiltXDeg: 10 });
+    const poly = engine.getActiveHole().polygons.find((p) => p.id === polyId)!;
+    expect(poly.tiltXDeg).toBe(10);
+    engine.setSelection({ kind: 'polygon_vertex', id: polyId, subIndex: 0 });
+    engine.updateSelected({ y: 0.35 });
+    expect(poly.vertices[0].y).toBeCloseTo(0.35, 3);
+    const builtTilted = buildPolygonSurface(poly);
+    const tiltedMaxY = Math.max(
+      ...builtTilted.surfaceTriangles.flatMap((t) => [t.a[1], t.b[1], t.c[1]])
+    );
+    expect(tiltedMaxY).toBeGreaterThan(0.3);
+
+    // 4. New obstacles: high-restitution `bumper_pin` & horizontal `rotating_sweeper`
+    const obsHole = compileHole({
+      id: 'new-obs-test',
+      name: 'New Obstacles',
+      par: 2,
+      tee: { position: [0, 0, 2.0], yawDeg: 0 },
+      cups: [{ id: 'c1', position: [0, 0, -2.0] }],
+      pieces: [],
+      splines: [],
+      polygons: [
+        {
+          id: 'pad',
+          position: [0, 0, 0],
+          surface: 'fairway',
+          thickness: 0.4,
+          vertices: [
+            { x: -2.5, z: 3, wallHeightToNext: 0.12 },
+            { x: 2.5, z: 3, wallHeightToNext: 0.12 },
+            { x: 2.5, z: -3, wallHeightToNext: 0.12 },
+            { x: -2.5, z: -3, wallHeightToNext: 0.12 },
+          ],
+        },
+      ],
+      obstacles: [
+        {
+          id: 'pin-1',
+          kind: 'bumper_pin',
+          position: [-1.0, 0, 0],
+          yawDeg: 0,
+          radius: 0.18,
+          height: 0.22,
+        },
+        {
+          id: 'sweep-1',
+          kind: 'rotating_sweeper',
+          position: [1.0, 0, 0],
+          yawDeg: 0,
+          radius: 0.85,
+          speed: 1.5,
+          phaseOffset: 0,
+        },
+      ],
+      props: [],
+      oobMinY: -4,
+    });
+    expect(
+      obsHole.renderGroup.getObjectByName('surface:elastic_bumper')
+    ).toBeDefined();
+
+    // Shoot straight into the elastic pinball pin -> lively high-restitution bounce!
+    const pinWorld = new PhysicsWorld({
+      triangles: obsHole.staticTriangles,
+      cups: [],
+      oobMinY: -4,
+    });
+    const pb = pinWorld.spawnBall('p1', [-1.0, 0, 0.8]);
+    pinWorld.applyBallImpulse('p1', [0, 0, -3.0]);
+    let bouncedBackSpeed = 0;
+    for (let i = 0; i < 120; i++) {
+      pinWorld.step(1 / 240);
+      if (pb.velocity[2] > bouncedBackSpeed) bouncedBackSpeed = pb.velocity[2];
+    }
+    expect(bouncedBackSpeed).toBeGreaterThan(2.2); // crisp elastic rebound!
+
+    // Rotating sweeper dynamic collider rotates deterministically around Y and blocks balls!
+    obsHole.movingObstacles.update(0); // arm lies along X axis at z = 0!
+    const sweepWorld = new PhysicsWorld({
+      triangles: obsHole.staticTriangles,
+      cups: [],
+      oobMinY: -4,
+    });
+    sweepWorld.setDynamicTriangles(obsHole.movingObstacles.dynamicTriangles);
+    const sb = sweepWorld.spawnBall('p1', [1.5, 0, 0.5]);
+    sweepWorld.applyBallImpulse('p1', [0, 0, -2.5]);
+    let minSweepZ = sb.position[2];
+    for (let i = 0; i < 120; i++) {
+      sweepWorld.step(1 / 240);
+      if (sb.position[2] < minSweepZ) minSweepZ = sb.position[2];
+    }
+    expect(minSweepZ).toBeGreaterThan(0.02); // stopped/deflected by sweeper bar!
+    obsHole.dispose();
+  });
+
+  it('supports click-anywhere object selection and visual 3D parameter gizmo drags (height, yaw, stretch, rise, tilt, radius)', () => {
+    const engine = new CourseDesignerEngine(
+      createNewCustomCourse('Direct Gizmos Test'),
+      createMemoryStorage()
+    );
+
+    // 1. Place a Track piece & an obstacle and verify click-anywhere picking finds them!
+    engine.setPiecePreset('straight');
+    const pId = engine.placeModularPieceAt([0, 0, -5], 0, true);
+    engine.setObstacleKind('rotating_sweeper');
+    const oId = engine.placeObstacleAt([3, 0, -1]);
+
+    const hole = engine.getActiveHole();
+    // Clicking halfway down the Track piece (away from its origin handle at [0,0,-5]) selects the piece!
+    const pickedPiece = pickHoleObjectAt(hole, [0.2, 0, -6.5]);
+    expect(pickedPiece?.selection).toEqual({ kind: 'piece', id: pId });
+
+    // Clicking on the sweeper arm selects the obstacle!
+    const pickedObs = pickHoleObjectAt(hole, [3.4, 0.08, -1.0]);
+    expect(pickedObs?.selection).toEqual({ kind: 'obstacle', id: oId });
+
+    // 2. Contextual gizmo drags mutate height, yaw, exit length, exit rise, width, bank!
+    engine.setSelection({ kind: 'piece', id: pId });
+    engine.applyGizmoDrag('move_y', [0, 1.25, -5]);
+    const piece = engine.getActiveHole().pieces.find((x) => x.id === pId)!;
+    expect(piece.position[1]).toBeCloseTo(1.25, 2);
+
+    engine.applyGizmoDrag('piece_exit', [0, 1.25, -9.6]);
+    expect(piece.length).toBeCloseTo(4.6, 1);
+
+    engine.applyGizmoDrag('piece_rise', [0, 2.05, -9.6]);
+    expect(piece.deltaY).toBeCloseTo(0.8, 2);
+
+    engine.applyGizmoDrag('piece_width', [1.4, 1.65, -7.3]);
+    expect(piece.width).toBeCloseTo(2.8, 1);
+
+    engine.applyGizmoDrag('rotate_yaw', [-2, 1.25, -5]);
+    expect(piece.yawDeg).toBeCloseTo(90, 1);
+
+    // 3. Obstacle radius gizmo drag scales sweeper arm radius cleanly!
+    engine.setSelection({ kind: 'obstacle', id: oId });
+    engine.applyGizmoDrag('obstacle_radius', [4.2, 0, -1]);
+    const obs = engine.getActiveHole().obstacles.find((x) => x.id === oId)!;
+    expect(obs.radius).toBeCloseTo(1.2, 2);
+
+    // 4. Polygon tilt gizmo drag tilts a green plane visually!
+    engine.setPolygonDrawOptions({ mode: 'preset' });
+    engine.setPolygonPreset('fairway_green');
+    const polyId = engine.placePolygonAt([-5, 0, 0]);
+    engine.setSelection({ kind: 'polygon', id: polyId });
+    engine.applyGizmoDrag('poly_tilt_x', [-3, 0.45, 0]);
+    const poly = engine.getActiveHole().polygons.find((x) => x.id === polyId)!;
+    expect(poly.tiltXDeg ?? 0).toBeGreaterThan(5);
+
+    // 5. Regression: pickVerticalAxis must NEVER corrupt scratchPlane for subsequent
+    //    pickHorizontalPlane XZ drags!
+    const gizmos = new DesignerGizmos();
+    const cam = new THREE.PerspectiveCamera(60, 1, 0.1, 100);
+    cam.position.set(0, 6, 8);
+    cam.lookAt(0, 0, 0);
+    cam.updateMatrixWorld();
+    const vHit = gizmos.pickVerticalAxis(0, 0.2, cam, [0, 0, 0]);
+    expect(vHit).not.toBeNull();
+    const hHitA = gizmos.pickHorizontalPlane(-0.3, -0.3, cam, 0);
+    const hHitB = gizmos.pickHorizontalPlane(0.3, 0.3, cam, 0);
+    expect(hHitA).not.toBeNull();
+    expect(hHitB).not.toBeNull();
+    // Both X and Z must vary freely across the horizontal drag plane!
+    expect(Math.abs(hHitB![0] - hHitA![0])).toBeGreaterThan(1.0);
+    expect(Math.abs(hHitB![2] - hHitA![2])).toBeGreaterThan(1.0);
+    gizmos.dispose();
+
+    // 6. Regression: placing a new fairway_green on the -0.06 island lawn automatically
+    //    lifts it +6 cm to y = 0.000 so it never z-clips with the island lawn!
+    engine.setPolygonDrawOptions({ mode: 'preset' });
+    engine.setPolygonPreset('fairway_green');
+    const islandFairwayId = engine.placePolygonAt([3.5, -0.06, 0]);
+    const islandFairway = engine
+      .getActiveHole()
+      .polygons.find((p) => p.id === islandFairwayId)!;
+    expect(islandFairway.position[1]).toBeCloseTo(0, 3);
+
+    // 7. Adding an Arc° to a Track segment sweeps gently over its given length
+    //    (e.g. 4.0 m at 30° stays ~4.0 m long instead of shrinking to radius=2.4!)
+    //    and only expands past length if needed to satisfy minRadius on tight high-degree arcs!
+    engine.setPiecePreset('straight');
+    const gentleId = engine.placeModularPieceAt([-6, 0, 0], 0, true);
+    engine.setSelection({ kind: 'piece', id: gentleId });
+    engine.updateSelected({ length: 4.0, width: 2.0, angleDeg: 30 });
+    const gentlePiece = engine.getActiveHole().pieces.find((p) => p.id === gentleId)!;
+    const gentleSockets = collectHoleSockets({
+      ...engine.getActiveHole(),
+      pieces: [gentlePiece],
+      splines: [],
+    });
+    const gentleExit = gentleSockets.find((s) => s.socket.name === 'exit')!.socket;
+    const chordDist30 = Math.hypot(
+      gentleExit.position[0] - gentlePiece.position[0],
+      gentleExit.position[2] - gentlePiece.position[2]
+    );
+    // For arc length 4.0 m over 30° (radius = 7.64 m), chord length = 2*R*sin(15°) ≈ 3.95 m!
+    expect(chordDist30).toBeGreaterThan(3.85);
+    expect(chordDist30).toBeLessThan(4.02);
+
+    // Increasing Arc° to 180° on that same 4.0 m piece expands radius cleanly to minRadius (1.35 m -> diameter 2.70 m)
+    engine.updateSelected({ angleDeg: 180 });
+    const tightSockets = collectHoleSockets({
+      ...engine.getActiveHole(),
+      pieces: [gentlePiece],
+      splines: [],
+    });
+    const tightExit = tightSockets.find((s) => s.socket.name === 'exit')!.socket;
+    const diam180 = Math.hypot(
+      tightExit.position[0] - gentlePiece.position[0],
+      tightExit.position[2] - gentlePiece.position[2]
+    );
+    expect(diam180).toBeCloseTo(2.7, 2);
+
+    // 8. Vertical distance filtering: sockets & walls > 0.75 m below targetY do NOT snap!
+    const lowHole = engine.getActiveHole();
+    expect(findNearestSocket(lowHole, [0, -3.2], 0.85, undefined, 0)).not.toBeNull();
+    expect(findNearestSocket(lowHole, [0, -3.2], 0.85, undefined, 1.2)).toBeNull();
+    expect(findNearestWallTarget(lowHole, [1.0, 0], 0.6, undefined, 0)).not.toBeNull();
+    expect(findNearestWallTarget(lowHole, [1.0, 0], 0.6, undefined, 1.2)).toBeNull();
   });
 });

@@ -33,8 +33,10 @@ import {
   buildModularPiece,
   buildStitchedCurbs,
   computeNormal,
+  getPieceLeftBankRad,
   pushQuad,
   pushTri,
+  resolvePieceRailHeights,
   type CurbSegment,
   type PieceSocket,
 } from './modular-pieces.ts';
@@ -328,6 +330,90 @@ function appendObstacleTriangles(
         material: mat,
       });
     }
+  } else if (obs.kind === 'bumper_pin') {
+    // High-restitution stylized pinball bumper post: stone pedestal base +
+    // vibrant coral-red elastic bumper ring (`elastic_bumper`, e = 0.94) + crisp top cap!
+    const radius = obs.radius ?? 0.16;
+    const height = obs.height ?? 0.22;
+    const baseR = radius * 0.62;
+    const bandBot = height * 0.08;
+    const bandTop = height * 0.78;
+    const capR = radius * 0.76;
+    const segs = 12;
+    const topCenter = W(0, height, 0);
+    for (let i = 0; i < segs; i++) {
+      const a0 = (i / segs) * Math.PI * 2;
+      const a1 = ((i + 1) / segs) * Math.PI * 2;
+      const c0 = Math.cos(a0);
+      const s0 = Math.sin(a0);
+      const c1 = Math.cos(a1);
+      const s1 = Math.sin(a1);
+      // Lower pedestal ring (stone)
+      pushQuad(
+        triangles,
+        W(c0 * baseR, 0, s0 * baseR),
+        W(c0 * radius, bandBot, s0 * radius),
+        W(c1 * radius, bandBot, s1 * radius),
+        W(c1 * baseR, 0, s1 * baseR),
+        'stone',
+        false
+      );
+      // Main high-restitution elastic bumper band (`elastic_bumper`)
+      pushQuad(
+        triangles,
+        W(c0 * radius, bandBot, s0 * radius),
+        W(c0 * radius, bandTop, s0 * radius),
+        W(c1 * radius, bandTop, s1 * radius),
+        W(c1 * radius, bandBot, s1 * radius),
+        'elastic_bumper',
+        false
+      );
+      // Beveled upper collar -> top cap (stone)
+      const cap0 = W(c0 * capR, height, s0 * capR);
+      const cap1 = W(c1 * capR, height, s1 * capR);
+      pushQuad(
+        triangles,
+        W(c0 * radius, bandTop, s0 * radius),
+        cap0,
+        cap1,
+        W(c1 * radius, bandTop, s1 * radius),
+        'stone',
+        false
+      );
+      triangles.push({
+        a: topCenter,
+        b: cap1,
+        c: cap0,
+        normal: [0, 1, 0],
+        material: 'stone',
+        nonWalkable: true,
+      });
+    }
+  } else if (obs.kind === 'rotating_sweeper') {
+    // Static central turret hub of the horizontal turntable sweeper bar
+    const hubR = 0.14;
+    const hubH = 0.22;
+    const segs = 10;
+    const topCenter = W(0, hubH, 0);
+    for (let i = 0; i < segs; i++) {
+      const a0 = (i / segs) * Math.PI * 2;
+      const a1 = ((i + 1) / segs) * Math.PI * 2;
+      const x0 = Math.cos(a0) * hubR;
+      const z0 = Math.sin(a0) * hubR;
+      const x1 = Math.cos(a1) * hubR;
+      const z1 = Math.sin(a1) * hubR;
+      const t0 = W(x0, hubH, z0);
+      const t1 = W(x1, hubH, z1);
+      pushQuad(triangles, W(x0, 0, z0), t0, t1, W(x1, 0, z1), 'stone', false);
+      triangles.push({
+        a: topCenter,
+        b: t1,
+        c: t0,
+        normal: [0, 1, 0],
+        material: 'stone',
+        nonWalkable: true,
+      });
+    }
   } else if (obs.kind === 'wedge_ramp') {
     const rampMat: SurfaceMaterialId = obs.material ?? 'fairway';
     const sideMat: SurfaceMaterialId =
@@ -598,10 +684,13 @@ interface ConvexRegion2D {
   maxX: number;
   minZ: number;
   maxZ: number;
+  /** Optional interpolated 3D elevation at (x, z) for sloped/multi-height flush overlays */
+  evalY?: (x: number, z: number) => number;
 }
 
 function buildConvexRegion2D(
-  verts: ReadonlyArray<[number, number]>
+  verts: ReadonlyArray<[number, number]>,
+  vertYs?: readonly number[]
 ): ConvexRegion2D | null {
   const n = verts.length;
   if (n < 3) return null;
@@ -640,7 +729,29 @@ function buildConvexRegion2D(
     planes.push({ px: ax, pz: az, nx, nz });
   }
   if (planes.length < 3) return null;
-  return { planes, minX, maxX, minZ, maxZ };
+
+  let evalY: ((x: number, z: number) => number) | undefined;
+  if (vertYs && vertYs.length === 3) {
+    const [ax, az] = verts[0];
+    const [bx, bz] = verts[1];
+    const [cx0, cz0] = verts[2];
+    const ya = vertYs[0];
+    const yb = vertYs[1];
+    const yc = vertYs[2];
+    const denom = (bz - cz0) * (ax - cx0) + (cx0 - bx) * (az - cz0);
+    if (Math.abs(denom) > 1e-8) {
+      evalY = (x: number, z: number): number => {
+        const w1 = ((bz - cz0) * (x - cx0) + (cx0 - bx) * (z - cz0)) / denom;
+        const w2 = ((cz0 - az) * (x - cx0) + (ax - cx0) * (z - cz0)) / denom;
+        const w3 = 1 - w1 - w2;
+        return w1 * ya + w2 * yb + w3 * yc;
+      };
+    } else {
+      const avg = (ya + yb + yc) / 3;
+      evalY = () => avg;
+    }
+  }
+  return { planes, minX, maxX, minZ, maxZ, evalY };
 }
 
 function emitClipPolyTriangles(
@@ -753,12 +864,30 @@ export function imprintConvexRegionsIntoTriangles(
     const midX = (tri.a[0] + tri.b[0] + tri.c[0]) / 3;
     const midY = (tri.a[1] + tri.b[1] + tri.c[1]) / 3;
     const midZ = (tri.a[2] + tri.b[2] + tri.c[2]) / 3;
-    const expectedY =
-      baseY +
-      (elevationNodes.length > 0
+    const sculptY =
+      elevationNodes.length > 0
         ? evalElevationForTarget(midX, midZ, elevationNodes, 'green')
-        : 0);
-    if (Math.abs(midY - expectedY) > 0.85) {
+        : 0;
+
+    // Match against the interpolated 3D elevation of any overlapping region so flush
+    // overlays drawn along steep rising ramps and raised tracks never vanish above 0.85 m!
+    let matchesAnyRegionY = false;
+    for (const region of regions) {
+      if (
+        tMaxX < region.minX ||
+        tMinX > region.maxX ||
+        tMaxZ < region.minZ ||
+        tMinZ > region.maxZ
+      ) {
+        continue;
+      }
+      const refY = (region.evalY ? region.evalY(midX, midZ) : baseY) + sculptY;
+      if (Math.abs(midY - refY) <= 0.85) {
+        matchesAnyRegionY = true;
+        break;
+      }
+    }
+    if (!matchesAnyRegionY) {
       out.push(tri);
       continue;
     }
@@ -1449,6 +1578,22 @@ export function compileHole(
   const ownerTriangles = new Map<string, PhysicsTriangle[]>();
   const ownerSkirts = new Map<string, PhysicsTriangle[]>();
 
+  interface BankEndpointInfo {
+    ownerId: string;
+    piece?: HoleDefinition['pieces'][number];
+    endKind: 'entry' | 'exit' | 'spline';
+    position: Vec3Tuple;
+    /** Unit XZ vector pointing to the track's left side when facing forward */
+    leftDir: [number, number];
+    /** Unit XZ vector pointing outward away from the track body */
+    outDir: [number, number];
+    /** Canonical left-side-up bank angle (rad) */
+    leftBankRad: number;
+    isOpen: boolean;
+    isClosedRing: boolean;
+  }
+  const bankEndpoints: BankEndpointInfo[] = [];
+
   const makeOpenEnd = (
     ownerId: string,
     center: Vec3Tuple,
@@ -1500,62 +1645,95 @@ export function compileHole(
       const bumperWidth = piece.bumperWidth ?? 0.08;
       const bumperHeight = piece.bumperHeight ?? 0.12;
       const thickness = piece.thickness ?? 0.35;
-      const isCurve = piece.kind === 'curve';
+      const rawAngle = piece.angleDeg ?? (piece.kind === 'curve' ? 90 : 0);
+      const effDeltaY = piece.deltaY ?? (piece.kind === 'ramp' ? 0.45 : 0);
+      const effPeak =
+        piece.peakHeight ??
+        (piece.kind === 'hill' || piece.slopeProfile === 'hill' ? 0.35 : 0);
       const isFlat =
-        piece.kind === 'straight' ||
-        piece.kind === 'tee_pad' ||
-        piece.kind === 'bridge' ||
-        (isCurve && Math.abs(piece.deltaY ?? 0) < 1e-4 && Math.abs(piece.bankDeg ?? 0) < 0.1);
-      const sign = (piece.angleDeg ?? 90) >= 0 ? 1 : -1;
-      const hasLeft = isCurve
-        ? sign > 0
-          ? (piece.bumperOuter ?? true)
-          : (piece.bumperInner ?? true)
-        : (piece.bumperLeft ?? piece.kind !== 'bridge');
-      const hasRight = isCurve
-        ? sign > 0
-          ? (piece.bumperInner ?? true)
-          : (piece.bumperOuter ?? true)
-        : (piece.bumperRight ?? piece.kind !== 'bridge');
+        Math.abs(effDeltaY) < 1e-4 &&
+        Math.abs(effPeak) < 1e-4 &&
+        Math.abs(piece.bankDeg ?? 0) < 0.1;
+      const { leftH, rightH, backH, frontH } = resolvePieceRailHeights(piece);
+      const hasLeft = leftH > 0.001;
+      const hasRight = rightH > 0.001;
+
+      const isClosedRing =
+        Math.abs(Math.abs(rawAngle) - 360) < 0.5 &&
+        Math.abs(effDeltaY) < 1e-4 &&
+        Math.abs(effPeak) < 1e-4;
+      const pieceLeftBankRad = getPieceLeftBankRad(piece);
 
       for (const s of built.sockets) {
         const yawRad = (s.yawDeg * Math.PI) / 180;
         const fwdX = -Math.sin(yawRad);
         const fwdZ = -Math.cos(yawRad);
-        if (s.name === 'entry' && !piece.bumperBack) {
-          openEnds.push(
-            makeOpenEnd(
-              piece.id,
-              s.position,
-              [-fwdX, -fwdZ],
-              s.width,
-              hasRight,
-              hasLeft,
-              surface,
-              bumperMat,
-              thickness,
-              isFlat,
-              bumperWidth,
-              bumperHeight
-            )
-          );
-        } else if (s.name === 'exit' && !piece.bumperFront) {
-          openEnds.push(
-            makeOpenEnd(
-              piece.id,
-              s.position,
-              [fwdX, fwdZ],
-              s.width,
-              hasLeft,
-              hasRight,
-              surface,
-              bumperMat,
-              thickness,
-              isFlat,
-              bumperWidth,
-              bumperHeight
-            )
-          );
+        const leftDir: [number, number] = [-Math.cos(yawRad), Math.sin(yawRad)];
+        if (s.name === 'entry') {
+          const isOpen = backH <= 0.001 && !isClosedRing;
+          bankEndpoints.push({
+            ownerId: piece.id,
+            piece,
+            endKind: 'entry',
+            position: [...s.position],
+            leftDir,
+            outDir: [-fwdX, -fwdZ],
+            leftBankRad: pieceLeftBankRad,
+            isOpen,
+            isClosedRing,
+          });
+          if (isOpen) {
+            openEnds.push(
+              makeOpenEnd(
+                piece.id,
+                s.position,
+                [-fwdX, -fwdZ],
+                s.width,
+                hasRight,
+                hasLeft,
+                surface,
+                bumperMat,
+                thickness,
+                isFlat,
+                bumperWidth,
+                Math.max(leftH, rightH, bumperHeight)
+              )
+            );
+          }
+        } else if (s.name === 'exit') {
+          const isOpen =
+            frontH <= 0.001 &&
+            piece.slopeProfile !== 'launch_quarter' &&
+            !isClosedRing;
+          bankEndpoints.push({
+            ownerId: piece.id,
+            piece,
+            endKind: 'exit',
+            position: [...s.position],
+            leftDir,
+            outDir: [fwdX, fwdZ],
+            leftBankRad: pieceLeftBankRad,
+            isOpen,
+            isClosedRing,
+          });
+          if (isOpen) {
+            openEnds.push(
+              makeOpenEnd(
+                piece.id,
+                s.position,
+                [fwdX, fwdZ],
+                s.width,
+                hasLeft,
+                hasRight,
+                surface,
+                bumperMat,
+                thickness,
+                isFlat,
+                bumperWidth,
+                Math.max(leftH, rightH, bumperHeight)
+              )
+            );
+          }
         }
       }
     }
@@ -1614,6 +1792,16 @@ export function compileHole(
         const startFlat =
           Math.abs(p1.position[1] - p0.position[1]) < 0.005 &&
           Math.abs(p0.bankDeg ?? 0) < 0.1;
+        bankEndpoints.push({
+          ownerId: spline.id,
+          endKind: 'spline',
+          position: [...p0.position],
+          leftDir: [dz / len, -dx / len],
+          outDir: [-dx / len, -dz / len],
+          leftBankRad: -(((p0.bankDeg ?? 0) * Math.PI) / 180),
+          isOpen: true,
+          isClosedRing: false,
+        });
         openEnds.push(
           makeOpenEnd(
             spline.id,
@@ -1638,6 +1826,16 @@ export function compileHole(
         const endFlat =
           Math.abs(pLast.position[1] - pPrev.position[1]) < 0.005 &&
           Math.abs(pLast.bankDeg ?? 0) < 0.1;
+        bankEndpoints.push({
+          ownerId: spline.id,
+          endKind: 'spline',
+          position: [...pLast.position],
+          leftDir: [dz / len, -dx / len],
+          outDir: [dx / len, dz / len],
+          leftBankRad: -(((pLast.bankDeg ?? 0) * Math.PI) / 180),
+          isOpen: true,
+          isClosedRing: false,
+        });
         openEnds.push(
           makeOpenEnd(
             spline.id,
@@ -1679,6 +1877,121 @@ export function compileHole(
     }
   }
 
+  // Resolve connected end-to-end & wall-join banking for banked modular Track pieces:
+  // - Freestanding ends (not connected to any other piece/wall) keep uniform full bank
+  //   (works for 90°, 180°, 270°, 360° rings, and straightaways alike!).
+  // - Two banked pieces meeting end-to-end meet seamlessly at the average of their
+  //   world-space cross-slopes (so 10° -> 30° meets at ~20°, 20° -> 20° holds 20°,
+  //   and an S-curve +15° -> -15° inflects smoothly through 0°!).
+  // - A banked end meeting a flat piece or flat perimeter wall eases smoothly to 0°.
+  const resolveEndBankRad = (ep: BankEndpointInfo): number => {
+    if (ep.isClosedRing || !ep.isOpen) return ep.leftBankRad;
+
+    // 1. Check socket-to-socket / endpoint-to-endpoint connections first
+    let bestNeighbor: BankEndpointInfo | null = null;
+    let bestDistSq = 0.25 * 0.25;
+    for (const other of bankEndpoints) {
+      if (other.ownerId === ep.ownerId || !other.isOpen) continue;
+      const dx = other.position[0] - ep.position[0];
+      const dz = other.position[2] - ep.position[2];
+      const distSq = dx * dx + dz * dz;
+      if (distSq > bestDistSq) continue;
+      if (Math.abs(other.position[1] - ep.position[1]) > 0.25) continue;
+      bestDistSq = distSq;
+      bestNeighbor = other;
+    }
+
+    if (bestNeighbor) {
+      if (Math.abs(bestNeighbor.leftBankRad) < 1e-4) {
+        return 0;
+      }
+      const sinA = Math.sin(ep.leftBankRad);
+      const sinB = Math.sin(bestNeighbor.leftBankRad);
+      const midX =
+        0.5 * (sinA * ep.leftDir[0] + sinB * bestNeighbor.leftDir[0]);
+      const midZ =
+        0.5 * (sinA * ep.leftDir[1] + sinB * bestNeighbor.leftDir[1]);
+      const proj = Math.max(
+        -0.95,
+        Math.min(0.95, midX * ep.leftDir[0] + midZ * ep.leftDir[1])
+      );
+      return Math.asin(proj);
+    }
+
+    // 2. Check side-wall / polygon / octagon perimeter wall connections
+    const vBx = -ep.outDir[0];
+    const vBz = -ep.outDir[1];
+    const maxWallDistSq = 0.34 * 0.34;
+    for (const seg of allCurbSegments) {
+      if (!seg.ownerId || seg.ownerId === ep.ownerId) continue;
+      const sdx = seg.p1[0] - seg.p0[0];
+      const sdz = seg.p1[2] - seg.p0[2];
+      const lenSq = sdx * sdx + sdz * sdz;
+      const t =
+        lenSq > 1e-8
+          ? Math.max(
+              0,
+              Math.min(
+                1,
+                ((ep.position[0] - seg.p0[0]) * sdx +
+                  (ep.position[2] - seg.p0[2]) * sdz) /
+                  lenSq
+              )
+            )
+          : 0;
+      const px = seg.p0[0] + sdx * t;
+      const py = seg.p0[1] + (seg.p1[1] - seg.p0[1]) * t;
+      const pz = seg.p0[2] + sdz * t;
+      const dx = ep.position[0] - px;
+      const dz = ep.position[2] - pz;
+      if (dx * dx + dz * dz > maxWallDistSq) continue;
+      if (Math.abs(py - ep.position[1]) > 0.72) continue;
+      if (vBx * seg.out[0] + vBz * seg.out[1] <= 0.22) continue;
+      return 0;
+    }
+
+    // 3. Unconnected free end -> keep uniform full bank
+    return ep.leftBankRad;
+  };
+
+  for (const piece of hole.pieces) {
+    if (piece.kind === 'green_pad') continue;
+    const midLeftBankRad = getPieceLeftBankRad(piece);
+    if (Math.abs(midLeftBankRad) < 1e-4) continue;
+    const entryEp = bankEndpoints.find(
+      (e) => e.ownerId === piece.id && e.endKind === 'entry'
+    );
+    const exitEp = bankEndpoints.find(
+      (e) => e.ownerId === piece.id && e.endKind === 'exit'
+    );
+    const startLeftBankRad = entryEp
+      ? resolveEndBankRad(entryEp)
+      : midLeftBankRad;
+    const endLeftBankRad = exitEp ? resolveEndBankRad(exitEp) : midLeftBankRad;
+    if (
+      Math.abs(startLeftBankRad - midLeftBankRad) > 1e-4 ||
+      Math.abs(endLeftBankRad - midLeftBankRad) > 1e-4
+    ) {
+      const rebuilt = buildModularPiece(piece, {
+        deferCurbs: true,
+        startLeftBankRad,
+        endLeftBankRad,
+      });
+      ownerTriangles.set(piece.id, [...rebuilt.surfaceTriangles]);
+      ownerSkirts.set(piece.id, [...rebuilt.skirtTriangles]);
+      // Replace this piece's curb segments in-place
+      for (let k = allCurbSegments.length - 1; k >= 0; k--) {
+        if (allCurbSegments[k].ownerId === piece.id) {
+          allCurbSegments.splice(k, 1);
+        }
+      }
+      for (const seg of rebuilt.curbSegments) {
+        seg.ownerId = piece.id;
+        allCurbSegments.push(seg);
+      }
+    }
+  }
+
   // Automatically resolve angled end-to-end miters & side-wall branch connections!
   const junctionRes = resolveHoleJunctions(openEnds, allCurbSegments);
 
@@ -1705,7 +2018,9 @@ export function compileHole(
           clipMaxDeltaY,
           clip.convexPlanes,
           clip.inwardDir,
-          clip.halfWidth
+          clip.halfWidth,
+          clip.maxBehind,
+          clip.maxAhead
         )
       );
     }
@@ -1725,7 +2040,9 @@ export function compileHole(
           clipMaxDeltaY,
           clip.convexPlanes,
           clip.inwardDir,
-          clip.halfWidth
+          clip.halfWidth,
+          clip.maxBehind,
+          clip.maxAhead
         )
       );
     }
@@ -1870,25 +2187,92 @@ export function compileHole(
     if (sampled.length < 3) continue;
     const baseTris = triangulatePolygonXZ(sampled);
     const [ox, oy, oz] = overlay.position;
+    const tiltXSlope = Math.tan(
+      (Math.max(-35, Math.min(35, overlay.tiltXDeg ?? 0)) * Math.PI) / 180
+    );
+    const tiltZSlope = Math.tan(
+      (Math.max(-35, Math.min(35, overlay.tiltZDeg ?? 0)) * Math.PI) / 180
+    );
     const regions: ConvexRegion2D[] = [];
     for (const [ia, ib, ic] of baseTris) {
       const a = sampled[ia];
       const b = sampled[ib];
       const c = sampled[ic];
-      const reg = buildConvexRegion2D([
-        [ox + a.x, oz + a.z],
-        [ox + b.x, oz + b.z],
-        [ox + c.x, oz + c.z],
-      ]);
+      const reg = buildConvexRegion2D(
+        [
+          [ox + a.x, oz + a.z],
+          [ox + b.x, oz + b.z],
+          [ox + c.x, oz + c.z],
+        ],
+        [
+          oy + a.y + a.x * tiltXSlope + a.z * tiltZSlope,
+          oy + b.y + b.x * tiltXSlope + b.z * tiltZSlope,
+          oy + c.y + c.x * tiltXSlope + c.z * tiltZSlope,
+        ]
+      );
       if (reg) regions.push(reg);
     }
-    const imprinted = imprintConvexRegionsIntoTriangles(
+    let imprinted = imprintConvexRegionsIntoTriangles(
       workTriangles,
       regions,
       overlay.surface,
       oy,
       holeElevNodes
     );
+    if (imprinted.imprintedCount === 0 && regions.length > 0) {
+      // If a track/green was raised or lowered after placing a flush overlay on it,
+      // snap the imprint search window to the vertically closest overlapping playable
+      // surface so the overlay never silently disappears underground!
+      let rMinX = Infinity;
+      let rMaxX = -Infinity;
+      let rMinZ = Infinity;
+      let rMaxZ = -Infinity;
+      for (const r of regions) {
+        if (r.minX < rMinX) rMinX = r.minX;
+        if (r.maxX > rMaxX) rMaxX = r.maxX;
+        if (r.minZ < rMinZ) rMinZ = r.minZ;
+        if (r.maxZ > rMaxZ) rMaxZ = r.maxZ;
+      }
+      let bestSurfY: number | null = null;
+      let bestSurfDY = Infinity;
+      for (const tri of workTriangles) {
+        if (
+          tri.normal[1] < 0.35 ||
+          (tri.material !== 'fairway' &&
+            tri.material !== 'sand' &&
+            tri.material !== 'ice' &&
+            tri.material !== 'boost')
+        ) {
+          continue;
+        }
+        const tMinX = Math.min(tri.a[0], tri.b[0], tri.c[0]);
+        const tMaxX = Math.max(tri.a[0], tri.b[0], tri.c[0]);
+        const tMinZ = Math.min(tri.a[2], tri.b[2], tri.c[2]);
+        const tMaxZ = Math.max(tri.a[2], tri.b[2], tri.c[2]);
+        if (tMaxX < rMinX || tMinX > rMaxX || tMaxZ < rMinZ || tMinZ > rMaxZ) {
+          continue;
+        }
+        const ty = (tri.a[1] + tri.b[1] + tri.c[1]) / 3;
+        const dy = Math.abs(ty - oy);
+        if (dy < bestSurfDY) {
+          bestSurfDY = dy;
+          bestSurfY = ty;
+        }
+      }
+      if (bestSurfY !== null) {
+        const flatRegions = regions.map((r) => ({
+          ...r,
+          evalY: undefined,
+        }));
+        imprinted = imprintConvexRegionsIntoTriangles(
+          workTriangles,
+          flatRegions,
+          overlay.surface,
+          bestSurfY,
+          holeElevNodes
+        );
+      }
+    }
     workTriangles = imprinted.triangles;
     if (imprinted.imprintedCount === 0) {
       // Fallback: if placed completely off the fairway (e.g. standalone pad in open space),
@@ -2116,7 +2500,10 @@ export function compileHole(
     geometriesToDispose.push(geo);
     const mesh = new THREE.Mesh(geo, materials.surfaces[matId]);
     mesh.receiveShadow = true;
-    mesh.castShadow = matId === 'wood_bumper' || matId === 'stone';
+    mesh.castShadow =
+      matId === 'wood_bumper' ||
+      matId === 'elastic_bumper' ||
+      matId === 'stone';
     mesh.name = `surface:${matId}`;
     renderGroup.add(mesh);
   }

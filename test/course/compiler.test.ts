@@ -221,10 +221,21 @@ describe('Course schema & unified geometry compiler', () => {
       radius: 2,
       shape: 'octagon',
     });
-    for (const tri of pad.skirtTriangles) {
+    const padSideSkirts = pad.skirtTriangles.filter(
+      (tri) => Math.abs(tri.normal[1]) < 0.5
+    );
+    const padBottomCaps = pad.skirtTriangles.filter(
+      (tri) => tri.normal[1] <= -0.5
+    );
+    expect(padSideSkirts.length).toBeGreaterThanOrEqual(16);
+    expect(padBottomCaps).toHaveLength(8);
+    for (const tri of padSideSkirts) {
       const cx = (tri.a[0] + tri.b[0] + tri.c[0]) / 3;
       const cz = (tri.a[2] + tri.b[2] + tri.c[2]) / 3;
       expect(cx * tri.normal[0] + cz * tri.normal[2]).toBeGreaterThan(0);
+    }
+    for (const tri of padBottomCaps) {
+      expect(tri.normal[1]).toBeLessThan(-0.99);
     }
 
     // Check bumper_block obstacle faces point outward from block center (-0.9, 0.075, 2.3)

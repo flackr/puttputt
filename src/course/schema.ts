@@ -41,6 +41,12 @@ export interface CupDefinition {
   showFlag?: boolean;
 }
 
+export type SlopeProfileKind =
+  | 'smooth'
+  | 'linear'
+  | 'launch_quarter'
+  | 'hill';
+
 export type ModularPieceKind =
   | 'straight'
   | 'curve'
@@ -66,16 +72,24 @@ export interface ModularPieceInstance {
   bankDeg?: number;
   deltaY?: number;
   peakHeight?: number;
+  /** Elevation curve profile for straight & curved track segments (default: 'smooth', or 'hill' for kind='hill') */
+  slopeProfile?: SlopeProfileKind;
   shape?: 'circle' | 'octagon' | 'rect';
   bumperLeft?: boolean;
   bumperRight?: boolean;
   bumperBack?: boolean;
   bumperFront?: boolean;
+  bumperLeftHeight?: number;
+  bumperRightHeight?: number;
+  bumperBackHeight?: number;
+  bumperFrontHeight?: number;
   bumperInner?: boolean;
   bumperOuter?: boolean;
   /** Optional edge indices (0..sides-1) on green_pad left open without a bumper (e.g. ramp entry) */
   openEdges?: number[];
   thickness?: number;
+  /** Whether to generate a solid underside bottom face across the bottom of the skirt (default: true) */
+  bottomCap?: boolean;
 }
 
 export interface SplineControlPoint {
@@ -108,6 +122,8 @@ export interface SplineTrack {
   bumperMaterial?: SurfaceMaterialId;
   surface?: SurfaceMaterialId;
   thickness?: number;
+  /** Whether to generate a solid underside bottom face across the bottom of the skirt (default: true) */
+  bottomCap?: boolean;
   startCapBumper?: boolean;
   endCapBumper?: boolean;
   /** For `profile: 'tube'`, cuts a cup-like circular floor hole into the green at `points[0]` with a smooth curved elbow into the pipe */
@@ -195,10 +211,16 @@ export interface PolygonSurface {
   position: Vec3Tuple;
   surface: SurfaceMaterialId;
   thickness?: number;
+  /** Whether to generate a solid underside bottom face across the bottom of the skirt (default: true) */
+  bottomCap?: boolean;
   bumperHeight?: number;
   bumperWidth?: number;
   bumperMaterial?: SurfaceMaterialId;
   subdivisionSpacing?: number;
+  /** Optional whole-polygon plane tilt along local X axis (degrees, raises +X side when positive) */
+  tiltXDeg?: number;
+  /** Optional whole-polygon plane tilt along local Z axis (degrees, raises +Z side when positive) */
+  tiltZDeg?: number;
   vertices: PolygonVertex[];
   elevationNodes?: ElevationNode[];
   /** Optional flat water trap or frozen ice sheet filling depressed basins of this polygon below `fillElevation` */
@@ -210,6 +232,7 @@ export interface PolygonSurface {
 export type ObstacleKind =
   | 'bumper_block'
   | 'bumper_cylinder'
+  | 'bumper_pin'
   | 'wedge_ramp'
   | 'bank_ramp'
   | 'bounce_rock'
@@ -217,7 +240,8 @@ export type ObstacleKind =
   | 'boost_pad'
   | 'rotating_windmill'
   | 'sliding_gate'
-  | 'pendulum_blocker';
+  | 'pendulum_blocker'
+  | 'rotating_sweeper';
 
 export interface ObstacleInstance {
   id: string;
@@ -397,6 +421,7 @@ const VALID_SURFACES = new Set<string>([
   'sand',
   'ice',
   'wood_bumper',
+  'elastic_bumper',
   'stone',
   'boost',
   'oob',

@@ -1331,6 +1331,23 @@ select optgroup {
   gap: 4px;
 }
 
+.des-advanced {
+  border-top: 1px solid rgba(255, 255, 255, 0.1);
+  padding-top: 6px;
+}
+
+.des-advanced > summary {
+  cursor: pointer;
+  font-size: 11px;
+  color: var(--text-muted);
+  user-select: none;
+  margin-bottom: 6px;
+}
+
+.des-advanced > summary:hover {
+  color: var(--text-main);
+}
+
 .des-hole-ops {
   display: flex;
   flex-wrap: wrap;

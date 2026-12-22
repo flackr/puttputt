@@ -424,11 +424,15 @@ export function isBallPlacedOnHole(params: {
   lastStrokeId: string | null;
   sunk: boolean;
   moving?: boolean;
+  offCourseUntilTurn?: boolean;
 }): boolean {
   if (params.mode !== 'turn_based' || params.holeIndex < 0) {
     return true;
   }
   if (params.sunk || params.moving) return true;
+  if (params.offCourseUntilTurn) {
+    return params.activeTurnClientId === params.clientId;
+  }
   if (params.strokeCount > 0 || params.lastStrokeId !== null) return true;
   return params.activeTurnClientId === params.clientId;
 }

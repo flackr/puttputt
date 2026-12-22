@@ -77,11 +77,13 @@ export class ClubhouseVrBoard {
   private readonly scratchMat = new THREE.Matrix4();
   private readonly scratchOrigin = new THREE.Vector3();
   private readonly scratchDir = new THREE.Vector3();
+  private readonly scratchNdc = new THREE.Vector2();
   private readonly controllerRays: THREE.Line[] = [];
   private readonly unsubscribe: () => void;
 
   private buttons: BoardButton[] = [];
   private hoveredButtonId: string | null = null;
+  private wasInXr = false;
   private lastDrawSignature = '';
 
   isHovered(): boolean {
@@ -156,16 +158,7 @@ export class ClubhouseVrBoard {
     }
   }
 
-  private raycastController(controller: THREE.Object3D): BoardButton | null {
-    if (!this.mesh.visible) return null;
-    controller.getWorldPosition(this.scratchOrigin);
-    this.scratchMat.extractRotation(controller.matrixWorld);
-    this.scratchDir
-      .set(0, 0, -1)
-      .applyMatrix4(this.scratchMat)
-      .normalize();
-
-    this.raycaster.set(this.scratchOrigin, this.scratchDir);
+  private hitTestRay(): BoardButton | null {
     const hits = this.raycaster.intersectObject(this.mesh, false);
     if (hits.length === 0 || !hits[0].uv) return null;
 
@@ -186,25 +179,90 @@ export class ClubhouseVrBoard {
     return null;
   }
 
+  private raycastController(controller: THREE.Object3D): BoardButton | null {
+    if (!this.mesh.visible) return null;
+    controller.getWorldPosition(this.scratchOrigin);
+    this.scratchMat.extractRotation(controller.matrixWorld);
+    this.scratchDir
+      .set(0, 0, -1)
+      .applyMatrix4(this.scratchMat)
+      .normalize();
+
+    this.raycaster.set(this.scratchOrigin, this.scratchDir);
+    return this.hitTestRay();
+  }
+
+  private raycastScreen(
+    ndcX: number,
+    ndcY: number,
+    camera: THREE.Camera
+  ): BoardButton | null {
+    if (!this.mesh.visible) return null;
+    this.scratchNdc.set(ndcX, ndcY);
+    this.raycaster.setFromCamera(this.scratchNdc, camera);
+    return this.hitTestRay();
+  }
+
+  private setHoveredButtonId(nextHover: string | null): void {
+    if (nextHover !== this.hoveredButtonId) {
+      this.hoveredButtonId = nextHover;
+      this.redraw(this.store.getState());
+    }
+  }
+
+  updateDesktopPointer(
+    ndcX: number,
+    ndcY: number,
+    camera: THREE.Camera
+  ): boolean {
+    const hit = this.raycastScreen(ndcX, ndcY, camera);
+    const nextHover = hit && !hit.disabled ? hit.id : null;
+    this.setHoveredButtonId(nextHover);
+    return nextHover !== null;
+  }
+
+  clearDesktopHover(): void {
+    this.setHoveredButtonId(null);
+  }
+
+  handleDesktopClick(
+    ndcX: number,
+    ndcY: number,
+    camera: THREE.Camera
+  ): boolean {
+    const hit = this.raycastScreen(ndcX, ndcY, camera);
+    if (!hit || hit.disabled) return false;
+    hit.onClick();
+    return true;
+  }
+
   updateXrPointer(renderer: THREE.WebGLRenderer): void {
     const inXr = renderer.xr.isPresenting;
-    let nextHover: string | null = null;
-
     for (let i = 0; i < this.controllerRays.length; i++) {
       this.controllerRays[i].visible = inXr;
-      if (inXr && this.mesh.visible) {
+    }
+
+    if (!inXr) {
+      if (this.wasInXr) {
+        this.wasInXr = false;
+        this.setHoveredButtonId(null);
+      }
+      return;
+    }
+
+    this.wasInXr = true;
+    let nextHover: string | null = null;
+    if (this.mesh.visible) {
+      for (let i = 0; i < this.controllerRays.length; i++) {
         const controller = renderer.xr.getController(i);
         const hit = this.raycastController(controller);
-        if (hit) {
+        if (hit && !hit.disabled) {
           nextHover = hit.id;
         }
       }
     }
 
-    if (nextHover !== this.hoveredButtonId) {
-      this.hoveredButtonId = nextHover;
-      this.redraw(this.store.getState());
-    }
+    this.setHoveredButtonId(nextHover);
   }
 
   private buildButtons(state: AppUiState): BoardButton[] {
@@ -217,30 +275,42 @@ export class ClubhouseVrBoard {
     );
     const soloCourse = courses[soloIdx] ?? state.courses[0];
 
-    // Top Header Controls: Grip-to-Putt toggle + Exit VR
-    list.push({
-      id: 'btn-grip-putt',
-      label: state.settings.gripToPutt ? 'Grip Putt: ON' : 'Grip Putt: OFF',
-      x: 760,
-      y: 34,
-      w: 250,
-      h: 64,
-      accent: state.settings.gripToPutt ? '#22c55e' : '#06b6d4',
-      onClick: () =>
-        handlers.updateSettings?.({
-          gripToPutt: !state.settings.gripToPutt,
-        }),
-    });
-
+    // Top Header Controls: VR-specific controls in XR, or Enter VR shortcut on flat screen
     if (state.inXr) {
+      list.push(
+        {
+          id: 'btn-grip-putt',
+          label: state.settings.gripToPutt ? 'Grip Putt: ON' : 'Grip Putt: OFF',
+          x: 760,
+          y: 34,
+          w: 250,
+          h: 64,
+          accent: state.settings.gripToPutt ? '#22c55e' : '#06b6d4',
+          onClick: () =>
+            handlers.updateSettings?.({
+              gripToPutt: !state.settings.gripToPutt,
+            }),
+        },
+        {
+          id: 'btn-exit-vr',
+          label: 'Exit VR',
+          x: 1028,
+          y: 34,
+          w: 210,
+          h: 64,
+          accent: '#ef4444',
+          onClick: () => void handlers.toggleXr?.(),
+        }
+      );
+    } else if (state.xrSupported) {
       list.push({
-        id: 'btn-exit-vr',
-        label: 'Exit VR',
+        id: 'btn-enter-vr',
+        label: 'Enter VR',
         x: 1028,
         y: 34,
         w: 210,
         h: 64,
-        accent: '#ef4444',
+        accent: '#06b6d4',
         onClick: () => void handlers.toggleXr?.(),
       });
     }
@@ -592,10 +662,12 @@ export class ClubhouseVrBoard {
               : state.voice.muted
                 ? 'Unmute Spatial Mic'
                 : 'Mute Spatial Mic'
-            : 'Join Spatial Voice',
+            : 'Join Voice',
           sublabel: state.voice.connected
             ? `${state.voice.participants.length + 1} in voice • ${state.settings.spatialVoiceMode}`
-            : 'First time? Exit VR if mic prompt hidden',
+            : state.inXr
+              ? 'First time? Exit VR if mic prompt hidden'
+              : 'Talk & listen with room players',
           x: 650,
           y: 490,
           w: 382,
@@ -630,6 +702,7 @@ export class ClubhouseVrBoard {
     const r = state.activeRoom;
     return [
       state.inXr ? '1' : '0',
+      state.xrSupported ? '1' : '0',
       state.lobbyAvailable ? '1' : '0',
       state.authUser?.alias ?? '',
       state.selectedSoloCourseId,
@@ -688,11 +761,14 @@ export class ClubhouseVrBoard {
 
     ctx.fillStyle = '#94d3b8';
     ctx.font = '23px system-ui, -apple-system, sans-serif';
+    const selectPrompt = state.inXr
+      ? 'Point & pull trigger to select'
+      : 'Click any button to select';
     const subtitle = state.activeRoom
       ? `Room: ${state.activeRoom.name}  •  Code: ${state.activeRoom.code ?? '—'}  •  ${state.activeRoom.players.length} Player(s)`
       : state.authUser
-        ? `Signed in as ${state.authUser.alias}  •  Point & pull trigger to select`
-        : '3D Multiplayer Mini-Golf • Point & pull trigger to select';
+        ? `Signed in as ${state.authUser.alias}  •  ${selectPrompt}`
+        : `3D Multiplayer Mini-Golf • ${selectPrompt}`;
     ctx.fillText(subtitle, 44, 88);
 
     // Divider
@@ -702,7 +778,11 @@ export class ClubhouseVrBoard {
     // Column Section Titles
     ctx.fillStyle = '#7dd3fc';
     ctx.font = 'bold 22px system-ui, sans-serif';
-    ctx.fillText('SOLO PLAY & VR SETTINGS', 44, 148);
+    ctx.fillText(
+      state.inXr ? 'SOLO PLAY & VR SETTINGS' : 'SOLO PLAY & SETTINGS',
+      44,
+      148
+    );
     ctx.fillText(
       state.activeRoom ? 'MULTIPLAYER ROOM & VOICE' : 'MULTIPLAYER LOBBY',
       652,

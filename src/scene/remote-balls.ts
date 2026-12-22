@@ -181,6 +181,9 @@ export class RemoteBallManager {
         lastStrokeId: committedMatches ? committed!.lastStrokeId : null,
         sunk: useSim ? sim!.sunk : committed!.sunk,
         moving: useSim ? sim!.moving : false,
+        offCourseUntilTurn: useSim
+          ? Boolean(sim!.offCourse)
+          : Boolean(committed?.offCourseUntilTurn),
       });
       if (!placed) continue;
 

@@ -1002,7 +1002,7 @@ export class DomUiController {
           ${
             !voice.connected
               ? `
-                <button class="primary-btn" data-action="voice-join">Join Spatial Voice</button>
+                <button class="primary-btn" data-action="voice-join">Join Voice</button>
                 <button class="secondary-btn" data-action="voice-listen">Listen Only</button>
               `
               : `

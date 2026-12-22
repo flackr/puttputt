@@ -55,6 +55,8 @@ export interface BallState {
   inCup: boolean;
   /** False when a Turn-Based player hasn't placed their ball on the tee yet */
   inPlay: boolean;
+  /** True after a Turn-Based OOB so the ball stays off the course until the player's next turn */
+  oobOffCourse: boolean;
   sunkCupId: string | null;
   grounded: boolean;
   groundNormal: Vec3Tuple;
@@ -100,6 +102,8 @@ export interface PhysicsWorldConfig {
   oobMinY: number;
   waterLevel?: number;
   ballCollisions?: boolean;
+  /** When true (Turn-Based course holes), knocked-out balls stay off the course until their next turn */
+  keepOobBallsOffCourse?: boolean;
   /** When true (default), coming to rest off playable green surfaces resets ball onto the green. */
   resetWhenStoppedOffGreen?: boolean;
 }
@@ -127,6 +131,7 @@ export class PhysicsWorld {
   private readonly waterLevel: number | undefined;
   private readonly resetWhenStoppedOffGreen: boolean;
   ballCollisions: boolean;
+  keepOobBallsOffCourse: boolean;
 
   private readonly balls = new Map<string, BallState>();
   private readonly candidateIndices: number[] = [];
@@ -152,6 +157,7 @@ export class PhysicsWorld {
     this.oobMinY = config.oobMinY;
     this.waterLevel = config.waterLevel;
     this.ballCollisions = Boolean(config.ballCollisions);
+    this.keepOobBallsOffCourse = Boolean(config.keepOobBallsOffCourse);
     this.resetWhenStoppedOffGreen = config.resetWhenStoppedOffGreen ?? true;
   }
 
@@ -188,6 +194,7 @@ export class PhysicsWorld {
       sunk: false,
       inCup: false,
       inPlay: true,
+      oobOffCourse: false,
       sunkCupId: null,
       grounded: true,
       groundNormal: [0, 1, 0],
@@ -227,6 +234,7 @@ export class PhysicsWorld {
     ball.sunk = false;
     ball.inCup = false;
     ball.inPlay = true;
+    ball.oobOffCourse = false;
     ball.sunkCupId = null;
     ball.grounded = true;
     ball.groundMaterial = 'fairway';
@@ -266,6 +274,7 @@ export class PhysicsWorld {
     ball.sunk = false;
     ball.inCup = false;
     ball.inPlay = true;
+    ball.oobOffCourse = false;
     ball.sunkCupId = null;
     ball.grounded = false;
     ball.groundMaterial = 'fairway';
@@ -318,6 +327,7 @@ export class PhysicsWorld {
     ball.sunk = false;
     ball.inCup = false;
     ball.inPlay = true;
+    ball.oobOffCourse = false;
     ball.sunkCupId = null;
     ball.grounded = false;
     ball.groundNormal[0] = 0;
@@ -390,6 +400,7 @@ export class PhysicsWorld {
     ball.sunk = sunk;
     ball.inCup = sunk;
     ball.inPlay = true;
+    ball.oobOffCourse = false;
     ball.sunkCupId = null;
     ball.grounded = true;
     ball.groundNormal[0] = 0;
@@ -498,6 +509,7 @@ export class PhysicsWorld {
     ball.sunk = sunk;
     ball.inCup = sunk;
     ball.inPlay = true;
+    ball.oobOffCourse = false;
     return ball;
   }
 
@@ -533,6 +545,8 @@ export class PhysicsWorld {
     ball.velocity[1] = velocity[1];
     ball.velocity[2] = velocity[2];
     ball.atRest = false;
+    ball.oobOffCourse = false;
+    ball.inPlay = true;
     ball.sleepTimer = 0;
     ball.slowSettleTimer = 0;
     ball.stuckAnchorPos[0] = ball.position[0];
@@ -563,6 +577,8 @@ export class PhysicsWorld {
     const result = resolvePutterImpact(putter, ball, false);
     if (!result || !result.struck) return false;
 
+    ball.oobOffCourse = false;
+    ball.inPlay = true;
     if (wasOnGreen) {
       ball.lastSafePosition[0] = prevSafeX;
       ball.lastSafePosition[1] = prevSafeY;
@@ -691,7 +707,13 @@ export class PhysicsWorld {
     ball.stuckTimer = 0;
     ball.boostTimeUsed = 0;
     ball.strokes++;
-    this.markOverlappingPairsForBall(ball);
+    if (this.keepOobBallsOffCourse && reason !== 'manual') {
+      ball.oobOffCourse = true;
+      ball.inPlay = false;
+    } else {
+      ball.oobOffCourse = false;
+      this.markOverlappingPairsForBall(ball);
+    }
     this.emit({ type: 'oob', ballId: ball.id, reason });
   }
 

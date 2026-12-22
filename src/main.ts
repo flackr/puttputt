@@ -250,6 +250,7 @@ async function boot(): Promise<void> {
   let lastSyncedCommittedStrokeId: string | null = null;
   let lastLocalStrokeId: string | undefined;
   let pendingLocalCommit: { sunk: boolean; hitCap: boolean } | null = null;
+  let localShotWentOob = false;
   let committingLocalShot = false;
   let pendingTurnNotifyAfterPlayback = false;
   const auditedDesyncKeys = new Set<string>();
@@ -427,6 +428,10 @@ async function boot(): Promise<void> {
   };
 
   const triggerLocalTurnStart = (): void => {
+    if (localBall.oobOffCourse) {
+      localBall.oobOffCourse = false;
+      localBall.inPlay = true;
+    }
     sfx.playYourTurn();
     xrPutter.triggerTurnHaptic();
     vrWristMenu.showTurnNotification(3.2);
@@ -495,6 +500,9 @@ async function boot(): Promise<void> {
         lastStrokeId: committedMatches ? committed!.lastStrokeId : null,
         sunk,
         moving: useSim ? sim!.moving : false,
+        offCourseUntilTurn: useSim
+          ? Boolean(sim!.offCourse)
+          : Boolean(committed?.offCourseUntilTurn),
       });
       if (!placed) continue;
 
@@ -670,6 +678,12 @@ async function boot(): Promise<void> {
       myCommitted.sunk,
       myCommitted.strokeCount
     );
+    localBall.oobOffCourse = Boolean(
+      myCommitted.offCourseUntilTurn && !myCommitted.sunk && !shouldAlignAim
+    );
+    if (localBall.oobOffCourse) {
+      localBall.inPlay = false;
+    }
     const gotPenalty = myCommitted.strokeCount > prevStrokes;
     const newlySunk = myCommitted.sunk && !wasSunk;
     store.updatePutting({
@@ -688,7 +702,9 @@ async function boot(): Promise<void> {
     } else if (gotPenalty) {
       store.setStatusBanner({
         kind: 'info',
-        text: 'Your ball was knocked out of bounds (+1 stroke) — reset to its previous lie.',
+        text: myCommitted.offCourseUntilTurn
+          ? 'Your ball was knocked out of bounds (+1 stroke) — it will return on your next turn.'
+          : 'Your ball was knocked out of bounds (+1 stroke) — reset to its previous lie.',
       });
     }
     if (shouldAlignAim && !localBall.sunk) {
@@ -862,7 +878,7 @@ async function boot(): Promise<void> {
     }> = [];
     if (snap.config.ballCollisions && snap.config.mode === 'turn_based') {
       for (const b of physics.getAllBalls()) {
-        if (b.id === LOCAL_BALL_ID || !b.inPlay) continue;
+        if (b.id === LOCAL_BALL_ID || (!b.inPlay && !b.oobOffCourse)) continue;
         const prevOther = snap.committedBalls[b.id];
         if (prevOther?.holeIndex === activeHoleIndex && prevOther.sunk) {
           continue;
@@ -968,6 +984,17 @@ async function boot(): Promise<void> {
           )
         : undefined;
 
+    const localOffCourse =
+      localShotWentOob &&
+      !finished &&
+      snap.config.mode === 'turn_based' &&
+      nextTurnClientId !== cid;
+    localShotWentOob = false;
+    localBall.oobOffCourse = localOffCourse;
+    if (!localOffCourse && !finished) {
+      localBall.inPlay = true;
+    }
+
     committingLocalShot = true;
     try {
       await stateSync.commitBallAndScore({
@@ -977,6 +1004,7 @@ async function boot(): Promise<void> {
         sunk: finished,
         strokeCount: finalStrokes,
         strokeId: lastLocalStrokeId,
+        offCourseUntilTurn: localOffCourse,
         recordScore: true,
         nextTurnClientId,
         disturbedBalls,
@@ -1049,6 +1077,7 @@ async function boot(): Promise<void> {
       }
 
       if (ev.type === 'putt') {
+        localShotWentOob = false;
         sfx.playPutt(ev.speed);
         xrPutter.triggerImpactHaptic(ev.speed);
         mouseSwing.notifyBallStruck();
@@ -1096,6 +1125,9 @@ async function boot(): Promise<void> {
           commitOrDeferLocalBall(true, false);
         }
       } else if (ev.type === 'oob') {
+        if (ev.reason !== 'manual') {
+          localShotWentOob = true;
+        }
         if (ev.reason === 'water') {
           sfx.playSplash();
         } else {
@@ -1113,14 +1145,20 @@ async function boot(): Promise<void> {
           ballAtRest: true,
           canResetBall: physics.canResetBallToLastSafe(LOCAL_BALL_ID),
         });
+        const isTurnBasedHole =
+          store.getState().match.mode === 'turn_based' && activeHoleIndex >= 0;
         store.setStatusBanner({
           kind: 'info',
           text:
             ev.reason === 'manual'
               ? 'Ball reset to previous lie (+1 stroke).'
               : ev.reason === 'off_green'
-                ? 'Ball stopped off the green (+1 stroke) — reset onto the green.'
-                : 'Out of bounds (+1 stroke) — ball returned to last safe lie.',
+                ? isTurnBasedHole
+                  ? 'Ball stopped off the green (+1 stroke) — returns on your next turn.'
+                  : 'Ball stopped off the green (+1 stroke) — reset onto the green.'
+                : isTurnBasedHole
+                  ? 'Out of bounds (+1 stroke) — ball returns to last safe lie on your next turn.'
+                  : 'Out of bounds (+1 stroke) — ball returned to last safe lie.',
         });
         if (ev.reason === 'manual') {
           emitLocalPuttEvent('reset', 0.4, 1);
@@ -1228,6 +1266,12 @@ async function boot(): Promise<void> {
         !isClubhouse &&
         options.customHoleIndexTag === undefined
     );
+    const keepOobBallsOffCourse = Boolean(
+      latestRoomSnapshot?.config.mode === 'turn_based' &&
+        !isClubhouse &&
+        options.customHoleIndexTag === undefined
+    );
+    localShotWentOob = false;
     physics = new PhysicsWorld({
       triangles: activeHole.staticTriangles,
       cups: activeHole.cups.map((c) => ({
@@ -1238,6 +1282,7 @@ async function boot(): Promise<void> {
       oobMinY: holeDef.oobMinY,
       waterLevel: course.environment.waterLevel,
       ballCollisions,
+      keepOobBallsOffCourse,
     });
     physics.setDynamicTriangles(activeHole.movingObstacles.dynamicTriangles);
     localBall = physics.spawnBall(LOCAL_BALL_ID, activeHole.tee.position);
@@ -1534,8 +1579,24 @@ async function boot(): Promise<void> {
     }
   };
 
+  let boardPointerDownPos: { x: number; y: number } | null = null;
+
   canvas.addEventListener('pointerdown', (e) => {
     const st = store.getState();
+
+    // 0. Track clicks on the 3D Clubhouse Board for Desktop/Mobile players
+    if (
+      !sceneRenderer.isInXr() &&
+      st.mode === 'clubhouse' &&
+      vrBoard.mesh.visible &&
+      !st.putting.active &&
+      cameraRig.getMode() !== 'free_walk' &&
+      e.button === 0
+    ) {
+      boardPointerDownPos = { x: e.clientX, y: e.clientY };
+    } else {
+      boardPointerDownPos = null;
+    }
 
     // 1. Free Ball Drop / Placement (Clubhouse Practice Green OR Designer Playtest!)
     if (st.putting.active && st.putting.placingBall && e.button === 0) {
@@ -1714,7 +1775,29 @@ async function boot(): Promise<void> {
   });
 
   window.addEventListener('pointermove', (e) => {
-    if (!designerDragActive) return;
+    if (!designerDragActive) {
+      const st = store.getState();
+      if (
+        !sceneRenderer.isInXr() &&
+        st.mode === 'clubhouse' &&
+        vrBoard.mesh.visible &&
+        !st.putting.active &&
+        cameraRig.getMode() !== 'free_walk' &&
+        e.target === canvas
+      ) {
+        const [ndcX, ndcY] = getCanvasNdc(e);
+        const hovering = vrBoard.updateDesktopPointer(
+          ndcX,
+          ndcY,
+          sceneRenderer.camera
+        );
+        canvas.style.cursor = hovering ? 'pointer' : '';
+      } else if (!sceneRenderer.isInXr() && vrBoard.isHovered()) {
+        vrBoard.clearDesktopHover();
+        canvas.style.cursor = '';
+      }
+      return;
+    }
     if (store.getState().mode !== 'designer') {
       designerDragActive = false;
       return;
@@ -1767,10 +1850,28 @@ async function boot(): Promise<void> {
     }
   });
 
-  window.addEventListener('pointerup', () => {
+  window.addEventListener('pointerup', (e) => {
     if (designerDragActive) {
       designerDragActive = false;
       publishDesignerDraftSoon(true);
+    }
+    if (boardPointerDownPos && e.button === 0) {
+      const down = boardPointerDownPos;
+      boardPointerDownPos = null;
+      const dragDist = Math.hypot(e.clientX - down.x, e.clientY - down.y);
+      const st = store.getState();
+      if (
+        dragDist <= 8 &&
+        !sceneRenderer.isInXr() &&
+        st.mode === 'clubhouse' &&
+        vrBoard.mesh.visible &&
+        !st.putting.active &&
+        cameraRig.getMode() !== 'free_walk' &&
+        e.target === canvas
+      ) {
+        const [ndcX, ndcY] = getCanvasNdc(e);
+        vrBoard.handleDesktopClick(ndcX, ndcY, sceneRenderer.camera);
+      }
     }
   });
 
@@ -1800,6 +1901,7 @@ async function boot(): Promise<void> {
   const enterClubhouseOverview = (): void => {
     soloSession = null;
     pendingLocalCommit = null;
+    localShotWentOob = false;
     committingLocalShot = false;
     pendingTurnNotifyAfterPlayback = false;
     lastMountedMatchId = '';
@@ -1831,6 +1933,9 @@ async function boot(): Promise<void> {
       snap.config.ballCollisions &&
         snap.config.mode === 'turn_based' &&
         activeHoleIndex >= 0
+    );
+    physics.keepOobBallsOffCourse = Boolean(
+      snap.config.mode === 'turn_based' && activeHoleIndex >= 0
     );
     puttSim.setMatchConfig(
       snap.config.mode,
@@ -1934,6 +2039,14 @@ async function boot(): Promise<void> {
         localBall.atRest = true;
         localBall.sunk = restoredSunk;
         localBall.strokes = restoredStrokes;
+        localBall.oobOffCourse = Boolean(
+          restoredBall.offCourseUntilTurn &&
+            !restoredSunk &&
+            snap.match.activeTurnClientId !== snap.localClientId
+        );
+        if (localBall.oobOffCourse) {
+          localBall.inPlay = false;
+        }
         localBall.previousSafePositions.length = 0;
         const teeX = activeHole.tee.position[0];
         const teeY = activeHole.tee.position[1] + BALL_RADIUS + 0.001;
@@ -2209,6 +2322,7 @@ async function boot(): Promise<void> {
     stateSync = null;
     latestRoomSnapshot = null;
     pendingLocalCommit = null;
+    localShotWentOob = false;
     committingLocalShot = false;
     pendingTurnNotifyAfterPlayback = false;
     lastMountedMatchId = '';
@@ -3501,6 +3615,13 @@ async function boot(): Promise<void> {
     // 3. Sync 3D Ball, Putter & Camera visuals
     const localCommitted =
       latestRoomSnapshot?.committedBalls[latestRoomSnapshot.localClientId];
+    const localOffCourseUntilTurn =
+      localBall.oobOffCourse ||
+      Boolean(
+        localCommitted &&
+          localCommitted.holeIndex === activeHoleIndex &&
+          localCommitted.offCourseUntilTurn
+      );
     const localBallPlaced =
       !latestRoomSnapshot || currentState.match.phase === 'clubhouse'
         ? true
@@ -3516,10 +3637,23 @@ async function boot(): Promise<void> {
                 : null,
             sunk: localBall.sunk,
             moving: !localBall.atRest,
+            offCourseUntilTurn: localOffCourseUntilTurn,
           });
-    ballVisual.group.visible = localBallPlaced;
+    const localBallWaitingOnShot =
+      localBall.oobOffCourse &&
+      (puttSim.isTurnBasedPlaybackActive() || physics.hasMovingBalls());
+    const showLocalBall = localBallPlaced && !localBallWaitingOnShot;
+    if (
+      showLocalBall &&
+      localBall.oobOffCourse &&
+      latestRoomSnapshot?.match.activeTurnClientId ===
+        latestRoomSnapshot?.localClientId
+    ) {
+      localBall.oobOffCourse = false;
+    }
+    ballVisual.group.visible = showLocalBall;
     if (!puttSim.isTurnBasedPlaybackActive()) {
-      localBall.inPlay = localBallPlaced;
+      localBall.inPlay = showLocalBall;
     }
 
     const showAimGuide =

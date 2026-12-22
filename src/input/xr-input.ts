@@ -49,6 +49,91 @@ export interface XrPutterUpdateOptions {
  * - Over-the-shoulder ball drop: reach off-hand near/behind your shoulder and
  *   pull trigger to grab a practice ball; release trigger anywhere to drop it!
  */
+export interface HapticGamepadLike {
+  hapticActuators?: Array<{
+    pulse?: (value: number, duration: number) => Promise<boolean> | boolean | void;
+  }>;
+  vibrationActuator?: {
+    pulse?: (value: number, duration: number) => Promise<boolean> | boolean | void;
+    playEffect?: (
+      type: string,
+      params: {
+        startDelay?: number;
+        duration: number;
+        weakMagnitude?: number;
+        strongMagnitude?: number;
+      }
+    ) => Promise<string> | string | void;
+  };
+}
+
+/**
+ * Triggers a short haptic pulse on a WebXR controller gamepad across both
+ * legacy `hapticActuators[0].pulse(...)` and modern Chromium/Quest
+ * `vibrationActuator.pulse(...)` / `vibrationActuator.playEffect('dual-rumble', ...)`.
+ */
+export function triggerGamepadHaptic(
+  gp: HapticGamepadLike | null | undefined,
+  intensity: number,
+  durationMs: number
+): boolean {
+  if (!gp) return false;
+  const clampedIntensity = Math.max(0, Math.min(1, intensity));
+  const clampedDuration = Math.max(10, Math.round(durationMs));
+
+  const swallowRejection = (res: unknown): void => {
+    if (res && typeof (res as Promise<unknown>).catch === 'function') {
+      void (res as Promise<unknown>).catch(() => {
+        // Ignore transient XR actuator rejections
+      });
+    }
+  };
+
+  try {
+    const legacy = gp.hapticActuators?.[0];
+    if (legacy && typeof legacy.pulse === 'function') {
+      swallowRejection(legacy.pulse(clampedIntensity, clampedDuration));
+      return true;
+    }
+
+    const vib = gp.vibrationActuator;
+    if (vib) {
+      if (typeof vib.pulse === 'function') {
+        swallowRejection(vib.pulse(clampedIntensity, clampedDuration));
+        return true;
+      }
+      if (typeof vib.playEffect === 'function') {
+        swallowRejection(
+          vib.playEffect('dual-rumble', {
+            startDelay: 0,
+            duration: clampedDuration,
+            weakMagnitude: clampedIntensity,
+            strongMagnitude: clampedIntensity,
+          })
+        );
+        return true;
+      }
+    }
+  } catch {
+    // Ignore unsupported or transiently disconnected XR haptic actuators
+  }
+  return false;
+}
+
+/**
+ * Computes crisp tactile haptic intensity & duration (ms) for a putter-ball contact.
+ */
+export function computeImpactHapticParams(impactSpeed: number): {
+  intensity: number;
+  durationMs: number;
+} {
+  const speed = Math.max(0, impactSpeed);
+  return {
+    intensity: Math.max(0.28, Math.min(1.0, 0.22 + speed * 0.22)),
+    durationMs: Math.round(35 + Math.min(45, speed * 10)),
+  };
+}
+
 export class XrPutterInput {
   private readonly renderer: THREE.WebGLRenderer;
   private readonly controllers: XrControllerTracker;
@@ -123,20 +208,17 @@ export class XrPutterInput {
   }
 
   private pulseGamepad(gp: Gamepad | null, intensity: number, durationMs: number): void {
-    if (!gp) return;
-    const hapticGp = gp as Gamepad & {
-      hapticActuators?: Array<{ pulse?: (value: number, duration: number) => void }>;
-    };
-    const actuator = hapticGp.hapticActuators?.[0];
-    if (actuator && typeof actuator.pulse === 'function') {
-      actuator.pulse(intensity, durationMs);
-    }
+    triggerGamepadHaptic(gp as HapticGamepadLike | null, intensity, durationMs);
   }
 
   triggerImpactHaptic(impactSpeed: number): void {
-    const intensity = Math.max(0.12, Math.min(0.95, impactSpeed * 0.22));
-    const durationMs = Math.round(28 + Math.min(55, impactSpeed * 12));
-    this.pulseGamepad(this.activeGamepad, intensity, durationMs);
+    const { intensity, durationMs } = computeImpactHapticParams(impactSpeed);
+    let gp = this.activeGamepad;
+    if (!gp && this.renderer.xr.isPresenting && this.lastHandedness) {
+      const tracked = this.controllers.getHand(this.lastHandedness);
+      gp = tracked?.inputSource.gamepad ?? null;
+    }
+    this.pulseGamepad(gp, intensity, durationMs);
   }
 
   /**

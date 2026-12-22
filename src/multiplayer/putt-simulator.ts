@@ -23,6 +23,7 @@ export interface SimulatedBallSnapshot {
   velocity: Vec3Tuple;
   moving: boolean;
   sunk: boolean;
+  offCourse: boolean;
 }
 
 interface SimultaneousRemoteSim {
@@ -320,7 +321,8 @@ export class MultiplayerPuttSimulator {
           b.position,
           b.velocity,
           !b.atRest && !b.sunk,
-          b.sunk
+          b.sunk,
+          b.oobOffCourse
         );
       }
     }
@@ -343,7 +345,8 @@ export class MultiplayerPuttSimulator {
             b.position,
             [0, 0, 0],
             false,
-            b.sunk
+            b.sunk,
+            b.oobOffCourse
           );
         }
       }
@@ -396,7 +399,8 @@ export class MultiplayerPuttSimulator {
     position: Vec3Tuple,
     velocity: Vec3Tuple,
     moving: boolean,
-    sunk: boolean
+    sunk: boolean,
+    offCourse = false
   ): void {
     let snap = this.snapshots.get(clientId);
     if (!snap) {
@@ -408,6 +412,7 @@ export class MultiplayerPuttSimulator {
         velocity: [velocity[0], velocity[1], velocity[2]],
         moving,
         sunk,
+        offCourse,
       };
       this.snapshots.set(clientId, snap);
     } else {
@@ -421,6 +426,7 @@ export class MultiplayerPuttSimulator {
       snap.velocity[2] = velocity[2];
       snap.moving = moving;
       snap.sunk = sunk;
+      snap.offCourse = offCourse;
     }
   }
 
@@ -572,7 +578,8 @@ export class MultiplayerPuttSimulator {
           b.position,
           [0, 0, 0],
           false,
-          b.sunk
+          b.sunk,
+          b.oobOffCourse
         );
       }
     }
@@ -580,7 +587,9 @@ export class MultiplayerPuttSimulator {
     if (this.turnPlaybackSavedLocalInPlay !== null) {
       const localBall = this.mainPhysics.getBall(this.localBallId);
       if (localBall) {
-        localBall.inPlay = this.turnPlaybackSavedLocalInPlay;
+        localBall.inPlay = localBall.oobOffCourse
+          ? false
+          : this.turnPlaybackSavedLocalInPlay;
       }
       this.turnPlaybackSavedLocalInPlay = null;
     }
@@ -777,7 +786,8 @@ export class MultiplayerPuttSimulator {
             b.position,
             b.velocity,
             moving,
-            b.sunk
+            b.sunk,
+            b.oobOffCourse
           );
         }
       }
@@ -804,7 +814,8 @@ export class MultiplayerPuttSimulator {
           b.position,
           moving ? b.velocity : [0, 0, 0],
           moving,
-          b.sunk
+          b.sunk,
+          b.oobOffCourse
         );
       }
 

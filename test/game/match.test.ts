@@ -796,4 +796,52 @@ describe('Scorecard, Solo round loop & Multiplayer match rules', () => {
       })
     ).toBe(false);
   });
+
+  it('keeps knocked-out Turn-Based balls off the course until the player’s next turn', () => {
+    // Charlie took 1 stroke and was knocked OOB by Alice -> offCourseUntilTurn = true.
+    // While it is Bob's turn, Charlie's ball stays OFF the course (not visible or collidable).
+    expect(
+      isBallPlacedOnHole({
+        mode: 'turn_based',
+        holeIndex: 0,
+        clientId: 'charlie',
+        activeTurnClientId: 'bob',
+        strokeCount: 2,
+        lastStrokeId: 'alice-0-1',
+        sunk: false,
+        moving: false,
+        offCourseUntilTurn: true,
+      })
+    ).toBe(false);
+
+    // As soon as it becomes Charlie's turn, Charlie's ball returns at its saved lie!
+    expect(
+      isBallPlacedOnHole({
+        mode: 'turn_based',
+        holeIndex: 0,
+        clientId: 'charlie',
+        activeTurnClientId: 'charlie',
+        strokeCount: 2,
+        lastStrokeId: 'alice-0-1',
+        sunk: false,
+        moving: false,
+        offCourseUntilTurn: true,
+      })
+    ).toBe(true);
+
+    // While actively rolling/falling off the course mid-shot, the ball stays visible so players see it go OOB
+    expect(
+      isBallPlacedOnHole({
+        mode: 'turn_based',
+        holeIndex: 0,
+        clientId: 'charlie',
+        activeTurnClientId: 'alice',
+        strokeCount: 1,
+        lastStrokeId: 'charlie-0-1',
+        sunk: false,
+        moving: true,
+        offCourseUntilTurn: true,
+      })
+    ).toBe(true);
+  });
 });

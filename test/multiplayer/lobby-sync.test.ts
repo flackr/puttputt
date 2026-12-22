@@ -861,13 +861,109 @@ describe('Lobby client, room state sync & 3D spatial voice', () => {
     expect(snap.scores['client-bob'].strokesByHole[0]).toBe(2);
     expect(snap.scores['client-bob'].sunkByHole[0]).toBe(true);
 
-    // Charlie got +1 OOB penalty (1 -> 2) and stayed reset at his previous lie!
+    // Charlie got +1 OOB penalty (1 -> 2), stayed reset at his previous lie,
+    // AND is marked offCourseUntilTurn so his ball stays off the green until his next turn!
     expect(snap.committedBalls['client-charlie'].sunk).toBe(false);
     expect(snap.committedBalls['client-charlie'].strokeCount).toBe(2);
     expect(snap.committedBalls['client-charlie'].position).toEqual([0.6, 0.022, 0.5]);
+    expect(snap.committedBalls['client-charlie'].offCourseUntilTurn).toBe(true);
     expect(snap.scores['client-charlie'].strokesByHole[0]).toBe(2);
     expect(snap.scores['client-charlie'].sunkByHole[0]).toBe(false);
 
+    sync.dispose();
+  });
+
+  it('never reclaims stale scores from an earlier course when a former player rejoins mid-match', async () => {
+    const { room } = createMockRoom();
+    room.userId = 10;
+    const sync = new RoomStateSync(room);
+    await sync.waitUntilReady();
+
+    // Match 1: Alice & Bob both play Hole 0 and Bob sinks it
+    sync.publishLocalPlayer({
+      alias: 'Alice',
+      ballColor: '#ef4444',
+      avatarColor: '#38bdf8',
+      handedness: 'right',
+      platform: 'desktop',
+      ready: true,
+      voiceJoined: false,
+    });
+    await room.state.eventual.at('players').at('client-bob-old').set({
+      clientId: 'client-bob-old',
+      userId: 99,
+      alias: 'Bob',
+      ballColor: '#22c55e',
+      avatarColor: '#22c55e',
+      handedness: 'right',
+      platform: 'desktop',
+      ready: true,
+      voiceJoined: false,
+    });
+    await sync.updateConfig({ mode: 'turn_based' });
+    await sync.setMatchPhase('playing', 0);
+    const firstMatchId = sync.getSnapshot().match.matchId;
+
+    await sync.commitBallAndScore({
+      clientId: 'client-bob-old',
+      holeIndex: 0,
+      position: [0, -0.05, -2.5],
+      atRest: true,
+      sunk: true,
+      strokeCount: 2,
+      recordScore: true,
+    });
+
+    // Bob leaves the room before Match 2 starts
+    await room.state.eventual.at('players').at('client-bob-old').delete();
+
+    // Alice returns to Clubhouse and starts a brand-new Match 2
+    await sync.setMatchPhase('clubhouse', 0);
+    await sync.setMatchPhase('playing', 0);
+    const secondMatchId = sync.getSnapshot().match.matchId;
+    expect(secondMatchId).not.toBe(firstMatchId);
+
+    // Even if a Lobby CRDT merge somehow resurrected Bob's Match 1 score/ball,
+    // Match 2 must ignore it and NEVER reclaim it when Bob rejoins!
+    await room.state.ordered.at('scores').at('client-bob-old').set({
+      strokesByHole: { 0: 2 },
+      sunkByHole: { 0: true },
+      matchId: firstMatchId,
+      userId: 99,
+      alias: 'Bob',
+    });
+    await room.state.ordered.at('committedBalls').at('client-bob-old').set({
+      holeIndex: 0,
+      position: [0, -0.05, -2.5],
+      atRest: true,
+      sunk: true,
+      strokeCount: 2,
+      lastStrokeId: 'client-bob-old-0-2',
+      matchId: firstMatchId,
+      userId: 99,
+      alias: 'Bob',
+    });
+
+    // Bob rejoins mid-Match 2 with the same userId (99) under a new clientId
+    const bobRoom: LobbyRoomLike = {
+      ...room,
+      clientId: 'client-bob-new',
+      userId: 99,
+      defineState: undefined,
+    };
+    const bobSync = new RoomStateSync(bobRoom);
+    await bobSync.waitUntilReady();
+
+    const reclaimed = await bobSync.reclaimRejoinedPlayer(99, 'Bob');
+    expect(reclaimed).toBeNull();
+
+    const snap = bobSync.getSnapshot();
+    expect(snap.scores['client-bob-new']).toBeUndefined();
+    expect(snap.committedBalls['client-bob-new']).toBeUndefined();
+    expect(snap.scores['client-bob-old']).toBeUndefined();
+    expect(snap.committedBalls['client-bob-old']).toBeUndefined();
+
+    bobSync.dispose();
     sync.dispose();
   });
 });

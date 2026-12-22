@@ -1,4 +1,4 @@
-import { describe, expect, it } from '@jest/globals';
+import { describe, expect, it, jest } from '@jest/globals';
 import * as THREE from 'three';
 import { DEFAULT_SETTINGS } from '../../src/core/settings.ts';
 import type { PhysicsTriangle } from '../../src/core/types.ts';
@@ -14,6 +14,10 @@ import { pushQuad } from '../../src/course/modular-pieces.ts';
 import { MotionSwingInput } from '../../src/input/motion-input.ts';
 import { computeSwipeStrike } from '../../src/input/touch-input.ts';
 import { updatePutterStateFromLocalSwing } from '../../src/input/swing-math.ts';
+import {
+  computeImpactHapticParams,
+  triggerGamepadHaptic,
+} from '../../src/input/xr-input.ts';
 import {
   BALL_RADIUS,
   FIXED_PHYSICS_DT,
@@ -1083,5 +1087,62 @@ describe('Deterministic 240 Hz mini-golf physics & cup cutouts', () => {
     expect(
       Math.hypot(ball.position[0] - 0.55, ball.position[2] + 0.35)
     ).toBeGreaterThan(0.5);
+  });
+
+  it('keeps knocked-out balls off-course mid-shot when keepOobBallsOffCourse is enabled', () => {
+    const tris = makeFlatGreen(2); // fairway [-1, 1] x [-1, 1]
+    const world = new PhysicsWorld({
+      triangles: tris,
+      cups: [],
+      oobMinY: -1.5,
+      ballCollisions: true,
+      keepOobBallsOffCourse: true,
+    });
+
+    const ball = world.spawnBall('victim', [0, 0, -0.5]);
+    world.applyBallImpulse('victim', [0, 0, -4.0], false);
+    stepSeconds(world, 2.0);
+
+    // Ball fell OOB: saved lie & +1 penalty recorded, AND marked off-course / out of play until next turn
+    expect(ball.strokes).toBe(1);
+    expect(ball.atRest).toBe(true);
+    expect(ball.oobOffCourse).toBe(true);
+    expect(ball.inPlay).toBe(false);
+    expect(ball.position[2]).toBeCloseTo(-0.5, 3);
+  });
+
+  it('fires WebXR controller haptics across legacy hapticActuators and modern vibrationActuator APIs', () => {
+    const legacyPulse = jest.fn();
+    expect(
+      triggerGamepadHaptic({ hapticActuators: [{ pulse: legacyPulse }] }, 0.6, 50)
+    ).toBe(true);
+    expect(legacyPulse).toHaveBeenCalledWith(0.6, 50);
+
+    const vibPulse = jest.fn();
+    expect(
+      triggerGamepadHaptic({ vibrationActuator: { pulse: vibPulse } }, 0.7, 45)
+    ).toBe(true);
+    expect(vibPulse).toHaveBeenCalledWith(0.7, 45);
+
+    const playEffect = jest.fn();
+    expect(
+      triggerGamepadHaptic(
+        { vibrationActuator: { playEffect } },
+        0.5,
+        40
+      )
+    ).toBe(true);
+    expect(playEffect).toHaveBeenCalledWith('dual-rumble', {
+      startDelay: 0,
+      duration: 40,
+      weakMagnitude: 0.5,
+      strongMagnitude: 0.5,
+    });
+
+    const soft = computeImpactHapticParams(0.2);
+    const hard = computeImpactHapticParams(4.0);
+    expect(soft.intensity).toBeGreaterThanOrEqual(0.28);
+    expect(hard.intensity).toBeGreaterThan(soft.intensity);
+    expect(hard.durationMs).toBeGreaterThan(soft.durationMs);
   });
 });

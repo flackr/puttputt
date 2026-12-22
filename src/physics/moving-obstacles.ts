@@ -453,15 +453,9 @@ export class MovingObstacleController {
         gateMesh.receiveShadow = true;
         movingPivot.add(gateMesh);
 
-        // Anchor posts right at the two gate span control points (pointA / pointB)
-        const postGeo = new THREE.BoxGeometry(0.1, 0.24, 0.18);
-        const postL = new THREE.Mesh(postGeo, woodMat);
-        postL.position.set(-gateSpec.postOffset, 0.12, 0);
-        const postR = new THREE.Mesh(postGeo, woodMat);
-        postR.position.set(gateSpec.postOffset, 0.12, 0);
-        root.add(postL, postR);
-
-        this.disposables.push(gateGeo, postGeo);
+        // The two static anchor posts at ±gateSpec.postOffset are compiled & rendered
+        // by `compiler.ts` (so balls collide 1:1 with the pillars with zero z-fighting!).
+        this.disposables.push(gateGeo);
       } else if (obs.kind === 'pendulum_blocker') {
         const pivotH = 1.15;
         const frameSpan = 1.55;

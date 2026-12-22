@@ -22,6 +22,7 @@ import {
 } from '../../src/course/junction-solver.ts';
 import type { PhysicsTriangle } from '../../src/core/types.ts';
 import { validateCourseDefinition } from '../../src/course/schema.ts';
+import { PhysicsWorld } from '../../src/physics/world.ts';
 
 describe('Course schema & unified geometry compiler', () => {
   it('validates the built-in Clubhouse course definition cleanly', () => {
@@ -385,5 +386,66 @@ describe('Course schema & unified geometry compiler', () => {
     buildStitchedCurbs(stitchedTris, resolvedSegs);
     // Every closed loop has exactly 8 tris per segment (top + inner + outer + bottom, 0 open end caps)
     expect(stitchedTris).toHaveLength(resolvedSegs.length * 8);
+  });
+
+  it('compiles static anchor pillar colliders for sliding gates so balls bounce off the pillars', () => {
+    const compiled = compileHole({
+      id: 'sliding-gate-pillars-test',
+      name: 'Gate Pillars',
+      par: 2,
+      tee: { position: [0, 0, 2], yawDeg: 0 },
+      cups: [{ id: 'c1', position: [0, 0, -2] }],
+      pieces: [],
+      splines: [],
+      polygons: [
+        {
+          id: 'green',
+          position: [0, 0, 0],
+          surface: 'fairway',
+          thickness: 0.4,
+          vertices: [
+            { x: -2, z: 3, wallHeightToNext: 0.12 },
+            { x: 2, z: 3, wallHeightToNext: 0.12 },
+            { x: 2, z: -3, wallHeightToNext: 0.12 },
+            { x: -2, z: -3, wallHeightToNext: 0.12 },
+          ],
+        },
+      ],
+      obstacles: [
+        {
+          id: 'gate-1',
+          kind: 'sliding_gate',
+          position: [0, 0, 0],
+          yawDeg: 0,
+          pointA: [-0.8, 0, 0],
+          pointB: [0.8, 0, 0],
+          gateRatio: 0.35,
+        },
+      ],
+      props: [],
+      oobMinY: -4,
+    });
+
+    // Shoot balls directly at both anchor pillars (x = -0.8 and x = +0.8, z = 0)
+    // using ONLY staticTriangles (so the moving blade isn't even involved!)
+    for (const pillarX of [-0.8, 0.8]) {
+      const world = new PhysicsWorld({
+        triangles: compiled.staticTriangles,
+        cups: [],
+        oobMinY: -4,
+      });
+      const ball = world.spawnBall('p1', [pillarX, 0, 1.0]);
+      world.applyBallImpulse('p1', [0, 0, -2.5]);
+      let minZ = ball.position[2];
+      for (let i = 0; i < 180; i++) {
+        world.step(1 / 120);
+        if (ball.position[2] < minZ) minZ = ball.position[2];
+      }
+      // Ball must bounce off the pillar (+Z front face at z = +0.09) and never pass z = 0!
+      expect(minZ).toBeGreaterThan(0.05);
+      expect(ball.position[2]).toBeGreaterThan(0.2);
+    }
+
+    compiled.dispose();
   });
 });

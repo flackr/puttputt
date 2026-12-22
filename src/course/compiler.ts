@@ -40,6 +40,7 @@ import {
 } from './modular-pieces.ts';
 import {
   resolvePolygonEdgeWallHeight,
+  resolveSlidingGateSpec,
   type CupDefinition,
   type ElevationNode,
   type HoleDefinition,
@@ -264,6 +265,43 @@ function appendObstacleTriangles(
       pushQuad(triangles, b1, t1, t2, b2, 'stone', false);
       pushQuad(triangles, b2, t2, t3, b3, 'stone', false);
       pushQuad(triangles, b3, t3, t0, b0, 'stone', false);
+    }
+  } else if (obs.kind === 'sliding_gate') {
+    // Static wooden anchor pillars flanking the sliding gate span (compiled & rendered
+    // here so balls bounce cleanly off the pillars with zero visual/collider drift!)
+    const gateSpec = resolveSlidingGateSpec(obs);
+    const gYawRad = (gateSpec.yawDeg * Math.PI) / 180;
+    const gCos = Math.cos(gYawRad);
+    const gSin = Math.sin(gYawRad);
+    const [gx, gy, gz] = gateSpec.center;
+    const GW = (x: number, y: number, z: number): Vec3Tuple => [
+      gx + x * gCos + z * gSin,
+      gy + y,
+      gz - x * gSin + z * gCos,
+    ];
+    const postH = 0.24;
+    const hx = 0.05;
+    const hz = 0.09;
+    for (const sign of [-1, 1]) {
+      const cx = sign * gateSpec.postOffset;
+      const b0 = GW(cx - hx, 0, -hz);
+      const b1 = GW(cx + hx, 0, -hz);
+      const b2 = GW(cx + hx, 0, hz);
+      const b3 = GW(cx - hx, 0, hz);
+      const t0 = GW(cx - hx, postH, -hz);
+      const t1 = GW(cx + hx, postH, -hz);
+      const t2 = GW(cx + hx, postH, hz);
+      const t3 = GW(cx - hx, postH, hz);
+      const topStart = triangles.length;
+      pushQuad(triangles, t0, t3, t2, t1, 'wood_bumper', false);
+      for (let i = topStart; i < triangles.length; i++) {
+        triangles[i].nonWalkable = true;
+      }
+      pushQuad(triangles, b0, b1, b2, b3, 'wood_bumper', false);
+      pushQuad(triangles, b0, t0, t1, b1, 'wood_bumper', false);
+      pushQuad(triangles, b1, t1, t2, b2, 'wood_bumper', false);
+      pushQuad(triangles, b2, t2, t3, b3, 'wood_bumper', false);
+      pushQuad(triangles, b3, t3, t0, b0, 'wood_bumper', false);
     }
   } else if (obs.kind === 'bumper_cylinder') {
     const radius = obs.radius ?? 0.22;

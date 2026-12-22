@@ -343,7 +343,11 @@ describe('Lobby client, room state sync & 3D spatial voice', () => {
     await spatial.connect();
     expect(spatial.getSnapshot().connected).toBe(true);
     expect(spatial.getSnapshot().receiveOnly).toBe(true);
-    expect(mockVoice.getLastSpatialConfig()?.rolloffFactor).toBeCloseTo(0.85);
+    const spatialCfg = mockVoice.getLastSpatialConfig();
+    expect(spatialCfg?.enabled).toBe(true);
+    expect(spatialCfg?.rolloffFactor).toBeCloseTo(0.75);
+    expect(spatialCfg?.maxDistance).toBe(Number.POSITIVE_INFINITY);
+    expect(spatialCfg?.minGain).toBeCloseTo(0.3);
 
     const updated = spatial.updateSpatialPositions(
       100,
@@ -371,7 +375,8 @@ describe('Lobby client, room state sync & 3D spatial voice', () => {
     });
 
     // Distant peer (30m away along +X) is clamped to 10m along the exact direction
-    // vector so spatial audio keeps exact direction AND a minimum volume floor!
+    // vector while maxDistance is Infinity + minGain=0.3 so floating-point
+    // rounding at 10m can never hit a hard silence cutoff!
     const updatedFar = spatial.updateSpatialPositions(
       200,
       [0, 1.6, 4],
@@ -385,9 +390,13 @@ describe('Lobby client, room state sync & 3D spatial voice', () => {
     expect(farPos.y).toBeCloseTo(1.6, 3);
     expect(farPos.z).toBeCloseTo(4.0, 3);
 
-    // Switching to global course radio sets rolloffFactor to 0
+    // Switching to global course radio disables spatial attenuation completely
     spatial.setSpatialMode('global');
-    expect(mockVoice.getLastSpatialConfig()?.rolloffFactor).toBe(0);
+    const globalCfg = mockVoice.getLastSpatialConfig();
+    expect(globalCfg?.enabled).toBe(false);
+    expect(globalCfg?.rolloffFactor).toBe(0);
+    expect(globalCfg?.maxDistance).toBe(Number.POSITIVE_INFINITY);
+    expect(globalCfg?.minGain).toBe(1.0);
 
     spatial.dispose();
   });

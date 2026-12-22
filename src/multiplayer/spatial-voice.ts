@@ -44,11 +44,15 @@ export class SpatialVoiceController {
   private lastSpatialTickMs = 0;
   private readonly spatialTickIntervalMs = 33; // ~30 Hz spatial coordinate updates
   /**
-   * Maximum virtual distance (meters) reported to Web Audio's inverse distance
-   * panner. Preserves exact 3D stereo direction while guaranteeing a ~28% minimum
-   * volume floor so distant friends remain clearly audible across the entire hole!
+   * Maximum virtual distance (meters) clamped for inverse-distance spatial
+   * attenuation. Preserves exact 3D stereo direction while guaranteeing a ~31%
+   * minimum volume floor (`2.5 / (2.5 + 0.75 * 7.5) ≈ 0.308`) so distant
+   * friends remain clearly audible across the entire hole without ever cutting
+   * out. Lobby's `maxDistance` is set to `Infinity` (with `minGain: 0.3`) so
+   * floating-point rounding near 10m can never trigger a hard silence cutoff!
    */
   private readonly maxSpatialAttenuationDistance = 10.0;
+  private readonly minSpatialGain = 0.3;
 
   constructor(room: LobbyRoomLike, initialSpatialMode: SpatialVoiceMode = 'spatial') {
     this.voice = room.voice;
@@ -180,17 +184,21 @@ export class SpatialVoiceController {
     if (typeof this.voice.setSpatialConfig !== 'function') return;
     if (this.spatialMode === 'global') {
       this.voice.setSpatialConfig({
+        enabled: false,
         distanceModel: 'inverse',
         refDistance: 2.0,
-        maxDistance: 100.0,
+        maxDistance: Number.POSITIVE_INFINITY,
         rolloffFactor: 0,
+        minGain: 1.0,
       });
     } else {
       this.voice.setSpatialConfig({
+        enabled: true,
         distanceModel: 'inverse',
         refDistance: 2.5,
-        maxDistance: this.maxSpatialAttenuationDistance,
-        rolloffFactor: 0.85,
+        maxDistance: Number.POSITIVE_INFINITY,
+        rolloffFactor: 0.75,
+        minGain: this.minSpatialGain,
       });
     }
   }

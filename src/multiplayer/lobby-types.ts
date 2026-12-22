@@ -95,10 +95,12 @@ export interface PeerAudioSettings {
 }
 
 export interface SpatialAudioConfig {
+  enabled?: boolean;
   distanceModel?: 'linear' | 'inverse' | 'exponential';
   refDistance?: number;
   maxDistance?: number;
   rolloffFactor?: number;
+  minGain?: number;
 }
 
 export interface ListenerPositionInput {

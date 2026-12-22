@@ -9,7 +9,9 @@ import type {
 import type { MagicWindowPose } from '../input/motion-input.ts';
 import type { XrControllerTracker } from '../input/xr-controllers.ts';
 import type {
+  SafeStandResult,
   WalkableCollider,
+  WalkColliderOptions,
   WalkStepResult,
 } from '../physics/walkable.ts';
 
@@ -22,6 +24,11 @@ export type DesktopCameraMode = 'orbit' | 'free_walk' | 'putting' | 'magic_windo
 
 export const XR_SNAP_TURN_ENGAGE_THRESHOLD = 0.72;
 export const XR_SNAP_TURN_RELEASE_THRESHOLD = 0.38;
+export const XR_WALK_MAX_STEP_DOWN = 0.5;
+export const XR_ROOMSCALE_MAX_DROP = 0.45;
+const XR_WALK_OPTIONS: WalkColliderOptions = {
+  maxStepDown: XR_WALK_MAX_STEP_DOWN,
+};
 
 export interface XrStandPose {
   standX: number;
@@ -29,9 +36,36 @@ export interface XrStandPose {
   desiredWorldYaw: number;
 }
 
+export interface XrRoomscaleHeightResult {
+  targetFootY: number;
+  enterHover: boolean;
+}
+
+/**
+ * Evaluates physical roomscale walking height when the VR player moves without
+ * using the joystick: small height changes follow the terrain smoothly, while
+ * stepping over a steep drop or void transitions into flying/hover mode so the
+ * player never unexpectedly falls.
+ */
+export function evaluateXrRoomscaleHeight(
+  currentFootY: number,
+  sampledGroundY: number | null,
+  maxDrop = XR_ROOMSCALE_MAX_DROP,
+  out: XrRoomscaleHeightResult = { targetFootY: 0, enterHover: false }
+): XrRoomscaleHeightResult {
+  if (sampledGroundY !== null && currentFootY - sampledGroundY <= maxDrop) {
+    out.targetFootY = sampledGroundY;
+    out.enterHover = false;
+  } else {
+    out.targetFootY = currentFootY;
+    out.enterHover = true;
+  }
+  return out;
+}
+
 /**
  * Computes the VR putting stance position & facing yaw beside the player's ball:
- * stands close (`0.38 m` laterally) and slightly behind the ball (`0.14 m` further
+ * stands close (`0.30 m` laterally) and slightly behind the ball (`0.12 m` further
  * from the hole) facing square toward the ball so the hole is directly to the
  * player's left (right-handed) or right (left-handed).
  */
@@ -46,8 +80,8 @@ export function computeXrBallSnapStand(
   const fwdZ = -cosY;
   const rightX = cosY;
   const rightZ = -sinY;
-  const side = handedness === 'right' ? -0.38 : 0.38;
-  const backOffset = 0.14;
+  const side = handedness === 'right' ? -0.3 : 0.3;
+  const backOffset = 0.12;
   return {
     standX: ballPos[0] + rightX * side - fwdX * backOffset,
     standZ: ballPos[2] + rightZ * side - fwdZ * backOffset,
@@ -245,6 +279,19 @@ export class CameraRigController {
     y: 0,
     z: 0,
     supported: true,
+  };
+  private readonly scratchSafeStand: SafeStandResult = {
+    x: 0,
+    y: 0,
+    z: 0,
+    hover: false,
+    offsetScale: 1,
+  };
+  private readonly scratchStandAnchor: Vec3Tuple = [0, 0, 0];
+  private readonly scratchStandOffset: [number, number] = [0, 0];
+  private readonly scratchRoomscale: XrRoomscaleHeightResult = {
+    targetFootY: 0,
+    enterHover: false,
   };
 
   // Putting stance / follow camera state
@@ -491,11 +538,12 @@ export class CameraRigController {
 
   /**
    * True while the VR player is actively moving/turning with a joystick,
-   * teleporting, hovering, or immediately after snapping next to the ball —
-   * used to suppress accidental putter-ball collisions during locomotion!
+   * teleporting, or immediately after snapping next to the ball —
+   * used to suppress accidental putter-ball collisions during locomotion
+   * while still allowing putting while hovering stationary beside a ledge ball!
    */
   isXrLocomotionSuppressingPutt(): boolean {
-    return this.xrLocomotionCooldown > 0 || this.xrHovering || this.teleportActive;
+    return this.xrLocomotionCooldown > 0 || this.teleportActive;
   }
 
   isAerialPreview(): boolean {
@@ -554,33 +602,16 @@ export class CameraRigController {
     return 0;
   }
 
-  /**
-   * Snaps the WebXR rig so the player's actual headset XZ lands cleanly beside
-   * the golf ball (close to the ball, slightly further from the hole) in a
-   * natural putting stance facing directly toward the ball (hole to the left
-   * for right-hand putting, hole to the right for left-hand), compensating for
-   * both roomscale XZ offset and physical headset yaw!
-   */
-  snapXrRigToBall(
-    ballPos: Vec3Tuple,
-    aimYawRad: number,
-    handedness: Handedness
+  private applyXrStandPose(
+    standX: number,
+    standY: number,
+    standZ: number,
+    desiredWorldYaw: number,
+    hover: boolean
   ): void {
-    const { standX, standZ, desiredWorldYaw } = computeXrBallSnapStand(
-      ballPos,
-      aimYawRad,
-      handedness
-    );
-    const sampledY = this.walkable?.sampleGroundHeight(
-      standX,
-      standZ,
-      ballPos[1]
-    );
-    const standY = sampledY ?? Math.max(-0.05, ballPos[1] - 0.02);
-
     const rigYaw = desiredWorldYaw - this.getXrHeadLocalYaw();
     this.xrRig.rotation.y = rigYaw;
-    this.xrHovering = false;
+    this.xrHovering = hover;
     this.xrHoverHoldSec = 0;
     // Brief safety lockout so snapping next to the ball never triggers a phantom putt!
     this.xrLocomotionCooldown = Math.max(this.xrLocomotionCooldown, 0.45);
@@ -596,6 +627,50 @@ export class CameraRigController {
     this.xrRig.position.set(standX - worldOffX, standY, standZ - worldOffZ);
     this.targetXrFootY = standY;
     this.xrRig.updateMatrixWorld(true);
+  }
+
+  /**
+   * Snaps the WebXR rig so the player's actual headset XZ lands cleanly beside
+   * the golf ball (close to the ball, slightly further from the hole) in a
+   * natural putting stance facing directly toward the ball (hole to the left
+   * for right-hand putting, hole to the right for left-hand), compensating for
+   * both roomscale XZ offset and physical headset yaw!
+   *
+   * Uses the shared safe-stand resolver so players never fall off ledges or
+   * spawn inside solid geometry (pulling closer or entering flying mode if needed).
+   */
+  snapXrRigToBall(
+    ballPos: Vec3Tuple,
+    aimYawRad: number,
+    handedness: Handedness
+  ): void {
+    const { standX, standZ, desiredWorldYaw } = computeXrBallSnapStand(
+      ballPos,
+      aimYawRad,
+      handedness
+    );
+    const anchorY = Math.max(-0.05, ballPos[1] - 0.02);
+    if (this.walkable) {
+      this.scratchStandAnchor[0] = ballPos[0];
+      this.scratchStandAnchor[1] = anchorY;
+      this.scratchStandAnchor[2] = ballPos[2];
+      this.scratchStandOffset[0] = standX - ballPos[0];
+      this.scratchStandOffset[1] = standZ - ballPos[2];
+      const safe = this.walkable.resolveSafeStandPosition(
+        this.scratchStandAnchor,
+        this.scratchStandOffset,
+        {
+          maxStepUp: 0.65,
+          maxDropDown: 0.65,
+          minOffsetScale: 0.35,
+          steps: 5,
+        },
+        this.scratchSafeStand
+      );
+      this.applyXrStandPose(safe.x, safe.y, safe.z, desiredWorldYaw, safe.hover);
+      return;
+    }
+    this.applyXrStandPose(standX, anchorY, standZ, desiredWorldYaw, false);
   }
 
   /**
@@ -615,29 +690,28 @@ export class CameraRigController {
       targetPlayerPos,
       targetPlayerHandedness
     );
-    const sampledY = this.walkable?.sampleGroundHeight(
-      standX,
-      standZ,
-      targetBallPos[1]
-    );
-    const standY = sampledY ?? Math.max(-0.05, targetBallPos[1]);
-
-    const rigYaw = desiredWorldYaw - this.getXrHeadLocalYaw();
-    this.xrRig.rotation.y = rigYaw;
-    this.xrHovering = false;
-    this.xrHoverHoldSec = 0;
-    this.xrLocomotionCooldown = Math.max(this.xrLocomotionCooldown, 0.45);
-
-    const localX = this.renderer.xr.isPresenting ? this.camera.position.x : 0;
-    const localZ = this.renderer.xr.isPresenting ? this.camera.position.z : 0;
-    const cosR = Math.cos(rigYaw);
-    const sinR = Math.sin(rigYaw);
-    const worldOffX = localX * cosR + localZ * sinR;
-    const worldOffZ = -localX * sinR + localZ * cosR;
-
-    this.xrRig.position.set(standX - worldOffX, standY, standZ - worldOffZ);
-    this.targetXrFootY = standY;
-    this.xrRig.updateMatrixWorld(true);
+    const anchorY = Math.max(-0.05, targetBallPos[1] - 0.02);
+    if (this.walkable) {
+      this.scratchStandAnchor[0] = targetBallPos[0];
+      this.scratchStandAnchor[1] = anchorY;
+      this.scratchStandAnchor[2] = targetBallPos[2];
+      this.scratchStandOffset[0] = standX - targetBallPos[0];
+      this.scratchStandOffset[1] = standZ - targetBallPos[2];
+      const safe = this.walkable.resolveSafeStandPosition(
+        this.scratchStandAnchor,
+        this.scratchStandOffset,
+        {
+          maxStepUp: 0.85,
+          maxDropDown: 0.75,
+          minOffsetScale: 0.25,
+          steps: 6,
+        },
+        this.scratchSafeStand
+      );
+      this.applyXrStandPose(safe.x, safe.y, safe.z, desiredWorldYaw, safe.hover);
+      return;
+    }
+    this.applyXrStandPose(standX, anchorY, standZ, desiredWorldYaw, false);
   }
 
   setSpectateActive(active: boolean): void {
@@ -1291,7 +1365,7 @@ export class CameraRigController {
           this.xrRig.position.y = Math.max(-4.5, Math.min(28, this.xrRig.position.y));
           this.clampToIslandWalkable(this.xrRig.position);
         }
-        // Automatically exit hover as soon as you fly down into normal standing ground elevation!
+        // Automatically exit hover as soon as you fly/step back onto standing ground elevation!
         if (this.walkable) {
           this.camera.getWorldPosition(this.scratchWorldPos);
           const groundY = this.walkable.sampleGroundHeight(
@@ -1302,7 +1376,8 @@ export class CameraRigController {
           );
           if (
             groundY !== null &&
-            this.xrRig.position.y <= groundY + 0.05 &&
+            this.xrRig.position.y <= groundY + 0.08 &&
+            this.xrRig.position.y >= groundY - 0.45 &&
             !(pushingForward && aimPitchY > 0.25)
           ) {
             this.xrRig.position.y = groundY;
@@ -1367,7 +1442,8 @@ export class CameraRigController {
               this.scratchWorldPos.z,
               this.scratchWorldPos.x + dx,
               this.scratchWorldPos.z + dz,
-              this.scratchWalkStep
+              this.scratchWalkStep,
+              XR_WALK_OPTIONS
             );
             this.xrRig.position.x += step.x - this.scratchWorldPos.x;
             this.xrRig.position.z += step.z - this.scratchWorldPos.z;
@@ -1378,15 +1454,26 @@ export class CameraRigController {
           }
           this.clampToIslandWalkable(this.xrRig.position);
         } else if (this.walkable) {
-          // Also follow ground elevation when physically stepping in roomscale VR!
+          // Follow slight ground elevation when physically walking in roomscale VR,
+          // but enter flying/hover mode instead of falling if stepping off a steep drop/void!
           this.camera.getWorldPosition(this.scratchWorldPos);
           const groundY = this.walkable.sampleGroundHeight(
             this.scratchWorldPos.x,
             this.scratchWorldPos.z,
             this.xrRig.position.y
           );
-          if (groundY !== null) {
-            this.targetXrFootY = groundY;
+          const rs = evaluateXrRoomscaleHeight(
+            this.xrRig.position.y,
+            groundY,
+            XR_ROOMSCALE_MAX_DROP,
+            this.scratchRoomscale
+          );
+          if (rs.enterHover) {
+            this.xrHovering = true;
+            this.xrHoverHoldSec = 0;
+            this.targetXrFootY = this.xrRig.position.y;
+          } else {
+            this.targetXrFootY = rs.targetFootY;
           }
         }
 
@@ -1464,8 +1551,48 @@ export class CameraRigController {
             this.teleportDestination.z
           );
           this.targetXrFootY = this.teleportDestination.y;
+          this.xrHovering = false;
+          this.xrHoverHoldSec = 0;
           this.teleportActive = false;
           this.xrLocomotionCooldown = Math.max(this.xrLocomotionCooldown, 0.38);
+        } else if (this.walkable) {
+          // Roomscale physical walking safety in teleport mode too: slight height
+          // changes follow terrain, stepping over a steep ledge enters flying mode,
+          // and stepping back onto solid ground lands cleanly!
+          this.camera.getWorldPosition(this.scratchWorldPos);
+          const groundY = this.walkable.sampleGroundHeight(
+            this.scratchWorldPos.x,
+            this.scratchWorldPos.z,
+            this.xrRig.position.y
+          );
+          if (this.xrHovering) {
+            if (
+              groundY !== null &&
+              this.xrRig.position.y <= groundY + 0.08 &&
+              this.xrRig.position.y >= groundY - 0.45
+            ) {
+              this.xrRig.position.y = groundY;
+              this.targetXrFootY = groundY;
+              this.xrHovering = false;
+            }
+          } else {
+            const rs = evaluateXrRoomscaleHeight(
+              this.xrRig.position.y,
+              groundY,
+              XR_ROOMSCALE_MAX_DROP,
+              this.scratchRoomscale
+            );
+            if (rs.enterHover) {
+              this.xrHovering = true;
+              this.xrHoverHoldSec = 0;
+              this.targetXrFootY = this.xrRig.position.y;
+            } else {
+              this.targetXrFootY = rs.targetFootY;
+              const vDamp = 1 - Math.exp(-16 * dt);
+              this.xrRig.position.y +=
+                (this.targetXrFootY - this.xrRig.position.y) * vDamp;
+            }
+          }
         }
         this.teleportArcMesh.visible = false;
         this.teleportTargetRing.visible = false;

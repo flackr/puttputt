@@ -17,6 +17,7 @@ import {
 import {
   computeXrBallSnapStand,
   computeXrSpectateStand,
+  evaluateXrRoomscaleHeight,
   evaluateXrTurnInput,
 } from '../../src/scene/camera-rig.ts';
 
@@ -207,11 +208,29 @@ describe('Core loop and user settings', () => {
       nextLatched: false,
     });
 
-    // Ball snap: closer laterally (0.38m) and slightly further from the hole (+0.14m behind ball along -Z aim)
+    // Ball snap: closer laterally (0.30m) and slightly further from the hole (+0.12m behind ball along -Z aim)
     const rightStand = computeXrBallSnapStand([0, 0, 0], 0, 'right');
-    expect(rightStand.standX).toBeCloseTo(-0.38, 4);
-    expect(rightStand.standZ).toBeCloseTo(0.14, 4);
+    expect(rightStand.standX).toBeCloseTo(-0.3, 4);
+    expect(rightStand.standZ).toBeCloseTo(0.12, 4);
     expect(rightStand.desiredWorldYaw).toBeCloseTo(-Math.PI / 2, 4);
+
+    // Roomscale physical walking: small slope/step follows ground; steep drop or void enters flying mode!
+    expect(evaluateXrRoomscaleHeight(2.0, 1.8)).toEqual({
+      targetFootY: 1.8,
+      enterHover: false,
+    });
+    expect(evaluateXrRoomscaleHeight(2.0, 2.25)).toEqual({
+      targetFootY: 2.25,
+      enterHover: false,
+    });
+    expect(evaluateXrRoomscaleHeight(2.0, 0.2)).toEqual({
+      targetFootY: 2.0,
+      enterHover: true,
+    });
+    expect(evaluateXrRoomscaleHeight(2.0, null)).toEqual({
+      targetFootY: 2.0,
+      enterHover: true,
+    });
 
     // Spectate snap: stands behind (+Z) & off to the open side (+X for right-handed putter),
     // facing mostly toward the hole (-Z) and partly toward the player (-X)

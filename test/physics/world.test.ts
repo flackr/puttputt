@@ -557,6 +557,112 @@ describe('Deterministic 240 Hz mini-golf physics & cup cutouts', () => {
     compiled.dispose();
   });
 
+  it('prevents walking off steep ledges and resolves safe VR stand positions without falling or clipping geometry', () => {
+    // Build a synthetic elevated ledge (y = 2.0, x in [-1, 1], z in [-2, 2])
+    // above a lower ground floor (y = 0.0, x in [-6, 6], z in [-6, 6]), plus a
+    // tall solid cliff wall blocking x <= -0.65 (y in [2.0, 4.5])!
+    const quad = (
+      a: [number, number, number],
+      b: [number, number, number],
+      c: [number, number, number],
+      d: [number, number, number],
+      normal: [number, number, number]
+    ): PhysicsTriangle[] => [
+      { a, b, c, normal, material: 'fairway' },
+      { a, b: c, c: d, normal, material: 'fairway' },
+    ];
+
+    const tris: PhysicsTriangle[] = [
+      // Lower floor at y = 0
+      ...quad([-6, 0, 6], [6, 0, 6], [6, 0, -6], [-6, 0, -6], [0, 1, 0]),
+      // Elevated platform at y = 2.0 (x in [-1, 1], z in [-2, 2])
+      ...quad([-1, 2, 2], [1, 2, 2], [1, 2, -2], [-1, 2, -2], [0, 1, 0]),
+      // Small nearby step platform at y = 1.75 (x in [1, 2.2], z in [-2, -0.2]) -> acceptable 25 cm drop
+      ...quad(
+        [1, 1.75, -0.2],
+        [2.2, 1.75, -0.2],
+        [2.2, 1.75, -2],
+        [1, 1.75, -2],
+        [0, 1, 0]
+      ),
+      // Tall solid vertical wall at x = -0.65 (y in [2, 4.5], z in [-2, 2])
+      ...quad(
+        [-0.65, 2, -2],
+        [-0.65, 2, 2],
+        [-0.65, 4.5, 2],
+        [-0.65, 4.5, -2],
+        [1, 0, 0]
+      ),
+    ];
+
+    const walkable = new WalkableCollider(tris);
+    const step = { x: 0, y: 2, z: 0, supported: true };
+
+    // 1. Walking toward the steep 2.0 m drop at x > 1.0 (at z = 1.0 where no step exists) is BLOCKED!
+    let wx = 0.5;
+    let wy = 2.0;
+    let wz = 1.0;
+    for (let i = 0; i < 20; i++) {
+      walkable.resolveWalkMove(wx, wy, wz, wx + 0.08, wz, step, {
+        maxStepDown: 0.5,
+      });
+      wx = step.x;
+      wy = step.y;
+      wz = step.z;
+    }
+    expect(wx).toBeLessThanOrEqual(1.1);
+    expect(wy).toBeCloseTo(2.0, 2);
+
+    // 2. Walking gently down onto the 25 cm lower step at z = -1.0 IS allowed!
+    walkable.resolveWalkMove(0.95, 2.0, -1.0, 1.2, -1.0, step, {
+      maxStepDown: 0.5,
+    });
+    expect(step.supported).toBe(true);
+    expect(step.x).toBeCloseTo(1.2, 2);
+    expect(step.y).toBeCloseTo(1.75, 2);
+
+    // 3. Safe stand: normal open offset lands grounded on the 25 cm lower step (slightly lower is fine!)
+    const stepStand = walkable.resolveSafeStandPosition(
+      [0.8, 2.0, -1.0],
+      [0.8, 0]
+    );
+    expect(stepStand.hover).toBe(false);
+    expect(stepStand.offsetScale).toBeCloseTo(1.0, 3);
+    expect(stepStand.x).toBeCloseTo(1.6, 2);
+    expect(stepStand.y).toBeCloseTo(1.75, 2);
+
+    // 4. Safe stand: offset extending over the 2.0 m cliff drop pulls closer onto solid ground first!
+    const pullCloser = walkable.resolveSafeStandPosition(
+      [0.5, 2.0, 1.0],
+      [1.2, 0]
+    );
+    expect(pullCloser.hover).toBe(false);
+    expect(pullCloser.offsetScale).toBeLessThan(1.0);
+    expect(pullCloser.x).toBeLessThanOrEqual(1.08);
+    expect(pullCloser.y).toBeCloseTo(2.0, 2);
+
+    // 5. Safe stand: ball right on the edge with no solid ground along the offset enters flying/hover mode at anchor height!
+    const hoverStand = walkable.resolveSafeStandPosition(
+      [0.98, 2.0, 1.0],
+      [0.35, 0],
+      { minOffsetScale: 0.35 }
+    );
+    expect(hoverStand.hover).toBe(true);
+    expect(hoverStand.y).toBeCloseTo(2.0, 2);
+    expect(hoverStand.x).toBeGreaterThan(1.0);
+
+    // 6. Safe stand: desired offset behind/inside the tall solid wall at x = -0.65 pulls closer to stay OUTSIDE the wall!
+    const wallSafe = walkable.resolveSafeStandPosition(
+      [-0.2, 2.0, 0.5],
+      [-1.0, 0],
+      { minOffsetScale: 0.15 }
+    );
+    expect(wallSafe.x).toBeGreaterThan(-0.65);
+    expect(walkable.isBodyObstructed(wallSafe.x, wallSafe.y, wallSafe.z)).toBe(
+      false
+    );
+  });
+
   it('never misses fast 1-frame VR swings, diagonal heel/toe sweeps, or back-face symmetric blade swings', () => {
     // 1. Ultra-fast 70 cm 1-frame swing jumping completely past the ball
     const b1 = {

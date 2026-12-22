@@ -1,6 +1,6 @@
 # PuttPutt
 
-**[▶ Play PuttPutt Online](https://flackr.github.io/puttputt/)**
+**[▶ Play PuttPutt Online](https://puttputt.serializer.ca/)**
 
 A multiplayer 3D mini-golf web game built with TypeScript, Three.js, WebXR, and [Lobby](https://lobby.serializer.ca/).
 

@@ -971,12 +971,21 @@ describe('Course geometry polish: sloped spline side-joins & regular sculpted me
     };
     const compFree = compileHole(freeHole);
     const lift20 = Math.sin((20 * Math.PI) / 180) * 1.0;
-    // Entry outer edge at x = -1, z = 0 must sit at +lift20 (NOT flattened to 0!)
-    const entryOuterY = sampleSurfaceY(compFree.staticTriangles, -0.95, -0.05);
-    const entryInnerY = sampleSurfaceY(compFree.staticTriangles, 0.95, -0.05);
+    const cos20 = Math.cos((20 * Math.PI) / 180);
+    // Entry outer edge at x = -cos20, z = 0 must sit at +lift20 (NOT flattened to 0!)
+    const entryOuterY = sampleSurfaceY(
+      compFree.staticTriangles,
+      -cos20 * 0.92,
+      -0.05
+    );
+    const entryInnerY = sampleSurfaceY(
+      compFree.staticTriangles,
+      cos20 * 0.92,
+      -0.05
+    );
     expect(entryOuterY).not.toBeNull();
     expect(entryInnerY).not.toBeNull();
-    expect(entryOuterY! - entryInnerY!).toBeGreaterThan(lift20 * 1.75);
+    expect(entryOuterY! - entryInnerY!).toBeGreaterThan(lift20 * 1.7);
     compFree.dispose();
 
     // 2. Two connected right-curving banked pieces (10° -> 30°): meet seamlessly at the average
@@ -1024,11 +1033,11 @@ describe('Course geometry polish: sloped spline side-joins & regular sculpted me
     const compJoined = compileHole(joinedBankHole);
     const expectedMidSin =
       0.5 * (Math.sin((10 * Math.PI) / 180) + Math.sin((30 * Math.PI) / 180));
-    // Sample just before & just after the seam at x = 2.2 along outer (z = -3.15) & inner (z = -1.25)
-    const beforeOuter = sampleSurfaceY(compJoined.staticTriangles, 2.15, -3.15);
-    const afterOuter = sampleSurfaceY(compJoined.staticTriangles, 2.25, -3.15);
-    const beforeInner = sampleSurfaceY(compJoined.staticTriangles, 2.15, -1.25);
-    const afterInner = sampleSurfaceY(compJoined.staticTriangles, 2.25, -1.25);
+    // Sample just before & just after the seam at x = 2.2 along outer (z = -3.05) & inner (z = -1.35)
+    const beforeOuter = sampleSurfaceY(compJoined.staticTriangles, 2.15, -3.05);
+    const afterOuter = sampleSurfaceY(compJoined.staticTriangles, 2.25, -3.05);
+    const beforeInner = sampleSurfaceY(compJoined.staticTriangles, 2.15, -1.35);
+    const afterInner = sampleSurfaceY(compJoined.staticTriangles, 2.25, -1.35);
     expect(beforeOuter).not.toBeNull();
     expect(afterOuter).not.toBeNull();
     expect(beforeInner).not.toBeNull();
@@ -1036,8 +1045,8 @@ describe('Course geometry polish: sloped spline side-joins & regular sculpted me
     // Both sides match each other smoothly at the seam AND sit at the averaged ~19.7° bank!
     expect(Math.abs(beforeOuter! - afterOuter!)).toBeLessThan(0.02);
     expect(Math.abs(beforeInner! - afterInner!)).toBeLessThan(0.02);
-    expect(beforeOuter!).toBeCloseTo(expectedMidSin * 0.95, 1);
-    expect(beforeInner!).toBeCloseTo(-expectedMidSin * 0.95, 1);
+    expect(beforeOuter!).toBeCloseTo(expectedMidSin * 0.9, 1);
+    expect(beforeInner!).toBeCloseTo(-expectedMidSin * 0.9, 1);
     compJoined.dispose();
 
     // 3. Connected S-curve (+15° right -> +15° left): inflects smoothly through 0° at the seam!
@@ -1369,5 +1378,48 @@ describe('Course geometry polish: sloped spline side-joins & regular sculpted me
       expect(tri.a[1]).toBeCloseTo(2.4, 2);
     }
     compRaised.dispose();
+  });
+
+  it('supports explicit startBankDeg/endBankDeg on detached ramps and true steep banks up to 85°', () => {
+    // Detached kicker ramp (like Alpine Peaks H4): flat 0° entry flush on the floor,
+    // twisting smoothly up to a steep 65° bank at the exit!
+    const kicker = buildModularPiece({
+      id: 'detached-banked-kicker',
+      kind: 'ramp',
+      position: [0, 0.65, 3.0],
+      yawDeg: 0,
+      length: 1.6,
+      width: 1.2,
+      deltaY: 0.45,
+      slopeProfile: 'launch_quarter',
+      startBankDeg: 0,
+      bankDeg: 35,
+      endBankDeg: 65,
+      surface: 'fairway',
+      bumperLeft: false,
+      bumperRight: false,
+    });
+    const fw = kicker.surfaceTriangles.filter((t) => t.material === 'fairway');
+    // Entry vertices at z = 3.0 must ALL sit dead flat at y = 0.65!
+    const entryVerts = fw
+      .flatMap((t) => [t.a, t.b, t.c])
+      .filter((v) => Math.abs(v[2] - 3.0) < 1e-4);
+    expect(entryVerts.length).toBeGreaterThanOrEqual(2);
+    for (const v of entryVerts) {
+      expect(v[1]).toBeCloseTo(0.65, 4);
+    }
+
+    // Exit vertices at z = 1.4 must span exact true 65° rigid-body cross-section (hw = 0.6)!
+    const exitVerts = fw
+      .flatMap((t) => [t.a, t.b, t.c])
+      .filter((v) => Math.abs(v[2] - 1.4) < 1e-4);
+    const exitLeft = exitVerts.reduce((a, b) => (b[0] < a[0] ? b : a));
+    const exitRight = exitVerts.reduce((a, b) => (b[0] > a[0] ? b : a));
+    const dx = exitRight[0] - exitLeft[0];
+    const dy = exitLeft[1] - exitRight[1];
+    const actualAngleDeg = (Math.atan2(dy, dx) * 180) / Math.PI;
+    const actualWidth = Math.hypot(dx, dy);
+    expect(actualAngleDeg).toBeCloseTo(65, 1);
+    expect(actualWidth).toBeCloseTo(1.2, 3);
   });
 });

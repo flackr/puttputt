@@ -229,7 +229,7 @@ export interface UiActionHandlers {
     par?: number;
     oobMinY?: number;
   }): void;
-  designerUpdateSelected(patch: Record<string, number | boolean | string>): void;
+  designerUpdateSelected(patch: Record<string, number | boolean | string | null>): void;
   designerInsertSubPoint(): void;
   designerDeleteSelected(): void;
   designerDeleteParent(): void;

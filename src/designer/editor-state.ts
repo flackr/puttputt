@@ -1635,8 +1635,15 @@ export class CourseDesignerEngine {
             p.position[1] + (p.deltaY ?? 0) * 0.5;
           const bankLift = worldPos[1] - midElev;
           const bankDeg = Math.max(
-            -35,
-            Math.min(35, (Math.asin(Math.max(-0.57, Math.min(0.57, -bankLift / Math.max(0.3, hw)))) * 180) / Math.PI)
+            -85,
+            Math.min(
+              85,
+              (Math.asin(
+                Math.max(-0.996, Math.min(0.996, -bankLift / Math.max(0.3, hw)))
+              ) *
+                180) /
+                Math.PI
+            )
           );
           p.bankDeg = Number(Math.round(bankDeg).toFixed(1));
           changed = true;
@@ -1730,7 +1737,9 @@ export class CourseDesignerEngine {
   /**
    * Inspector mutation helper: updates numeric/boolean/string fields on the active selection.
    */
-  updateSelected(patch: Record<string, number | boolean | string>): boolean {
+  updateSelected(
+    patch: Record<string, number | boolean | string | null>
+  ): boolean {
     if (!this.selection) return false;
     const sel = this.selection;
     let updated = false;
@@ -1786,6 +1795,8 @@ export class CourseDesignerEngine {
           const radius = num('radius');
           const angleDeg = num('angleDeg');
           const bankDeg = num('bankDeg');
+          const startBankDeg = num('startBankDeg');
+          const endBankDeg = num('endBankDeg');
           const slopeProfile = str('slopeProfile');
           const surface = str('surface');
           if (x !== undefined) p.position[0] = x;
@@ -1823,7 +1834,17 @@ export class CourseDesignerEngine {
             p.angleDeg = Math.max(-360, Math.min(360, angleDeg));
           }
           if (bankDeg !== undefined) {
-            p.bankDeg = Math.max(-35, Math.min(35, bankDeg));
+            p.bankDeg = Math.max(-85, Math.min(85, bankDeg));
+          }
+          if (patch.startBankDeg === null) {
+            delete p.startBankDeg;
+          } else if (startBankDeg !== undefined) {
+            p.startBankDeg = Math.max(-85, Math.min(85, startBankDeg));
+          }
+          if (patch.endBankDeg === null) {
+            delete p.endBankDeg;
+          } else if (endBankDeg !== undefined) {
+            p.endBankDeg = Math.max(-85, Math.min(85, endBankDeg));
           }
           if (
             slopeProfile === 'smooth' ||
@@ -2005,7 +2026,7 @@ export class CourseDesignerEngine {
                 const minW = sp.profile === 'tube' ? 0.36 : 0.6;
                 pt.width = Math.max(minW, width);
               }
-              if (bankDeg !== undefined) pt.bankDeg = Math.max(-30, Math.min(30, bankDeg));
+              if (bankDeg !== undefined) pt.bankDeg = Math.max(-80, Math.min(80, bankDeg));
               if (leftBumper !== undefined) pt.leftBumper = leftBumper;
               if (rightBumper !== undefined) pt.rightBumper = rightBumper;
             }
@@ -2052,10 +2073,10 @@ export class CourseDesignerEngine {
               poly.bottomCap = bottomCap;
             }
             if (tiltXDeg !== undefined) {
-              poly.tiltXDeg = Math.max(-35, Math.min(35, tiltXDeg));
+              poly.tiltXDeg = Math.max(-65, Math.min(65, tiltXDeg));
             }
             if (tiltZDeg !== undefined) {
-              poly.tiltZDeg = Math.max(-35, Math.min(35, tiltZDeg));
+              poly.tiltZDeg = Math.max(-65, Math.min(65, tiltZDeg));
             }
             if (surface !== undefined) {
               poly.surface = surface as typeof poly.surface;

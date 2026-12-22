@@ -70,6 +70,10 @@ export interface ModularPieceInstance {
   radius?: number;
   angleDeg?: number;
   bankDeg?: number;
+  /** Optional explicit bank angle (degrees) at track entry (t = 0); when omitted, auto-matches neighbors or uniform `bankDeg` */
+  startBankDeg?: number;
+  /** Optional explicit bank angle (degrees) at track exit (t = 1); when omitted, auto-matches neighbors or uniform `bankDeg` */
+  endBankDeg?: number;
   deltaY?: number;
   peakHeight?: number;
   /** Elevation curve profile for straight & curved track segments (default: 'smooth', or 'hill' for kind='hill') */

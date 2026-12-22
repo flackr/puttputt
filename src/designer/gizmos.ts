@@ -670,10 +670,10 @@ export class DesignerGizmos {
 
       if (showVerts) {
         const tiltXSlope = Math.tan(
-          (Math.max(-35, Math.min(35, poly.tiltXDeg ?? 0)) * Math.PI) / 180
+          (Math.max(-65, Math.min(65, poly.tiltXDeg ?? 0)) * Math.PI) / 180
         );
         const tiltZSlope = Math.tan(
-          (Math.max(-35, Math.min(35, poly.tiltZDeg ?? 0)) * Math.PI) / 180
+          (Math.max(-65, Math.min(65, poly.tiltZDeg ?? 0)) * Math.PI) / 180
         );
         const polyVertY = (vx: number, vz: number, vy = 0): number =>
           poly.position[1] + vy + vx * tiltXSlope + vz * tiltZSlope;

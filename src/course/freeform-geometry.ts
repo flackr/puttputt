@@ -3058,10 +3058,10 @@ export function buildPolygonSurface(
   const bumperMat: SurfaceMaterialId = poly.bumperMaterial ?? 'wood_bumper';
   const [ox, oy, oz] = poly.position;
   const tiltXSlope = Math.tan(
-    (Math.max(-35, Math.min(35, poly.tiltXDeg ?? 0)) * Math.PI) / 180
+    (Math.max(-65, Math.min(65, poly.tiltXDeg ?? 0)) * Math.PI) / 180
   );
   const tiltZSlope = Math.tan(
-    (Math.max(-35, Math.min(35, poly.tiltZDeg ?? 0)) * Math.PI) / 180
+    (Math.max(-65, Math.min(65, poly.tiltZDeg ?? 0)) * Math.PI) / 180
   );
 
   const worldVert = (x: number, z: number, baseY = 0): Vec3Tuple => [

@@ -382,6 +382,25 @@ function numField(label: string, key: string, value: number, step = 0.05): strin
   `;
 }
 
+function optNumField(
+  label: string,
+  key: string,
+  value: number | undefined,
+  step = 1,
+  placeholder = 'Auto'
+): string {
+  const valStr =
+    typeof value === 'number' && Number.isFinite(value)
+      ? String(Number(value.toFixed(3)))
+      : '';
+  return `
+    <label class="des-num-field">
+      <span>${esc(label)}</span>
+      <input type="number" step="${step}" value="${valStr}" placeholder="${esc(placeholder)}" data-sel-opt-num="${key}" />
+    </label>
+  `;
+}
+
 function checkField(label: string, key: string, checked: boolean): string {
   return `
     <label class="checkbox-row small">
@@ -492,8 +511,10 @@ function renderSelectionInspector(state: AppUiState): string {
         </details>`
       : `
         <details class="des-advanced" data-key="adv-piece-heights">
-          <summary>Advanced: Rail &amp; Skirt Heights</summary>
+          <summary>Advanced: Rail, Skirt &amp; Bank</summary>
           <div class="des-num-grid">
+            ${optNumField('Start Bank°', 'startBankDeg', p.startBankDeg, 2, 'Auto')}
+            ${optNumField('End Bank°', 'endBankDeg', p.endBankDeg, 2, 'Auto')}
             ${numField('Left H', 'bumperLeftHeight', leftH, 0.02)}
             ${numField('Right H', 'bumperRightHeight', rightH, 0.02)}
             ${numField('Back H', 'bumperBackHeight', backH, 0.02)}
@@ -1461,6 +1482,20 @@ export function attachDesignerEvents(
       const val = Number(input.value);
       if (Number.isFinite(val)) {
         handlers.designerUpdateSelected?.({ [el.dataset.selNum]: val });
+      }
+      return;
+    }
+
+    if (el.dataset.selOptNum) {
+      const input = el as HTMLInputElement;
+      const raw = input.value.trim();
+      if (raw === '') {
+        handlers.designerUpdateSelected?.({ [el.dataset.selOptNum]: null });
+      } else {
+        const val = Number(raw);
+        if (Number.isFinite(val)) {
+          handlers.designerUpdateSelected?.({ [el.dataset.selOptNum]: val });
+        }
       }
       return;
     }

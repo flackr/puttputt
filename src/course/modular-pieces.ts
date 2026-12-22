@@ -46,8 +46,13 @@ export interface CurbBuildOptions {
  * (Curved tracks turning left have outer edge on the right, so positive `bankDeg`
  * raises the right edge -> negative left-side-up bank.)
  */
-export function getPieceLeftBankRad(piece: ModularPieceInstance): number {
-  const bankRad = ((piece.bankDeg ?? 0) * Math.PI) / 180;
+export function getPieceLeftBankRad(
+  piece: ModularPieceInstance,
+  overrideDeg?: number
+): number {
+  const deg = overrideDeg ?? piece.bankDeg ?? 0;
+  const clamped = Math.max(-85, Math.min(85, deg));
+  const bankRad = (clamped * Math.PI) / 180;
   if (Math.abs(bankRad) < 1e-6) return 0;
   const rawAngle = piece.angleDeg ?? (piece.kind === 'curve' ? 90 : 0);
   return Math.abs(rawAngle) > 0.5 && rawAngle < 0 ? -bankRad : bankRad;
@@ -814,27 +819,43 @@ export function buildModularPiece(
     const peakHeight =
       piece.peakHeight ??
       (piece.kind === 'hill' || slopeProfile === 'hill' ? 0.35 : 0);
-    const bankRad = ((piece.bankDeg ?? 0) * Math.PI) / 180;
-    const midLeftBankRad = bankRad;
-    const startLeftBankRad = options?.startLeftBankRad ?? midLeftBankRad;
-    const endLeftBankRad = options?.endLeftBankRad ?? midLeftBankRad;
-    const startBankLift = Math.sin(startLeftBankRad) * hw;
-    const midBankLift = Math.sin(midLeftBankRad) * hw;
-    const endBankLift = Math.sin(endLeftBankRad) * hw;
+    const midLeftBankRad = getPieceLeftBankRad(piece);
+    const startLeftBankRad =
+      options?.startLeftBankRad ??
+      (piece.startBankDeg !== undefined
+        ? getPieceLeftBankRad(piece, piece.startBankDeg)
+        : midLeftBankRad);
+    const endLeftBankRad =
+      options?.endLeftBankRad ??
+      (piece.endBankDeg !== undefined
+        ? getPieceLeftBankRad(piece, piece.endBankDeg)
+        : midLeftBankRad);
+    const maxBankTwistDeg =
+      (Math.max(
+        Math.abs(midLeftBankRad - startLeftBankRad),
+        Math.abs(endLeftBankRad - midLeftBankRad)
+      ) *
+        180) /
+      Math.PI;
     const hasElevation =
       Math.abs(deltaY) > 1e-4 ||
       Math.abs(peakHeight) > 1e-4 ||
-      Math.abs(bankRad) > 1e-4 ||
+      Math.abs(midLeftBankRad) > 1e-4 ||
       Math.abs(startLeftBankRad) > 1e-4 ||
       Math.abs(endLeftBankRad) > 1e-4;
-    const segments =
-      slopeProfile === 'launch_quarter'
-        ? 14
-        : slopeProfile === 'hill'
-          ? 12
-          : hasElevation
+    const segments = Math.min(
+      36,
+      Math.max(
+        slopeProfile === 'launch_quarter'
+          ? 14
+          : slopeProfile === 'hill'
             ? 12
-            : 2;
+            : hasElevation
+              ? 12
+              : 2,
+        Math.ceil(maxBankTwistDeg / 6) * 2
+      )
+    );
 
     const evalY = (t: number): number =>
       evalTrackY(t, deltaY, peakHeight, slopeProfile);
@@ -845,9 +866,16 @@ export function buildModularPiece(
       const t = i / segments;
       const z = -t * length;
       const y = evalY(t);
-      const bankLift = evalBankLift(t, startBankLift, midBankLift, endBankLift);
-      leftPts.push(W([-hw, y + bankLift, z]));
-      rightPts.push(W([hw, y - bankLift, z]));
+      const bankAtT = evalBankLift(
+        t,
+        startLeftBankRad,
+        midLeftBankRad,
+        endLeftBankRad
+      );
+      const cosB = Math.cos(bankAtT);
+      const sinB = Math.sin(bankAtT);
+      leftPts.push(W([-hw * cosB, y + hw * sinB, z]));
+      rightPts.push(W([hw * cosB, y - hw * sinB, z]));
     }
 
     const leftOut = WDir(-1, 0);
@@ -1021,21 +1049,33 @@ export function buildModularPiece(
     const arcLen = radius * absRad;
     const slopeProfile: SlopeProfileKind =
       piece.slopeProfile ?? (piece.kind === 'hill' ? 'hill' : 'smooth');
+    const midLeftBankRad = getPieceLeftBankRad(piece);
+    const startLeftBankRad =
+      options?.startLeftBankRad ??
+      (piece.startBankDeg !== undefined
+        ? getPieceLeftBankRad(piece, piece.startBankDeg)
+        : midLeftBankRad);
+    const endLeftBankRad =
+      options?.endLeftBankRad ??
+      (piece.endBankDeg !== undefined
+        ? getPieceLeftBankRad(piece, piece.endBankDeg)
+        : midLeftBankRad);
+    const maxBankTwistDeg =
+      (Math.max(
+        Math.abs(midLeftBankRad - startLeftBankRad),
+        Math.abs(endLeftBankRad - midLeftBankRad)
+      ) *
+        180) /
+      Math.PI;
     const segments = Math.min(
       72,
       Math.max(
         slopeProfile === 'launch_quarter' ? 14 : 8,
         Math.ceil(Math.abs(angleDeg) / 7.5),
-        Math.ceil(arcLen / 0.45)
+        Math.ceil(arcLen / 0.45),
+        Math.ceil(maxBankTwistDeg / 6) * 2
       )
     );
-    const bankRad = ((piece.bankDeg ?? 0) * Math.PI) / 180;
-    const midLeftBankRad = sign > 0 ? bankRad : -bankRad;
-    const startLeftBankRad = options?.startLeftBankRad ?? midLeftBankRad;
-    const endLeftBankRad = options?.endLeftBankRad ?? midLeftBankRad;
-    const startBankLift = Math.sin(startLeftBankRad) * hw;
-    const midBankLift = Math.sin(midLeftBankRad) * hw;
-    const endBankLift = Math.sin(endLeftBankRad) * hw;
     const deltaY = piece.deltaY ?? 0;
     const peakHeight =
       piece.peakHeight ?? (slopeProfile === 'hill' ? 0.35 : 0);
@@ -1051,18 +1091,25 @@ export function buildModularPiece(
       const theta = t * absRad;
       const rx = -sign * Math.cos(theta);
       const rz = -Math.sin(theta);
-      const bankLift = evalBankLift(t, startBankLift, midBankLift, endBankLift);
+      const bankAtT = evalBankLift(
+        t,
+        startLeftBankRad,
+        midLeftBankRad,
+        endLeftBankRad
+      );
+      const cosB = Math.cos(bankAtT);
+      const sinB = Math.sin(bankAtT);
       const elevY = evalTrackY(t, deltaY, peakHeight, slopeProfile);
 
-      const innerR = radius - hw;
-      const outerR = radius + hw;
+      const innerR = radius - hw * cosB;
+      const outerR = radius + hw * cosB;
       const lx = sign > 0 ? cx + rx * outerR : cx + rx * innerR;
       const lz = sign > 0 ? rz * outerR : rz * innerR;
       const rxp = sign > 0 ? cx + rx * innerR : cx + rx * outerR;
       const rzp = sign > 0 ? rz * innerR : rz * outerR;
 
-      const ly = elevY + bankLift;
-      const ry = elevY - bankLift;
+      const ly = elevY + hw * sinB;
+      const ry = elevY - hw * sinB;
 
       leftPts.push(W([lx, ly, lz]));
       rightPts.push(W([rxp, ry, rzp]));

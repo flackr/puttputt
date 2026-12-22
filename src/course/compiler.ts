@@ -1589,6 +1589,8 @@ export function compileHole(
     outDir: [number, number];
     /** Canonical left-side-up bank angle (rad) */
     leftBankRad: number;
+    /** True when the author explicitly locked startBankDeg or endBankDeg on this end */
+    explicitBank: boolean;
     isOpen: boolean;
     isClosedRing: boolean;
   }
@@ -1663,6 +1665,14 @@ export function compileHole(
         Math.abs(effDeltaY) < 1e-4 &&
         Math.abs(effPeak) < 1e-4;
       const pieceLeftBankRad = getPieceLeftBankRad(piece);
+      const entryExplicit = piece.startBankDeg !== undefined;
+      const exitExplicit = piece.endBankDeg !== undefined;
+      const entryLeftBankRad = entryExplicit
+        ? getPieceLeftBankRad(piece, piece.startBankDeg)
+        : pieceLeftBankRad;
+      const exitLeftBankRad = exitExplicit
+        ? getPieceLeftBankRad(piece, piece.endBankDeg)
+        : pieceLeftBankRad;
 
       for (const s of built.sockets) {
         const yawRad = (s.yawDeg * Math.PI) / 180;
@@ -1678,7 +1688,8 @@ export function compileHole(
             position: [...s.position],
             leftDir,
             outDir: [-fwdX, -fwdZ],
-            leftBankRad: pieceLeftBankRad,
+            leftBankRad: entryLeftBankRad,
+            explicitBank: entryExplicit,
             isOpen,
             isClosedRing,
           });
@@ -1712,7 +1723,8 @@ export function compileHole(
             position: [...s.position],
             leftDir,
             outDir: [fwdX, fwdZ],
-            leftBankRad: pieceLeftBankRad,
+            leftBankRad: exitLeftBankRad,
+            explicitBank: exitExplicit,
             isOpen,
             isClosedRing,
           });
@@ -1799,6 +1811,7 @@ export function compileHole(
           leftDir: [dz / len, -dx / len],
           outDir: [-dx / len, -dz / len],
           leftBankRad: -(((p0.bankDeg ?? 0) * Math.PI) / 180),
+          explicitBank: true,
           isOpen: true,
           isClosedRing: false,
         });
@@ -1833,6 +1846,7 @@ export function compileHole(
           leftDir: [dz / len, -dx / len],
           outDir: [dx / len, dz / len],
           leftBankRad: -(((pLast.bankDeg ?? 0) * Math.PI) / 180),
+          explicitBank: true,
           isOpen: true,
           isClosedRing: false,
         });
@@ -1885,7 +1899,7 @@ export function compileHole(
   //   and an S-curve +15° -> -15° inflects smoothly through 0°!).
   // - A banked end meeting a flat piece or flat perimeter wall eases smoothly to 0°.
   const resolveEndBankRad = (ep: BankEndpointInfo): number => {
-    if (ep.isClosedRing || !ep.isOpen) return ep.leftBankRad;
+    if (ep.explicitBank || ep.isClosedRing || !ep.isOpen) return ep.leftBankRad;
 
     // 1. Check socket-to-socket / endpoint-to-endpoint connections first
     let bestNeighbor: BankEndpointInfo | null = null;
@@ -1905,6 +1919,16 @@ export function compileHole(
       if (Math.abs(bestNeighbor.leftBankRad) < 1e-4) {
         return 0;
       }
+      // If neighbor explicitly locked its end bank, match it directly; otherwise average tilts!
+      const align =
+        ep.leftDir[0] * bestNeighbor.leftDir[0] +
+        ep.leftDir[1] * bestNeighbor.leftDir[1];
+      if (bestNeighbor.explicitBank) {
+        return Math.max(
+          (-85 * Math.PI) / 180,
+          Math.min((85 * Math.PI) / 180, bestNeighbor.leftBankRad * align)
+        );
+      }
       const sinA = Math.sin(ep.leftBankRad);
       const sinB = Math.sin(bestNeighbor.leftBankRad);
       const midX =
@@ -1912,8 +1936,8 @@ export function compileHole(
       const midZ =
         0.5 * (sinA * ep.leftDir[1] + sinB * bestNeighbor.leftDir[1]);
       const proj = Math.max(
-        -0.95,
-        Math.min(0.95, midX * ep.leftDir[0] + midZ * ep.leftDir[1])
+        -0.996,
+        Math.min(0.996, midX * ep.leftDir[0] + midZ * ep.leftDir[1])
       );
       return Math.asin(proj);
     }
@@ -1957,7 +1981,21 @@ export function compileHole(
   for (const piece of hole.pieces) {
     if (piece.kind === 'green_pad') continue;
     const midLeftBankRad = getPieceLeftBankRad(piece);
-    if (Math.abs(midLeftBankRad) < 1e-4) continue;
+    const initStartRad =
+      piece.startBankDeg !== undefined
+        ? getPieceLeftBankRad(piece, piece.startBankDeg)
+        : midLeftBankRad;
+    const initEndRad =
+      piece.endBankDeg !== undefined
+        ? getPieceLeftBankRad(piece, piece.endBankDeg)
+        : midLeftBankRad;
+    if (
+      Math.abs(midLeftBankRad) < 1e-4 &&
+      Math.abs(initStartRad) < 1e-4 &&
+      Math.abs(initEndRad) < 1e-4
+    ) {
+      continue;
+    }
     const entryEp = bankEndpoints.find(
       (e) => e.ownerId === piece.id && e.endKind === 'entry'
     );
@@ -1966,11 +2004,11 @@ export function compileHole(
     );
     const startLeftBankRad = entryEp
       ? resolveEndBankRad(entryEp)
-      : midLeftBankRad;
-    const endLeftBankRad = exitEp ? resolveEndBankRad(exitEp) : midLeftBankRad;
+      : initStartRad;
+    const endLeftBankRad = exitEp ? resolveEndBankRad(exitEp) : initEndRad;
     if (
-      Math.abs(startLeftBankRad - midLeftBankRad) > 1e-4 ||
-      Math.abs(endLeftBankRad - midLeftBankRad) > 1e-4
+      Math.abs(startLeftBankRad - initStartRad) > 1e-4 ||
+      Math.abs(endLeftBankRad - initEndRad) > 1e-4
     ) {
       const rebuilt = buildModularPiece(piece, {
         deferCurbs: true,
@@ -2188,10 +2226,10 @@ export function compileHole(
     const baseTris = triangulatePolygonXZ(sampled);
     const [ox, oy, oz] = overlay.position;
     const tiltXSlope = Math.tan(
-      (Math.max(-35, Math.min(35, overlay.tiltXDeg ?? 0)) * Math.PI) / 180
+      (Math.max(-65, Math.min(65, overlay.tiltXDeg ?? 0)) * Math.PI) / 180
     );
     const tiltZSlope = Math.tan(
-      (Math.max(-35, Math.min(35, overlay.tiltZDeg ?? 0)) * Math.PI) / 180
+      (Math.max(-65, Math.min(65, overlay.tiltZDeg ?? 0)) * Math.PI) / 180
     );
     const regions: ConvexRegion2D[] = [];
     for (const [ia, ib, ic] of baseTris) {

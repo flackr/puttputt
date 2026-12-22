@@ -1,7 +1,6 @@
 import { describe, expect, it } from '@jest/globals';
 import * as THREE from 'three';
 import type { PhysicsTriangle } from '../../src/core/types.ts';
-import { getBuiltinCourseById } from '../../src/course/builtin/catalog.ts';
 import { compileHole } from '../../src/course/compiler.ts';
 import {
   buildPolygonSurface,
@@ -768,75 +767,109 @@ describe('Course geometry polish: sloped spline side-joins & regular sculpted me
   });
 
   it('auto-extends wider track floors and side rails cleanly into octagon diagonal walls (closed or openEdges)', () => {
-    const cb = getBuiltinCourseById('coastal-breeze')!;
-    const sc = getBuiltinCourseById('sunset-canyon')!;
-
-    // 1. Coastal Breeze Hole 2: banked 10° turn stays strictly above surrounding lawn
-    const cbH2 = compileHole(cb.holes[1]);
-    const minFwH2 = Math.min(
-      ...cbH2.staticTriangles
-        .filter((t) => t.material === 'fairway')
-        .flatMap((t) => [t.a[1], t.b[1], t.c[1]])
-    );
-    const maxRoughH2 = Math.max(
-      ...cbH2.staticTriangles
-        .filter((t) => t.material === 'rough' && t.normal[1] > 0.5)
-        .flatMap((t) => [t.a[1], t.b[1], t.c[1]])
-    );
-    expect(minFwH2).toBeGreaterThan(maxRoughH2 + 0.04);
-    cbH2.dispose();
-
-    // 2. Coastal Breeze Hole 4: unconnected open jump landing stays completely open (no curb!)
-    const cbH4 = compileHole(cb.holes[3]);
-    const h4JumpLipCurbs = cbH4.staticTriangles.filter(
+    // 1. Unconnected open launch-ramp jump lip stays completely open (zero front cap curb!)
+    const jumpHole: HoleDefinition = {
+      id: 'synth-jump-lip',
+      name: 'Synthetic Jump Lip',
+      par: 3,
+      oobMinY: -4,
+      tee: { position: [0, 0, 2.5], yawDeg: 0 },
+      cups: [{ id: 'cup-jump', position: [0, 0.5, -5.0] }],
+      pieces: [
+        {
+          id: 'jump-ramp',
+          kind: 'ramp',
+          position: [0, 0, 2.5],
+          yawDeg: 0,
+          length: 2.5,
+          width: 1.6,
+          deltaY: 0.5,
+          slopeProfile: 'launch_quarter',
+          surface: 'fairway',
+          bumperLeft: true,
+          bumperRight: true,
+          bumperBack: true,
+          bumperFront: false,
+        },
+      ],
+      splines: [],
+      polygons: [],
+      obstacles: [],
+      props: [],
+    };
+    const compJump = compileHole(jumpHole);
+    const jumpLipCurbs = compJump.staticTriangles.filter(
       (t) =>
         t.material === 'wood_bumper' &&
         (t.a[1] + t.b[1] + t.c[1]) / 3 > 0.45 &&
-        (t.a[2] + t.b[2] + t.c[2]) / 3 > -2.3 &&
-        (t.a[2] + t.b[2] + t.c[2]) / 3 < -2.1 &&
-        Math.abs((t.a[0] + t.b[0] + t.c[0]) / 3) < 0.8
+        Math.abs((t.a[2] + t.b[2] + t.c[2]) / 3) < 0.08 &&
+        Math.abs((t.a[0] + t.b[0] + t.c[0]) / 3) < 0.72
     );
-    expect(h4JumpLipCurbs).toHaveLength(0);
-    cbH4.dispose();
+    expect(jumpLipCurbs).toHaveLength(0);
+    compJump.dispose();
 
-    // 3. Coastal Breeze Hole 6 (both default & explicit openEdges:[1]): zero floor gaps
-    //    across the full 2.0 m bridge-to-octagon doorway and extended side rails onto diagonals!
+    // 2. Wider 2.0 m track meeting a radius 2.2 m octagon green pad (both default closed
+    //    AND explicit openEdges:[1]): zero floor gaps across the full 2.0 m doorway and
+    //    extended side rails meeting the octagon's diagonal walls!
     for (const openEdges of [undefined, [1]]) {
-      const hole6 = structuredClone(cb.holes[5]);
-      const pad = hole6.pieces.find((p) => p.id === 'h6-top')!;
-      if (openEdges) pad.openEdges = openEdges;
-      else delete pad.openEdges;
-      const comp = compileHole(hole6);
-      for (let z = 1.98; z <= 3.82; z += 0.12) {
-        for (let x = -3.35; x <= -2.85; x += 0.08) {
+      const octHole: HoleDefinition = {
+        id: 'synth-oct-join',
+        name: 'Synthetic Octagon Join',
+        par: 3,
+        oobMinY: -4,
+        tee: { position: [0, 0.75, 2.5], yawDeg: 0 },
+        cups: [{ id: 'cup-oct', position: [0, 0.75, -2.5] }],
+        pieces: [
+          {
+            id: 'approach',
+            kind: 'straight',
+            position: [0, 0.75, 3.0],
+            yawDeg: 0,
+            length: 3.0,
+            width: 2.0,
+            surface: 'fairway',
+            bumperLeft: true,
+            bumperRight: true,
+            bumperBack: true,
+            bumperFront: false,
+          },
+          {
+            id: 'pad',
+            kind: 'green_pad',
+            shape: 'octagon',
+            position: [0, 0.75, -2.03],
+            yawDeg: 0,
+            radius: 2.2,
+            surface: 'fairway',
+            bumperOuter: true,
+            ...(openEdges ? { openEdges } : {}),
+          },
+        ],
+        splines: [],
+        polygons: [],
+        obstacles: [],
+        props: [],
+      };
+      const comp = compileHole(octHole);
+      for (let x = -0.9; x <= 0.9; x += 0.15) {
+        for (let z = -0.35; z <= 0.15; z += 0.08) {
           const y = sampleSurfaceY(comp.staticTriangles, x, z);
           expect(y).not.toBeNull();
           expect(y!).toBeCloseTo(0.75, 2);
         }
       }
-      // Side rails auto-extend past x = -3.10 to meet the octagon's diagonal segments (~x = -3.29)
-      const extendedNorthRail = comp.staticTriangles.filter(
+      // Side rails auto-extend past z = 0.0 to meet the octagon's diagonal segments (~z = -0.19)
+      const extendedLeftRail = comp.staticTriangles.filter(
         (t) =>
           t.material === 'wood_bumper' &&
           (t.a[1] + t.b[1] + t.c[1]) / 3 > 0.72 &&
-          (t.a[0] + t.b[0] + t.c[0]) / 3 < -3.11 &&
-          (t.a[0] + t.b[0] + t.c[0]) / 3 > -3.35 &&
-          Math.abs((t.a[2] + t.b[2] + t.c[2]) / 3 - 1.86) < 0.12
+          (t.a[2] + t.b[2] + t.c[2]) / 3 < -0.02 &&
+          (t.a[2] + t.b[2] + t.c[2]) / 3 > -0.35 &&
+          Math.abs((t.a[0] + t.b[0] + t.c[0]) / 3 + 1.0) < 0.12
       );
-      expect(extendedNorthRail.length).toBeGreaterThan(0);
+      expect(extendedLeftRail.length).toBeGreaterThan(0);
       comp.dispose();
     }
-
-    // 4. Sunset Canyon Hole 5: zero floor gaps across the full 1.9 m runout-to-octagon doorway
-    const scH5 = compileHole(sc.holes[4]);
-    for (let x = 1.32; x <= 3.08; x += 0.12) {
-      for (let z = -2.75; z <= -2.25; z += 0.08) {
-        const y = sampleSurfaceY(scH5.staticTriangles, x, z);
-        expect(y).not.toBeNull();
-        expect(Math.abs(y!)).toBeLessThan(0.03);
-      }
-    }
-    scH5.dispose();
   });
 
   it('bounds groundClip behind/lateral corridor so a compact flat 270° arc rejoining its source wall never clips its own entry', () => {

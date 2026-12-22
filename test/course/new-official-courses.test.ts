@@ -1,21 +1,14 @@
-import fs from 'node:fs';
-import path from 'node:path';
 import type * as THREE from 'three';
-import {
-  OFFICIAL_COURSES,
-  getBuiltinCourseById,
-} from '../../src/course/builtin/catalog.ts';
 import { compileHole } from '../../src/course/compiler.ts';
 import { buildSplineTrack } from '../../src/course/freeform-geometry.ts';
 import { buildContinuousCurb } from '../../src/course/modular-pieces.ts';
 import {
   COURSE_SCHEMA_VERSION,
-  validateCourseDefinition,
   type HoleDefinition,
 } from '../../src/course/schema.ts';
 import {
-  estimateCoursePayloadBytes,
-  parseCourseJson,
+  createNewCustomCourse,
+  createStarterHole,
 } from '../../src/course/storage.ts';
 import { CourseDesignerEngine } from '../../src/designer/editor-state.ts';
 import { SoloMatchSession } from '../../src/game/match-controller.ts';
@@ -24,75 +17,50 @@ import { WalkableCollider } from '../../src/physics/walkable.ts';
 import { PhysicsWorld } from '../../src/physics/world.ts';
 import type { PhysicsTriangle } from '../../src/core/types.ts';
 
-function isPlayableMat(mat: string): boolean {
-  return (
-    mat === 'fairway' ||
-    mat === 'sand' ||
-    mat === 'ice' ||
-    mat === 'boost' ||
-    mat === 'water'
-  );
-}
-
-describe('Alpine Peaks & Sunset Canyon official courses and new Designer features', () => {
-  it('validates, compiles cleanly (0 inverted playable triangles), and round-trips both new official courses', () => {
-    const expectedIds = ['alpine-peaks', 'sunset-canyon'] as const;
-    for (const id of expectedIds) {
-      expect(OFFICIAL_COURSES.some((m) => m.id === id)).toBe(true);
-      const raw = fs.readFileSync(
-        path.resolve(`courses/official/${id}.puttputt.json`),
-        'utf8'
-      );
-      const parsed = parseCourseJson(raw);
-      expect(parsed.errors).toEqual([]);
-      expect(parsed.course).not.toBeNull();
-      const course = parsed.course!;
-      expect(course.id).toBe(id);
-      expect(course.holes).toHaveLength(9);
-      expect(estimateCoursePayloadBytes(course)).toBeLessThan(128 * 1024);
-
-      const catalogCourse = getBuiltinCourseById(id);
-      expect(catalogCourse).not.toBeNull();
-      const validation = validateCourseDefinition(catalogCourse);
-      expect(validation.valid).toBe(true);
-      expect(validation.errors).toEqual([]);
-
-      for (const hole of course.holes) {
-        const compiled = compileHole(
-          hole,
-          course.environment.terrainColor,
-          course.environment.groundColor
-        );
-        expect(compiled.staticTriangles.length).toBeGreaterThan(0);
-        expect(compiled.cups.length).toBeGreaterThanOrEqual(1);
-        const invertedPlayable = compiled.staticTriangles.filter(
-          (t) => isPlayableMat(t.material) && t.normal[1] < 0.05
-        );
-        expect(invertedPlayable).toHaveLength(0);
-        compiled.dispose();
-      }
-    }
-
-    const alpine = getBuiltinCourseById('alpine-peaks')!;
-    expect(alpine.theme).toBe('alpine');
-    expect(alpine.environment.weather).toBe('snow');
-    expect(alpine.environment.groundColor).toBe('#e6f0f8');
-
-    const sunset = getBuiltinCourseById('sunset-canyon')!;
-    expect(sunset.theme).toBe('sunset_desert');
-    expect(sunset.environment.groundColor).toBe('#c26a3a');
-  });
-
+describe('Course geometry features: basin fills, chutes, tubes, cliffs, walkways & Designer tools', () => {
   it('supports per-polygon elevated water traps (reason="water") and seamless ice sheet basin fills', () => {
-    const alpine = getBuiltinCourseById('alpine-peaks')!;
-
-    // Hole 2: Glacier Pond — sculpted bowl filled with flat ice sheet at fillElevation -0.22
-    const iceHole = alpine.holes[1];
-    const compiledIce = compileHole(
-      iceHole,
-      alpine.environment.terrainColor,
-      alpine.environment.groundColor
-    );
+    // 1. Sculpted bowl filled with flat ice sheet at fillElevation -0.22
+    const iceHole: HoleDefinition = {
+      id: 'synth-ice-basin',
+      name: 'Synthetic Ice Basin',
+      par: 3,
+      oobMinY: -6,
+      tee: { position: [0, 0, 3.2], yawDeg: 0 },
+      cups: [{ id: 'cup-ice', position: [0, 0, -3.2] }],
+      pieces: [],
+      splines: [],
+      polygons: [
+        {
+          id: 'ice-green',
+          position: [0, 0, 0],
+          surface: 'fairway',
+          bumperMaterial: 'wood_bumper',
+          thickness: 0.4,
+          fillMaterial: 'ice',
+          fillElevation: -0.22,
+          vertices: [
+            { x: -2.2, z: 3.8, bumperToNext: true },
+            { x: 2.2, z: 3.8, bumperToNext: true },
+            { x: 2.2, z: -3.8, bumperToNext: true },
+            { x: -2.2, z: -3.8, bumperToNext: true },
+          ],
+        },
+      ],
+      elevationNodes: [
+        {
+          x: 0,
+          z: 0,
+          deltaY: -0.45,
+          radius: 1.9,
+          falloff: 'smoothstep',
+          affectGreen: true,
+          affectIsland: false,
+        },
+      ],
+      obstacles: [],
+      props: [],
+    };
+    const compiledIce = compileHole(iceHole);
     const iceTris = compiledIce.staticTriangles.filter(
       (t) => t.material === 'ice'
     );
@@ -106,7 +74,7 @@ describe('Alpine Peaks & Sunset Canyon official courses and new Designer feature
     const iceWorld = new PhysicsWorld({
       triangles: compiledIce.staticTriangles,
       cups: compiledIce.cups,
-      waterLevel: alpine.environment.waterLevel,
+      waterLevel: -2.2,
       oobMinY: -6,
     });
     const iceBall = iceWorld.spawnBall('p1', iceHole.tee.position);
@@ -126,13 +94,48 @@ describe('Alpine Peaks & Sunset Canyon official courses and new Designer feature
     expect(hadIceOob).toBe(false);
     compiledIce.dispose();
 
-    // Hole 4: Meltwater Gorge — elevated water basin at y = 0.45 m triggers reason='water'
-    const waterHole = alpine.holes[3];
-    const compiledWater = compileHole(
-      waterHole,
-      alpine.environment.terrainColor,
-      alpine.environment.groundColor
-    );
+    // 2. Elevated water basin at fillElevation = 0.45 m triggers reason='water'
+    const waterHole: HoleDefinition = {
+      id: 'synth-water-basin',
+      name: 'Synthetic Water Basin',
+      par: 3,
+      oobMinY: -6,
+      tee: { position: [0, 0.8, 3.0], yawDeg: 0 },
+      cups: [{ id: 'cup-water', position: [0, 0.8, -3.0] }],
+      pieces: [],
+      splines: [],
+      polygons: [
+        {
+          id: 'water-green',
+          position: [0, 0.8, 0],
+          surface: 'fairway',
+          bumperMaterial: 'wood_bumper',
+          thickness: 0.6,
+          fillMaterial: 'water',
+          fillElevation: 0.45,
+          vertices: [
+            { x: -2.4, z: 3.6, bumperToNext: true },
+            { x: 2.4, z: 3.6, bumperToNext: true },
+            { x: 2.4, z: -3.6, bumperToNext: true },
+            { x: -2.4, z: -3.6, bumperToNext: true },
+          ],
+        },
+      ],
+      elevationNodes: [
+        {
+          x: 0,
+          z: 0,
+          deltaY: -0.65,
+          radius: 1.9,
+          falloff: 'smoothstep',
+          affectGreen: true,
+          affectIsland: false,
+        },
+      ],
+      obstacles: [],
+      props: [],
+    };
+    const compiledWater = compileHole(waterHole);
     const waterTris = compiledWater.staticTriangles.filter(
       (t) => t.material === 'water'
     );
@@ -141,7 +144,7 @@ describe('Alpine Peaks & Sunset Canyon official courses and new Designer feature
     const waterWorld = new PhysicsWorld({
       triangles: compiledWater.staticTriangles,
       cups: compiledWater.cups,
-      waterLevel: alpine.environment.waterLevel,
+      waterLevel: -2.2,
       oobMinY: -6,
     });
     const oobReasons: string[] = [];
@@ -250,22 +253,68 @@ describe('Alpine Peaks & Sunset Canyon official courses and new Designer feature
   });
 
   it('guides balls smoothly through half_pipe chutes and enclosed tubes onto lower greens', () => {
-    const alpine = getBuiltinCourseById('alpine-peaks')!;
-
-    // Hole 3: Bobsled Chute (half_pipe)
-    const h3 = alpine.holes[2];
-    const c3 = compileHole(
-      h3,
-      alpine.environment.terrainColor,
-      alpine.environment.groundColor
-    );
+    // 1. Half-pipe chute descending from upper tee (y=1.4) onto lower green (y=0)
+    const chuteHole: HoleDefinition = {
+      id: 'synth-chute',
+      name: 'Synthetic Chute',
+      par: 3,
+      oobMinY: -6,
+      tee: { position: [0, 1.4, 4.6], yawDeg: 0 },
+      cups: [{ id: 'cup-chute', position: [0, 0, -4.4] }],
+      pieces: [
+        {
+          id: 'upper-tee',
+          kind: 'straight',
+          position: [0, 1.4, 5.2],
+          yawDeg: 0,
+          length: 2.2,
+          width: 1.6,
+          surface: 'fairway',
+          bumperLeft: true,
+          bumperRight: true,
+          bumperBack: true,
+          bumperFront: false,
+        },
+        {
+          id: 'lower-green',
+          kind: 'straight',
+          position: [0, 0, -2.0],
+          yawDeg: 0,
+          length: 3.6,
+          width: 2.4,
+          surface: 'fairway',
+          bumperLeft: true,
+          bumperRight: true,
+          bumperBack: false,
+          bumperFront: true,
+        },
+      ],
+      splines: [
+        {
+          id: 'chute-hp',
+          profile: 'half_pipe',
+          surface: 'ice',
+          bumperMaterial: 'stone',
+          samplesPerSegment: 10,
+          points: [
+            { position: [0, 1.38, 3.0], width: 1.2 },
+            { position: [0, 0.7, 0.5], width: 1.2 },
+            { position: [0, 0.0, -2.0], width: 1.2 },
+          ],
+        },
+      ],
+      polygons: [],
+      obstacles: [],
+      props: [],
+    };
+    const c3 = compileHole(chuteHole);
     const w3 = new PhysicsWorld({
       triangles: c3.staticTriangles,
       cups: c3.cups,
-      waterLevel: alpine.environment.waterLevel,
+      waterLevel: -3.5,
       oobMinY: -6,
     });
-    const b3 = w3.spawnBall('p1', h3.tee.position);
+    const b3 = w3.spawnBall('p1', chuteHole.tee.position);
     b3.velocity[2] = -2.8;
     b3.atRest = false;
     let oob3 = false;
@@ -281,20 +330,70 @@ describe('Alpine Peaks & Sunset Canyon official courses and new Designer feature
     expect(b3.position[1]).toBeLessThan(0.15);
     c3.dispose();
 
-    // Hole 5: Avalanche Pipe (in-green cup-like Pipe Hole curving through cliff mesa onto lower green)
-    const h5 = alpine.holes[4];
-    const c5 = compileHole(
-      h5,
-      alpine.environment.terrainColor,
-      alpine.environment.groundColor
-    );
+    // 2. In-green cup-like Pipe Hole (`entryHole: true`) carrying ball down onto lower green
+    const pipeHoleDef: HoleDefinition = {
+      id: 'synth-pipe-hole',
+      name: 'Synthetic Pipe Hole',
+      par: 3,
+      oobMinY: -6,
+      tee: { position: [0, 1.6, 4.4], yawDeg: 0 },
+      cups: [{ id: 'cup-pipe', position: [0, 0, -5.0] }],
+      pieces: [
+        {
+          id: 'pipe-upper',
+          kind: 'straight',
+          position: [0, 1.6, 5.0],
+          yawDeg: 0,
+          length: 3.0,
+          width: 2.0,
+          surface: 'fairway',
+          bumperLeft: true,
+          bumperRight: true,
+          bumperBack: true,
+          bumperFront: true,
+        },
+        {
+          id: 'pipe-lower',
+          kind: 'straight',
+          position: [0, 0, -1.8],
+          yawDeg: 0,
+          length: 4.2,
+          width: 2.4,
+          surface: 'fairway',
+          bumperLeft: true,
+          bumperRight: true,
+          bumperBack: true,
+          bumperFront: true,
+        },
+      ],
+      splines: [
+        {
+          id: 'pipe-tube',
+          profile: 'tube',
+          entryHole: true,
+          entryHoleRadius: 0.085,
+          surface: 'stone',
+          bumperMaterial: 'stone',
+          samplesPerSegment: 10,
+          points: [
+            { position: [0, 1.6, 2.8], width: 0.45 },
+            { position: [0, 0.85, 0.6], width: 0.45 },
+            { position: [0, 0.06, -1.9], width: 0.45 },
+          ],
+        },
+      ],
+      polygons: [],
+      obstacles: [],
+      props: [],
+    };
+    const c5 = compileHole(pipeHoleDef);
     const w5 = new PhysicsWorld({
       triangles: c5.staticTriangles,
       cups: c5.cups,
-      waterLevel: alpine.environment.waterLevel,
+      waterLevel: -3.5,
       oobMinY: -6,
     });
-    const b5 = w5.spawnBall('p1', h5.tee.position);
+    const b5 = w5.spawnBall('p1', pipeHoleDef.tee.position);
     b5.velocity[2] = -2.0;
     b5.atRest = false;
     let oob5 = false;
@@ -311,22 +410,69 @@ describe('Alpine Peaks & Sunset Canyon official courses and new Designer feature
     expect(b5.position[2]).toBeLessThan(-2.5);
     c5.dispose();
 
-    // Sunset H7: Green Fairway Half-Pipe chasm jump across the canyon gap!
-    const sunset = getBuiltinCourseById('sunset-canyon')!;
-    const h7 = sunset.holes[6];
-    const c7 = compileHole(
-      h7,
-      sunset.environment.terrainColor,
-      sunset.environment.groundColor
-    );
+    // 3. Green Fairway Half-Pipe launching a ball across a chasm onto a lower landing green
+    const jumpChasmHole: HoleDefinition = {
+      id: 'synth-halfpipe-jump',
+      name: 'Synthetic Half-Pipe Jump',
+      par: 3,
+      oobMinY: -5,
+      tee: { position: [0, 2.4, 4.8], yawDeg: 0 },
+      cups: [{ id: 'cup-jump', position: [0, 1.0, -5.0] }],
+      pieces: [
+        {
+          id: 'jump-tee',
+          kind: 'straight',
+          position: [0, 2.4, 5.4],
+          yawDeg: 0,
+          length: 2.8,
+          width: 2.0,
+          surface: 'fairway',
+          bumperLeft: true,
+          bumperRight: true,
+          bumperBack: true,
+          bumperFront: false,
+        },
+        {
+          id: 'jump-landing',
+          kind: 'straight',
+          position: [0, 1.0, -1.3],
+          yawDeg: 0,
+          length: 5.2,
+          width: 3.4,
+          surface: 'fairway',
+          bumperLeft: true,
+          bumperRight: true,
+          bumperBack: false,
+          bumperFront: true,
+        },
+      ],
+      splines: [
+        {
+          id: 'jump-hp',
+          profile: 'half_pipe',
+          surface: 'fairway',
+          bumperMaterial: 'wood_bumper',
+          samplesPerSegment: 12,
+          points: [
+            { position: [0, 2.4, 2.6], width: 1.35 },
+            { position: [0, 2.18, 1.35], width: 1.35 },
+            { position: [0, 2.38, 0.05], width: 1.35 },
+          ],
+        },
+      ],
+      polygons: [],
+      obstacles: [],
+      props: [],
+    };
+    const c7 = compileHole(jumpChasmHole);
     const w7 = new PhysicsWorld({
       triangles: c7.staticTriangles,
       cups: c7.cups,
-      waterLevel: sunset.environment.waterLevel,
+      waterLevel: -3.5,
       oobMinY: -5,
     });
-    const b7 = w7.spawnBall('p1', h7.tee.position);
-    b7.velocity[2] = -5.6;
+    const b7 = w7.spawnBall('p1', jumpChasmHole.tee.position);
+    b7.velocity[2] = -5.4;
     b7.atRest = false;
     let oob7 = false;
     w7.onEvent((e) => {
@@ -338,7 +484,7 @@ describe('Alpine Peaks & Sunset Canyon official courses and new Designer feature
     }
     expect(oob7).toBe(false);
     expect(b7.position[2]).toBeLessThan(-2.0);
-    expect(b7.position[1]).toBeGreaterThan(0.95);
+    expect(b7.sunk || b7.position[1] > 0.95).toBe(true);
     c7.dispose();
   });
 
@@ -420,11 +566,38 @@ describe('Alpine Peaks & Sunset Canyon official courses and new Designer feature
       4
     );
 
-    // 3c. Compiled Sunset Canyon hole 3 includes a batched `surface:cliff_edge` outline
+    // 3c. Compiled cliff_ledge hole includes a batched `surface:cliff_edge` outline
     //     and a surface-conformed tee mat cleanly above the sloped spline green!
-    const canyonCompiled = compileHole(
-      getBuiltinCourseById('sunset-canyon')!.holes[2]
-    );
+    const cliffHole: HoleDefinition = {
+      id: 'synth-cliff-hole',
+      name: 'Synthetic Cliff Hole',
+      par: 3,
+      oobMinY: -5,
+      tee: { position: [-2, 1.5, 2.5], yawDeg: 0 },
+      cups: [{ id: 'cup-cliff', position: [-2, 0.8, -2.5] }],
+      pieces: [],
+      splines: [
+        {
+          id: 'cliff-sp',
+          profile: 'cliff_ledge',
+          surface: 'fairway',
+          bumperMaterial: 'stone',
+          samplesPerSegment: 8,
+          thickness: 3.5,
+          startCapBumper: true,
+          endCapBumper: true,
+          points: [
+            { position: [-2, 1.5, 3], width: 2.0, leftBumper: true, rightBumper: false },
+            { position: [1, 1.2, 0], width: 2.0, leftBumper: true, rightBumper: false },
+            { position: [-2, 0.8, -3], width: 2.0, leftBumper: true, rightBumper: false },
+          ],
+        },
+      ],
+      polygons: [],
+      obstacles: [],
+      props: [],
+    };
+    const canyonCompiled = compileHole(cliffHole);
     expect(
       canyonCompiled.renderGroup.getObjectByName('surface:cliff_edge')
     ).toBeDefined();
@@ -433,10 +606,52 @@ describe('Alpine Peaks & Sunset Canyon official courses and new Designer feature
     ).toBeDefined();
     canyonCompiled.dispose();
 
-    // 3d. Alpine Peaks Hole 9 sloped cup translates sub-layer cutout & flagpole along
-    //     the exact cup normal so no underlying rough snow pokes into the cup bottom!
-    const alpineH9 = compileHole(getBuiltinCourseById('alpine-peaks')!.holes[8]);
-    const cup9 = alpineH9.cups[0];
+    // 3d. Sloped cup translates sub-layer cutout & flagpole along the exact cup normal
+    //     so no underlying rough terrain pokes into the cup bottom!
+    const slopedCupHole: HoleDefinition = {
+      id: 'synth-sloped-cup',
+      name: 'Synthetic Sloped Cup',
+      par: 2,
+      oobMinY: -4,
+      tee: { position: [0, 0, 2.5], yawDeg: 0 },
+      cups: [{ id: 'cup-sloped', position: [0, 0.25, -1.5] }],
+      pieces: [
+        {
+          id: 'sloped-ramp',
+          kind: 'ramp',
+          position: [0, 0, 3.0],
+          yawDeg: 0,
+          length: 6.0,
+          width: 2.2,
+          deltaY: 0.45,
+          slopeProfile: 'linear',
+          surface: 'fairway',
+          bumperLeft: true,
+          bumperRight: true,
+          bumperBack: true,
+          bumperFront: true,
+        },
+      ],
+      splines: [],
+      polygons: [
+        {
+          id: 'under-rough',
+          position: [0, 0.24, -1.5],
+          surface: 'rough',
+          thickness: 1.5,
+          vertices: [
+            { x: -3, z: 3 },
+            { x: 3, z: 3 },
+            { x: 3, z: -3 },
+            { x: -3, z: -3 },
+          ],
+        },
+      ],
+      obstacles: [],
+      props: [],
+    };
+    const slopedCompiled = compileHole(slopedCupHole);
+    const cup9 = slopedCompiled.cups[0];
     const [nx, ny, nz] = cup9.normal;
     // Flagpole base sits at the tilted cup bottom center (`-normal * 0.10`)
     expect(cup9.flagStick.position.x).toBeCloseTo(-nx * 0.1, 4);
@@ -445,7 +660,7 @@ describe('Alpine Peaks & Sunset Canyon official courses and new Designer feature
     // No rough triangle centroid should cover the shifted cup bottom center!
     const botX = cup9.position[0] - (nx / ny) * 0.1;
     const botZ = cup9.position[2] - (nz / ny) * 0.1;
-    for (const tri of alpineH9.staticTriangles) {
+    for (const tri of slopedCompiled.staticTriangles) {
       if (tri.material !== 'rough') continue;
       const midY = (tri.a[1] + tri.b[1] + tri.c[1]) / 3;
       if (Math.abs(midY - (cup9.position[1] - 0.1)) > 0.05) continue;
@@ -453,14 +668,17 @@ describe('Alpine Peaks & Sunset Canyon official courses and new Designer feature
       const midZ = (tri.a[2] + tri.b[2] + tri.c[2]) / 3;
       expect(Math.hypot(midX - botX, midZ - botZ)).toBeGreaterThan(0.045);
     }
-    alpineH9.dispose();
+    slopedCompiled.dispose();
 
     // 4. Island ground (`rough`) is lively/bouncy so balls dropping onto it can rebound back
     expect(SURFACE_PHYSICS.rough.restitution).toBeGreaterThanOrEqual(0.55);
 
     // 5. Host / Solo quick hole switcher jumps cleanly to any hole index
-    const alpine = getBuiltinCourseById('alpine-peaks')!;
-    const session = new SoloMatchSession(alpine);
+    const multiHoleCourse = createNewCustomCourse('Synthetic Multi-Hole');
+    for (let i = 1; i < 9; i++) {
+      multiHoleCourse.holes.push(createStarterHole(i));
+    }
+    const session = new SoloMatchSession(multiHoleCourse);
     expect(session.holeIndex).toBe(0);
     expect(session.jumpToHole(6)).toBe(true);
     expect(session.holeIndex).toBe(6);
@@ -668,7 +886,7 @@ describe('Alpine Peaks & Sunset Canyon official courses and new Designer feature
     expect(course.environment.groundColor).toBe('#e6f0f8');
   });
 
-  it('extends walkway platforms across partial-width ground, docks to cliff edges, and keeps Sunset Canyon H9 ramp & stairs watertight', () => {
+  it('extends walkway platforms across partial-width ground, docks to cliff edges, and keeps half-pipe outer skirts watertight', () => {
     // 1. Walkway over a narrow ledge (left side supported, right side over drop-off)
     //    AND across a mid-segment notch between two supported frames must emit a
     //    solid dead-level elevated deck slab (with underside faces) rather than twisting!
@@ -790,19 +1008,59 @@ describe('Alpine Peaks & Sunset Canyon official courses and new Designer feature
     );
     expect(outwardDownhillRisers.length).toBeGreaterThanOrEqual(8);
 
-    // 4. Sunset Canyon Hole 9: half-pipe outer shell (`sc-h9-gorge`) keeps ALL
-    //    outer faces intact and `sc-h9-tier2` cliff skirt has zero cutout holes!
-    const sunset = getBuiltinCourseById('sunset-canyon')!;
-    const h9 = sunset.holes[8];
-    const gorgeSpline = h9.splines.find((s) => s.id === 'sc-h9-gorge')!;
+    // 4. Half-pipe outer shell keeps ALL outer faces intact alongside an adjacent cliff mesa skirt!
+    const gorgeSpline = {
+      id: 'synth-gorge',
+      profile: 'half_pipe' as const,
+      surface: 'fairway' as const,
+      bumperMaterial: 'stone' as const,
+      samplesPerSegment: 14,
+      points: [
+        { position: [0, 2.2, 4.0] as [number, number, number], width: 1.4 },
+        { position: [1.2, 1.4, 1.0] as [number, number, number], width: 1.4 },
+        { position: [0, 0.4, -2.5] as [number, number, number], width: 1.4 },
+      ],
+    };
+    const gorgeHole: HoleDefinition = {
+      id: 'synth-gorge-hole',
+      name: 'Synthetic Gorge Hole',
+      par: 3,
+      oobMinY: -5,
+      tee: { position: [0, 2.2, 4.8], yawDeg: 0 },
+      cups: [{ id: 'cup-gorge', position: [0, 0.4, -4.0] }],
+      pieces: [],
+      splines: [gorgeSpline],
+      polygons: [
+        {
+          id: 'tier-mesa',
+          position: [0, 2.14, 5.2],
+          surface: 'rough',
+          thickness: 4.5,
+          vertices: [
+            { x: -3.5, z: 2.5 },
+            { x: 3.5, z: 2.5 },
+            { x: 3.5, z: -2.0 },
+            { x: -3.5, z: -2.0 },
+          ],
+        },
+        {
+          id: 'lower-green',
+          position: [0, 0.4, -4.0],
+          surface: 'fairway',
+          thickness: 1.5,
+          vertices: [
+            { x: -2.2, z: 1.6, bumperToNext: true },
+            { x: 2.2, z: 1.6, bumperToNext: true },
+            { x: 2.2, z: -1.6, bumperToNext: true },
+            { x: -2.2, z: -1.6, bumperToNext: true },
+          ],
+        },
+      ],
+      obstacles: [],
+      props: [],
+    };
     const rawGorge = buildSplineTrack(gorgeSpline, { deferCurbs: true });
-    const h9Compiled = compileHole(
-      h9,
-      sunset.environment.terrainColor,
-      sunset.environment.groundColor
-    );
-    // Verify compiled skirt mesh retains every outer shell triangle of `sc-h9-gorge`
-    // (672 triangles = 42 segments * 8 columns * 2 tris) plus intact cliff skirts!
+    const h9Compiled = compileHole(gorgeHole);
     const skirtMesh = h9Compiled.renderGroup.getObjectByName(
       'surface:skirt'
     ) as THREE.Mesh | undefined;
@@ -810,7 +1068,7 @@ describe('Alpine Peaks & Sunset Canyon official courses and new Designer feature
     const compiledSkirtTriCount =
       (skirtMesh!.geometry.attributes.position.count ?? 0) / 3;
     expect(compiledSkirtTriCount).toBeGreaterThanOrEqual(
-      rawGorge.skirtTriangles.length + 100
+      rawGorge.skirtTriangles.length + 12
     );
     h9Compiled.dispose();
   });

@@ -3,7 +3,7 @@ import * as THREE from 'three';
 import { DEFAULT_SETTINGS } from '../../src/core/settings.ts';
 import type { PhysicsTriangle } from '../../src/core/types.ts';
 import { createClubhouseCourse } from '../../src/course/builtin/clubhouse.ts';
-import { getBuiltinCourseById } from '../../src/course/builtin/catalog.ts';
+import { createStarterHole } from '../../src/course/storage.ts';
 import {
   compileHole,
   CUP_DEPTH,
@@ -931,7 +931,7 @@ describe('Deterministic 240 Hz mini-golf physics & cup cutouts', () => {
   });
 
   it('ignores collisions with balls already inside the cup so multiple balls can sink without filling/blocking the hole', () => {
-    const hole = compileHole(getBuiltinCourseById('coastal-breeze')!.holes[0]);
+    const hole = compileHole(createStarterHole(0));
     const cup = hole.cups[0];
     const world = new PhysicsWorld({
       triangles: hole.staticTriangles,

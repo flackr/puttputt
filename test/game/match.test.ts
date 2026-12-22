@@ -1,6 +1,9 @@
 import { describe, expect, it } from '@jest/globals';
 import type { StorageLike } from '../../src/core/settings.ts';
-import { getBuiltinCourseById } from '../../src/course/builtin/catalog.ts';
+import {
+  createNewCustomCourse,
+  createStarterHole,
+} from '../../src/course/storage.ts';
 import {
   SoloMatchSession,
   TURN_SKIP_INACTIVITY_MS,
@@ -190,8 +193,11 @@ describe('Scorecard, Solo round loop & Multiplayer match rules', () => {
     ).toBe(true);
   });
 
-  it('progresses a SoloMatchSession through all 9 holes of Coastal Breeze and saves personal best', () => {
-    const course = getBuiltinCourseById('coastal-breeze')!;
+  it('progresses a SoloMatchSession through a 9-hole course and saves personal best', () => {
+    const course = createNewCustomCourse('Synthetic 9-Hole');
+    for (let i = 1; i < 9; i++) {
+      course.holes.push(createStarterHole(i));
+    }
     const store = makeMemoryStorage();
     const solo = new SoloMatchSession(course, 'solo', 5, 1000);
 

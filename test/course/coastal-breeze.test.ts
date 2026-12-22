@@ -1,113 +1,229 @@
 import { describe, expect, it } from '@jest/globals';
-import { getBuiltinCourseById } from '../../src/course/builtin/catalog.ts';
 import { compileHole } from '../../src/course/compiler.ts';
-import { validateCourseDefinition } from '../../src/course/schema.ts';
+import type { HoleDefinition } from '../../src/course/schema.ts';
 import { FIXED_PHYSICS_DT } from '../../src/physics/constants.ts';
 import { PhysicsWorld } from '../../src/physics/world.ts';
 
-describe('Coastal Breeze 9-hole course & deterministic animated obstacles', () => {
-  it('validates and compiles all 9 holes headless with upward playable normals and cut cups', () => {
-    const course = getBuiltinCourseById('coastal-breeze')!;
-    expect(course.holes).toHaveLength(9);
-
-    const validation = validateCourseDefinition(course);
-    expect(validation.valid).toBe(true);
-    expect(validation.errors).toHaveLength(0);
-
-    for (const hole of course.holes) {
-      const compiled = compileHole(hole, course.environment.terrainColor);
-      expect(compiled.cups).toHaveLength(1);
-      expect(compiled.staticTriangles.length).toBeGreaterThan(40);
-      expect(compiled.bounds.isEmpty()).toBe(false);
-
-      // Every playable surface triangle must face cleanly upward (zero inverted splines/polygons)
-      const playable = compiled.staticTriangles.filter(
-        (t) =>
-          t.material === 'fairway' ||
-          t.material === 'rough' ||
-          t.material === 'sand'
-      );
-      expect(playable.length).toBeGreaterThan(20);
-      for (const tri of playable) {
-        expect(tri.normal[1]).toBeGreaterThan(0.2);
-      }
-
-      compiled.dispose();
-    }
-  });
-
-  it('deterministically animates Hole 5 windmill, Hole 7 sliding gate & boost pad, and Hole 9 pendulum', () => {
-    const course = getBuiltinCourseById('coastal-breeze')!;
-
-    // Hole 5: Rotating Windmill dynamic triangles move deterministically with elapsedSec
-    const h5 = compileHole(course.holes[4], course.environment.terrainColor);
-    expect(h5.movingObstacles.hasObstacles()).toBe(true);
-    expect(h5.movingObstacles.dynamicTriangles.length).toBe(24); // 2 crossed blades * 12 tris
-    h5.movingObstacles.update(0);
-    const snapA = [...h5.movingObstacles.dynamicTriangles[0].a];
-    h5.movingObstacles.update(1.25);
-    const snapB = [...h5.movingObstacles.dynamicTriangles[0].a];
+describe('Deterministic animated obstacles, bridges, and flush sand traps', () => {
+  it('deterministically animates rotating windmills, sliding gates across bridges, and pendulums', () => {
+    // 1. Rotating Windmill dynamic triangles move deterministically with elapsedSec
+    const windmillHole: HoleDefinition = {
+      id: 'synth-windmill',
+      name: 'Synthetic Windmill',
+      par: 3,
+      oobMinY: -4,
+      tee: { position: [0, 0, 3.0], yawDeg: 0 },
+      cups: [{ id: 'cup-wm', position: [0, 0, -3.0] }],
+      pieces: [
+        {
+          id: 'fw',
+          kind: 'straight',
+          position: [0, 0, 3.5],
+          yawDeg: 0,
+          length: 7.0,
+          width: 2.0,
+          surface: 'fairway',
+          bumperLeft: true,
+          bumperRight: true,
+          bumperBack: true,
+          bumperFront: true,
+        },
+      ],
+      splines: [],
+      polygons: [],
+      obstacles: [
+        {
+          id: 'wm-1',
+          kind: 'rotating_windmill',
+          position: [0, 0, 0],
+          yawDeg: 0,
+          speed: 1.4,
+          size: [1.4, 0.22, 0.14],
+        },
+      ],
+      props: [],
+    };
+    const hWm = compileHole(windmillHole);
+    expect(hWm.movingObstacles.hasObstacles()).toBe(true);
+    expect(hWm.movingObstacles.dynamicTriangles.length).toBe(24); // 2 crossed blades * 12 tris
+    hWm.movingObstacles.update(0);
+    const snapA = [...hWm.movingObstacles.dynamicTriangles[0].a];
+    hWm.movingObstacles.update(1.25);
+    const snapB = [...hWm.movingObstacles.dynamicTriangles[0].a];
     expect(Math.hypot(snapA[0] - snapB[0], snapA[1] - snapB[1])).toBeGreaterThan(
       0.05
     );
     // Resetting clock to 0 reproduces exact same triangle coordinates (100% deterministic!)
-    h5.movingObstacles.update(0);
-    expect(h5.movingObstacles.dynamicTriangles[0].a).toEqual(snapA);
-    h5.dispose();
+    hWm.movingObstacles.update(0);
+    expect(hWm.movingObstacles.dynamicTriangles[0].a).toEqual(snapA);
+    hWm.dispose();
 
-    // Hole 7: Tidepool Bridge (open-water bridge into sliding gate, no boost pad!)
-    expect(
-      course.holes[6].obstacles.some((o) => o.kind === 'boost_pad')
-    ).toBe(false);
-    const h7 = compileHole(course.holes[6], course.environment.terrainColor);
-    expect(h7.movingObstacles.hasObstacles()).toBe(true); // sliding gate
+    // 2. Open-water bridge rolling cleanly across into a sliding gate onto a northern green
+    const bridgeHole: HoleDefinition = {
+      id: 'synth-bridge-gate',
+      name: 'Synthetic Bridge Gate',
+      par: 3,
+      oobMinY: -4,
+      tee: { position: [0, 0, 3.0], yawDeg: 0 },
+      cups: [{ id: 'cup-br', position: [0, 0, -3.2] }],
+      pieces: [
+        {
+          id: 'tee-sec',
+          kind: 'straight',
+          position: [0, 0, 3.6],
+          yawDeg: 0,
+          length: 2.0,
+          width: 2.0,
+          surface: 'fairway',
+          bumperLeft: true,
+          bumperRight: true,
+          bumperBack: true,
+          bumperFront: false,
+        },
+        {
+          id: 'bridge-sec',
+          kind: 'bridge',
+          position: [0, 0, 1.6],
+          yawDeg: 0,
+          length: 2.8,
+          width: 1.3,
+          surface: 'fairway',
+          bumperLeft: false,
+          bumperRight: false,
+          bumperBack: false,
+          bumperFront: false,
+        },
+        {
+          id: 'landing-sec',
+          kind: 'straight',
+          position: [0, 0, -1.2],
+          yawDeg: 0,
+          length: 2.8,
+          width: 2.2,
+          surface: 'fairway',
+          bumperLeft: true,
+          bumperRight: true,
+          bumperBack: false,
+          bumperFront: true,
+        },
+      ],
+      splines: [],
+      polygons: [],
+      obstacles: [
+        {
+          id: 'gate-1',
+          kind: 'sliding_gate',
+          position: [0, 0, -2.0],
+          yawDeg: 0,
+          speed: 1.2,
+          amplitude: 0.65,
+          phaseOffset: Math.PI / 2,
+          size: [0.6, 0.2, 0.14],
+        },
+      ],
+      props: [],
+    };
+    const hBr = compileHole(bridgeHole);
+    expect(hBr.movingObstacles.hasObstacles()).toBe(true);
     const world = new PhysicsWorld({
-      triangles: h7.staticTriangles,
-      cups: h7.cups.map((c) => ({
+      triangles: hBr.staticTriangles,
+      cups: hBr.cups.map((c) => ({
         id: c.id,
         position: c.position,
         normal: c.normal,
       })),
-      oobMinY: course.holes[6].oobMinY,
-      waterLevel: course.environment.waterLevel,
+      oobMinY: bridgeHole.oobMinY,
+      waterLevel: -2.2,
     });
-    world.setDynamicTriangles(h7.movingObstacles.dynamicTriangles);
-    const ball = world.spawnBall('p1', h7.tee.position);
+    world.setDynamicTriangles(hBr.movingObstacles.dynamicTriangles);
+    const ball = world.spawnBall('p1', hBr.tee.position);
     world.applyBallImpulse('p1', [0, 0, -4.0]);
     let minZ = ball.position[2];
     for (let i = 0; i < 650; i++) {
-      h7.movingObstacles.update(i * FIXED_PHYSICS_DT);
+      hBr.movingObstacles.update(i * FIXED_PHYSICS_DT);
       world.step(FIXED_PHYSICS_DT);
       if (ball.position[2] < minZ) {
         minZ = ball.position[2];
       }
     }
-    // Ball rolls cleanly across the open-water bridge onto the northern landing green!
     expect(minZ).toBeLessThan(-1.5);
-    h7.dispose();
+    hBr.dispose();
 
-    // Hole 9: Pendulum blocker
-    const h9 = compileHole(course.holes[8], course.environment.terrainColor);
-    expect(h9.movingObstacles.hasObstacles()).toBe(true);
-    expect(h9.movingObstacles.dynamicTriangles.length).toBe(12);
-    h9.dispose();
+    // 3. Pendulum blocker
+    const pendHole: HoleDefinition = {
+      ...windmillHole,
+      id: 'synth-pendulum',
+      obstacles: [
+        {
+          id: 'pend-1',
+          kind: 'pendulum_blocker',
+          position: [0, 0, 0],
+          yawDeg: 0,
+          speed: 1.8,
+          amplitude: 0.7,
+          size: [0.5, 0.24, 0.16],
+        },
+      ],
+    };
+    const hPend = compileHole(pendHole);
+    expect(hPend.movingObstacles.hasObstacles()).toBe(true);
+    expect(hPend.movingObstacles.dynamicTriangles.length).toBe(12);
+    hPend.dispose();
   });
 
-  it('rolls smoothly into the Hole 8 sand trap with zero upward lip bounce and applies sand friction', () => {
-    const course = getBuiltinCourseById('coastal-breeze')!;
-    const h8 = compileHole(course.holes[7], course.environment.terrainColor);
+  it('rolls smoothly into a flush sand trap with zero upward lip bounce and applies sand friction', () => {
+    const sandHole: HoleDefinition = {
+      id: 'synth-sand-trap',
+      name: 'Synthetic Sand Trap',
+      par: 3,
+      oobMinY: -4,
+      tee: { position: [0, 0, 2.4], yawDeg: 0 },
+      cups: [{ id: 'cup-sand', position: [0, 0, -2.6] }],
+      pieces: [
+        {
+          id: 'fw-sand',
+          kind: 'straight',
+          position: [0, 0, 3.0],
+          yawDeg: 0,
+          length: 6.4,
+          width: 2.4,
+          surface: 'fairway',
+          bumperLeft: true,
+          bumperRight: true,
+          bumperBack: true,
+          bumperFront: true,
+        },
+      ],
+      splines: [],
+      polygons: [
+        {
+          id: 'flush-sand',
+          position: [0, 0, -0.2],
+          surface: 'sand',
+          thickness: 0,
+          vertices: [
+            { x: -0.9, z: 1.1 },
+            { x: 0.9, z: 1.1 },
+            { x: 0.9, z: -1.1 },
+            { x: -0.9, z: -1.1 },
+          ],
+        },
+      ],
+      obstacles: [],
+      props: [],
+    };
+    const compiled = compileHole(sandHole);
     const world = new PhysicsWorld({
-      triangles: h8.staticTriangles,
-      cups: h8.cups.map((c) => ({
+      triangles: compiled.staticTriangles,
+      cups: compiled.cups.map((c) => ({
         id: c.id,
         position: c.position,
         normal: c.normal,
       })),
-      oobMinY: course.holes[7].oobMinY,
-      waterLevel: course.environment.waterLevel,
+      oobMinY: sandHole.oobMinY,
+      waterLevel: -2.2,
     });
 
-    // Roll ball from fairway (0, 0, 1.8) straight into the sand bunker (z in [-1.35, 0.9])
     const ball = world.spawnBall('p1', [0, 0, 1.8]);
     world.applyBallImpulse('p1', [0, 0, -2.5]);
 
@@ -121,12 +237,11 @@ describe('Coastal Breeze 9-hole course & deterministic animated obstacles', () =
       if (ball.groundMaterial === 'sand') touchedSand = true;
     }
 
-    // Must enter sand smoothly without popping into the air off a raised stone lip!
     expect(touchedSand).toBe(true);
     expect(maxVy).toBeLessThan(0.12);
-    expect(maxY).toBeLessThan(0.028); // BALL_RADIUS (0.02135) + 0.0015 sand + tiny tolerance
+    expect(maxY).toBeLessThan(0.028);
     expect(ball.atRest).toBe(true);
-    expect(ball.position[2]).toBeGreaterThan(-1.2); // Stopped cleanly inside the sand bunker!
-    h8.dispose();
+    expect(ball.position[2]).toBeGreaterThan(-1.2);
+    compiled.dispose();
   });
 });

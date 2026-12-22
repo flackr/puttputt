@@ -5,7 +5,7 @@
   "author": "PuttPutt",
   "description": "Sunny 9-hole seaside mini-golf featuring doglegs, twin ridges, a rotating windmill, sweeping S-curve, open-water tidepool bridge, and cliffside finale.",
   "theme": "coastal",
-  "updatedAt": 1797900111560,
+  "updatedAt": 1797906657970,
   "environment": {
     "skyTopColor": "#2a90d9",
     "skyHorizonColor": "#cdeeff",
@@ -295,7 +295,7 @@
           "id": "h2-lawn",
           "position": [
             0,
-            -0.22,
+            -0.27,
             0
           ],
           "surface": "rough",
@@ -345,22 +345,6 @@
         }
       ],
       "obstacles": [
-        {
-          "id": "h2-bank-corner",
-          "kind": "bumper_block",
-          "position": [
-            0.55,
-            0,
-            -2.85
-          ],
-          "yawDeg": -45,
-          "size": [
-            1.1,
-            0.15,
-            0.16
-          ],
-          "material": "wood_bumper"
-        },
         {
           "id": "h2-sweeper",
           "kind": "rotating_sweeper",
@@ -443,6 +427,28 @@
             -4.343999999999999
           ],
           "color": "#fbbf24"
+        }
+      ],
+      "bumpers": [
+        {
+          "id": "bm-line-768l",
+          "kind": "line",
+          "material": "wood_bumper",
+          "width": 0.11,
+          "height": 0.15,
+          "closed": false,
+          "points": [
+            [
+              0.25,
+              0.1,
+              -3.25
+            ],
+            [
+              1,
+              -0.1,
+              -2.5
+            ]
+          ]
         }
       ]
     },
@@ -803,16 +809,6 @@
                 2.4,
                 0.45,
                 -2.5
-              ],
-              "width": 1,
-              "leftBumper": true,
-              "rightBumper": true
-            },
-            {
-              "position": [
-                2.1,
-                0.5,
-                -4.2
               ],
               "width": 1,
               "leftBumper": true,

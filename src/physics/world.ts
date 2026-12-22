@@ -1,3 +1,4 @@
+import { detExp, detHypot2, detHypot3 } from '../core/det-math.ts';
 import type {
   PhysicsTriangle,
   SurfaceMaterialId,
@@ -377,7 +378,7 @@ export class PhysicsWorld {
       ]);
     }
     const movedFromLastSafe =
-      Math.hypot(
+      detHypot3(
         position[0] - ball.lastSafePosition[0],
         position[1] - ball.lastSafePosition[1],
         position[2] - ball.lastSafePosition[2]
@@ -640,7 +641,7 @@ export class PhysicsWorld {
     const prev = ball.previousSafePositions[ball.previousSafePositions.length - 1];
     if (
       prev &&
-      Math.hypot(pos[0] - prev[0], pos[1] - prev[1], pos[2] - prev[2]) <= 0.02
+      detHypot3(pos[0] - prev[0], pos[1] - prev[1], pos[2] - prev[2]) <= 0.02
     ) {
       return;
     }
@@ -726,7 +727,7 @@ export class PhysicsWorld {
     ball.velocity[1] -= GRAVITY * dt;
 
     // Clamp extreme velocities for numerical stability
-    const spd = Math.hypot(
+    const spd = detHypot3(
       ball.velocity[0],
       ball.velocity[1],
       ball.velocity[2]
@@ -908,13 +909,24 @@ export class PhysicsWorld {
         (ball.velocity[2] - ovz) * nz;
       if (relVn < 0) {
         const impactSpeed = -relVn;
-        const restitution = impactSpeed < 0.25 ? 0 : props.restitution;
+        // Smooth linear restitution ramp across [0.25, 0.30] m/s eliminates the
+        // discontinuous step-function cliff at 0.25 m/s while preserving crisp
+        // bounces above 0.30 m/s and chatter-free rolling below 0.25 m/s.
+        const restFactor =
+          impactSpeed <= 0.25
+            ? 0
+            : impactSpeed >= 0.3
+              ? 1
+              : (impactSpeed - 0.25) / 0.05;
+        const restitution = restFactor * props.restitution;
 
         ball.velocity[0] -= (1 + restitution) * relVn * nx;
         ball.velocity[1] -= (1 + restitution) * relVn * ny;
         ball.velocity[2] -= (1 + restitution) * relVn * nz;
 
         if (impactSpeed > 0.35 && props.tangentialDamping > 0) {
+          const dampFactor =
+            impactSpeed >= 0.42 ? 1 : (impactSpeed - 0.35) / 0.07;
           const newRelVn =
             (ball.velocity[0] - ovx) * nx +
             (ball.velocity[1] - ovy) * ny +
@@ -922,7 +934,7 @@ export class PhysicsWorld {
           const tvx = ball.velocity[0] - ovx - newRelVn * nx;
           const tvy = ball.velocity[1] - ovy - newRelVn * ny;
           const tvz = ball.velocity[2] - ovz - newRelVn * nz;
-          const damp = props.tangentialDamping;
+          const damp = props.tangentialDamping * dampFactor;
           ball.velocity[0] -= tvx * damp;
           ball.velocity[1] -= tvy * damp;
           ball.velocity[2] -= tvz * damp;
@@ -1040,7 +1052,13 @@ export class PhysicsWorld {
           (ball.velocity[2] - ovz) * nz;
         if (relVn < 0) {
           const impactSpeed = -relVn;
-          const restitution = impactSpeed < 0.25 ? 0 : props.restitution;
+          const restFactor =
+            impactSpeed <= 0.25
+              ? 0
+              : impactSpeed >= 0.3
+                ? 1
+                : (impactSpeed - 0.25) / 0.05;
+          const restitution = restFactor * props.restitution;
           ball.velocity[0] -= (1 + restitution) * relVn * nx;
           ball.velocity[1] -= (1 + restitution) * relVn * ny;
           ball.velocity[2] -= (1 + restitution) * relVn * nz;
@@ -1081,7 +1099,7 @@ export class PhysicsWorld {
       const tvx = ball.velocity[0] - vn * nx;
       const tvy = ball.velocity[1] - vn * ny;
       const tvz = ball.velocity[2] - vn * nz;
-      const tSpeed = Math.hypot(tvx, tvy, tvz);
+      const tSpeed = detHypot3(tvx, tvy, tvz);
 
       if (tSpeed > 1e-6) {
         const effectiveMu = computeEffectiveRollingFriction(props, tSpeed);
@@ -1124,14 +1142,14 @@ export class PhysicsWorld {
       // 2. Subtle-creep / valley-oscillation settle (1.0 s below 0.055 m/s even on slopes)
       // Never accumulate sleep while actively contacted/pushed by a moving obstacle or
       // while the ball's actual position is still translating across the green!
-      const slopeSin = Math.hypot(nx, nz);
-      const currSpeed = Math.hypot(
+      const slopeSin = detHypot2(nx, nz);
+      const currSpeed = detHypot3(
         ball.velocity[0],
         ball.velocity[1],
         ball.velocity[2]
       );
       const actualSpeed =
-        Math.hypot(
+        detHypot3(
           ball.position[0] - prevPosX,
           ball.position[1] - prevPosY,
           ball.position[2] - prevPosZ
@@ -1180,7 +1198,7 @@ export class PhysicsWorld {
         ball.stuckTimer = 0;
         ball.boostTimeUsed = 0;
         if (
-          Math.hypot(
+          detHypot3(
             ball.position[0] - ball.lastSafePosition[0],
             ball.position[1] - ball.lastSafePosition[1],
             ball.position[2] - ball.lastSafePosition[2]
@@ -1206,12 +1224,12 @@ export class PhysicsWorld {
     // 5b. Displacement-based wedged/stuck detector (catches balls pinched between
     //     steep cliff faces or narrow crevices even when `ball.grounded` is false!)
     if (!inCup && !ball.atRest) {
-      const dispFromAnchor = Math.hypot(
+      const dispFromAnchor = detHypot3(
         ball.position[0] - ball.stuckAnchorPos[0],
         ball.position[1] - ball.stuckAnchorPos[1],
         ball.position[2] - ball.stuckAnchorPos[2]
       );
-      const speedNow = Math.hypot(
+      const speedNow = detHypot3(
         ball.velocity[0],
         ball.velocity[1],
         ball.velocity[2]
@@ -1244,7 +1262,7 @@ export class PhysicsWorld {
         ball.stuckTimer = 0;
         ball.boostTimeUsed = 0;
         if (
-          Math.hypot(
+          detHypot3(
             ball.position[0] - ball.lastSafePosition[0],
             ball.position[1] - ball.lastSafePosition[1],
             ball.position[2] - ball.lastSafePosition[2]
@@ -1294,7 +1312,7 @@ export class PhysicsWorld {
     for (const cup of this.cups) {
       const dx = ball.position[0] - cup.position[0];
       const dz = ball.position[2] - cup.position[2];
-      const radialDist = Math.hypot(dx, dz);
+      const radialDist = detHypot2(dx, dz);
 
       if (radialDist > CUP_RADIUS + BALL_RADIUS * 1.4) continue;
       if (
@@ -1362,7 +1380,7 @@ export class PhysicsWorld {
             const dropSpd = -ball.velocity[1];
             ball.velocity[1] = dropSpd > 0.3 ? dropSpd * 0.22 : 0;
           }
-          const damp = Math.exp(-10 * dt);
+          const damp = detExp(-10 * dt);
           ball.velocity[0] *= damp;
           ball.velocity[2] *= damp;
         }
@@ -1373,7 +1391,7 @@ export class PhysicsWorld {
 
         // Capture condition: ball center is clearly below the rim inside the hole
         if (relY < -BALL_RADIUS * 0.45 && radialDist < CUP_RADIUS) {
-          const spd = Math.hypot(
+          const spd = detHypot3(
             ball.velocity[0],
             ball.velocity[1],
             ball.velocity[2]

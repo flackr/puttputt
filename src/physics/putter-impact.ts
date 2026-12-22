@@ -1,3 +1,4 @@
+import { detHypot2, detHypot3 } from '../core/det-math.ts';
 import type { QuatTuple, Vec3Tuple } from '../core/types.ts';
 import {
   BALL_RADIUS,
@@ -209,12 +210,12 @@ export function resolvePutterImpact(
   }
 
   // Keep putt velocity mostly horizontal (flat putter face loft ~2 deg)
-  const horizLen = Math.hypot(nx, nz);
+  const horizLen = detHypot2(nx, nz);
   if (horizLen > 1e-5) {
     nx /= horizLen;
     nz /= horizLen;
     ny = 0.025; // subtle loft
-    const normLen = Math.hypot(nx, ny, nz);
+    const normLen = detHypot3(nx, ny, nz);
     nx /= normLen;
     ny /= normLen;
     nz /= normLen;
@@ -243,7 +244,7 @@ export function resolvePutterImpact(
   const newVy = Math.max(0, ball.velocity[1] + ny * impulseSpeed);
   const newVz = ball.velocity[2] + nz * impulseSpeed + putter.rightAxis[2] * lateralSpeed;
 
-  const totalSpeed = Math.hypot(newVx, newVy, newVz);
+  const totalSpeed = detHypot3(newVx, newVy, newVz);
   const scale = totalSpeed > MAX_BALL_SPEED ? MAX_BALL_SPEED / totalSpeed : 1;
 
   ball.velocity[0] = newVx * scale;

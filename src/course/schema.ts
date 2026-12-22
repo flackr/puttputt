@@ -1,3 +1,4 @@
+import { detAtan2, detHypot } from '../core/det-math.ts';
 import type {
   SurfaceMaterialId,
   Transform3D,
@@ -316,13 +317,13 @@ export function resolveSlidingGateSpec(
   if (obs.pointA && obs.pointB) {
     const dx = obs.pointB[0] - obs.pointA[0];
     const dz = obs.pointB[2] - obs.pointA[2];
-    const span = Math.max(0.4, Math.hypot(dx, dz));
+    const span = Math.max(0.4, detHypot(dx, dz));
     const center: Vec3Tuple = [
       (obs.pointA[0] + obs.pointB[0]) * 0.5,
       (obs.pointA[1] + obs.pointB[1]) * 0.5,
       (obs.pointA[2] + obs.pointB[2]) * 0.5,
     ];
-    const yawDeg = (Math.atan2(-dz, dx) * 180) / Math.PI;
+    const yawDeg = (detAtan2(-dz, dx) * 180) / Math.PI;
     const ratio = Math.max(0.15, Math.min(0.85, obs.gateRatio ?? 0.42));
     // Leave tiny 5cm clearance from each anchor post so the blade never z-fights posts
     const usableSpan = Math.max(0.24, span - 0.1);

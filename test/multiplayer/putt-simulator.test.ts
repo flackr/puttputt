@@ -639,4 +639,95 @@ describe('Deterministic local multiplayer putt simulation (Turn-Based rollback &
     expect(snap.position[0]).toBeCloseTo(0.5, 4);
     expect(events.some((e) => e.type === 'oob')).toBe(true);
   });
+
+  it('fast-forwards an interrupted Turn-Based playback to its exact resting position before starting the next shot', () => {
+    const tris = makeFlatGreenWithBackWall();
+
+    // 1. Reference uninterrupted simulation of Bob's shot
+    const refWorld = new PhysicsWorld({
+      triangles: tris,
+      cups: [],
+      oobMinY: -4,
+      ballCollisions: true,
+    });
+    const bobEv1: PuttEvent = {
+      strokeId: 'bob-0-1',
+      seq: 1,
+      clientId: 'bob',
+      holeIndex: 0,
+      kind: 'putt',
+      hitTimeMs: 10000,
+      obstacleTimeSec: 1.0,
+      position: [0, BALL_RADIUS + 0.001, 2.5],
+      velocity: [0.18, 0.04, -3.4],
+      lastSafePosition: [0, BALL_RADIUS + 0.001, 2.5],
+      impactSpeed: 3.4,
+      sweetSpot: 1,
+      strokeCount: 1,
+    };
+    refWorld.launchBallFromEvent('bob', {
+      position: bobEv1.position,
+      velocity: bobEv1.velocity,
+      lastSafePosition: bobEv1.lastSafePosition,
+      strokeCount: 1,
+    });
+    for (let i = 0; i < 240 * 15; i++) {
+      refWorld.step(FIXED_PHYSICS_DT);
+      if (!refWorld.hasMovingBalls()) break;
+    }
+    const expectedPos = [...refWorld.getBall('bob')!.position];
+
+    // 2. Receiver plays only 0.5 s of Bob's first shot (e.g., tab throttled)
+    //    before Bob's second shot arrives and interrupts playback!
+    const rxWorld = new PhysicsWorld({
+      triangles: tris,
+      cups: [],
+      oobMinY: -4,
+      ballCollisions: true,
+    });
+    rxWorld.spawnBall('local-player', [2.0, 0, 2.0]);
+    const rxLoop = new FixedStepLoop(FIXED_PHYSICS_DT, 24, 0.1);
+    const sim = new MultiplayerPuttSimulator();
+    sim.configureHole({
+      mainPhysics: rxWorld,
+      localBallId: 'local-player',
+      holeIndex: 0,
+      cups: [],
+      oobMinY: -4,
+      obstacleSampler: null,
+      updateVisualObstacles: () => {},
+      onRemotePhysicsEvent: () => {},
+    });
+    sim.setMatchConfig('turn_based', true, 'alice');
+
+    sim.ingestPuttEvents({ bob: bobEv1 }, 10050, 1.05, rxLoop);
+    for (let f = 0; f < 30; f++) {
+      sim.step(1 / 60, 1.05 + f / 60, rxLoop);
+    }
+    // Still rolling at 0.5 s!
+    expect(sim.isTurnBasedPlaybackActive()).toBe(true);
+
+    // Second shot arrives early while first shot is still mid-roll
+    const bobEv2: PuttEvent = {
+      strokeId: 'bob-0-2',
+      seq: 2,
+      clientId: 'bob',
+      holeIndex: 0,
+      kind: 'putt',
+      hitTimeMs: 16000,
+      obstacleTimeSec: 7.0,
+      position: [expectedPos[0], expectedPos[1], expectedPos[2]],
+      velocity: [0, 0, -1.0],
+      lastSafePosition: [expectedPos[0], expectedPos[1], expectedPos[2]],
+      impactSpeed: 1.0,
+      sweetSpot: 1,
+      strokeCount: 2,
+    };
+    sim.ingestPuttEvents({ bob: bobEv2 }, 16050, 7.05, rxLoop);
+
+    // First shot's completed audit must match the exact uninterrupted resting position!
+    const audit1 = sim.getCompletedAudit('bob-0-1');
+    expect(audit1).toBeDefined();
+    expect(audit1!.finalBalls['bob'].position).toEqual(expectedPos);
+  });
 });

@@ -1,3 +1,4 @@
+import { detHypot3 } from '../core/det-math.ts';
 import type { PhysicsTriangle, Vec3Tuple } from '../core/types.ts';
 
 export interface SweptHit {
@@ -184,7 +185,7 @@ export function sweepSphereAgainstTriangle(
       const hnx = p0x + dx * t - v[0];
       const hny = p0y + dy * t - v[1];
       const hnz = p0z + dz * t - v[2];
-      const len = Math.hypot(hnx, hny, hnz);
+      const len = detHypot3(hnx, hny, hnz);
       if (len > 1e-7) {
         const inv = 1 / len;
         const fnx = hnx * inv;
@@ -239,7 +240,7 @@ export function sweepSphereAgainstTriangle(
         const hnx = p0x + dx * t - cx;
         const hny = p0y + dy * t - cy;
         const hnz = p0z + dz * t - cz;
-        const len = Math.hypot(hnx, hny, hnz);
+        const len = detHypot3(hnx, hny, hnz);
         if (len > 1e-7) {
           const inv = 1 / len;
           const fnx = hnx * inv;

@@ -1,4 +1,11 @@
 import * as THREE from 'three';
+import {
+  detAsin,
+  detCos,
+  detHypot,
+  detSin,
+  detTan,
+} from '../core/det-math.ts';
 import type {
   PhysicsTriangle,
   SurfaceMaterialId,
@@ -109,7 +116,7 @@ function buildBufferGeometryFromTriangles(
       const acx = t.c[0] - t.a[0];
       const acy = t.c[1] - t.a[1];
       const acz = t.c[2] - t.a[2];
-      const area2 = Math.hypot(
+      const area2 = detHypot(
         aby * acz - abz * acy,
         abz * acx - abx * acz,
         abx * acy - aby * acx
@@ -128,7 +135,7 @@ function buildBufferGeometryFromTriangles(
       }
     }
     for (const acc of normalAccum.values()) {
-      const len = Math.hypot(acc[0], acc[1], acc[2]) || 1;
+      const len = detHypot(acc[0], acc[1], acc[2]) || 1;
       acc[0] /= len;
       acc[1] /= len;
       acc[2] /= len;
@@ -213,8 +220,8 @@ function appendObstacleTriangles(
 ): void {
   const mat: SurfaceMaterialId = obs.material ?? 'wood_bumper';
   const yawRad = (obs.yawDeg * Math.PI) / 180;
-  const cosY = Math.cos(yawRad);
-  const sinY = Math.sin(yawRad);
+  const cosY = detCos(yawRad);
+  const sinY = detSin(yawRad);
   const [ox, oy, oz] = obs.position;
   const W = (x: number, y: number, z: number): Vec3Tuple => [
     ox + x * cosY + z * sinY,
@@ -273,8 +280,8 @@ function appendObstacleTriangles(
     // here so balls bounce cleanly off the pillars with zero visual/collider drift!)
     const gateSpec = resolveSlidingGateSpec(obs);
     const gYawRad = (gateSpec.yawDeg * Math.PI) / 180;
-    const gCos = Math.cos(gYawRad);
-    const gSin = Math.sin(gYawRad);
+    const gCos = detCos(gYawRad);
+    const gSin = detSin(gYawRad);
     const [gx, gy, gz] = gateSpec.center;
     const GW = (x: number, y: number, z: number): Vec3Tuple => [
       gx + x * gCos + z * gSin,
@@ -313,10 +320,10 @@ function appendObstacleTriangles(
     for (let i = 0; i < segs; i++) {
       const a0 = (i / segs) * Math.PI * 2;
       const a1 = ((i + 1) / segs) * Math.PI * 2;
-      const x0 = Math.cos(a0) * radius;
-      const z0 = Math.sin(a0) * radius;
-      const x1 = Math.cos(a1) * radius;
-      const z1 = Math.sin(a1) * radius;
+      const x0 = detCos(a0) * radius;
+      const z0 = detSin(a0) * radius;
+      const x1 = detCos(a1) * radius;
+      const z1 = detSin(a1) * radius;
       const b0 = W(x0, 0, z0);
       const b1 = W(x1, 0, z1);
       const t0 = W(x0, height, z0);
@@ -344,10 +351,10 @@ function appendObstacleTriangles(
     for (let i = 0; i < segs; i++) {
       const a0 = (i / segs) * Math.PI * 2;
       const a1 = ((i + 1) / segs) * Math.PI * 2;
-      const c0 = Math.cos(a0);
-      const s0 = Math.sin(a0);
-      const c1 = Math.cos(a1);
-      const s1 = Math.sin(a1);
+      const c0 = detCos(a0);
+      const s0 = detSin(a0);
+      const c1 = detCos(a1);
+      const s1 = detSin(a1);
       // Lower pedestal ring (stone)
       pushQuad(
         triangles,
@@ -398,10 +405,10 @@ function appendObstacleTriangles(
     for (let i = 0; i < segs; i++) {
       const a0 = (i / segs) * Math.PI * 2;
       const a1 = ((i + 1) / segs) * Math.PI * 2;
-      const x0 = Math.cos(a0) * hubR;
-      const z0 = Math.sin(a0) * hubR;
-      const x1 = Math.cos(a1) * hubR;
-      const z1 = Math.sin(a1) * hubR;
+      const x0 = detCos(a0) * hubR;
+      const z0 = detSin(a0) * hubR;
+      const x1 = detCos(a1) * hubR;
+      const z1 = detSin(a1) * hubR;
       const t0 = W(x0, hubH, z0);
       const t1 = W(x1, hubH, z1);
       pushQuad(triangles, W(x0, 0, z0), t0, t1, W(x1, 0, z1), 'stone', false);
@@ -489,12 +496,12 @@ function appendObstacleTriangles(
       const jitter = 0.86 + ((i * 37) % 10) * 0.028;
       const midJitter = 0.64 + ((i * 53) % 10) * 0.024;
       const midY = sy * (0.56 + ((i * 19) % 5) * 0.04);
-      baseRing.push(W(Math.cos(ang) * rx * jitter, 0, Math.sin(ang) * rz * jitter));
+      baseRing.push(W(detCos(ang) * rx * jitter, 0, detSin(ang) * rz * jitter));
       midRing.push(
         W(
-          Math.cos(ang + 0.16) * rx * midJitter,
+          detCos(ang + 0.16) * rx * midJitter,
           midY,
-          Math.sin(ang + 0.16) * rz * midJitter
+          detSin(ang + 0.16) * rz * midJitter
         )
       );
     }
@@ -523,9 +530,9 @@ function appendObstacleTriangles(
     const innerRing: Vec3Tuple[] = [];
     for (let i = 0; i < sides; i++) {
       const ang = (i / sides) * Math.PI * 2;
-      outerRing.push(W(Math.cos(ang) * rx, 0, Math.sin(ang) * rz));
+      outerRing.push(W(detCos(ang) * rx, 0, detSin(ang) * rz));
       innerRing.push(
-        W(Math.cos(ang) * rx * 0.52, sy * 0.72, Math.sin(ang) * rz * 0.52)
+        W(detCos(ang) * rx * 0.52, sy * 0.72, detSin(ang) * rz * 0.52)
       );
     }
     const crown = W(0, sy, 0);
@@ -717,7 +724,7 @@ function buildConvexRegion2D(
     const [bx, bz] = verts[(i + 1) % n];
     const dx = bx - ax;
     const dz = bz - az;
-    const len = Math.hypot(dx, dz);
+    const len = detHypot(dx, dz);
     if (len < 1e-6) continue;
     let nx = -dz / len;
     let nz = dx / len;
@@ -989,7 +996,7 @@ export function cutCupHoleFromTriangles(
   radius = CUP_RADIUS,
   normal: Vec3Tuple = [0, 1, 0]
 ): PhysicsTriangle[] {
-  const nLen = Math.hypot(normal[0], normal[1], normal[2]) || 1;
+  const nLen = detHypot(normal[0], normal[1], normal[2]) || 1;
   const cupNx = normal[0] / nLen;
   const cupNy = Math.max(0.35, normal[1] / nLen);
   const cupNz = normal[2] / nLen;
@@ -1003,11 +1010,11 @@ export function cutCupHoleFromTriangles(
     const a1 = ((i + 1) / CUP_CUTOUT_SIDES) * Math.PI * 2;
     const mid = (a0 + a1) * 0.5;
     planeDirs.push({
-      nx: Math.cos(mid),
-      nz: Math.sin(mid),
+      nx: detCos(mid),
+      nz: detSin(mid),
     });
   }
-  const cosApothem = Math.cos(Math.PI / CUP_CUTOUT_SIDES);
+  const cosApothem = detCos(Math.PI / CUP_CUTOUT_SIDES);
 
   const out: PhysicsTriangle[] = [];
   const minCutY = cy - CUP_DEPTH - 0.06;
@@ -1369,7 +1376,7 @@ function cutTubePortalsFromSkirts(
       const dx = b.pos[0] - a.pos[0];
       const dy = b.pos[1] - a.pos[1];
       const dz = b.pos[2] - a.pos[2];
-      const len = Math.hypot(dx, dy, dz);
+      const len = detHypot(dx, dy, dz);
       if (len < 1e-4) continue;
       const dir: Vec3Tuple = [dx / len, dy / len, dz / len];
       // Build orthonormal (u, v) perpendicular to dir
@@ -1377,7 +1384,7 @@ function cutTubePortalsFromSkirts(
       const ux = dir[1] * ref[2] - dir[2] * ref[1];
       const uy = dir[2] * ref[0] - dir[0] * ref[2];
       const uz = dir[0] * ref[1] - dir[1] * ref[0];
-      const uLen = Math.hypot(ux, uy, uz) || 1;
+      const uLen = detHypot(ux, uy, uz) || 1;
       const u: Vec3Tuple = [ux / uLen, uy / uLen, uz / uLen];
       const v: Vec3Tuple = [
         dir[1] * u[2] - dir[2] * u[1],
@@ -1405,7 +1412,7 @@ function cutTubePortalsFromSkirts(
   if (tubeSegs.length === 0) return skirts;
 
   const SIDES = 10;
-  const cosApothem = Math.cos(Math.PI / SIDES);
+  const cosApothem = detCos(Math.PI / SIDES);
   const split3D = (
     poly: Vec3Tuple[],
     origin: Vec3Tuple,
@@ -1456,8 +1463,8 @@ function cutTubePortalsFromSkirts(
     const planes: Array<[number, number, number]> = [];
     for (let k = 0; k < SIDES; k++) {
       const a = ((k + 0.5) / SIDES) * Math.PI * 2;
-      const ca = Math.cos(a);
-      const sa = Math.sin(a);
+      const ca = detCos(a);
+      const sa = detSin(a);
       planes.push([
         seg.u[0] * ca + seg.v[0] * sa,
         seg.u[1] * ca + seg.v[1] * sa,
@@ -1539,7 +1546,7 @@ function cutTubePortalsFromSkirts(
           const crx = e1y * e2z - e1z * e2y;
           const cry = e1z * e2x - e1x * e2z;
           const crz = e1x * e2y - e1y * e2x;
-          if (Math.hypot(crx, cry, crz) < 1e-6) continue;
+          if (detHypot(crx, cry, crz) < 1e-6) continue;
           next.push({
             a,
             b,
@@ -1676,9 +1683,9 @@ export function compileHole(
 
       for (const s of built.sockets) {
         const yawRad = (s.yawDeg * Math.PI) / 180;
-        const fwdX = -Math.sin(yawRad);
-        const fwdZ = -Math.cos(yawRad);
-        const leftDir: [number, number] = [-Math.cos(yawRad), Math.sin(yawRad)];
+        const fwdX = -detSin(yawRad);
+        const fwdZ = -detCos(yawRad);
+        const leftDir: [number, number] = [-detCos(yawRad), detSin(yawRad)];
         if (s.name === 'entry') {
           const isOpen = backH <= 0.001 && !isClosedRing;
           bankEndpoints.push({
@@ -1800,7 +1807,7 @@ export function compileHole(
       if (!spline.startCapBumper && !(profile === 'tube' && spline.entryHole)) {
         const dx = p1.position[0] - p0.position[0];
         const dz = p1.position[2] - p0.position[2];
-        const len = Math.hypot(dx, dz) || 1;
+        const len = detHypot(dx, dz) || 1;
         const startFlat =
           Math.abs(p1.position[1] - p0.position[1]) < 0.005 &&
           Math.abs(p0.bankDeg ?? 0) < 0.1;
@@ -1835,7 +1842,7 @@ export function compileHole(
       if (!spline.endCapBumper) {
         const dx = pLast.position[0] - pPrev.position[0];
         const dz = pLast.position[2] - pPrev.position[2];
-        const len = Math.hypot(dx, dz) || 1;
+        const len = detHypot(dx, dz) || 1;
         const endFlat =
           Math.abs(pLast.position[1] - pPrev.position[1]) < 0.005 &&
           Math.abs(pLast.bankDeg ?? 0) < 0.1;
@@ -1929,8 +1936,8 @@ export function compileHole(
           Math.min((85 * Math.PI) / 180, bestNeighbor.leftBankRad * align)
         );
       }
-      const sinA = Math.sin(ep.leftBankRad);
-      const sinB = Math.sin(bestNeighbor.leftBankRad);
+      const sinA = detSin(ep.leftBankRad);
+      const sinB = detSin(bestNeighbor.leftBankRad);
       const midX =
         0.5 * (sinA * ep.leftDir[0] + sinB * bestNeighbor.leftDir[0]);
       const midZ =
@@ -1939,7 +1946,7 @@ export function compileHole(
         -0.996,
         Math.min(0.996, midX * ep.leftDir[0] + midZ * ep.leftDir[1])
       );
-      return Math.asin(proj);
+      return detAsin(proj);
     }
 
     // 2. Check side-wall / polygon / octagon perimeter wall connections
@@ -2225,10 +2232,10 @@ export function compileHole(
     if (sampled.length < 3) continue;
     const baseTris = triangulatePolygonXZ(sampled);
     const [ox, oy, oz] = overlay.position;
-    const tiltXSlope = Math.tan(
+    const tiltXSlope = detTan(
       (Math.max(-65, Math.min(65, overlay.tiltXDeg ?? 0)) * Math.PI) / 180
     );
-    const tiltZSlope = Math.tan(
+    const tiltZSlope = detTan(
       (Math.max(-65, Math.min(65, overlay.tiltZDeg ?? 0)) * Math.PI) / 180
     );
     const regions: ConvexRegion2D[] = [];
@@ -2396,8 +2403,8 @@ export function compileHole(
   for (const obs of hole.obstacles) {
     if (obs.kind === 'boost_pad') {
       const yawRad = ((obs.yawDeg ?? 0) * Math.PI) / 180;
-      const cosY = Math.cos(yawRad);
-      const sinY = Math.sin(yawRad);
+      const cosY = detCos(yawRad);
+      const sinY = detSin(yawRad);
       const [ox, oy, oz] = obs.position;
       const [sx, , sz] = obs.size ?? [0.7, 0.01, 1.4];
       const hx = sx * 0.5;
@@ -2591,8 +2598,8 @@ export function compileHole(
   const teeGeo = new THREE.PlaneGeometry(0.9, 0.45, 4, 2);
   teeGeo.rotateX(-Math.PI / 2);
   const teeYawRad = (hole.tee.yawDeg * Math.PI) / 180;
-  const cosTeeYaw = Math.cos(teeYawRad);
-  const sinTeeYaw = Math.sin(teeYawRad);
+  const cosTeeYaw = detCos(teeYawRad);
+  const sinTeeYaw = detSin(teeYawRad);
   const teePosAttr = teeGeo.attributes.position as THREE.BufferAttribute;
   const teeLift = 0.0045;
   for (let i = 0; i < teePosAttr.count; i++) {

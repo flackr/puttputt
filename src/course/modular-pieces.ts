@@ -1,3 +1,4 @@
+import { detCos, detHypot, detSin } from '../core/det-math.ts';
 import type {
   PhysicsTriangle,
   SurfaceMaterialId,
@@ -160,7 +161,7 @@ export function computeNormal(
   const nx = aby * acz - abz * acy;
   const ny = abz * acx - abx * acz;
   const nz = abx * acy - aby * acx;
-  const len = Math.hypot(nx, ny, nz);
+  const len = detHypot(nx, ny, nz);
   if (len < 1e-8) return [0, 1, 0];
   return [nx / len, ny / len, nz / len];
 }
@@ -305,7 +306,7 @@ export function buildContinuousCurb(
         const denom = Math.max(0.25, 1 + dot);
         const mx = ((nAx + nBx) * width) / denom;
         const mz = ((nAz + nBz) * width) / denom;
-        const mLen = Math.hypot(mx, mz);
+        const mLen = detHypot(mx, mz);
         if (mLen > maxMiter) {
           const s = maxMiter / mLen;
           ox = mx * s;
@@ -537,8 +538,8 @@ export function pushCurbSegment(
 ): void {
   const dx = rawP1[0] - rawP0[0];
   const dz = rawP1[2] - rawP0[2];
-  if (Math.hypot(dx, dz) < 1e-6) return;
-  const oLen = Math.hypot(outDirX, outDirZ) || 1;
+  if (detHypot(dx, dz) < 1e-6) return;
+  const oLen = detHypot(outDirX, outDirZ) || 1;
   const ox = outDirX / oLen;
   const oz = outDirZ / oLen;
   const det = dx * oz - dz * ox;
@@ -767,8 +768,8 @@ export function buildModularPiece(
   const thickness = piece.thickness ?? 0.35;
 
   const yawRad = (piece.yawDeg * Math.PI) / 180;
-  const cosY = Math.cos(yawRad);
-  const sinY = Math.sin(yawRad);
+  const cosY = detCos(yawRad);
+  const sinY = detSin(yawRad);
   const W = (v: Vec3Tuple) => toWorld(v, piece.position, cosY, sinY);
   const WDir = (x: number, z: number): [number, number] => [
     x * cosY + z * sinY,
@@ -791,7 +792,7 @@ export function buildModularPiece(
     }
     if (profile === 'hill') {
       const s = t * t * (3 - 2 * t);
-      return peakHeight * Math.sin(Math.PI * t) + deltaY * s;
+      return peakHeight * detSin(Math.PI * t) + deltaY * s;
     }
     const s = t * t * (3 - 2 * t);
     return deltaY * s;
@@ -872,8 +873,8 @@ export function buildModularPiece(
         midLeftBankRad,
         endLeftBankRad
       );
-      const cosB = Math.cos(bankAtT);
-      const sinB = Math.sin(bankAtT);
+      const cosB = detCos(bankAtT);
+      const sinB = detSin(bankAtT);
       leftPts.push(W([-hw * cosB, y + hw * sinB, z]));
       rightPts.push(W([hw * cosB, y - hw * sinB, z]));
     }
@@ -1089,16 +1090,16 @@ export function buildModularPiece(
     for (let i = 0; i <= segments; i++) {
       const t = i / segments;
       const theta = t * absRad;
-      const rx = -sign * Math.cos(theta);
-      const rz = -Math.sin(theta);
+      const rx = -sign * detCos(theta);
+      const rz = -detSin(theta);
       const bankAtT = evalBankLift(
         t,
         startLeftBankRad,
         midLeftBankRad,
         endLeftBankRad
       );
-      const cosB = Math.cos(bankAtT);
-      const sinB = Math.sin(bankAtT);
+      const cosB = detCos(bankAtT);
+      const sinB = detSin(bankAtT);
       const elevY = evalTrackY(t, deltaY, peakHeight, slopeProfile);
 
       const innerR = radius - hw * cosB;
@@ -1130,8 +1131,8 @@ export function buildModularPiece(
         true
       );
       const midTheta = ((i + 0.5) / segments) * absRad;
-      const rx = -sign * Math.cos(midTheta);
-      const rz = -Math.sin(midTheta);
+      const rx = -sign * detCos(midTheta);
+      const rz = -detSin(midTheta);
       const lOut = WDir(sign > 0 ? rx : -rx, sign > 0 ? rz : -rz);
       const rOut = WDir(sign > 0 ? -rx : rx, sign > 0 ? -rz : rz);
       leftSegOuts.push(lOut);
@@ -1210,7 +1211,7 @@ export function buildModularPiece(
       Math.abs(deltaY) < 1e-4 &&
       Math.abs(peakHeight) < 1e-4;
     const backOut = WDir(0, 1);
-    const endOut = WDir(sign * Math.sin(absRad), -Math.cos(absRad));
+    const endOut = WDir(sign * detSin(absRad), -detCos(absRad));
     if (backH > 0.001) {
       pushCurbSegment(
         curbSegments,
@@ -1265,8 +1266,8 @@ export function buildModularPiece(
       );
     }
 
-    const endX = cx - sign * Math.cos(absRad) * radius;
-    const endZ = -Math.sin(absRad) * radius;
+    const endX = cx - sign * detCos(absRad) * radius;
+    const endZ = -detSin(absRad) * radius;
     sockets.push(
       { name: 'entry', position: W([0, 0, 0]), yawDeg: piece.yawDeg, width },
       {
@@ -1286,7 +1287,7 @@ export function buildModularPiece(
 
     for (let i = 0; i < sides; i++) {
       const a = offsetAngle + (i / sides) * Math.PI * 2;
-      ring.push(W([Math.cos(a) * radius, 0, Math.sin(a) * radius]));
+      ring.push(W([detCos(a) * radius, 0, detSin(a) * radius]));
     }
 
     const openEdgeSet = new Set(piece.openEdges ?? []);
@@ -1311,7 +1312,7 @@ export function buildModularPiece(
 
       const mx = (ring[i][0] + ring[next][0]) * 0.5 - center[0];
       const mz = (ring[i][2] + ring[next][2]) * 0.5 - center[2];
-      const mlen = Math.hypot(mx, mz) || 1;
+      const mlen = detHypot(mx, mz) || 1;
       const out: [number, number] = [mx / mlen, mz / mlen];
       const isOpen = openEdgeSet.has(i);
       const hasCurb = (piece.bumperOuter ?? true) && !isOpen && bumperH > 0.001;

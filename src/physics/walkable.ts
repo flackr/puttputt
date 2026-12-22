@@ -1,3 +1,4 @@
+import { detHypot2 } from '../core/det-math.ts';
 import type { PhysicsTriangle, Vec3Tuple } from '../core/types.ts';
 import { TriangleBVH, closestPointOnTriangle } from './bvh.ts';
 
@@ -240,7 +241,7 @@ export class WalkableCollider {
               x += (dx / dist) * push;
               z += (dz / dist) * push;
             } else {
-              const nLen = Math.hypot(tri.normal[0], tri.normal[2]) || 1;
+              const nLen = detHypot2(tri.normal[0], tri.normal[2]) || 1;
               x += (tri.normal[0] / nLen) * radius;
               z += (tri.normal[2] / nLen) * radius;
             }

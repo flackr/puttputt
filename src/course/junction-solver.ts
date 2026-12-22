@@ -1,3 +1,4 @@
+import { detHypot, detPow } from '../core/det-math.ts';
 import type {
   PhysicsTriangle,
   SurfaceMaterialId,
@@ -155,7 +156,7 @@ function pushOrientedTri(
 ): void {
   const n = computeNormal(a, b, c);
   const dot = n[0] * refNormal[0] + n[1] * refNormal[1] + n[2] * refNormal[2];
-  if (Math.hypot(n[0], n[1], n[2]) < 1e-6) return;
+  if (detHypot(n[0], n[1], n[2]) < 1e-6) return;
   if (dot >= 0) {
     pushTri(list, a, b, c, material, smoothSeam);
   } else {
@@ -381,7 +382,7 @@ function intersectRayWithWallChain(
     const seg = chain[i];
     const dx = seg.p1[0] - seg.p0[0];
     const dz = seg.p1[2] - seg.p0[2];
-    const segLen = Math.hypot(dx, dz);
+    const segLen = detHypot(dx, dz);
     if (segLen < 1e-5) continue;
     const segDir: [number, number] = [dx / segLen, dz / segLen];
     const hit = intersectLinesXZ(origin, dir, seg.p0, segDir);
@@ -405,7 +406,7 @@ function intersectRayWithWallChain(
   // Fallback to extending the closest straight line (e.g. short single-segment modular wall)
   const wDx = fallbackSeg.p1[0] - fallbackSeg.p0[0];
   const wDz = fallbackSeg.p1[2] - fallbackSeg.p0[2];
-  const wLen = Math.hypot(wDx, wDz);
+  const wLen = detHypot(wDx, wDz);
   if (wLen < 1e-5) return null;
   const hit = intersectLinesXZ(
     origin,
@@ -436,7 +437,7 @@ function extractChainPolylineBetween(
     for (let k = Math.max(1, startIdx); k <= Math.min(chain.length - 1, endIdx); k++) {
       const v = chain[k].p0;
       const prev = pts[pts.length - 1];
-      if (Math.hypot(v[0] - prev[0], v[2] - prev[2]) > 0.015) {
+      if (detHypot(v[0] - prev[0], v[2] - prev[2]) > 0.015) {
         pts.push([...v]);
       }
     }
@@ -446,13 +447,13 @@ function extractChainPolylineBetween(
     for (let k = Math.min(chain.length - 1, startIdx); k >= Math.max(1, endIdx); k--) {
       const v = chain[k].p0;
       const prev = pts[pts.length - 1];
-      if (Math.hypot(v[0] - prev[0], v[2] - prev[2]) > 0.015) {
+      if (detHypot(v[0] - prev[0], v[2] - prev[2]) > 0.015) {
         pts.push([...v]);
       }
     }
   }
   const last = pts[pts.length - 1];
-  if (Math.hypot(hitB.point[0] - last[0], hitB.point[2] - last[2]) > 0.005) {
+  if (detHypot(hitB.point[0] - last[0], hitB.point[2] - last[2]) > 0.005) {
     pts.push([...hitB.point]);
   } else {
     pts[pts.length - 1] = [...hitB.point];
@@ -471,7 +472,7 @@ function findSegmentChainCrossings(
 ): Array<{ point: Vec3Tuple; tEdge: number; chainPos: number }> {
   const edx = segB[0] - segA[0];
   const edz = segB[2] - segA[2];
-  const eLen = Math.hypot(edx, edz);
+  const eLen = detHypot(edx, edz);
   if (eLen < 1e-5 || chainPts.length < 2) return [];
   const eDir: [number, number] = [edx / eLen, edz / eLen];
 
@@ -481,7 +482,7 @@ function findSegmentChainCrossings(
     const c1 = chainPts[k + 1];
     const cdx = c1[0] - c0[0];
     const cdz = c1[2] - c0[2];
-    const cLen = Math.hypot(cdx, cdz);
+    const cLen = detHypot(cdx, cdz);
     if (cLen < 1e-5) continue;
     const hit = intersectLinesXZ(segA, eDir, c0, [cdx / cLen, cdz / cLen]);
     if (!hit) continue;
@@ -523,12 +524,12 @@ function sliceChainPts(
   for (let k = Math.max(1, lo); k <= Math.min(chainPts.length - 2, hi); k++) {
     const v = chainPts[k];
     const prev = out[out.length - 1];
-    if (Math.hypot(v[0] - prev[0], v[2] - prev[2]) > 0.01) {
+    if (detHypot(v[0] - prev[0], v[2] - prev[2]) > 0.01) {
       out.push([...v]);
     }
   }
   const last = out[out.length - 1];
-  if (Math.hypot(endPt[0] - last[0], endPt[2] - last[2]) > 0.005) {
+  if (detHypot(endPt[0] - last[0], endPt[2] - last[2]) > 0.005) {
     out.push([...endPt]);
   } else {
     out[out.length - 1] = [...endPt];
@@ -596,7 +597,7 @@ export function resolveHoleJunctions(
       const rawB = openEnds[j];
       if (rawA.ownerId === rawB.ownerId) continue;
 
-      const distXZ = Math.hypot(
+      const distXZ = detHypot(
         rawA.center[0] - rawB.center[0],
         rawA.center[2] - rawB.center[2]
       );
@@ -964,7 +965,7 @@ export function resolveHoleJunctions(
 
     const chordDx = hitRight.point[0] - hitLeft.point[0];
     const chordDz = hitRight.point[2] - hitLeft.point[2];
-    const chordLen = Math.hypot(chordDx, chordDz);
+    const chordLen = detHypot(chordDx, chordDz);
     if (chordLen < 1e-4) continue;
     let nChordX = -chordDz / chordLen;
     let nChordZ = chordDx / chordLen;
@@ -1269,7 +1270,7 @@ export function resolveHoleJunctions(
           const b = doorwayChain[k + 1];
           const sdx = b[0] - a[0];
           const sdz = b[2] - a[2];
-          const sLen = Math.hypot(sdx, sdz);
+          const sLen = detHypot(sdx, sdz);
           if (sLen < 1e-4) continue;
           let snx = -sdz / sLen;
           let snz = sdx / sLen;
@@ -1364,7 +1365,7 @@ function evalBlendedY(
     const alongSmooth = tAlong * tAlong * (3 - 2 * tAlong);
     // On angled branches, let the lagging acute side catch up smoothly once well down
     // the branch while keeping exact s = 0 on the mating wall and exact s = 1 at blendDist.
-    const catchup = 1 - Math.pow(1 - u, 1 + 2.2 * alongSmooth);
+    const catchup = 1 - detPow(1 - u, 1 + 2.2 * alongSmooth);
     s = smooth + (catchup - smooth) * alongSmooth * 0.85;
   }
   return targetY + (y - targetY) * s;
@@ -1430,9 +1431,9 @@ export function applyHeightBlendsToOwner(
       }
 
       const edgeMax = Math.max(
-        Math.hypot(tri.b[0] - tri.a[0], tri.b[2] - tri.a[2]),
-        Math.hypot(tri.c[0] - tri.b[0], tri.c[2] - tri.b[2]),
-        Math.hypot(tri.a[0] - tri.c[0], tri.a[2] - tri.c[2])
+        detHypot(tri.b[0] - tri.a[0], tri.b[2] - tri.a[2]),
+        detHypot(tri.c[0] - tri.b[0], tri.c[2] - tri.b[2]),
+        detHypot(tri.a[0] - tri.c[0], tri.a[2] - tri.c[2])
       );
       const steps =
         edgeMax > 0.55 ? Math.min(10, Math.ceil(edgeMax / 0.45)) : 1;
@@ -1511,7 +1512,7 @@ export function applyHeightBlendsToOwner(
         nextCurbs.push(seg);
         continue;
       }
-      const segLen = Math.hypot(seg.p1[0] - seg.p0[0], seg.p1[2] - seg.p0[2]);
+      const segLen = detHypot(seg.p1[0] - seg.p0[0], seg.p1[2] - seg.p0[2]);
       const parts = segLen > 0.45 ? Math.min(12, Math.ceil(segLen / 0.4)) : 1;
       for (let k = 0; k < parts; k++) {
         const t0 = k / parts;
@@ -1554,9 +1555,9 @@ export function applyHeightBlendsToOwner(
       };
 
       const edgeXZ = Math.max(
-        Math.hypot(tri.b[0] - tri.a[0], tri.b[2] - tri.a[2]),
-        Math.hypot(tri.c[0] - tri.b[0], tri.c[2] - tri.b[2]),
-        Math.hypot(tri.a[0] - tri.c[0], tri.a[2] - tri.c[2])
+        detHypot(tri.b[0] - tri.a[0], tri.b[2] - tri.a[2]),
+        detHypot(tri.c[0] - tri.b[0], tri.c[2] - tri.b[2]),
+        detHypot(tri.a[0] - tri.c[0], tri.a[2] - tri.c[2])
       );
       const steps =
         edgeXZ > 0.55 ? Math.min(12, Math.ceil(edgeXZ / 0.45)) : 1;
@@ -1625,7 +1626,7 @@ export function applyCurbCutouts(
     if (cut.skirtOnly) continue;
     const cdx = cut.b[0] - cut.a[0];
     const cdz = cut.b[2] - cut.a[2];
-    const cLen = Math.hypot(cdx, cdz);
+    const cLen = detHypot(cdx, cdz);
     if (cLen < 1e-4) continue;
     const ux = cdx / cLen;
     const uz = cdz / cLen;
@@ -1724,7 +1725,7 @@ function projectPointOnSegXZ(
   const cz = a[2] + dz * t;
   return {
     t,
-    dist: Math.hypot(px - cx, pz - cz),
+    dist: detHypot(px - cx, pz - cz),
     point: [cx, cy, cz],
   };
 }
@@ -1752,7 +1753,7 @@ export function applyWallOpenings(
   for (const opening of openings) {
     const a = opening.pointA;
     const b = opening.pointB;
-    if (Math.hypot(b[0] - a[0], b[2] - a[2]) < 0.04) continue;
+    if (detHypot(b[0] - a[0], b[2] - a[2]) < 0.04) continue;
 
     // Group segments by ownerId so we can trace connected curb chains on the piece
     const ownerGroups = new Map<string, number[]>();
@@ -1853,7 +1854,7 @@ export function applyWallOpenings(
         const nodes: Array<{ x: number; z: number }> = [];
         const findOrAddNode = (pt: Vec3Tuple): number => {
           for (let i = 0; i < nodes.length; i++) {
-            if (Math.hypot(nodes[i].x - pt[0], nodes[i].z - pt[2]) < 0.08) {
+            if (detHypot(nodes[i].x - pt[0], nodes[i].z - pt[2]) < 0.08) {
               return i;
             }
           }
@@ -1873,7 +1874,7 @@ export function applyWallOpenings(
           const n0 = findOrAddNode(seg.p0);
           const n1 = findOrAddNode(seg.p1);
           while (adj.length < nodes.length) adj.push([]);
-          const len = Math.hypot(
+          const len = detHypot(
             seg.p1[0] - seg.p0[0],
             seg.p1[2] - seg.p0[2]
           );
@@ -1999,7 +2000,7 @@ export function applyWallOpenings(
       // Fallback: straight line-band cutout along pointA -> pointB
       const cdx = b[0] - a[0];
       const cdz = b[2] - a[2];
-      const cLen = Math.hypot(cdx, cdz);
+      const cLen = detHypot(cdx, cdz);
       if (cLen < 1e-4) continue;
       const ux = cdx / cLen;
       const uz = cdz / cLen;
@@ -2407,7 +2408,7 @@ export function applySkirtCutouts(
   for (const cut of relevant) {
     const cdx = cut.b[0] - cut.a[0];
     const cdz = cut.b[2] - cut.a[2];
-    const cLen = Math.hypot(cdx, cdz);
+    const cLen = detHypot(cdx, cdz);
     if (cLen < 1e-4) continue;
     const ux = cdx / cLen;
     const uz = cdz / cLen;

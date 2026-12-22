@@ -1,3 +1,4 @@
+import { detCos, detHypot, detSin, detTan } from '../core/det-math.ts';
 import type {
   PhysicsTriangle,
   SurfaceMaterialId,
@@ -46,7 +47,7 @@ function pushCliffRimStrip(
   const dx = p1[0] - p0[0];
   const dz = p1[2] - p0[2];
   if (dx * dx + dz * dz < 1e-6) return;
-  const oLen = Math.hypot(outX, outZ);
+  const oLen = detHypot(outX, outZ);
   if (oLen < 1e-5) return;
   const nx = outX / oLen;
   const nz = outZ / oLen;
@@ -152,7 +153,7 @@ function collapseInnerEdgeCusps(
       const iNext = (i + 1) % n;
       const a0 = edgePts[i];
       const a1 = edgePts[iNext];
-      if (Math.hypot(a1[0] - a0[0], a1[2] - a0[2]) < 1e-4) continue;
+      if (detHypot(a1[0] - a0[0], a1[2] - a0[2]) < 1e-4) continue;
 
       const maxJ = closed ? i + maxSpan : Math.min(segCount - 1, i + maxSpan);
       for (let jRaw = i + 2; jRaw <= maxJ; jRaw++) {
@@ -161,7 +162,7 @@ function collapseInnerEdgeCusps(
         const jNext = (j + 1) % n;
         const b0 = edgePts[j];
         const b1 = edgePts[jNext];
-        if (Math.hypot(b1[0] - b0[0], b1[2] - b0[2]) < 1e-4) continue;
+        if (detHypot(b1[0] - b0[0], b1[2] - b0[2]) < 1e-4) continue;
 
         const hit = intersectSegsXZ(a0, a1, b0, b1);
         if (!hit) continue;
@@ -201,12 +202,12 @@ function collapseInnerEdgeCusps(
 
     // Snap micro-stubs within 6 cm of the intersection directly onto the corner vertex
     // so mitered curbs never emit sub-centimeter kinks next to the corner.
-    const distToStart = Math.hypot(
+    const distToStart = detHypot(
       edgePts[best.startIdx][0] - best.pt[0],
       edgePts[best.startIdx][2] - best.pt[2]
     );
     const endSegNextIdx = (best.startIdx + best.span + 1) % n;
-    const distToEnd = Math.hypot(
+    const distToEnd = detHypot(
       edgePts[endSegNextIdx][0] - best.pt[0],
       edgePts[endSegNextIdx][2] - best.pt[2]
     );
@@ -260,11 +261,11 @@ function collapseInnerEdgeCusps(
   let i = 0;
   while (i < segCount) {
     const iNext = (i + 1) % n;
-    const dEdge = Math.hypot(
+    const dEdge = detHypot(
       edgePts[iNext][0] - edgePts[i][0],
       edgePts[iNext][2] - edgePts[i][2]
     );
-    const dCenter = Math.hypot(
+    const dCenter = detHypot(
       frames[iNext].pos[0] - frames[i].pos[0],
       frames[iNext].pos[2] - frames[i].pos[2]
     );
@@ -272,11 +273,11 @@ function collapseInnerEdgeCusps(
       let end = i + 1;
       while (end < segCount) {
         const eNext = (end + 1) % n;
-        const de = Math.hypot(
+        const de = detHypot(
           edgePts[eNext][0] - edgePts[end][0],
           edgePts[eNext][2] - edgePts[end][2]
         );
-        const dc = Math.hypot(
+        const dc = detHypot(
           frames[eNext].pos[0] - frames[end].pos[0],
           frames[eNext].pos[2] - frames[end].pos[2]
         );
@@ -374,7 +375,7 @@ function pushBeam3D(
 ): void {
   const dx = b[0] - a[0];
   const dz = b[2] - a[2];
-  const hLen = Math.hypot(dx, dz);
+  const hLen = detHypot(dx, dz);
   if (hLen < 1e-4 && Math.abs(b[1] - a[1]) < 1e-4) return;
   const rx = hLen > 1e-4 ? -dz / hLen : 1;
   const rz = hLen > 1e-4 ? dx / hLen : 0;
@@ -503,7 +504,7 @@ export function buildSplineTrack(
       tx = next.pos[0] - prev.pos[0];
       tz = next.pos[2] - prev.pos[2];
     }
-    const len = Math.hypot(tx, tz) || 1;
+    const len = detHypot(tx, tz) || 1;
     // Right vector in XZ plane: cross(forward, up) = (-tz, 0, tx) normalized
     const rx = -tz / len;
     const rz = tx / len;
@@ -812,7 +813,7 @@ export function buildSplineTrack(
               if (side < 0) skipStartLeftRail.add(doorwaySeg);
               else skipStartRightRail.add(doorwaySeg);
               // Also check adjacent segment if segments are short
-              const segLen = Math.hypot(
+              const segLen = detHypot(
                 frames[Math.min(n - 1, doorwaySeg + 1)].pos[0] -
                   frames[doorwaySeg].pos[0],
                 frames[Math.min(n - 1, doorwaySeg + 1)].pos[2] -
@@ -867,7 +868,7 @@ export function buildSplineTrack(
       const r0 = wRight[i];
       const l1 = wLeft[j];
       const r1 = wRight[j];
-      const segRun = Math.hypot(
+      const segRun = detHypot(
         frames[j].pos[0] - f.pos[0],
         frames[j].pos[2] - f.pos[2]
       );
@@ -920,7 +921,7 @@ export function buildSplineTrack(
           const borderMat: SurfaceMaterialId = isRock ? 'stone' : railMat;
           const borderHalfW = isRock ? 0.085 : 0.042;
           const borderHalfH = isRock
-            ? 0.08 + 0.018 * Math.sin(i * 2.1 + 0.3)
+            ? 0.08 + 0.018 * detSin(i * 2.1 + 0.3)
             : 0.05;
           if (f.leftBumper) {
             pushBeam3D(
@@ -1377,7 +1378,7 @@ export function buildSplineTrack(
     if (profile === 'half_pipe') {
       const cols = 8;
       const maxArc = 1.16; // ~66 deg curved U-channel walls guiding the ball smoothly (all inner normals upward!)
-      const sinMax = Math.sin(maxArc);
+      const sinMax = detSin(maxArc);
       const wallThick = 0.07;
 
       const innerRings: Vec3Tuple[][] = [];
@@ -1399,8 +1400,8 @@ export function buildSplineTrack(
         const outer: Vec3Tuple[] = [];
         for (let c = 0; c <= cols; c++) {
           const theta = -maxArc + (c / cols) * (2 * maxArc);
-          const sinT = Math.sin(theta);
-          const cosT = Math.cos(theta);
+          const sinT = detSin(theta);
+          const cosT = detCos(theta);
           const xIn = R * sinT;
           const yIn = R * (1 - cosT) - entryDrop;
           inner.push([
@@ -1532,8 +1533,8 @@ export function buildSplineTrack(
       const outer: Vec3Tuple[] = [];
       for (let c = 0; c < sides; c++) {
         const theta = (c / sides) * Math.PI * 2;
-        const sinT = Math.sin(theta);
-        const cosT = Math.cos(theta);
+        const sinT = detSin(theta);
+        const cosT = detCos(theta);
         inner.push([
           cx + uRight[0] * (rIn * sinT) + uBottom[0] * (rIn * cosT),
           cy + uRight[1] * (rIn * sinT) + uBottom[1] * (rIn * cosT),
@@ -1588,8 +1589,8 @@ export function buildSplineTrack(
       for (let s = 0; s <= elbowSteps; s++) {
         const u = s / elbowSteps;
         const phi = u * (Math.PI * 0.5);
-        const sinP = Math.sin(phi);
-        const cosP = Math.cos(phi);
+        const sinP = detSin(phi);
+        const cosP = detCos(phi);
         const cx = arcCx - hFwdX * (bendR * cosP);
         const cy = arcCy - bendR * sinP;
         const cz = arcCz - hFwdZ * (bendR * cosP);
@@ -1615,7 +1616,7 @@ export function buildSplineTrack(
       // 3. Connect smoothly onto the remaining spline frames past `bendR`
       let startIdx = 1;
       while (startIdx < frames.length - 1) {
-        const df = Math.hypot(
+        const df = detHypot(
           frames[startIdx].pos[0] - p0[0],
           frames[startIdx].pos[2] - p0[2]
         );
@@ -1641,11 +1642,11 @@ export function buildSplineTrack(
         const k = fi - startIdx;
         // Keep XZ progressing cleanly past elbowEnd
         const px =
-          k === 0 && Math.hypot(f.pos[0] - elbowEndX, f.pos[2] - elbowEndZ) < 0.08
+          k === 0 && detHypot(f.pos[0] - elbowEndX, f.pos[2] - elbowEndZ) < 0.08
             ? elbowEndX + hFwdX * 0.12
             : f.pos[0];
         const pz =
-          k === 0 && Math.hypot(f.pos[0] - elbowEndX, f.pos[2] - elbowEndZ) < 0.08
+          k === 0 && detHypot(f.pos[0] - elbowEndX, f.pos[2] - elbowEndZ) < 0.08
             ? elbowEndZ + hFwdZ * 0.12
             : f.pos[2];
         pushTubeRing(
@@ -1702,7 +1703,7 @@ export function buildSplineTrack(
         // Inside elbows use smooth stone/bumperMat (prevents upward-playable warnings on vertical throat);
         // horizontal bottom trough uses playable surface!
         const innerMat: SurfaceMaterialId =
-          !elbow && Math.cos(thetaMid) > 0.4 ? surf : bumperMat;
+          !elbow && detCos(thetaMid) > 0.4 ? surf : bumperMat;
         pushTri(surfaceTriangles, inA[c], inA[cNext], inB[cNext], innerMat, true);
         pushTri(surfaceTriangles, inA[c], inB[cNext], inB[c], innerMat, true);
 
@@ -1753,8 +1754,8 @@ export function buildSplineTrack(
   const fwdDirs: Array<[number, number]> = [];
   for (const f of frames) {
     const hw = f.width * 0.5;
-    const cosB = Math.cos(f.bankRad);
-    const sinB = Math.sin(f.bankRad);
+    const cosB = detCos(f.bankRad);
+    const sinB = detSin(f.bankRad);
     leftPts.push([
       f.pos[0] - f.right[0] * hw * cosB,
       f.pos[1] - hw * sinB,
@@ -1817,8 +1818,8 @@ export function buildSplineTrack(
       const a1 = rA[c + 1];
       const b1 = rB[c + 1];
       const b0 = rB[c];
-      const degenLeft = Math.hypot(a0[0] - b0[0], a0[2] - b0[2]) < 1e-4;
-      const degenRight = Math.hypot(a1[0] - b1[0], a1[2] - b1[2]) < 1e-4;
+      const degenLeft = detHypot(a0[0] - b0[0], a0[2] - b0[2]) < 1e-4;
+      const degenRight = detHypot(a1[0] - b1[0], a1[2] - b1[2]) < 1e-4;
       if (degenLeft && degenRight) continue;
       if (degenLeft) {
         pushTri(surfaceTriangles, a0, a1, b1, f.surface, true);
@@ -1836,7 +1837,7 @@ export function buildSplineTrack(
     // Exact perpendicular outward normal of each rail segment in XZ (eliminates spline gaps!)
     const ldx = l1[0] - l0[0];
     const ldz = l1[2] - l0[2];
-    const lLen = Math.hypot(ldx, ldz);
+    const lLen = detHypot(ldx, ldz);
     const hasLeftSeg = lLen >= 1e-3;
     // Left outward normal = cross(up, fwd) = (ldz, -ldx)
     const lOut: [number, number] = hasLeftSeg
@@ -1845,7 +1846,7 @@ export function buildSplineTrack(
 
     const rdx = r1[0] - r0[0];
     const rdz = r1[2] - r0[2];
-    const rLen = Math.hypot(rdx, rdz);
+    const rLen = detHypot(rdx, rdz);
     const hasRightSeg = rLen >= 1e-3;
     // Right outward normal = cross(fwd, up) = (-rdz, rdx)
     const rOut: [number, number] = hasRightSeg
@@ -1885,7 +1886,7 @@ export function buildSplineTrack(
         ox += segOuts[nextSeg][0];
         oz += segOuts[nextSeg][1];
       }
-      const len = Math.hypot(ox, oz);
+      const len = detHypot(ox, oz);
       if (len > 1e-4) return [ox / len, oz / len];
       return [-frames[k].right[0], -frames[k].right[2]];
     };
@@ -1902,8 +1903,8 @@ export function buildSplineTrack(
       const r = rightPts[k];
       const lo = computeAvgOut(leftSegOuts, k);
       const ro = computeAvgOut(rightSegOuts, k);
-      const cragL = 1 + 0.14 * Math.sin(k * 1.9 + 0.4);
-      const cragR = 1 + 0.14 * Math.cos(k * 2.1 + 0.7);
+      const cragL = 1 + 0.14 * detSin(k * 1.9 + 0.4);
+      const cragR = 1 + 0.14 * detCos(k * 2.1 + 0.7);
 
       leftTop.push([l[0], l[1] - 0.002, l[2]]);
       leftMid.push([
@@ -2156,7 +2157,7 @@ export function evalElevation(
 ): number {
   let dy = 0;
   for (const node of nodes) {
-    const dist = Math.hypot(x - node.x, z - node.z);
+    const dist = detHypot(x - node.x, z - node.z);
     if (dist >= node.radius || node.radius <= 1e-5) continue;
     const u = 1 - dist / node.radius;
     const falloff = node.falloff ?? 'smoothstep';
@@ -2323,13 +2324,13 @@ function clipPoly2DToCell(
     const sz =
       Math.abs(p.z - z0) < 1e-5 ? z0 : Math.abs(p.z - z1) < 1e-5 ? z1 : p.z;
     const prev = cleaned[cleaned.length - 1];
-    if (!prev || Math.hypot(sx - prev.x, sz - prev.z) > 1e-5) {
+    if (!prev || detHypot(sx - prev.x, sz - prev.z) > 1e-5) {
       cleaned.push({ x: sx, z: sz });
     }
   }
   while (
     cleaned.length >= 2 &&
-    Math.hypot(
+    detHypot(
       cleaned[0].x - cleaned[cleaned.length - 1].x,
       cleaned[0].z - cleaned[cleaned.length - 1].z
     ) <= 1e-5
@@ -2591,7 +2592,7 @@ export function remeshPolygonOnRegularGrid<
       for (let a = 0; a < clipped.length && !hasRepeatedVert; a++) {
         for (let b = a + 2; b < clipped.length; b++) {
           if (
-            Math.hypot(clipped[a].x - clipped[b].x, clipped[a].z - clipped[b].z) <
+            detHypot(clipped[a].x - clipped[b].x, clipped[a].z - clipped[b].z) <
             1e-4
           ) {
             hasRepeatedVert = true;
@@ -2863,9 +2864,9 @@ export function triangulatePolygonXZ(
         const p = rawVerts[idx];
         // Ignore coincident slit-seam vertices when triangulating self-joined loops
         if (
-          Math.hypot(p.x - a.x, p.z - a.z) < 1e-3 ||
-          Math.hypot(p.x - b.x, p.z - b.z) < 1e-3 ||
-          Math.hypot(p.x - c.x, p.z - c.z) < 1e-3
+          detHypot(p.x - a.x, p.z - a.z) < 1e-3 ||
+          detHypot(p.x - b.x, p.z - b.z) < 1e-3 ||
+          detHypot(p.x - c.x, p.z - c.z) < 1e-3
         ) {
           continue;
         }
@@ -2916,7 +2917,7 @@ export function samplePolygonPerimeter(
   const out: SampledPolygonVertex[] = [];
   const pushClean = (v: SampledPolygonVertex) => {
     const prev = out[out.length - 1];
-    if (!prev || Math.hypot(v.x - prev.x, v.z - prev.z) > 1e-4) {
+    if (!prev || detHypot(v.x - prev.x, v.z - prev.z) > 1e-4) {
       out.push(v);
     }
   };
@@ -2960,7 +2961,7 @@ export function samplePolygonPerimeter(
   // Drop closing duplicate if last coincides with first
   if (
     out.length > 3 &&
-    Math.hypot(out[out.length - 1].x - out[0].x, out[out.length - 1].z - out[0].z) <
+    detHypot(out[out.length - 1].x - out[0].x, out[out.length - 1].z - out[0].z) <
       1e-4
   ) {
     out.pop();
@@ -2991,9 +2992,9 @@ function findSelfTouchingEdgeIndices(
     const dx = bx - ax;
     const dz = bz - az;
     const lenSq = dx * dx + dz * dz;
-    if (lenSq < 1e-8) return { dist: Math.hypot(px - ax, pz - az), t: 0 };
+    if (lenSq < 1e-8) return { dist: detHypot(px - ax, pz - az), t: 0 };
     const t = Math.max(0, Math.min(1, ((px - ax) * dx + (pz - az) * dz) / lenSq));
-    return { dist: Math.hypot(px - (ax + dx * t), pz - (az + dz * t)), t };
+    return { dist: detHypot(px - (ax + dx * t), pz - (az + dz * t)), t };
   };
 
   for (let i = 0; i < n; i++) {
@@ -3001,7 +3002,7 @@ function findSelfTouchingEdgeIndices(
     const a1 = verts[(i + 1) % n];
     const adx = a1.x - a0.x;
     const adz = a1.z - a0.z;
-    const aLen = Math.hypot(adx, adz);
+    const aLen = detHypot(adx, adz);
     if (aLen < 0.05) continue;
     const aMidX = (a0.x + a1.x) * 0.5;
     const aMidZ = (a0.z + a1.z) * 0.5;
@@ -3012,7 +3013,7 @@ function findSelfTouchingEdgeIndices(
       const b1 = verts[(j + 1) % n];
       const bdx = b1.x - b0.x;
       const bdz = b1.z - b0.z;
-      const bLen = Math.hypot(bdx, bdz);
+      const bLen = detHypot(bdx, bdz);
       if (bLen < 0.05) continue;
       const bMidY = (b0.y + b1.y) * 0.5;
       if (Math.abs(aMidY - bMidY) > 0.14) continue;
@@ -3057,10 +3058,10 @@ export function buildPolygonSurface(
   const bumperW = poly.bumperWidth ?? 0.08;
   const bumperMat: SurfaceMaterialId = poly.bumperMaterial ?? 'wood_bumper';
   const [ox, oy, oz] = poly.position;
-  const tiltXSlope = Math.tan(
+  const tiltXSlope = detTan(
     (Math.max(-65, Math.min(65, poly.tiltXDeg ?? 0)) * Math.PI) / 180
   );
-  const tiltZSlope = Math.tan(
+  const tiltZSlope = detTan(
     (Math.max(-65, Math.min(65, poly.tiltZDeg ?? 0)) * Math.PI) / 180
   );
 
@@ -3126,7 +3127,7 @@ export function buildPolygonSurface(
     worldVerts.push(worldVert(a.x, a.z, a.y));
     const ex = b.x - a.x;
     const ez = b.z - a.z;
-    const len = Math.hypot(ex, ez) || 1;
+    const len = detHypot(ex, ez) || 1;
     edgeOuts.push([(areaSign * ez) / len, (-areaSign * ex) / len]);
     edgeWallHeights.push(a.wallHeightToNext);
     edgeSkirtHeights.push(a.skirtHeightToNext);
@@ -3149,7 +3150,7 @@ export function buildPolygonSurface(
       const next = edgeOuts[i];
       let oxDir = prev[0] + next[0];
       let ozDir = prev[1] + next[1];
-      const oLen = Math.hypot(oxDir, ozDir);
+      const oLen = detHypot(oxDir, ozDir);
       if (oLen > 1e-4) {
         oxDir /= oLen;
         ozDir /= oLen;
@@ -3167,7 +3168,7 @@ export function buildPolygonSurface(
         edgeSkirtHeights[i],
         thickness
       );
-      const crag = 1 + 0.14 * Math.sin(i * 2.3 + 0.5);
+      const crag = 1 + 0.14 * detSin(i * 2.3 + 0.5);
       const midFlare = Math.min(0.95, 0.35 + vertDepth * 0.08);
       const botFlare = Math.min(2.35, 1.25 + vertDepth * 0.24);
       const wv = worldVerts[i];
@@ -3317,7 +3318,7 @@ export function buildPolygonSurface(
 }
 
 function evalSingleNode(x: number, z: number, node: ElevationNode): number {
-  const dist = Math.hypot(x - node.x, z - node.z);
+  const dist = detHypot(x - node.x, z - node.z);
   if (dist >= node.radius || node.radius <= 1e-5) return 0;
   const u = 1 - dist / node.radius;
   const falloff = node.falloff ?? 'smoothstep';
@@ -3605,9 +3606,9 @@ export function applyHoleElevationSculpt(
         evalElevationForTarget(x, z, nodes, triTarget);
 
       const edgeMax = Math.max(
-        Math.hypot(t.b[0] - t.a[0], t.b[2] - t.a[2]),
-        Math.hypot(t.c[0] - t.b[0], t.c[2] - t.b[2]),
-        Math.hypot(t.a[0] - t.c[0], t.a[2] - t.c[2])
+        detHypot(t.b[0] - t.a[0], t.b[2] - t.a[2]),
+        detHypot(t.c[0] - t.b[0], t.c[2] - t.b[2]),
+        detHypot(t.a[0] - t.c[0], t.a[2] - t.c[2])
       );
       const maxSteps = isGroundBackdrop ? 32 : 12;
       const steps =
@@ -3709,9 +3710,9 @@ export function applyHoleElevationSculpt(
       };
 
       const edgeXZ = Math.max(
-        Math.hypot(s.b[0] - s.a[0], s.b[2] - s.a[2]),
-        Math.hypot(s.c[0] - s.b[0], s.c[2] - s.b[2]),
-        Math.hypot(s.a[0] - s.c[0], s.a[2] - s.c[2])
+        detHypot(s.b[0] - s.a[0], s.b[2] - s.a[2]),
+        detHypot(s.c[0] - s.b[0], s.c[2] - s.b[2]),
+        detHypot(s.a[0] - s.c[0], s.a[2] - s.c[2])
       );
       const steps = Math.max(1, Math.min(20, Math.ceil(edgeXZ / 0.36)));
       if (steps === 1) {
@@ -3768,7 +3769,7 @@ export function applyHoleElevationSculpt(
       nextCurbs.push(seg);
       continue;
     }
-    const len = Math.hypot(seg.p1[0] - seg.p0[0], seg.p1[2] - seg.p0[2]);
+    const len = detHypot(seg.p1[0] - seg.p0[0], seg.p1[2] - seg.p0[2]);
     const parts = Math.max(1, Math.min(16, Math.ceil(len / 0.36)));
     for (let k = 0; k < parts; k++) {
       const t0 = k / parts;
@@ -3802,7 +3803,7 @@ export function sampleBumperPathPoints(bumper: BumperPath): Vec3Tuple[] {
       const prev = out[out.length - 1];
       if (
         !prev ||
-        Math.hypot(p[0] - prev[0], p[1] - prev[1], p[2] - prev[2]) > 1e-4
+        detHypot(p[0] - prev[0], p[1] - prev[1], p[2] - prev[2]) > 1e-4
       ) {
         out.push([p[0], p[1], p[2]]);
       }
@@ -3838,7 +3839,7 @@ export function sampleBumperPathPoints(bumper: BumperPath): Vec3Tuple[] {
       const prev = out[out.length - 1];
       if (
         !prev ||
-        Math.hypot(pt[0] - prev[0], pt[1] - prev[1], pt[2] - prev[2]) > 1e-4
+        detHypot(pt[0] - prev[0], pt[1] - prev[1], pt[2] - prev[2]) > 1e-4
       ) {
         out.push(pt);
       }
@@ -3867,7 +3868,7 @@ function extrudeCenteredMiteredWall(
     const b = pts[(s + 1) % n];
     const dx = b[0] - a[0];
     const dz = b[2] - a[2];
-    const len = Math.hypot(dx, dz) || 1;
+    const len = detHypot(dx, dz) || 1;
     segLefts.push([dz / len, -dx / len]);
   }
 
@@ -3895,7 +3896,7 @@ function extrudeCenteredMiteredWall(
         const denom = Math.max(0.28, 1 + dot);
         const mx = ((prev[0] + next[0]) * halfW) / denom;
         const mz = ((prev[1] + next[1]) * halfW) / denom;
-        const mLen = Math.hypot(mx, mz);
+        const mLen = detHypot(mx, mz);
         if (mLen > maxMiter) {
           const sc = maxMiter / mLen;
           lx = mx * sc;

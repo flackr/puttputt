@@ -188,7 +188,7 @@ async function boot(): Promise<void> {
   // 2. Active Course & Hole Lifecycle (starts in the 3D Clubhouse & Practice Green)
   const clubhouseCourse = createClubhouseCourse();
   const LOCAL_BALL_ID = 'local-player';
-  const fixedLoop = new FixedStepLoop(FIXED_PHYSICS_DT, 8, 0.05);
+  const fixedLoop = new FixedStepLoop(FIXED_PHYSICS_DT, 24, 0.1);
 
   const ballVisual = new BallVisual(initialSettings.ballColor);
   sceneRenderer.scene.add(ballVisual.group);

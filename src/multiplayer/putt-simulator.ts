@@ -190,7 +190,7 @@ export class MultiplayerPuttSimulator {
   private turnPlaybackShooterId: string | null = null;
   private turnPlaybackStrokeId: string | null = null;
   private turnPlaybackEvent: PuttEvent | null = null;
-  private turnPlaybackElapsedSec = 0;
+  private turnPlaybackSimSec = 0;
   private turnPlaybackSavedLocalInPlay: boolean | null = null;
   private readonly turnPlaybackBallIds = new Set<string>();
   private readonly turnPlaybackRemoteIds: string[] = [];
@@ -454,8 +454,11 @@ export class MultiplayerPuttSimulator {
       return;
     }
 
-    // If a previous remote playback was still winding down, finalize it cleanly
+    // If a previous remote playback was still winding down (e.g. tab was
+    // backgrounded or frame-throttled), deterministically fast-forward it to
+    // rest before finalizing so its audit & resting state match the shooter!
     if (this.turnPlaybackShooterId !== null) {
+      this.fastForwardTurnBasedPlaybackToRest();
       this.finishTurnBasedPlayback();
     }
 
@@ -476,7 +479,7 @@ export class MultiplayerPuttSimulator {
     this.turnPlaybackShooterId = ev.clientId;
     this.turnPlaybackStrokeId = ev.strokeId;
     this.turnPlaybackEvent = ev;
-    this.turnPlaybackElapsedSec = 0;
+    this.turnPlaybackSimSec = 0;
     mainFixedLoop.reset();
     this.updateVisualObstacles(this.visualObstacleSec);
 
@@ -553,6 +556,29 @@ export class MultiplayerPuttSimulator {
     );
   }
 
+  private fastForwardTurnBasedPlaybackToRest(): void {
+    const maxRemainingSteps = Math.max(
+      0,
+      Math.ceil((MAX_PLAYBACK_SEC - this.turnPlaybackSimSec) / FIXED_PHYSICS_DT)
+    );
+    for (let i = 0; i < maxRemainingSteps; i++) {
+      let anyMoving = false;
+      for (const bid of this.turnPlaybackBallIds) {
+        const b = this.mainPhysics.getBall(bid);
+        if (b && !b.atRest && !b.sunk) {
+          anyMoving = true;
+          break;
+        }
+      }
+      if (!anyMoving) break;
+      this.updateVisualObstacles(this.visualObstacleSec);
+      this.mainPhysics.step(FIXED_PHYSICS_DT);
+      this.visualObstacleSec += FIXED_PHYSICS_DT;
+      this.turnPlaybackSimSec += FIXED_PHYSICS_DT;
+    }
+    this.updateVisualObstacles(this.visualObstacleSec);
+  }
+
   private finishTurnBasedPlayback(): void {
     const finishedShooter = this.turnPlaybackShooterId;
     const strokeId = this.turnPlaybackStrokeId ?? '';
@@ -609,7 +635,7 @@ export class MultiplayerPuttSimulator {
     this.turnPlaybackShooterId = null;
     this.turnPlaybackStrokeId = null;
     this.turnPlaybackEvent = null;
-    this.turnPlaybackElapsedSec = 0;
+    this.turnPlaybackSimSec = 0;
     this.turnPlaybackBallIds.clear();
     this.clockMode = 'catch_up';
 
@@ -639,7 +665,7 @@ export class MultiplayerPuttSimulator {
       strokeId: '',
       world,
       unsub: () => {},
-      fixedLoop: new FixedStepLoop(FIXED_PHYSICS_DT, 12, 0.05),
+      fixedLoop: new FixedStepLoop(FIXED_PHYSICS_DT, 24, 0.1),
       clockSec: 0,
       elapsedSec: 0,
       active: false,
@@ -764,11 +790,11 @@ export class MultiplayerPuttSimulator {
   ): void {
     // 1. Step main PhysicsWorld + visual moving-obstacle clock
     if (this.clockMode === 'remote_playback') {
-      this.turnPlaybackElapsedSec += dt;
       mainFixedLoop.advance(dt, (subDt) => {
         this.updateVisualObstacles(this.visualObstacleSec);
         this.mainPhysics.step(subDt);
         this.visualObstacleSec += subDt;
+        this.turnPlaybackSimSec += subDt;
       });
       // Ensure rendered visuals match latest substep clock
       this.updateVisualObstacles(this.visualObstacleSec);
@@ -792,7 +818,7 @@ export class MultiplayerPuttSimulator {
         }
       }
 
-      if (!anyMoving || this.turnPlaybackElapsedSec >= MAX_PLAYBACK_SEC) {
+      if (!anyMoving || this.turnPlaybackSimSec >= MAX_PLAYBACK_SEC) {
         this.finishTurnBasedPlayback();
       }
     } else if (this.clockMode === 'local_shot') {
@@ -857,7 +883,6 @@ export class MultiplayerPuttSimulator {
       const hasObstacles = Boolean(this.obstacleSampler?.hasObstacles());
       for (const sim of this.simRemoteSims.values()) {
         if (!sim.active) continue;
-        sim.elapsedSec += dt;
         sim.fixedLoop.advance(dt, (subDt) => {
           if (hasObstacles && this.obstacleSampler) {
             this.obstacleSampler.update(sim.clockSec);
@@ -867,6 +892,7 @@ export class MultiplayerPuttSimulator {
           }
           sim.world.step(subDt);
           sim.clockSec += subDt;
+          sim.elapsedSec += subDt;
         });
 
         const ball = sim.world.getBall(sim.clientId);
@@ -938,7 +964,7 @@ export class MultiplayerPuttSimulator {
     this.turnPlaybackShooterId = null;
     this.turnPlaybackStrokeId = null;
     this.turnPlaybackEvent = null;
-    this.turnPlaybackElapsedSec = 0;
+    this.turnPlaybackSimSec = 0;
     this.turnPlaybackSavedLocalInPlay = null;
     this.turnPlaybackBallIds.clear();
     this.turnPlaybackRemoteIds.length = 0;

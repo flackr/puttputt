@@ -1,4 +1,5 @@
 import * as THREE from 'three';
+import { detCos, detSin } from '../core/det-math.ts';
 import type {
   DynamicSurfaceMotion,
   PhysicsTriangle,
@@ -178,9 +179,26 @@ export class MovingObstaclePhysics {
         ? [gateSpec.center[0], gateSpec.center[1], gateSpec.center[2]]
         : [obs.position[0], obs.position[1], obs.position[2]];
       const rootYawRad = ((gateSpec ? gateSpec.yawDeg : obs.yawDeg) * Math.PI) / 180;
-      const rootMat = new THREE.Matrix4()
-        .makeRotationY(rootYawRad)
-        .setPosition(rootPos[0], rootPos[1], rootPos[2]);
+      const rootCos = detCos(rootYawRad);
+      const rootSin = detSin(rootYawRad);
+      const rootMat = new THREE.Matrix4().set(
+        rootCos,
+        0,
+        rootSin,
+        rootPos[0],
+        0,
+        1,
+        0,
+        rootPos[1],
+        -rootSin,
+        0,
+        rootCos,
+        rootPos[2],
+        0,
+        0,
+        0,
+        1
+      );
 
       const speed = obs.speed ?? (obs.kind === 'rotating_windmill' ? 1.15 : 1.6);
       const phaseOffset = obs.phaseOffset ?? 0;
@@ -272,8 +290,8 @@ export class MovingObstaclePhysics {
       const entry = this.entries[eIdx];
       const phase = elapsedSec * entry.speed + entry.phaseOffset;
 
-      const cosYaw = Math.cos(entry.rootYawRad);
-      const sinYaw = Math.sin(entry.rootYawRad);
+      const cosYaw = detCos(entry.rootYawRad);
+      const sinYaw = detSin(entry.rootYawRad);
       this.scratchPivot
         .set(
           entry.pivotBasePos[0],
@@ -292,39 +310,79 @@ export class MovingObstaclePhysics {
       entry.motion.angularVel[2] = 0;
 
       if (entry.kind === 'rotating_windmill') {
-        entry.pivotMat
-          .makeRotationZ(phase)
-          .setPosition(
-            entry.pivotBasePos[0],
-            entry.pivotBasePos[1],
-            entry.pivotBasePos[2]
-          );
+        const cp = detCos(phase);
+        const sp = detSin(phase);
+        entry.pivotMat.set(
+          cp,
+          -sp,
+          0,
+          entry.pivotBasePos[0],
+          sp,
+          cp,
+          0,
+          entry.pivotBasePos[1],
+          0,
+          0,
+          1,
+          entry.pivotBasePos[2],
+          0,
+          0,
+          0,
+          1
+        );
         entry.motion.angularVel[0] = sinYaw * entry.speed;
         entry.motion.angularVel[2] = cosYaw * entry.speed;
       } else if (entry.kind === 'sliding_gate') {
-        entry.pivotMat.makeTranslation(Math.sin(phase) * entry.amplitude, 0, 0);
-        const vLocal = Math.cos(phase) * entry.amplitude * entry.speed;
+        entry.pivotMat.makeTranslation(detSin(phase) * entry.amplitude, 0, 0);
+        const vLocal = detCos(phase) * entry.amplitude * entry.speed;
         entry.motion.linearVel[0] = cosYaw * vLocal;
         entry.motion.linearVel[2] = -sinYaw * vLocal;
       } else if (entry.kind === 'pendulum_blocker') {
-        entry.pivotMat
-          .makeRotationZ(Math.sin(phase) * entry.amplitude)
-          .setPosition(
-            entry.pivotBasePos[0],
-            entry.pivotBasePos[1],
-            entry.pivotBasePos[2]
-          );
-        const omega = Math.cos(phase) * entry.amplitude * entry.speed;
+        const swingAngle = detSin(phase) * entry.amplitude;
+        const cs = detCos(swingAngle);
+        const ss = detSin(swingAngle);
+        entry.pivotMat.set(
+          cs,
+          -ss,
+          0,
+          entry.pivotBasePos[0],
+          ss,
+          cs,
+          0,
+          entry.pivotBasePos[1],
+          0,
+          0,
+          1,
+          entry.pivotBasePos[2],
+          0,
+          0,
+          0,
+          1
+        );
+        const omega = detCos(phase) * entry.amplitude * entry.speed;
         entry.motion.angularVel[0] = sinYaw * omega;
         entry.motion.angularVel[2] = cosYaw * omega;
       } else if (entry.kind === 'rotating_sweeper') {
-        entry.pivotMat
-          .makeRotationY(phase)
-          .setPosition(
-            entry.pivotBasePos[0],
-            entry.pivotBasePos[1],
-            entry.pivotBasePos[2]
-          );
+        const cp = detCos(phase);
+        const sp = detSin(phase);
+        entry.pivotMat.set(
+          cp,
+          0,
+          sp,
+          entry.pivotBasePos[0],
+          0,
+          1,
+          0,
+          entry.pivotBasePos[1],
+          -sp,
+          0,
+          cp,
+          entry.pivotBasePos[2],
+          0,
+          0,
+          0,
+          1
+        );
         entry.motion.angularVel[1] = entry.speed;
       }
 
@@ -615,9 +673,9 @@ export class MovingObstacleController {
       if (entry.kind === 'rotating_windmill') {
         entry.movingPivot.rotation.z = phase;
       } else if (entry.kind === 'sliding_gate') {
-        entry.movingPivot.position.x = Math.sin(phase) * entry.amplitude;
+        entry.movingPivot.position.x = detSin(phase) * entry.amplitude;
       } else if (entry.kind === 'pendulum_blocker') {
-        entry.movingPivot.rotation.z = Math.sin(phase) * entry.amplitude;
+        entry.movingPivot.rotation.z = detSin(phase) * entry.amplitude;
       } else if (entry.kind === 'rotating_sweeper') {
         entry.movingPivot.rotation.y = phase;
       }

@@ -5,7 +5,7 @@
   "author": "PuttPutt",
   "description": "Sunny 9-hole seaside mini-golf featuring doglegs, twin ridges, a rotating windmill, sweeping S-curve, open-water tidepool bridge, and cliffside finale.",
   "theme": "coastal",
-  "updatedAt": 1797906657970,
+  "updatedAt": 1734739200000,
   "environment": {
     "skyTopColor": "#2a90d9",
     "skyHorizonColor": "#cdeeff",
@@ -26,7 +26,7 @@
   "holes": [
     {
       "id": "cb-hole-1",
-      "name": "Harbor Bank",
+      "name": "Harbor Warmup",
       "par": 2,
       "oobMinY": -3,
       "tee": {
@@ -137,19 +137,6 @@
             0.16
           ],
           "material": "wood_bumper"
-        },
-        {
-          "id": "h1-pin",
-          "kind": "bumper_pin",
-          "position": [
-            0.35,
-            0,
-            -0.85
-          ],
-          "yawDeg": 0,
-          "radius": 0.16,
-          "height": 0.22,
-          "material": "elastic_bumper"
         }
       ],
       "props": [
@@ -270,8 +257,7 @@
           "angleDeg": 90,
           "width": 1.8,
           "bumperInner": true,
-          "bumperOuter": true,
-          "bankDeg": 10
+          "bumperOuter": true
         },
         {
           "id": "h2-finish",
@@ -295,11 +281,11 @@
           "id": "h2-lawn",
           "position": [
             0,
-            -0.27,
+            -0.06,
             0
           ],
           "surface": "rough",
-          "thickness": 2.6,
+          "thickness": 2.75,
           "vertices": [
             {
               "x": 10.46,
@@ -346,23 +332,33 @@
       ],
       "obstacles": [
         {
-          "id": "h2-sweeper",
-          "kind": "rotating_sweeper",
+          "id": "h2-bank-corner",
+          "kind": "bumper_block",
+          "position": [
+            0.55,
+            0,
+            -2.85
+          ],
+          "yawDeg": -45,
+          "size": [
+            1.1,
+            0.15,
+            0.16
+          ],
+          "material": "wood_bumper"
+        },
+        {
+          "id": "h2-pillar",
+          "kind": "bumper_cylinder",
           "position": [
             3.4,
             0,
-            -3.4
+            -3.05
           ],
           "yawDeg": 0,
-          "radius": 0.72,
-          "size": [
-            1.44,
-            0.14,
-            0.12
-          ],
-          "speed": 1.25,
-          "phaseOffset": 0,
-          "material": "wood_bumper"
+          "radius": 0.2,
+          "height": 0.22,
+          "material": "stone"
         }
       ],
       "props": [
@@ -371,7 +367,7 @@
           "kind": "palm_tree",
           "position": [
             -3.0719999999999996,
-            -0.22,
+            -0.06,
             -3.936
           ],
           "yawDeg": 35,
@@ -382,7 +378,7 @@
           "kind": "palm_tree",
           "position": [
             7.872,
-            -0.22,
+            -0.06,
             -2.78
           ],
           "yawDeg": 145,
@@ -393,7 +389,7 @@
           "kind": "pine_tree",
           "position": [
             -2.7680000000000002,
-            -0.22,
+            -0.06,
             2.864
           ],
           "scale": 1
@@ -403,7 +399,7 @@
           "kind": "boulder",
           "position": [
             7.263999999999999,
-            -0.22,
+            -0.06,
             3.136
           ],
           "yawDeg": 40,
@@ -414,7 +410,7 @@
           "kind": "lantern",
           "position": [
             -1.02,
-            -0.22,
+            -0.06,
             -4.6160000000000005
           ]
         },
@@ -423,32 +419,10 @@
           "kind": "flower_cluster",
           "position": [
             5.592,
-            -0.22,
+            -0.06,
             -4.343999999999999
           ],
           "color": "#fbbf24"
-        }
-      ],
-      "bumpers": [
-        {
-          "id": "bm-line-768l",
-          "kind": "line",
-          "material": "wood_bumper",
-          "width": 0.11,
-          "height": 0.15,
-          "closed": false,
-          "points": [
-            [
-              0.25,
-              0.1,
-              -3.25
-            ],
-            [
-              1,
-              -0.1,
-              -2.5
-            ]
-          ]
         }
       ]
     },
@@ -696,26 +670,26 @@
     },
     {
       "id": "cb-hole-4",
-      "name": "Tidepool Launch",
+      "name": "Boardwalk Ramp",
       "par": 3,
       "oobMinY": -3,
       "tee": {
         "position": [
           0,
           0,
-          2.8
+          2.7
         ],
         "yawDeg": 0
       },
       "cups": [
         {
-          "id": "h4-cup",
+          "id": "cb-h4-cup",
           "position": [
             0,
             0.5,
-            -4.6
+            -4.48
           ],
-          "flagColor": "#ef4444"
+          "flagColor": "#3b82f6"
         }
       ],
       "pieces": [
@@ -725,30 +699,27 @@
           "position": [
             0,
             0,
-            3.6
+            3.4
           ],
           "yawDeg": 0,
           "length": 2.6,
-          "width": 2,
-          "surface": "fairway",
+          "width": 1.6,
           "bumperLeft": true,
           "bumperRight": true,
           "bumperBack": true
         },
         {
-          "id": "h4-jump",
+          "id": "h4-ramp",
           "kind": "ramp",
           "position": [
             0,
             0,
-            1
+            0.8
           ],
           "yawDeg": 0,
-          "length": 1.8,
-          "width": 2,
-          "deltaY": 0.58,
-          "slopeProfile": "launch_quarter",
-          "surface": "fairway",
+          "length": 3,
+          "width": 1.6,
+          "deltaY": 0.5,
           "bumperLeft": true,
           "bumperRight": true
         },
@@ -758,65 +729,18 @@
           "position": [
             0,
             0.5,
-            -4.3
+            -4.1314
           ],
           "yawDeg": 0,
           "shape": "octagon",
-          "radius": 2.25,
-          "surface": "fairway",
+          "radius": 2.0905,
           "bumperOuter": true,
           "openEdges": [
             1
           ]
         }
       ],
-      "splines": [
-        {
-          "id": "h4-walkway",
-          "profile": "walkway",
-          "surface": "wood_bumper",
-          "bumperMaterial": "wood_bumper",
-          "samplesPerSegment": 8,
-          "startCapBumper": false,
-          "endCapBumper": false,
-          "walkwaySupports": true,
-          "walkwayRailings": true,
-          "walkwayStairs": true,
-          "walkwayGroundBorder": "none",
-          "points": [
-            {
-              "position": [
-                2.1,
-                -0.05,
-                2.2
-              ],
-              "width": 1,
-              "leftBumper": true,
-              "rightBumper": true
-            },
-            {
-              "position": [
-                2.4,
-                0.15,
-                0
-              ],
-              "width": 1,
-              "leftBumper": true,
-              "rightBumper": true
-            },
-            {
-              "position": [
-                2.4,
-                0.45,
-                -2.5
-              ],
-              "width": 1,
-              "leftBumper": true,
-              "rightBumper": true
-            }
-          ]
-        }
-      ],
+      "splines": [],
       "polygons": [
         {
           "id": "h4-lawn",
@@ -933,30 +857,17 @@
       ],
       "obstacles": [
         {
-          "id": "h4-pin-l",
-          "kind": "bumper_pin",
+          "id": "h4-pillar",
+          "kind": "bumper_cylinder",
           "position": [
-            -1.05,
+            0,
             0.5,
-            -3.55
+            -3.41
           ],
           "yawDeg": 0,
-          "radius": 0.16,
-          "height": 0.22,
-          "material": "elastic_bumper"
-        },
-        {
-          "id": "h4-pin-r",
-          "kind": "bumper_pin",
-          "position": [
-            1.05,
-            0.5,
-            -3.55
-          ],
-          "yawDeg": 0,
-          "radius": 0.16,
-          "height": 0.22,
-          "material": "elastic_bumper"
+          "radius": 0.22,
+          "height": 0.24,
+          "material": "stone"
         }
       ],
       "props": [
@@ -1213,12 +1124,12 @@
     },
     {
       "id": "cb-hole-6",
-      "name": "Lighthouse Spiral",
+      "name": "Driftwood S-Curve",
       "par": 3,
       "oobMinY": -3,
       "tee": {
         "position": [
-          -2.5,
+          0,
           0,
           4.1
         ],
@@ -1226,82 +1137,75 @@
       },
       "cups": [
         {
-          "id": "h6-cup",
+          "id": "cb-h6-cup",
           "position": [
-            -5.2,
-            0.75,
-            2.9
+            0.15,
+            0.24,
+            -4.8
           ],
-          "flagColor": "#ef4444"
+          "flagColor": "#f59e0b"
         }
       ],
-      "pieces": [
+      "pieces": [],
+      "splines": [
         {
-          "id": "h6-entry",
-          "kind": "straight",
-          "position": [
-            -2.5,
-            0,
-            4.8
-          ],
-          "yawDeg": 0,
-          "length": 4.4,
-          "width": 2,
+          "id": "h6-scurve",
           "surface": "fairway",
-          "bumperLeft": true,
-          "bumperRight": true,
-          "bumperBack": true
-        },
-        {
-          "id": "h6-spiral",
-          "kind": "curve",
-          "position": [
-            -2.5,
-            0,
-            0.4
+          "bumperMaterial": "wood_bumper",
+          "samplesPerSegment": 14,
+          "startCapBumper": true,
+          "endCapBumper": true,
+          "points": [
+            {
+              "position": [
+                0,
+                0,
+                4.8
+              ],
+              "width": 1.75,
+              "bankDeg": 0
+            },
+            {
+              "position": [
+                0.35,
+                0.03,
+                2.5
+              ],
+              "width": 1.75,
+              "bankDeg": 0
+            },
+            {
+              "position": [
+                1.15,
+                0.1,
+                0.1
+              ],
+              "width": 1.8,
+              "bankDeg": 0
+            },
+            {
+              "position": [
+                -0.85,
+                0.18,
+                -2.5
+              ],
+              "width": 1.85,
+              "bankDeg": 0
+            },
+            {
+              "position": [
+                0.15,
+                0.24,
+                -5.4
+              ],
+              "width": 2.05,
+              "bankDeg": 0
+            }
           ],
-          "yawDeg": 0,
-          "radius": 2.5,
-          "angleDeg": 270,
-          "width": 2,
-          "deltaY": 0.75,
-          "bankDeg": 4,
-          "slopeProfile": "linear",
-          "surface": "fairway",
-          "bumperInner": true,
-          "bumperOuter": true
-        },
-        {
-          "id": "h6-bridge",
-          "kind": "straight",
-          "position": [
-            0,
-            0.75,
-            2.9
-          ],
-          "yawDeg": 90,
-          "length": 3.1,
-          "width": 2,
-          "surface": "fairway",
-          "bumperLeft": true,
-          "bumperRight": true
-        },
-        {
-          "id": "h6-top",
-          "kind": "green_pad",
-          "position": [
-            -5.1,
-            0.75,
-            2.9
-          ],
-          "yawDeg": 90,
-          "shape": "octagon",
-          "radius": 2.15,
-          "surface": "fairway",
-          "bumperOuter": true
+          "profile": "cliff_ledge",
+          "thickness": 2.6
         }
       ],
-      "splines": [],
       "polygons": [
         {
           "id": "h6-lawn",
@@ -1356,69 +1260,69 @@
           ]
         }
       ],
-      "obstacles": [
-        {
-          "id": "h6-pin-top",
-          "kind": "bumper_pin",
-          "position": [
-            -4.1,
-            0.75,
-            2.9
-          ],
-          "yawDeg": 0,
-          "radius": 0.16,
-          "height": 0.22,
-          "material": "elastic_bumper"
-        }
-      ],
+      "obstacles": [],
       "props": [
-        {
-          "id": "h6-spire-lantern",
-          "kind": "lantern",
-          "position": [
-            0,
-            -0.05,
-            0.4
-          ],
-          "yawDeg": 0,
-          "scale": 1.35
-        },
-        {
-          "id": "h6-spire-rock",
-          "kind": "boulder",
-          "position": [
-            0,
-            -0.08,
-            0.4
-          ],
-          "yawDeg": 25,
-          "scale": [
-            1.1,
-            0.9,
-            1.1
-          ]
-        },
         {
           "id": "h6-palm-1",
           "kind": "palm_tree",
           "position": [
-            5.4,
+            -5.034,
             -0.06,
-            -1.8
+            -5.084
           ],
-          "yawDeg": 0,
-          "scale": 1.15
+          "yawDeg": 35,
+          "scale": 1.05
         },
         {
           "id": "h6-palm-2",
           "kind": "palm_tree",
           "position": [
-            -5.6,
+            5.3340000000000005,
             -0.06,
-            -2.5
+            -3.5199999999999996
+          ],
+          "yawDeg": 145,
+          "scale": 0.98
+        },
+        {
+          "id": "h6-pine-1",
+          "kind": "pine_tree",
+          "position": [
+            -4.746,
+            -0.06,
+            4.116
+          ],
+          "scale": 1
+        },
+        {
+          "id": "h6-boulder-1",
+          "kind": "boulder",
+          "position": [
+            4.758000000000001,
+            -0.06,
+            4.484
           ],
           "yawDeg": 40,
-          "scale": 1.1
+          "scale": 0.95
+        },
+        {
+          "id": "h6-lantern-1",
+          "kind": "lantern",
+          "position": [
+            -3.0900000000000003,
+            -0.06,
+            -6.004
+          ]
+        },
+        {
+          "id": "h6-flowers-1",
+          "kind": "flower_cluster",
+          "position": [
+            3.174,
+            -0.06,
+            -5.635999999999999
+          ],
+          "color": "#fbbf24"
         }
       ]
     },
@@ -1764,7 +1668,7 @@
     },
     {
       "id": "cb-hole-8",
-      "name": "Sandbar Pinball",
+      "name": "Sandbar Split",
       "par": 4,
       "oobMinY": -3,
       "tee": {
@@ -1959,65 +1863,39 @@
             0,
             0.45
           ],
-          "yawDeg": -35,
+          "yawDeg": -28,
           "size": [
-            0.95,
-            0.14,
-            0.14
+            0.9,
+            0.15,
+            0.16
           ],
           "material": "wood_bumper"
         },
         {
-          "id": "h8-pin-l1",
-          "kind": "bumper_pin",
+          "id": "h8-pillar-l",
+          "kind": "bumper_cylinder",
           "position": [
             -1.75,
             0,
-            -1.9
+            -2.25
           ],
           "yawDeg": 0,
-          "radius": 0.16,
-          "height": 0.22,
-          "material": "elastic_bumper"
+          "radius": 0.24,
+          "height": 0.26,
+          "material": "stone"
         },
         {
-          "id": "h8-pin-l2",
-          "kind": "bumper_pin",
-          "position": [
-            -1.45,
-            0,
-            -0.2
-          ],
-          "yawDeg": 0,
-          "radius": 0.16,
-          "height": 0.22,
-          "material": "elastic_bumper"
-        },
-        {
-          "id": "h8-pin-r1",
-          "kind": "bumper_pin",
+          "id": "h8-pillar-r",
+          "kind": "bumper_cylinder",
           "position": [
             1.65,
             0,
-            -2.1
+            -2.55
           ],
           "yawDeg": 0,
-          "radius": 0.16,
-          "height": 0.22,
-          "material": "elastic_bumper"
-        },
-        {
-          "id": "h8-pin-r2",
-          "kind": "bumper_pin",
-          "position": [
-            1.45,
-            0,
-            -0.35
-          ],
-          "yawDeg": 0,
-          "radius": 0.16,
-          "height": 0.22,
-          "material": "elastic_bumper"
+          "radius": 0.24,
+          "height": 0.26,
+          "material": "stone"
         }
       ],
       "props": [
@@ -2322,32 +2200,6 @@
             0.16
           ],
           "material": "wood_bumper"
-        },
-        {
-          "id": "h9-pin-l",
-          "kind": "bumper_pin",
-          "position": [
-            -0.62,
-            0.55,
-            -3.75
-          ],
-          "yawDeg": 0,
-          "radius": 0.15,
-          "height": 0.22,
-          "material": "elastic_bumper"
-        },
-        {
-          "id": "h9-pin-r",
-          "kind": "bumper_pin",
-          "position": [
-            0.62,
-            0.55,
-            -3.75
-          ],
-          "yawDeg": 0,
-          "radius": 0.15,
-          "height": 0.22,
-          "material": "elastic_bumper"
         }
       ],
       "props": [

@@ -12,6 +12,7 @@ import {
   pickNextTurnPlayer,
   pickSkipTurnPlayer,
   reconcileMatchProgress,
+  shouldNotifyLocalTurnStart,
 } from '../../src/game/match-controller.ts';
 import { BALL_RADIUS } from '../../src/physics/constants.ts';
 import {
@@ -653,5 +654,140 @@ describe('Scorecard, Solo round loop & Multiplayer match rules', () => {
     expect(byId.bob.totalScore).toBe(2);
     // Real putts vs par still reflect Alice's 2 finished holes (2+4=6 vs par 6 -> E)
     expect(byId.alice.relativeLabel).toBe('E');
+  });
+
+  it('announces Your Turn whenever the local player is first on a new or restarted hole', () => {
+    // 1. Starting Hole 1 from Clubhouse as first player -> notifies!
+    expect(
+      shouldNotifyLocalTurnStart({
+        mode: 'turn_based',
+        phase: 'playing',
+        holeIndex: 0,
+        matchId: 'm1',
+        holeStartedAtMs: 1000,
+        activeTurnClientId: 'alice',
+        localClientId: 'alice',
+        localSunk: false,
+        prevPhase: 'clubhouse',
+        prevHoleIndex: -1,
+        prevMatchId: '',
+        prevHoleStartedAtMs: 0,
+        prevIsLocalTurn: true,
+      })
+    ).toBe(true);
+
+    // Second player on Hole 1 -> does NOT notify!
+    expect(
+      shouldNotifyLocalTurnStart({
+        mode: 'turn_based',
+        phase: 'playing',
+        holeIndex: 0,
+        matchId: 'm1',
+        holeStartedAtMs: 1000,
+        activeTurnClientId: 'alice',
+        localClientId: 'bob',
+        localSunk: false,
+        prevPhase: 'clubhouse',
+        prevHoleIndex: -1,
+        prevMatchId: '',
+        prevHoleStartedAtMs: 0,
+        prevIsLocalTurn: true,
+      })
+    ).toBe(false);
+
+    // 2. Advancing from Hole 1 hole_summary -> Hole 2 playing as first player -> notifies!
+    expect(
+      shouldNotifyLocalTurnStart({
+        mode: 'turn_based',
+        phase: 'playing',
+        holeIndex: 1,
+        matchId: 'm1',
+        holeStartedAtMs: 2000,
+        activeTurnClientId: 'alice',
+        localClientId: 'alice',
+        localSunk: false,
+        prevPhase: 'hole_summary',
+        prevHoleIndex: 0,
+        prevMatchId: 'm1',
+        prevHoleStartedAtMs: 1000,
+        prevIsLocalTurn: true,
+      })
+    ).toBe(true);
+
+    // 3. Host jumping directly from Hole 1 playing -> Hole 2 playing as first player -> notifies!
+    expect(
+      shouldNotifyLocalTurnStart({
+        mode: 'turn_based',
+        phase: 'playing',
+        holeIndex: 1,
+        matchId: 'm1',
+        holeStartedAtMs: 3000,
+        activeTurnClientId: 'alice',
+        localClientId: 'alice',
+        localSunk: false,
+        prevPhase: 'playing',
+        prevHoleIndex: 0,
+        prevMatchId: 'm1',
+        prevHoleStartedAtMs: 1000,
+        prevIsLocalTurn: true,
+      })
+    ).toBe(true);
+
+    // 4. Replaying the same hole (Play Again with new matchId / holeStartedAtMs) -> notifies!
+    expect(
+      shouldNotifyLocalTurnStart({
+        mode: 'turn_based',
+        phase: 'playing',
+        holeIndex: 0,
+        matchId: 'm2',
+        holeStartedAtMs: 4000,
+        activeTurnClientId: 'alice',
+        localClientId: 'alice',
+        localSunk: false,
+        prevPhase: 'playing',
+        prevHoleIndex: 0,
+        prevMatchId: 'm1',
+        prevHoleStartedAtMs: 1000,
+        prevIsLocalTurn: true,
+      })
+    ).toBe(true);
+
+    // 5. Intermediate snapshot with activeTurnClientId === null does NOT notify prematurely
+    expect(
+      shouldNotifyLocalTurnStart({
+        mode: 'turn_based',
+        phase: 'playing',
+        holeIndex: 1,
+        matchId: 'm1',
+        holeStartedAtMs: 2000,
+        activeTurnClientId: null,
+        localClientId: 'alice',
+        localSunk: false,
+        prevPhase: 'hole_summary',
+        prevHoleIndex: 0,
+        prevMatchId: 'm1',
+        prevHoleStartedAtMs: 1000,
+        prevIsLocalTurn: true,
+      })
+    ).toBe(false);
+
+    // 6. Redundant snapshot during the same active turn on the same hole does NOT re-notify
+    expect(
+      shouldNotifyLocalTurnStart({
+        mode: 'turn_based',
+        phase: 'playing',
+        holeIndex: 1,
+        matchId: 'm1',
+        holeStartedAtMs: 2000,
+        activeTurnClientId: 'alice',
+        localClientId: 'alice',
+        localSunk: false,
+        prevPhase: 'playing',
+        prevHoleIndex: 1,
+        prevMatchId: 'm1',
+        prevHoleStartedAtMs: 2000,
+        prevIsLocalTurn: true,
+      })
+    ).toBe(false);
   });
 });

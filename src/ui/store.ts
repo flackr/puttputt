@@ -86,6 +86,7 @@ export interface MatchHudState {
   canSkipTurn: boolean;
   skipTurnWaitSec: number;
   turnNotification: boolean;
+  turnNotificationSeq: number;
   scorecardOpen: boolean;
   holePars: number[];
   holeNames: string[];
@@ -316,6 +317,7 @@ export const DEFAULT_MATCH_HUD: MatchHudState = {
   canSkipTurn: false,
   skipTurnWaitSec: 0,
   turnNotification: false,
+  turnNotificationSeq: 0,
   scorecardOpen: false,
   holePars: [2],
   holeNames: ['Clubhouse Practice Green'],

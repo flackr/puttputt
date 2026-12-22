@@ -519,7 +519,7 @@ export class DomUiController {
       m.turnNotification &&
       !p.sunk
         ? `
-          <div class="turn-pill turn-yours turn-announce" data-key="turn-pill">
+          <div class="turn-pill turn-yours turn-announce" data-key="turn-pill-${m.turnNotificationSeq}">
             <span>⛳ Your Turn!</span>
           </div>
         `

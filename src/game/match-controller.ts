@@ -323,6 +323,50 @@ export function reconcileMatchProgress(params: {
   };
 }
 
+/**
+ * Pure decision helper determining whether the local player should receive a
+ * "Your Turn!" notification (2D toast, VR 3D banner, audio chime, VR haptics)
+ * on a multiplayer state snapshot.
+ *
+ * Fires whenever the local player holds the active turn in Turn-Based play and:
+ * - transitions into `'playing'` from Clubhouse / Hole Summary / Podium, OR
+ * - enters a new hole (including being first on a new hole!), OR
+ * - starts a fresh match / restarted hole (`matchId` or `holeStartedAtMs` changed), OR
+ * - receives turn ownership from another player (or from an unassigned `null` turn).
+ */
+export function shouldNotifyLocalTurnStart(params: {
+  mode: GameRoundMode;
+  phase: MatchPhase;
+  holeIndex: number;
+  matchId: string;
+  holeStartedAtMs: number;
+  activeTurnClientId: string | null;
+  localClientId: string;
+  localSunk: boolean;
+  prevPhase: MatchPhase;
+  prevHoleIndex: number;
+  prevMatchId: string;
+  prevHoleStartedAtMs: number;
+  prevIsLocalTurn: boolean;
+}): boolean {
+  if (params.mode !== 'turn_based') return false;
+  if (params.phase !== 'playing') return false;
+  if (params.localSunk) return false;
+  if (
+    !params.activeTurnClientId ||
+    params.activeTurnClientId !== params.localClientId
+  ) {
+    return false;
+  }
+  return (
+    !params.prevIsLocalTurn ||
+    params.prevPhase !== 'playing' ||
+    params.prevHoleIndex !== params.holeIndex ||
+    params.prevMatchId !== params.matchId ||
+    params.prevHoleStartedAtMs !== params.holeStartedAtMs
+  );
+}
+
 export const TURN_SKIP_INACTIVITY_MS = 12_000;
 
 export interface SkipTurnEligibility {

@@ -42,6 +42,7 @@ import {
   pickNextTurnPlayer,
   pickSkipTurnPlayer,
   reconcileMatchProgress,
+  shouldNotifyLocalTurnStart,
 } from './game/match-controller.ts';
 import {
   buildScorecardRows,
@@ -438,7 +439,11 @@ async function boot(): Promise<void> {
     if (turnNotifyTimer !== null) {
       window.clearTimeout(turnNotifyTimer);
     }
-    store.updateMatch({ turnNotification: true });
+    turnNotificationSeq++;
+    store.updateMatch({
+      turnNotification: true,
+      turnNotificationSeq,
+    });
     turnNotifyTimer = window.setTimeout(() => {
       turnNotifyTimer = null;
       store.updateMatch({ turnNotification: false });
@@ -1241,6 +1246,10 @@ async function boot(): Promise<void> {
     pendingLocalCommit = null;
     committingLocalShot = false;
     pendingTurnNotifyAfterPlayback = false;
+    lastMountedMatchId = '';
+    lastMountedHoleStartedAtMs = 0;
+    lastSnapshotMatchId = '';
+    lastSnapshotHoleStartedAtMs = 0;
     auditedDesyncKeys.clear();
     configurePuttSimForActiveHole(holeDef, course);
 
@@ -1793,6 +1802,10 @@ async function boot(): Promise<void> {
     pendingLocalCommit = null;
     committingLocalShot = false;
     pendingTurnNotifyAfterPlayback = false;
+    lastMountedMatchId = '';
+    lastMountedHoleStartedAtMs = 0;
+    lastSnapshotMatchId = '';
+    lastSnapshotHoleStartedAtMs = 0;
     auditedDesyncKeys.clear();
     designerGizmos.rebuild(null, null, 'select', false);
     cameraRig.setDesignerOrbitMode(false);
@@ -1876,9 +1889,18 @@ async function boot(): Promise<void> {
     activeMatchStartTimeMs = snap.match.startTimeMs || Date.now();
 
     const needsMount =
-      activeCourse.id !== course.id || activeHoleIndex !== holeIdx;
+      activeCourse.id !== course.id ||
+      activeHoleIndex !== holeIdx ||
+      (matchPhase === 'playing' &&
+        Boolean(snap.match.matchId) &&
+        snap.match.matchId !== lastMountedMatchId) ||
+      (matchPhase === 'playing' &&
+        snap.match.holeStartedAtMs > 0 &&
+        snap.match.holeStartedAtMs !== lastMountedHoleStartedAtMs);
     if (needsMount) {
       mountHole(course, holeIdx, false);
+      lastMountedMatchId = snap.match.matchId;
+      lastMountedHoleStartedAtMs = snap.match.holeStartedAtMs;
       cameraRig.resetSpectateOrbit();
       store.setMode('playing');
       store.setMenuCollapsed(true);
@@ -2032,28 +2054,35 @@ async function boot(): Promise<void> {
     }
     const isLocalTurnNow =
       snap.config.mode !== 'turn_based' ||
-      activeTurnId === null ||
+      (matchPhase !== 'playing' && activeTurnId === null) ||
       activeTurnId === snap.localClientId;
 
     // In Turn-Based mode, notify the player (chime + VR haptics + VR 3D banner + 2D toast)
-    // and smoothly line up their shot ONLY when transitioning into their turn!
-    const becameLocalTurn =
-      snap.config.mode === 'turn_based' &&
-      matchPhase === 'playing' &&
-      !localBall.sunk &&
-      isLocalTurnNow &&
-      (!prevMatch.isLocalTurn ||
-        prevMatch.phase !== 'playing' ||
-        prevMatch.holeIndex !== holeIdx);
+    // whenever their turn begins — including when they are first on a new or restarted hole!
+    const becameLocalTurn = shouldNotifyLocalTurnStart({
+      mode: snap.config.mode,
+      phase: matchPhase,
+      holeIndex: holeIdx,
+      matchId: snap.match.matchId,
+      holeStartedAtMs: snap.match.holeStartedAtMs,
+      activeTurnClientId: activeTurnId,
+      localClientId: snap.localClientId,
+      localSunk: localBall.sunk,
+      prevPhase: prevMatch.phase,
+      prevHoleIndex: prevMatch.holeIndex,
+      prevMatchId: lastSnapshotMatchId,
+      prevHoleStartedAtMs: lastSnapshotHoleStartedAtMs,
+      prevIsLocalTurn: prevMatch.isLocalTurn,
+    });
+    lastSnapshotMatchId = snap.match.matchId;
+    lastSnapshotHoleStartedAtMs = snap.match.holeStartedAtMs;
 
-    if (becameLocalTurn) {
-      if (puttSim.isTurnBasedPlaybackActive()) {
-        // Wait the remaining ~50-100ms for the previous player's smooth rollback
-        // shot to finish rolling before chiming & swinging the camera to our ball!
-        pendingTurnNotifyAfterPlayback = true;
-      } else {
-        triggerLocalTurnStart();
-      }
+    const deferTurnNotify =
+      becameLocalTurn && puttSim.isTurnBasedPlaybackActive();
+    if (deferTurnNotify) {
+      // Wait the remaining ~50-100ms for the previous player's smooth rollback
+      // shot to finish rolling before chiming & swinging the camera to our ball!
+      pendingTurnNotifyAfterPlayback = true;
     }
 
     let spectateTargetClientId: string | null = null;
@@ -2104,12 +2133,7 @@ async function boot(): Promise<void> {
       activeTurnAlias,
       isLocalTurn: isLocalTurnNow,
       canPutt: canPuttNow,
-      turnNotification:
-        becameLocalTurn && !pendingTurnNotifyAfterPlayback
-          ? true
-          : isLocalTurnNow
-            ? prevMatch.turnNotification
-            : false,
+      turnNotification: isLocalTurnNow ? prevMatch.turnNotification : false,
       scorecardOpen:
         needsMount || matchPhase !== 'playing' ? false : prevMatch.scorecardOpen,
       holePars,
@@ -2119,6 +2143,10 @@ async function boot(): Promise<void> {
       spectateTargetAlias,
       unfinishedPlayers,
     });
+
+    if (becameLocalTurn && !deferTurnNotify) {
+      triggerLocalTurnStart();
+    }
 
     // Broadcaster reconciles match progress on every stroke or peer departure:
     // - Advances to hole_summary / course_complete once all remaining players finish
@@ -2152,6 +2180,11 @@ async function boot(): Promise<void> {
   };
 
   let turnNotifyTimer: number | null = null;
+  let turnNotificationSeq = 0;
+  let lastMountedMatchId = '';
+  let lastMountedHoleStartedAtMs = 0;
+  let lastSnapshotMatchId = '';
+  let lastSnapshotHoleStartedAtMs = 0;
   let trackedTurnClientId: string | null = null;
   let trackedTurnHoleIndex = -1;
   let activeTurnStartedAtMs = Date.now();
@@ -2178,6 +2211,10 @@ async function boot(): Promise<void> {
     pendingLocalCommit = null;
     committingLocalShot = false;
     pendingTurnNotifyAfterPlayback = false;
+    lastMountedMatchId = '';
+    lastMountedHoleStartedAtMs = 0;
+    lastSnapshotMatchId = '';
+    lastSnapshotHoleStartedAtMs = 0;
     auditedDesyncKeys.clear();
     puttSim.resetAll();
     if (turnNotifyTimer !== null) {

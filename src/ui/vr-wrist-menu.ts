@@ -310,27 +310,22 @@ export class VrWristMenu {
       return;
     }
 
-    // 1. Floating "⛳ YOUR TURN!" gaze banner
+    // 1. Floating "⛳ YOUR TURN!" gaze banner (follows pitch gently so it stays
+    //    clearly visible even when looking down at your ball on a new tee!)
     if (this.turnBannerRemainingSec > 0) {
       this.turnBannerRemainingSec = Math.max(0, this.turnBannerRemainingSec - dt);
       camera.getWorldPosition(this.headPos);
       camera.getWorldDirection(this.headDir);
-      this.headDir.y = 0;
-      if (this.headDir.lengthSq() < 1e-5) {
-        this.headDir.set(0, 0, -1);
-      } else {
-        this.headDir.normalize();
-      }
+      const horizLen = Math.hypot(this.headDir.x, this.headDir.z);
+      const hx = horizLen > 1e-4 ? this.headDir.x / horizLen : 0;
+      const hz = horizLen > 1e-4 ? this.headDir.z / horizLen : -1;
+      const clampedPitchY = Math.max(-0.55, Math.min(0.28, this.headDir.y));
       this.turnBannerGroup.position.set(
-        this.headPos.x + this.headDir.x * 1.45,
-        this.headPos.y + 0.18,
-        this.headPos.z + this.headDir.z * 1.45
+        this.headPos.x + hx * 1.4,
+        this.headPos.y + clampedPitchY * 1.05 + 0.12,
+        this.headPos.z + hz * 1.4
       );
-      this.turnBannerGroup.rotation.set(
-        0,
-        Math.atan2(-this.headDir.x, -this.headDir.z),
-        0
-      );
+      this.turnBannerGroup.rotation.set(0, Math.atan2(-hx, -hz), 0);
       this.turnBannerGroup.visible = this.turnBannerRemainingSec > 0;
     } else {
       this.turnBannerGroup.visible = false;

@@ -741,7 +741,10 @@ export class CameraRigController {
     targetBallPos: Vec3Tuple,
     cupPos: Vec3Tuple,
     holeBounds: { min: THREE.Vector3; max: THREE.Vector3 },
-    overviewMode: boolean
+    overviewMode: boolean,
+    followBall = true,
+    anchorPos?: Vec3Tuple,
+    stayAtAnchor = false
   ): void {
     if (this.renderer.xr.isPresenting) return;
 
@@ -751,6 +754,8 @@ export class CameraRigController {
     const cx = (holeBounds.min.x + holeBounds.max.x) * 0.5;
     const cz = (holeBounds.min.z + holeBounds.max.z) * 0.5;
     const cy = Math.max(holeBounds.min.y, 0);
+    const holdVantage = !overviewMode && !followBall && stayAtAnchor;
+    const camAnchor = holdVantage && anchorPos ? anchorPos : targetBallPos;
 
     if (overviewMode) {
       this.spectateTarget.set(cx, cy + 0.15, cz);
@@ -772,10 +777,13 @@ export class CameraRigController {
 
       const horiz = Math.cos(this.spectatePitch) * this.spectateDistance;
       const vert = Math.sin(this.spectatePitch) * this.spectateDistance;
+      const anchorX = overviewMode ? cx : camAnchor[0];
+      const anchorY = overviewMode ? cy + 0.15 : camAnchor[1] + 0.08;
+      const anchorZ = overviewMode ? cz : camAnchor[2];
       this.desiredCamPos.set(
-        this.spectateTarget.x + Math.sin(this.spectateYaw) * horiz,
-        Math.max(this.spectateTarget.y + 0.35, this.spectateTarget.y + vert),
-        this.spectateTarget.z + Math.cos(this.spectateYaw) * horiz
+        anchorX + Math.sin(this.spectateYaw) * horiz,
+        Math.max(anchorY + 0.35, anchorY + vert),
+        anchorZ + Math.cos(this.spectateYaw) * horiz
       );
       this.desiredLookAt.copy(this.spectateTarget);
 
@@ -811,6 +819,27 @@ export class CameraRigController {
         cz - viewZ * backDist
       );
       this.desiredLookAt.set(cx, cy + 0.15, cz);
+    } else if (holdVantage) {
+      // Observer stay-put mode: stay at the vantage point behind the shot origin
+      // and smoothly pan gaze to follow the rolling ball.
+      const dx = cupPos[0] - camAnchor[0];
+      const dz = cupPos[2] - camAnchor[2];
+      const dist = Math.hypot(dx, dz);
+      const dirX = dist > 1e-3 ? dx / dist : 0;
+      const dirZ = dist > 1e-3 ? dz / dist : -1;
+      const rightX = -dirZ;
+      const rightZ = dirX;
+
+      this.desiredCamPos.set(
+        camAnchor[0] - dirX * 2.8 + rightX * 0.65,
+        camAnchor[1] + 1.95,
+        camAnchor[2] - dirZ * 2.8 + rightZ * 0.65
+      );
+      this.desiredLookAt.set(
+        targetBallPos[0],
+        targetBallPos[1] + 0.08,
+        targetBallPos[2]
+      );
     } else {
       const dx = cupPos[0] - targetBallPos[0];
       const dz = cupPos[2] - targetBallPos[2];
@@ -892,7 +921,10 @@ export class CameraRigController {
     ballPos: Vec3Tuple,
     aimYawRad: number,
     ballAtRest: boolean,
-    magicWindowPose?: MagicWindowPose
+    magicWindowPose?: MagicWindowPose,
+    followBall = true,
+    viewerAnchorPos?: Vec3Tuple,
+    awayFromBall = false
   ): void {
     if (this.renderer.xr.isPresenting) return;
     if (this.mode !== 'putting' && this.mode !== 'magic_window') return;
@@ -907,10 +939,9 @@ export class CameraRigController {
 
     if (this.mode === 'magic_window' && magicWindowPose) {
       // Full-3D Magic Window:
-      // - Phone flat: hovers straight over ball & putter head (1.42 m height)
-      // - Tilt/lift phone upright toward the hole (or anywhere on the green):
-      //   camera smoothly rises to eye level (1.58 m) & steps slightly behind
-      //   the ball so you can look straight down the fairway at the cup & slopes!
+      // - When `followBall` is true: follows `ballPos` directly, just as before.
+      // - When `followBall` is false: stays anchored at `viewerAnchorPos` at the
+      //   player's actual physical eye height (no artificial camera lift).
       this.scratchMagicTargetQuat.set(
         magicWindowPose.quaternion[0],
         magicWindowPose.quaternion[1],
@@ -929,15 +960,17 @@ export class CameraRigController {
       const backX = horizLen > 1e-4 ? -(this.scratchMagicLookDir.x / horizLen) * stepBack : 0;
       const backZ = horizLen > 1e-4 ? -(this.scratchMagicLookDir.z / horizLen) * stepBack : 0;
 
+      const anchor = followBall ? ballPos : (viewerAnchorPos ?? ballPos);
       this.desiredCamPos.set(
-        ballPos[0] + magicWindowPose.offsetX + backX,
-        ballPos[1] + 1.42 + lookUp * 0.16,
-        ballPos[2] + magicWindowPose.offsetZ + backZ
+        anchor[0] + magicWindowPose.offsetX + backX,
+        anchor[1] + 1.42 + lookUp * 0.16,
+        anchor[2] + magicWindowPose.offsetZ + backZ
       );
 
-      const damp = 1 - Math.exp(-14 * dt);
-      this.camera.position.lerp(this.desiredCamPos, damp);
-      this.camera.quaternion.slerp(this.scratchMagicTargetQuat, damp);
+      const dampPos = 1 - Math.exp(-8.5 * dt);
+      const dampRot = 1 - Math.exp(-14 * dt);
+      this.camera.position.lerp(this.desiredCamPos, dampPos);
+      this.camera.quaternion.slerp(this.scratchMagicTargetQuat, dampRot);
       return;
     } else if (this.puttAerialPreview) {
       this.desiredCamPos.set(
@@ -950,7 +983,7 @@ export class CameraRigController {
         ballPos[1],
         ballPos[2] + fwdZ * 2.8
       );
-    } else if (ballAtRest) {
+    } else if (ballAtRest && !awayFromBall) {
       // Crisp putting stance view behind & above the ball with live vertical tilt control
       const radius = this.puttZoom * 1.24;
       const horiz = Math.cos(this.puttPitch) * radius;
@@ -966,6 +999,18 @@ export class CameraRigController {
         ballPos[1] + 0.04,
         ballPos[2] + fwdZ * lookAhead
       );
+    } else if (!followBall) {
+      // Stay right where you were watching from and smoothly turn gaze to watch the rolling ball
+      const anchor = viewerAnchorPos ?? ballPos;
+      const radius = this.puttZoom * 1.24;
+      const horiz = Math.cos(this.puttPitch) * radius;
+      const vert = Math.sin(this.puttPitch) * radius;
+      this.desiredCamPos.set(
+        anchor[0] - fwdX * horiz,
+        anchor[1] + vert,
+        anchor[2] - fwdZ * horiz
+      );
+      this.desiredLookAt.set(ballPos[0], ballPos[1] + 0.05, ballPos[2]);
     } else {
       // Follow rolling ball smoothly from a comfortable trailing angle preserving tilt
       const radius = Math.max(2.5, this.puttZoom * 1.5);

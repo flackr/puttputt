@@ -66,6 +66,7 @@ export interface PuttingHudState {
   armed: boolean;
   placingBall: boolean;
   motionPermission: MotionPermissionState;
+  magicAwayFromBall: boolean;
   lastPuttSpeed: number;
 }
 
@@ -267,6 +268,7 @@ export interface UiActionHandlers {
   requestMotionSensors(): Promise<void>;
   setMotionArmed(armed: boolean): void;
   flipMotionSide(): void;
+  magicGoToBall(): void;
   beginTouchPadSwing(touch: Touch, padEl?: HTMLElement | null): void;
   cycleSpectateTarget(delta: -1 | 1): void;
   toggleSpectateView(): void;
@@ -441,6 +443,7 @@ export class AppStore {
         armed: false,
         placingBall: false,
         motionPermission: 'unknown',
+        magicAwayFromBall: false,
         lastPuttSpeed: 0,
       },
       match: { ...DEFAULT_MATCH_HUD },

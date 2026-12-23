@@ -260,30 +260,47 @@ describe('Deterministic 240 Hz mini-golf physics & cup cutouts', () => {
     expect(putter.active).toBe(true);
     expect(putter.velocity[2]).toBeLessThan(-0.4); // Forward toward hole (-Z)
 
-    // 3. Automatic left-handed stance (player simply turns 180° to alpha = 180 WITHOUT changing settings!):
-    //    Hole is now to screen RIGHT; swinging left -> right (-gamma, +accelX) STILL putts forward (-Z)!
+    // 3. Rotating the phone +35° rotates both the clubface and horizontal swing line 1:1!
     motion.setArmed(false);
-    motion.ingestOrientationSample(180, 0, 0);
+    motion.ingestOrientationSample(35, 0, 0);
     motion.update(putter, ballPos, true, 0, DEFAULT_SETTINGS, 1 / 60);
     motion.setArmed(true);
     for (let i = 0; i < 8; i++) {
-      motion.ingestOrientationSample(180, 0, -i * 4);
+      motion.ingestOrientationSample(35, 0, i * 4);
+      motion.ingestMotionSample(0, 180, 0, -5.5, 1 / 60);
+      motion.update(putter, ballPos, true, 0, DEFAULT_SETTINGS, 1 / 60);
+    }
+    const rad35 = (35 * Math.PI) / 180;
+    expect(putter.faceNormal[0]).toBeCloseTo(-Math.sin(rad35), 3);
+    expect(putter.faceNormal[2]).toBeCloseTo(-Math.cos(rad35), 3);
+    // Velocity moves along the rotated horizontal phone axis (-sin35, 0, -cos35)
+    expect(putter.velocity[0]).toBeLessThan(-0.2);
+    expect(putter.velocity[2]).toBeLessThan(-0.3);
+
+    // 4. Flipping stance (hole on screen RIGHT): swinging left -> right (-gamma, +accelX)
+    //    drives the putter straight through the ball along -Z!
+    motion.setArmed(false);
+    motion.flipStanceSide();
+    motion.ingestOrientationSample(0, 0, 0);
+    motion.update(putter, ballPos, true, 0, DEFAULT_SETTINGS, 1 / 60);
+    motion.setArmed(true);
+    for (let i = 0; i < 8; i++) {
+      motion.ingestOrientationSample(0, 0, -i * 4);
       motion.ingestMotionSample(0, -180, 0, 5.5, 1 / 60);
       motion.update(putter, ballPos, true, 0, DEFAULT_SETTINGS, 1 / 60);
     }
+    expect(putter.faceNormal[2]).toBeCloseTo(-1, 3);
     expect(putter.velocity[2]).toBeLessThan(-0.4); // Forward toward hole (-Z)!
 
-    // 4. Facing-the-hole stance (player turns 90° to alpha = 90): swinging forward (+beta, +accelY) works too!
-    motion.setArmed(false);
-    motion.ingestOrientationSample(90, 0, 0);
-    motion.update(putter, ballPos, true, 0, DEFAULT_SETTINGS, 1 / 60);
-    motion.setArmed(true);
-    for (let i = 0; i < 8; i++) {
-      motion.ingestOrientationSample(90, i * 4, 0);
-      motion.ingestMotionSample(180, 0, 5.5, 0, 1 / 60);
-      motion.update(putter, ballPos, true, 0, DEFAULT_SETTINGS, 1 / 60);
+    // 5. After impact, putter stays anchored with the viewer instead of chasing the rolling ball!
+    motion.notifyBallStruck();
+    const rolledBallPos: [number, number, number] = [0, 0, -4.5];
+    for (let i = 0; i < 30; i++) {
+      motion.update(putter, rolledBallPos, false, 0, DEFAULT_SETTINGS, 1 / 60);
     }
-    expect(putter.velocity[2]).toBeLessThan(-0.4); // Forward toward hole (-Z)!
+    expect(putter.active).toBe(false);
+    expect(putter.visible).toBe(true);
+    expect(Math.abs(putter.position[2])).toBeLessThan(0.6); // Stays near viewer [0,0,0], NOT at -4.5!
 
     // Also verify local swing helper directly
     updatePutterStateFromLocalSwing(
@@ -1208,5 +1225,25 @@ describe('Deterministic 240 Hz mini-golf physics & cup cutouts', () => {
     expect(strong).toBeGreaterThan(medium * 1.8);
     // Deliberate slow push stays gentle even after a deep backswing
     expect(slowDespiteDeepBackswing).toBeCloseTo(gentle, 5);
+  });
+
+  it('aligns Magic Window putter face 1:1 with the phone’s horizontal rotation', () => {
+    const motion = new MotionSwingInput();
+    motion.setEnabled(true);
+    // Anchor at alpha = 0, flat phone (beta = 0, gamma = 0)
+    motion.ingestOrientationSample(0, 0, 0);
+    const putter = createDefaultPutterState();
+
+    // At anchor heading (alpha = 0, aimYawRad = 0), putter face points straight down -Z
+    motion.update(putter, [0, BALL_RADIUS, 0], true, 0, DEFAULT_SETTINGS, 1 / 60);
+    expect(putter.faceNormal[0]).toBeCloseTo(0, 4);
+    expect(putter.faceNormal[2]).toBeCloseTo(-1, 4);
+
+    // Rotate phone +30 deg horizontally (alpha = 30 deg) -> clubface rotates +30 deg 1:1!
+    motion.ingestOrientationSample(30, 0, 0);
+    motion.update(putter, [0, BALL_RADIUS, 0], true, 0, DEFAULT_SETTINGS, 1 / 60);
+    const rad30 = (30 * Math.PI) / 180;
+    expect(putter.faceNormal[0]).toBeCloseTo(-Math.sin(rad30), 4);
+    expect(putter.faceNormal[2]).toBeCloseTo(-Math.cos(rad30), 4);
   });
 });

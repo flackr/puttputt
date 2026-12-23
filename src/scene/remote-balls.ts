@@ -277,6 +277,24 @@ export class RemoteBallManager {
     }
   }
 
+  /**
+   * Zero-allocation lookup of a single peer's live visual ball position and
+   * motion flags for per-frame spectate camera updates.
+   */
+  readRemoteBallState(
+    clientId: string,
+    out: { pos: Vec3Tuple; moving: boolean; sunk: boolean }
+  ): boolean {
+    const vis = this.visuals.get(clientId);
+    if (!vis) return false;
+    out.pos[0] = vis.currentPos.x;
+    out.pos[1] = vis.currentPos.y;
+    out.pos[2] = vis.currentPos.z;
+    out.moving = vis.moving;
+    out.sunk = vis.sunk;
+    return true;
+  }
+
   getRemoteBallPositions(): ReadonlyMap<
     string,
     { pos: Vec3Tuple; vel: Vec3Tuple; moving: boolean; sunk: boolean }

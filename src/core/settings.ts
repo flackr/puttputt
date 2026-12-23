@@ -34,6 +34,7 @@ export interface UserSettings {
   comfortVignette: boolean;
   shadowQuality: ShadowQuality;
   occlusionFade: boolean;
+  followBall: boolean;
   mobileSwingMode: MobileSwingMode;
   mouseSensitivity: number; // 0.4 .. 2.5
   motionArmLength: number; // virtual pendulum length in meters (0.45 .. 0.9)
@@ -79,6 +80,7 @@ export const DEFAULT_SETTINGS: UserSettings = {
   comfortVignette: true,
   shadowQuality: 'high',
   occlusionFade: true,
+  followBall: true,
   mobileSwingMode: 'touch',
   mouseSensitivity: 1.0,
   motionArmLength: 0.65,
@@ -145,6 +147,10 @@ export function sanitizeSettings(raw: unknown): UserSettings {
       typeof obj.occlusionFade === 'boolean'
         ? obj.occlusionFade
         : DEFAULT_SETTINGS.occlusionFade,
+    followBall:
+      typeof obj.followBall === 'boolean'
+        ? obj.followBall
+        : DEFAULT_SETTINGS.followBall,
     mobileSwingMode: obj.mobileSwingMode === 'motion' ? 'motion' : 'touch',
     mouseSensitivity:
       typeof obj.mouseSensitivity === 'number' &&

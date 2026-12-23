@@ -129,6 +129,8 @@ export class MotionSwingInput {
   private forwardOffset = PUTTER_ADDRESS_OFFSET;
   private lateralOffset = 0;
   private faceTwistRad = 0;
+  private readonly viewerAnchorPos: Vec3Tuple = [0, 0, 0];
+  private hasViewerAnchor = false;
   private listenersAttached = false;
 
   // Reusable scratch math objects (zero per-frame allocations)
@@ -248,20 +250,41 @@ export class MotionSwingInput {
     return this.scratchQCam;
   }
 
+  /**
+   * Returns the live putting yaw (radians) matching the phone's horizontal
+   * screen axis (`-camRight` for right-handed, `+camRight` for left-handed,
+   * flipped when `stanceFlipRad !== 0`) so the putter face always faces
+   * horizontally from the phone's perspective!
+   */
+  getEffectiveAimYaw(aimYawRad: number): number {
+    if (!this.hasOrientation) return aimYawRad;
+    const qCam = this.computeAlignedCameraQuat(aimYawRad);
+    this.scratchCamRight.set(1, 0, 0).applyQuaternion(qCam);
+    const flipSign = this.stanceFlipRad === 0 ? 1 : -1;
+    const puttSide = (this.handedness === 'right' ? -1 : 1) * flipSign;
+    const hx = this.scratchCamRight.x * puttSide;
+    const hz = this.scratchCamRight.z * puttSide;
+    if (hx * hx + hz * hz < 1e-6) {
+      return aimYawRad;
+    }
+    return Math.atan2(-hx, -hz);
+  }
+
   setArmed(armed: boolean): void {
     if (armed && !this.armed) {
       const qCam = this.computeAlignedCameraQuat(this.lastAimYawRad);
+      const effectiveYaw = this.getEffectiveAimYaw(this.lastAimYawRad);
       this.armRearLens.set(0, 0, -1).applyQuaternion(qCam);
       this.armScreenRight.set(1, 0, 0).applyQuaternion(qCam);
       this.armAimFwd.set(
-        -Math.sin(this.lastAimYawRad),
+        -Math.sin(effectiveYaw),
         0,
-        -Math.cos(this.lastAimYawRad)
+        -Math.cos(effectiveYaw)
       );
       this.armAimRight.set(
-        Math.cos(this.lastAimYawRad),
+        Math.cos(effectiveYaw),
         0,
-        -Math.sin(this.lastAimYawRad)
+        -Math.sin(effectiveYaw)
       );
 
       this.pendulumForwardMeters = 0;
@@ -454,16 +477,27 @@ export class MotionSwingInput {
     this.handedness = settings.handedness;
     this.lastAimYawRad = aimYawRad;
 
+    const effectiveYaw = this.getEffectiveAimYaw(aimYawRad);
+
+    // Anchor putter to the viewer's standing spot so follow-through & idle club
+    // stay with the viewer instead of chasing the rolling ball down the green!
+    if (ballAtRest || !this.hasViewerAnchor) {
+      this.viewerAnchorPos[0] = ballPos[0];
+      this.viewerAnchorPos[1] = ballPos[1];
+      this.viewerAnchorPos[2] = ballPos[2];
+      this.hasViewerAnchor = true;
+    }
+
     if (this.followThroughTimer > 0) {
       this.followThroughTimer = Math.max(0, this.followThroughTimer - dt);
       updatePutterStateFromLocalSwing(
         putterOut,
-        ballPos,
-        aimYawRad,
+        this.viewerAnchorPos,
+        effectiveYaw,
         {
           forwardOffset: this.forwardOffset,
           lateralOffset: this.lateralOffset,
-          faceTwistRad: this.faceTwistRad,
+          faceTwistRad: 0,
           armed: false,
           visible: true,
         },
@@ -475,8 +509,24 @@ export class MotionSwingInput {
 
     if (!ballAtRest) {
       this.armed = false;
+      const damp = 1 - Math.exp(-8 * dt);
+      this.forwardOffset += (PUTTER_ADDRESS_OFFSET - this.forwardOffset) * damp;
+      this.lateralOffset *= 1 - damp;
+      updatePutterStateFromLocalSwing(
+        putterOut,
+        this.viewerAnchorPos,
+        effectiveYaw,
+        {
+          forwardOffset: this.forwardOffset,
+          lateralOffset: this.lateralOffset,
+          faceTwistRad: 0,
+          armed: false,
+          visible: true,
+        },
+        dt,
+        0.3
+      );
       putterOut.active = false;
-      putterOut.visible = false;
       return;
     }
 
@@ -494,30 +544,25 @@ export class MotionSwingInput {
         Math.min(0.45, -0.18 + swingDisp)
       );
 
-      // Compute gentle face twist & lateral heel/toe drift in world space relative to armed pose
+      // Compute gentle lateral heel/toe drift in world space relative to armed pose;
+      // clubface orientation tracks the phone's live horizontal rotation 1:1 via `effectiveYaw`!
       const qCam = this.computeAlignedCameraQuat(aimYawRad);
       this.scratchRearLens.set(0, 0, -1).applyQuaternion(qCam);
-      this.scratchCamRight.set(1, 0, 0).applyQuaternion(qCam);
 
       const latDisp =
         (this.scratchRearLens.x - this.armRearLens.x) * this.armAimRight.x +
         (this.scratchRearLens.z - this.armRearLens.z) * this.armAimRight.z;
       this.lateralOffset = Math.max(-0.06, Math.min(0.06, latDisp * 0.14));
-
-      // Horizontal twist between current screen-right and armed screen-right around world Y
-      const twistCrossY =
-        this.armScreenRight.z * this.scratchCamRight.x -
-        this.armScreenRight.x * this.scratchCamRight.z;
-      this.faceTwistRad = Math.max(-0.3, Math.min(0.3, twistCrossY * 0.5));
+      this.faceTwistRad = 0;
 
       updatePutterStateFromLocalSwing(
         putterOut,
         ballPos,
-        aimYawRad,
+        effectiveYaw,
         {
           forwardOffset: this.forwardOffset,
           lateralOffset: this.lateralOffset,
-          faceTwistRad: this.faceTwistRad,
+          faceTwistRad: 0,
           armed: true,
           visible: true,
         },
@@ -528,16 +573,16 @@ export class MotionSwingInput {
       const damp = 1 - Math.exp(-12 * dt);
       this.forwardOffset += (PUTTER_ADDRESS_OFFSET - this.forwardOffset) * damp;
       this.lateralOffset *= 1 - damp;
-      this.faceTwistRad *= 1 - damp;
+      this.faceTwistRad = 0;
 
       updatePutterStateFromLocalSwing(
         putterOut,
         ballPos,
-        aimYawRad,
+        effectiveYaw,
         {
           forwardOffset: this.forwardOffset,
           lateralOffset: this.lateralOffset,
-          faceTwistRad: this.faceTwistRad,
+          faceTwistRad: 0,
           armed: false,
           visible: true,
         },

@@ -914,6 +914,8 @@ select optgroup {
   touch-action: none;
   user-select: none;
   -webkit-user-select: none;
+  -webkit-touch-callout: none;
+  -webkit-tap-highlight-color: transparent;
 }
 
 .touch-putt-pad.armed {
@@ -957,6 +959,10 @@ select optgroup {
   font-size: 13px;
   letter-spacing: 0.04em;
   touch-action: none;
+  user-select: none;
+  -webkit-user-select: none;
+  -webkit-touch-callout: none;
+  -webkit-tap-highlight-color: transparent;
 }
 
 .motion-arm-btn.armed {

@@ -691,6 +691,7 @@ export class DomUiController {
       </div>
     `;
 
+    const followBall = state.settings.followBall;
     const mobileMotionControls = `
       <div class="magic-window-hud" data-key="magic-window-hud">
         ${
@@ -698,16 +699,23 @@ export class DomUiController {
             ? `<button class="primary-btn magic-perm-btn" data-action="enable-motion">Enable Phone Motion Sensors</button>`
             : p.motionPermission === 'denied' || p.motionPermission === 'unsupported'
               ? `<div class="roam-hint">Motion sensors unavailable — switch to Touch Mode below.</div>`
-              : `<button id="motion-arm-btn" class="motion-arm-btn ${p.armed ? 'armed' : ''}">
-                   ${
-                     p.armed
-                       ? 'ARMED — SWING TOWARD HOLE'
-                       : 'HOLD TO ARM • TILT UP TO LOOK AT HOLE'
-                   }
-                 </button>`
+              : p.magicAwayFromBall && !followBall && p.ballAtRest && !p.sunk
+                ? `<button class="primary-btn motion-arm-btn" data-action="magic-go-to-ball">📍 GO TO BALL</button>`
+                : !p.ballAtRest && !followBall
+                  ? `<button class="motion-arm-btn" data-action="toggle-follow-ball">🎯 FOLLOW BALL</button>`
+                  : `<button id="motion-arm-btn" class="motion-arm-btn ${p.armed ? 'armed' : ''}">
+                       ${
+                         p.armed
+                           ? 'ARMED — SWING TOWARD HOLE'
+                           : p.ballAtRest
+                             ? 'HOLD TO ARM • TILT UP TO LOOK AT HOLE'
+                             : 'FOLLOWING BALL…'
+                       }
+                     </button>`
         }
         <div class="magic-top-strip">
           <span class="stroke-badge">Strokes: <strong>${p.strokes}</strong></span>
+          <button class="chip-btn ${followBall ? 'chip-accent' : ''}" data-action="toggle-follow-ball">${followBall ? 'Follow: On' : 'Follow: Off'}</button>
           <button class="chip-btn" data-action="aim-left">◀ Aim</button>
           <button class="chip-btn" data-action="aim-right">Aim ▶</button>
           <button class="chip-btn" data-action="flip-motion-side">Flip L/R</button>
@@ -1214,6 +1222,11 @@ export class DomUiController {
           <span>Fade blocking terrain &amp; structures between camera and ball</span>
         </label>
 
+        <label class="checkbox-row">
+          <input id="setting-follow-ball" type="checkbox" ${s.followBall ? 'checked' : ''} />
+          <span>Follow ball after putting</span>
+        </label>
+
         <div class="divider"></div>
 
         <h2 class="panel-subtitle">Player Customization</h2>
@@ -1502,6 +1515,12 @@ export class DomUiController {
         return;
       case 'flip-motion-side':
         handlers.flipMotionSide?.();
+        return;
+      case 'toggle-follow-ball':
+        handlers.updateSettings?.({ followBall: !state.settings.followBall });
+        return;
+      case 'magic-go-to-ball':
+        handlers.magicGoToBall?.();
         return;
       case 'quick-voice':
         if (state.voice.connected) {
@@ -1818,6 +1837,11 @@ export class DomUiController {
           occlusionFade: (el as HTMLInputElement).checked,
         });
         return;
+      case 'setting-follow-ball':
+        handlers.updateSettings?.({
+          followBall: (el as HTMLInputElement).checked,
+        });
+        return;
       case 'setting-locomotion':
         handlers.updateSettings?.({
           locomotionMode: (el as HTMLSelectElement).value as
@@ -1856,11 +1880,23 @@ export class DomUiController {
   private readonly onTouchStart = (e: TouchEvent): void => {
     const target = e.target as HTMLElement | null;
     const touchPad = target?.closest<HTMLElement>('#touch-putt-pad');
-    if (!touchPad) return;
-    e.preventDefault();
-    const t = e.changedTouches[0];
-    if (t) {
-      this.store.getHandlers().beginTouchPadSwing?.(t, touchPad);
+    if (touchPad) {
+      e.preventDefault();
+      const t = e.changedTouches[0];
+      if (t) {
+        this.store.getHandlers().beginTouchPadSwing?.(t, touchPad);
+      }
+      return;
+    }
+
+    // Prevent iOS Safari long-press text selection / callout on the Magic Window hold button
+    const motionArmBtn = target?.closest<HTMLElement>('#motion-arm-btn');
+    if (motionArmBtn) {
+      e.preventDefault();
+      if (!this.motionArmPointerDown) {
+        this.motionArmPointerDown = true;
+        this.store.getHandlers().setMotionArmed?.(true);
+      }
     }
   };
 
@@ -1869,14 +1905,23 @@ export class DomUiController {
     const motionArmBtn = target?.closest<HTMLElement>('#motion-arm-btn');
     if (!motionArmBtn) return;
     e.preventDefault();
-    this.motionArmPointerDown = true;
-    this.store.getHandlers().setMotionArmed?.(true);
+    if (!this.motionArmPointerDown) {
+      this.motionArmPointerDown = true;
+      this.store.getHandlers().setMotionArmed?.(true);
+    }
   };
 
   private readonly onPointerEnd = (): void => {
     if (!this.motionArmPointerDown) return;
     this.motionArmPointerDown = false;
     this.store.getHandlers().setMotionArmed?.(false);
+  };
+
+  private readonly onContextOrSelectStart = (e: Event): void => {
+    const target = e.target as HTMLElement | null;
+    if (target?.closest('#motion-arm-btn, #touch-putt-pad')) {
+      e.preventDefault();
+    }
   };
 
   private attachDelegatedEvents(): void {
@@ -1887,8 +1932,12 @@ export class DomUiController {
       passive: false,
     });
     this.root.addEventListener('pointerdown', this.onPointerDown);
+    this.root.addEventListener('contextmenu', this.onContextOrSelectStart);
+    this.root.addEventListener('selectstart', this.onContextOrSelectStart);
     window.addEventListener('pointerup', this.onPointerEnd);
     window.addEventListener('pointercancel', this.onPointerEnd);
+    window.addEventListener('touchend', this.onPointerEnd);
+    window.addEventListener('touchcancel', this.onPointerEnd);
   }
 
   dispose(): void {
@@ -1899,8 +1948,12 @@ export class DomUiController {
     this.root.removeEventListener('change', this.onChange);
     this.root.removeEventListener('touchstart', this.onTouchStart);
     this.root.removeEventListener('pointerdown', this.onPointerDown);
+    this.root.removeEventListener('contextmenu', this.onContextOrSelectStart);
+    this.root.removeEventListener('selectstart', this.onContextOrSelectStart);
     window.removeEventListener('pointerup', this.onPointerEnd);
     window.removeEventListener('pointercancel', this.onPointerEnd);
+    window.removeEventListener('touchend', this.onPointerEnd);
+    window.removeEventListener('touchcancel', this.onPointerEnd);
     this.lastRenderedHtml = '';
     morphHtml(this.root, '');
   }

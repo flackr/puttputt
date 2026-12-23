@@ -290,6 +290,37 @@ async function boot(): Promise<void> {
     aimYawRad = computeAimYawToward(localBall.position, bestCup.position);
   };
 
+  // Stationary viewer anchor used when Appearance -> "Follow ball after putting" is off
+  // (holds the shot origin across Desktop, Mobile Touch, and Magic Window)
+  const shotViewerPos: Vec3Tuple = [
+    localBall.position[0],
+    localBall.position[1],
+    localBall.position[2],
+  ];
+  let shotViewerInitialized = false;
+
+  const spectateAnchorPos: Vec3Tuple = [0, 0, 0];
+  let spectateAnchorClientId: string | null = null;
+  let spectateAnchorInitialized = false;
+  const spectateBallStateScratch = {
+    pos: [0, 0, 0] as Vec3Tuple,
+    moving: false,
+    sunk: false,
+  };
+
+  const snapShotViewerToBall = (alignCup = false): void => {
+    shotViewerPos[0] = localBall.position[0];
+    shotViewerPos[1] = localBall.position[1];
+    shotViewerPos[2] = localBall.position[2];
+    shotViewerInitialized = true;
+    if (store.getState().putting.magicAwayFromBall) {
+      store.updatePutting({ magicAwayFromBall: false });
+    }
+    if (alignCup) {
+      alignAimToNearestCup();
+    }
+  };
+
   // Putting & match keyboard shortcuts (A/D aim, R align cup, T reset tee, P place, Hold Tab scores, V overview)
   const puttKeys = new Set<string>();
   let tabOpenedScorecard = false;
@@ -438,6 +469,7 @@ async function boot(): Promise<void> {
     xrPutter.triggerTurnHaptic();
     vrWristMenu.showTurnNotification(3.2);
     alignAimToNearestCup();
+    snapShotViewerToBall(false);
     cameraRig.resetSpectateOrbit();
     if (!sceneRenderer.isInXr()) {
       store.updatePutting({ active: true });
@@ -759,6 +791,7 @@ async function boot(): Promise<void> {
     }
     if (shouldAlignAim && !localBall.sunk) {
       alignAimToNearestCup();
+      snapShotViewerToBall(false);
     }
   };
 
@@ -1262,6 +1295,7 @@ async function boot(): Promise<void> {
           store.getState().match.isLocalTurn
         ) {
           alignAimToNearestCup();
+          snapShotViewerToBall(false);
         }
         store.updatePutting({
           strokes: localBall.strokes,
@@ -1311,8 +1345,16 @@ async function boot(): Promise<void> {
           commitOrDeferLocalBall(false, false);
         }
       } else if (ev.type === 'rest') {
-        // In Turn-Based mode, don't jerk aim/camera back onto our ball if the turn is handing off
-        if (store.getState().match.mode !== 'turn_based') {
+        // In Turn-Based mode, don't jerk aim/camera back onto our ball if the turn is handing off.
+        // In Magic Window stay-put mode, wait until the player taps "Go to Ball" so we don't
+        // abruptly rotate their view while they are watching their ball finish rolling.
+        const stRest = store.getState();
+        const inMagicStayPut =
+          !sceneRenderer.isInXr() &&
+          stRest.platform === 'mobile' &&
+          stRest.settings.mobileSwingMode === 'motion' &&
+          !stRest.settings.followBall;
+        if (stRest.match.mode !== 'turn_based' && !inMagicStayPut) {
           alignAimToNearestCup();
         }
         store.updatePutting({
@@ -1430,6 +1472,9 @@ async function boot(): Promise<void> {
     ballVisual.clearTrail();
     resetCameraOcclusion();
     alignAimToNearestCup();
+    snapShotViewerToBall(false);
+    spectateAnchorInitialized = false;
+    spectateAnchorClientId = null;
     if (!options.preserveCamera) {
       cameraRig.snapToHoleTee(activeHole.tee.position, aimYawRad);
       if (sceneRenderer.isInXr()) {
@@ -1562,29 +1607,43 @@ async function boot(): Promise<void> {
   sceneRenderer.scene.add(vrBoard.mesh);
 
   const spectateBallScratch: Vec3Tuple = [0, 0, 0];
-  const resolveSpectatedBallPosition = (
+  const resolveSpectatedBallState = (
     targetClientId: string | null,
-    out: Vec3Tuple
-  ): Vec3Tuple => {
+    out: { pos: Vec3Tuple; moving: boolean; sunk: boolean }
+  ): { pos: Vec3Tuple; moving: boolean; sunk: boolean } => {
     if (targetClientId) {
-      const remote = remoteBalls.getRemoteBallPositions().get(targetClientId);
-      if (remote) {
-        out[0] = remote.pos[0];
-        out[1] = remote.pos[1];
-        out[2] = remote.pos[2];
+      if (remoteBalls.readRemoteBallState(targetClientId, out)) {
         return out;
       }
       const committed = latestRoomSnapshot?.committedBalls[targetClientId];
       if (committed && committed.holeIndex === activeHoleIndex) {
-        out[0] = committed.position[0];
-        out[1] = committed.position[1];
-        out[2] = committed.position[2];
+        out.pos[0] = committed.position[0];
+        out.pos[1] = committed.position[1];
+        out.pos[2] = committed.position[2];
+        out.moving = false;
+        out.sunk = committed.sunk;
         return out;
       }
     }
-    out[0] = activeHole.tee.position[0];
-    out[1] = activeHole.tee.position[1] + BALL_RADIUS + 0.001;
-    out[2] = activeHole.tee.position[2];
+    out.pos[0] = activeHole.tee.position[0];
+    out.pos[1] = activeHole.tee.position[1] + BALL_RADIUS + 0.001;
+    out.pos[2] = activeHole.tee.position[2];
+    out.moving = false;
+    out.sunk = false;
+    return out;
+  };
+
+  const resolveSpectatedBallPosition = (
+    targetClientId: string | null,
+    out: Vec3Tuple
+  ): Vec3Tuple => {
+    spectateBallStateScratch.pos[0] = out[0];
+    spectateBallStateScratch.pos[1] = out[1];
+    spectateBallStateScratch.pos[2] = out[2];
+    resolveSpectatedBallState(targetClientId, spectateBallStateScratch);
+    out[0] = spectateBallStateScratch.pos[0];
+    out[1] = spectateBallStateScratch.pos[1];
+    out[2] = spectateBallStateScratch.pos[2];
     return out;
   };
 
@@ -1685,6 +1744,7 @@ async function boot(): Promise<void> {
     ballVisual.clearTrail();
     resetCameraOcclusion();
     alignAimToNearestCup();
+    snapShotViewerToBall(false);
     if (enterPlaytest && store.getState().mode === 'designer') {
       designerEngine.setPlaytesting(true);
       cameraRig.setDesignerOrbitMode(false);
@@ -2197,6 +2257,7 @@ async function boot(): Promise<void> {
         lastSyncedCommittedStrokeId = restoredBall.lastStrokeId;
         ballVisual.clearTrail();
         alignAimToNearestCup();
+        snapShotViewerToBall(false);
         store.updatePutting({
           strokes: restoredStrokes,
           sunk: restoredSunk,
@@ -2901,6 +2962,7 @@ async function boot(): Promise<void> {
       store.setMenuCollapsed(true);
       store.updatePutting({ active: true });
       alignAimToNearestCup();
+      snapShotViewerToBall(false);
       syncPuttingDrivers(true);
     },
 
@@ -2908,6 +2970,7 @@ async function boot(): Promise<void> {
       physics.resetBall(LOCAL_BALL_ID, activeHole.tee.position, true);
       ballVisual.clearTrail();
       alignAimToNearestCup();
+      snapShotViewerToBall(false);
       store.updatePutting({
         strokes: 0,
         ballAtRest: true,
@@ -2977,6 +3040,10 @@ async function boot(): Promise<void> {
 
     flipMotionSide() {
       motionSwing.flipStanceSide();
+    },
+
+    magicGoToBall() {
+      snapShotViewerToBall(true);
     },
 
     beginTouchPadSwing(touch, padEl) {
@@ -3535,6 +3602,9 @@ async function boot(): Promise<void> {
         ballColor: next.ballColor,
         handedness: next.handedness,
       });
+      if (partial.mobileSwingMode === 'motion' || partial.followBall === true) {
+        snapShotViewerToBall(false);
+      }
       if (store.getState().putting.active) {
         syncPuttingDrivers(true);
       }
@@ -3670,6 +3740,48 @@ async function boot(): Promise<void> {
       activeHole.movingObstacles.update(liveObstacleSec);
     }
 
+    const followBallSetting = currentState.settings.followBall;
+    const useMagic =
+      !presenting &&
+      currentState.putting.active &&
+      currentState.platform === 'mobile' &&
+      currentState.settings.mobileSwingMode === 'motion';
+
+    let magicAwayFromBall = currentState.putting.magicAwayFromBall;
+    if (!shotViewerInitialized) {
+      shotViewerPos[0] = localBall.position[0];
+      shotViewerPos[1] = localBall.position[1];
+      shotViewerPos[2] = localBall.position[2];
+      shotViewerInitialized = true;
+      magicAwayFromBall = false;
+    } else if (useMagic) {
+      if (followBallSetting) {
+        shotViewerPos[0] = localBall.position[0];
+        shotViewerPos[1] = localBall.position[1];
+        shotViewerPos[2] = localBall.position[2];
+        magicAwayFromBall = false;
+      } else {
+        const dx = localBall.position[0] - shotViewerPos[0];
+        const dy = localBall.position[1] - shotViewerPos[1];
+        const dz = localBall.position[2] - shotViewerPos[2];
+        magicAwayFromBall = dx * dx + dy * dy + dz * dz > 0.15 * 0.15;
+      }
+    } else {
+      // Desktop / Mobile Touch: anchor tracks ball while at rest (not sunk), and freezes
+      // at the shot spot while rolling or after sinking when Follow Ball is off.
+      if (followBallSetting || (localBall.atRest && !localBall.sunk)) {
+        shotViewerPos[0] = localBall.position[0];
+        shotViewerPos[1] = localBall.position[1];
+        shotViewerPos[2] = localBall.position[2];
+      }
+      magicAwayFromBall = false;
+    }
+    if (magicAwayFromBall !== currentState.putting.magicAwayFromBall) {
+      store.updatePutting({ magicAwayFromBall });
+    }
+    const magicTargetPos =
+      useMagic && !followBallSetting ? shotViewerPos : localBall.position;
+
     const isTurnBased = currentState.match.mode === 'turn_based';
     const ballReadyToPutt = isTurnBased
       ? !physics.hasMovingBalls()
@@ -3679,6 +3791,7 @@ async function boot(): Promise<void> {
       !committingLocalShot &&
       pendingLocalCommit === null &&
       ballReadyToPutt &&
+      !(useMagic && !followBallSetting && magicAwayFromBall) &&
       (currentState.match.phase === 'clubhouse' || currentState.match.canPutt);
 
     // 1. Update active physical putter driver (VR, Desktop Mouse, Mobile Touch, or Magic Window Motion)
@@ -3777,12 +3890,19 @@ async function boot(): Promise<void> {
           if (currentState.settings.mobileSwingMode === 'motion') {
             motionSwing.update(
               putterState,
-              localBall.position,
+              magicTargetPos,
               false,
               aimYawRad,
               currentState.settings,
               dt
             );
+            if (
+              currentState.match.phase === 'playing' &&
+              !currentState.match.canPutt &&
+              localBall.atRest
+            ) {
+              putterState.visible = false;
+            }
           } else {
             touchSwing.update(putterState, localBall.position, false, aimYawRad, dt);
           }
@@ -3804,7 +3924,7 @@ async function boot(): Promise<void> {
         if (currentState.settings.mobileSwingMode === 'motion') {
           motionSwing.update(
             putterState,
-            localBall.position,
+            magicTargetPos,
             localBall.atRest,
             aimYawRad,
             currentState.settings,
@@ -3894,6 +4014,10 @@ async function boot(): Promise<void> {
       localBall.inPlay = showLocalBall;
     }
 
+    const effectiveAimYaw = useMagic
+      ? motionSwing.getEffectiveAimYaw(aimYawRad)
+      : aimYawRad;
+
     const showAimGuide =
       localBallPlaced &&
       currentState.putting.active &&
@@ -3905,15 +4029,10 @@ async function boot(): Promise<void> {
     ballVisual.update(
       localBall,
       dt,
-      showAimGuide ? aimYawRad : null,
+      showAimGuide ? effectiveAimYaw : null,
       activeHole.cups,
       sampleGround
     );
-    const useMagic =
-      !presenting &&
-      currentState.putting.active &&
-      currentState.platform === 'mobile' &&
-      currentState.settings.mobileSwingMode === 'motion';
     // Show full shaft + grip in VR (held in hand); show clean unobstructed putter head only on flat screens
     putterVisual.sync(putterState, shaftLengthMeters, !presenting);
 
@@ -3958,10 +4077,25 @@ async function boot(): Promise<void> {
         ? (puttSim.getTurnPlaybackShooterId() ??
           currentState.match.spectateTargetClientId)
         : currentState.match.spectateTargetClientId;
-      const targetPos = resolveSpectatedBallPosition(
+      const targetState = resolveSpectatedBallState(
         spectateId,
-        spectateBallScratch
+        spectateBallStateScratch
       );
+      const targetPos = targetState.pos;
+      const targetMoving = targetState.moving || turnPlaybackActive;
+      const targetSunk = targetState.sunk;
+      if (
+        !spectateAnchorInitialized ||
+        spectateId !== spectateAnchorClientId ||
+        followBallSetting ||
+        (!targetMoving && !targetSunk)
+      ) {
+        spectateAnchorPos[0] = targetPos[0];
+        spectateAnchorPos[1] = targetPos[1];
+        spectateAnchorPos[2] = targetPos[2];
+        spectateAnchorClientId = spectateId;
+        spectateAnchorInitialized = true;
+      }
       const cupPos = activeHole.cups[0]?.position ?? activeHole.tee.position;
       const isOverview = currentState.match.spectateView === 'overview';
       cameraRig.updateSpectateCamera(
@@ -3969,7 +4103,10 @@ async function boot(): Promise<void> {
         targetPos,
         cupPos,
         activeHole.bounds,
-        isOverview
+        isOverview,
+        followBallSetting,
+        spectateAnchorPos,
+        targetMoving || targetSunk
       );
       // Keep obstructing structures & elevated terrain smoothly faded whenever
       // occlusion fade is enabled (even while ball is rolling or spectating!)
@@ -3993,9 +4130,12 @@ async function boot(): Promise<void> {
       cameraRig.updatePuttingCamera(
         dt,
         localBall.position,
-        aimYawRad,
+        effectiveAimYaw,
         localBall.atRest,
-        useMagic ? motionSwing.getMagicWindowPose(aimYawRad, magicPose) : undefined
+        useMagic ? motionSwing.getMagicWindowPose(aimYawRad, magicPose) : undefined,
+        followBallSetting,
+        shotViewerPos,
+        useMagic ? magicAwayFromBall : !followBallSetting && localBall.sunk
       );
       // Keep obstructing structures & elevated greens smoothly faded whenever
       // occlusion fade is enabled in non-free-look putting (both aiming & rolling!)

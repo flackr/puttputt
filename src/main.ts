@@ -70,6 +70,7 @@ import {
   evaluateSimulationDesync,
   type CompletedStrokeAudit,
 } from './multiplayer/putt-simulator.ts';
+import { enumerateAudioInputDevices } from './multiplayer/audio-input.ts';
 import { SpatialVoiceController } from './multiplayer/spatial-voice.ts';
 import {
   RoomStateSync,
@@ -2010,6 +2011,7 @@ async function boot(): Promise<void> {
   let unsubPuttEvents: (() => void) | null = null;
   let unsubVoice: (() => void) | null = null;
   let unsubVoiceSpeaking: (() => void) | null = null;
+  let unsubVoiceLevel: (() => void) | null = null;
 
   const resolveCourseById = (courseId: string): CourseDefinition | null => {
     return getBuiltinCourseById(courseId) ?? loadSavedCustomCourse(courseId);
@@ -2447,6 +2449,8 @@ async function boot(): Promise<void> {
     unsubVoice = null;
     unsubVoiceSpeaking?.();
     unsubVoiceSpeaking = null;
+    unsubVoiceLevel?.();
+    unsubVoiceLevel = null;
     spatialVoice?.dispose();
     spatialVoice = null;
     stateSync?.dispose();
@@ -2553,6 +2557,9 @@ async function boot(): Promise<void> {
     });
     unsubVoiceSpeaking = spatialVoice.onSpeakingChange((localSpeaking, peers) => {
       domUi.updateSpeakingIndicators(room.clientId, localSpeaking, peers);
+    });
+    unsubVoiceLevel = spatialVoice.onLevel((rms, speaking) => {
+      domUi.updateVoiceInputMeter(rms, speaking);
     });
   };
 
@@ -3363,17 +3370,36 @@ async function boot(): Promise<void> {
 
     async connectVoice(receiveOnly = false) {
       if (!spatialVoice) return;
+      const s = store.getState().settings;
       try {
         await spatialVoice.connect({
           receiveOnly,
-          masterVolume: store.getState().settings.voiceMasterVolume,
+          mode: s.voiceMode,
+          vadThreshold: s.voiceVadThreshold,
+          masterVolume: s.voiceMasterVolume,
+          audioInputId: s.voiceAudioInputId,
+          echoCancellation: s.voiceEchoCancellation,
+          noiseSuppression: s.voiceNoiseSuppression,
+          autoGainControl: s.voiceAutoGainControl,
         });
-        if (!receiveOnly && spatialVoice.getSnapshot().receiveOnly) {
+        void refreshAudioDevices();
+        const snap = spatialVoice.getSnapshot();
+        if (!receiveOnly && snap.receiveOnly) {
           store.setStatusBanner({
             kind: 'info',
             text: sceneRenderer.isInXr()
               ? 'Connected in Listen-Only mode — Exit VR to allow microphone permission in the browser.'
               : 'Connected in Listen-Only mode (microphone permission not granted).',
+          });
+        } else if (!receiveOnly && snap.activeMicFallback) {
+          store.setStatusBanner({
+            kind: 'info',
+            text: `Saved microphone unavailable — using ${snap.activeMicLabel || 'System Default'}.`,
+          });
+        } else if (!receiveOnly && snap.activeMicMismatch) {
+          store.setStatusBanner({
+            kind: 'info',
+            text: `OS/browser routed audio to ${snap.activeMicLabel || 'System Default'} instead of the selected mic.`,
           });
         }
       } catch (err) {
@@ -3477,6 +3503,33 @@ async function boot(): Promise<void> {
       ballVisual.setColor(next.ballColor);
       spatialVoice?.setMasterVolume(next.voiceMasterVolume);
       spatialVoice?.setSpatialMode(next.spatialVoiceMode);
+      if (partial.voiceMode !== undefined) {
+        spatialVoice?.setMode(next.voiceMode);
+      }
+      if (partial.voiceVadThreshold !== undefined) {
+        spatialVoice?.setVadThreshold(next.voiceVadThreshold);
+      }
+      if (
+        partial.voiceAudioInputId !== undefined ||
+        partial.voiceEchoCancellation !== undefined ||
+        partial.voiceNoiseSuppression !== undefined ||
+        partial.voiceAutoGainControl !== undefined
+      ) {
+        void spatialVoice
+          ?.applyAudioInputSettings({
+            mode: next.voiceMode,
+            vadThreshold: next.voiceVadThreshold,
+            masterVolume: next.voiceMasterVolume,
+            audioInputId: next.voiceAudioInputId,
+            echoCancellation: next.voiceEchoCancellation,
+            noiseSuppression: next.voiceNoiseSuppression,
+            autoGainControl: next.voiceAutoGainControl,
+          })
+          .then(() => refreshAudioDevices())
+          .catch(() => {
+            // Error is already surfaced on spatialVoice snapshot
+          });
+      }
       stateSync?.patchLocalPlayer({
         avatarColor: next.avatarColor,
         ballColor: next.ballColor,
@@ -3486,7 +3539,26 @@ async function boot(): Promise<void> {
         syncPuttingDrivers(true);
       }
     },
+
+    async refreshAudioDevices() {
+      await refreshAudioDevices();
+    },
   });
+
+  async function refreshAudioDevices(): Promise<void> {
+    const devices = await enumerateAudioInputDevices();
+    store.setAudioInputDevices(devices);
+  }
+  void refreshAudioDevices();
+  if (
+    typeof navigator !== 'undefined' &&
+    navigator.mediaDevices &&
+    typeof navigator.mediaDevices.addEventListener === 'function'
+  ) {
+    navigator.mediaDevices.addEventListener('devicechange', () => {
+      void refreshAudioDevices();
+    });
+  }
 
   // Check WebXR capability
   const xrSupported = await sceneRenderer.isXrSupported();

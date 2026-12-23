@@ -1,4 +1,8 @@
 import type { SpatialVoiceMode, Vec3Tuple } from '../core/types.ts';
+import {
+  acquireAudioInputStream,
+  type AcquiredAudioInput,
+} from './audio-input.ts';
 import type {
   LobbyRoomLike,
   PeerAudioSettings,
@@ -18,6 +22,20 @@ export interface SpatialVoiceSnapshot {
   masterVolume: number;
   participants: VoicePeerState[];
   lastError: string | null;
+  activeMicLabel: string;
+  activeMicFallback: boolean;
+  activeMicMismatch: boolean;
+}
+
+export interface VoiceConnectSettings {
+  receiveOnly?: boolean;
+  mode?: VoiceTransmissionMode;
+  masterVolume?: number;
+  vadThreshold?: number;
+  audioInputId?: string;
+  echoCancellation?: boolean;
+  noiseSuppression?: boolean;
+  autoGainControl?: boolean;
 }
 
 /**
@@ -38,11 +56,18 @@ export class SpatialVoiceController {
   private inputLevel = 0;
   private speaking = false;
   private lastError: string | null = null;
+  private ownedAudioStream: MediaStream | null = null;
+  private activeMicLabel = '';
+  private activeMicFallback = false;
+  private activeMicMismatch = false;
   private participants: VoicePeerState[] = [];
   private lastUiSignature = '';
   private lastSpeakingSignature = '';
   private lastSpatialTickMs = 0;
   private readonly spatialTickIntervalMs = 33; // ~30 Hz spatial coordinate updates
+  private readonly levelListeners = new Set<
+    (rms: number, speaking: boolean) => void
+  >();
   /**
    * Maximum virtual distance (meters) clamped for inverse-distance spatial
    * attenuation. Preserves exact 3D stereo direction while guaranteeing a ~31%
@@ -73,6 +98,9 @@ export class SpatialVoiceController {
       }),
       this.voice.on('level', (rms, isSpeaking) => {
         this.inputLevel = rms;
+        for (const listener of this.levelListeners) {
+          listener(rms, isSpeaking);
+        }
         if (isSpeaking !== this.speaking) {
           this.speaking = isSpeaking;
           this.emitSpeakingIfChanged();
@@ -102,6 +130,13 @@ export class SpatialVoiceController {
     };
   }
 
+  onLevel(listener: (rms: number, speaking: boolean) => void): () => void {
+    this.levelListeners.add(listener);
+    return () => {
+      this.levelListeners.delete(listener);
+    };
+  }
+
   getParticipants(): VoicePeerState[] {
     return this.participants;
   }
@@ -122,6 +157,9 @@ export class SpatialVoiceController {
       masterVolume: this.voice.masterVolume,
       participants: this.participants,
       lastError: this.lastError,
+      activeMicLabel: this.activeMicLabel,
+      activeMicFallback: this.activeMicFallback,
+      activeMicMismatch: this.activeMicMismatch,
     };
   }
 
@@ -141,6 +179,9 @@ export class SpatialVoiceController {
       this.spatialMode,
       Math.round(this.voice.masterVolume * 100),
       this.lastError ?? '',
+      this.activeMicLabel,
+      this.activeMicFallback ? 1 : 0,
+      this.activeMicMismatch ? 1 : 0,
       peerSig,
     ].join('|');
   }
@@ -203,25 +244,71 @@ export class SpatialVoiceController {
     }
   }
 
-  async connect(options: {
-    receiveOnly?: boolean;
-    mode?: VoiceTransmissionMode;
-    masterVolume?: number;
-  } = {}): Promise<void> {
+  private releaseOwnedAudioStream(): void {
+    if (this.ownedAudioStream) {
+      for (const track of this.ownedAudioStream.getTracks()) {
+        track.stop();
+      }
+      this.ownedAudioStream = null;
+    }
+    this.activeMicLabel = '';
+    this.activeMicFallback = false;
+    this.activeMicMismatch = false;
+  }
+
+  async connect(options: VoiceConnectSettings = {}): Promise<void> {
     this.lastError = null;
     const wantReceiveOnly = Boolean(options.receiveOnly);
+    const vadThreshold = options.vadThreshold ?? 0.01;
+    const echoCancellation = options.echoCancellation ?? true;
+    const noiseSuppression = options.noiseSuppression ?? true;
+    const autoGainControl = options.autoGainControl ?? true;
+    const requestedDeviceId = (options.audioInputId || '').trim();
+
+    this.releaseOwnedAudioStream();
+
+    let acquired: AcquiredAudioInput | null = null;
     try {
+      if (
+        !wantReceiveOnly &&
+        typeof navigator !== 'undefined' &&
+        navigator.mediaDevices &&
+        typeof navigator.mediaDevices.getUserMedia === 'function'
+      ) {
+        acquired = await acquireAudioInputStream({
+          deviceId: requestedDeviceId || undefined,
+          echoCancellation,
+          noiseSuppression,
+          autoGainControl,
+        });
+        this.ownedAudioStream = acquired.stream;
+        this.activeMicLabel = acquired.activeLabel;
+        this.activeMicFallback = acquired.fellBackToDefault;
+        this.activeMicMismatch = acquired.deviceMismatch;
+      }
+
+      const audioConstraints: MediaTrackConstraints = {
+        echoCancellation,
+        noiseSuppression,
+        autoGainControl,
+        ...(requestedDeviceId
+          ? { deviceId: { exact: requestedDeviceId } }
+          : {}),
+      };
+
       await this.voice.connect({
         mode: options.mode ?? 'voice-activity',
-        vadThreshold: 0.02,
+        vadThreshold,
         vadHoldMs: 300,
         receiveOnly: wantReceiveOnly,
         masterVolume: options.masterVolume ?? 1.0,
+        ...(acquired ? { stream: acquired.stream } : { audioConstraints }),
       });
       this.receiveOnly = wantReceiveOnly;
       this.applySpatialConfig();
       this.emit();
     } catch (err) {
+      this.releaseOwnedAudioStream();
       if (!wantReceiveOnly) {
         // Automatic listen-only fallback if microphone permission is denied/unavailable
         try {
@@ -252,6 +339,7 @@ export class SpatialVoiceController {
 
   disconnect(): void {
     this.voice.disconnect();
+    this.releaseOwnedAudioStream();
     this.receiveOnly = false;
     this.speaking = false;
     this.inputLevel = 0;
@@ -268,8 +356,30 @@ export class SpatialVoiceController {
     this.emit();
   }
 
+  setVadThreshold(threshold: number): void {
+    this.voice.setVadConfig?.({ threshold });
+  }
+
   setPushToTalkActive(active: boolean): void {
     this.voice.setPushToTalkActive(active);
+  }
+
+  /**
+   * Re-acquires the active microphone stream when device selection or browser
+   * audio-processing toggles change mid-call.
+   */
+  async applyAudioInputSettings(options: VoiceConnectSettings): Promise<void> {
+    if (!this.voice.connected || this.receiveOnly) return;
+    const wasMuted = this.voice.muted;
+    this.voice.disconnect();
+    this.releaseOwnedAudioStream();
+    await this.connect({
+      ...options,
+      receiveOnly: false,
+    });
+    if (wasMuted && this.voice.connected && !this.receiveOnly) {
+      this.voice.setMuted(true);
+    }
   }
 
   setMasterVolume(volume: number): void {
@@ -353,7 +463,9 @@ export class SpatialVoiceController {
       unsub();
     }
     this.unsubs.length = 0;
+    this.releaseOwnedAudioStream();
     this.listeners.clear();
     this.speakingListeners.clear();
+    this.levelListeners.clear();
   }
 }

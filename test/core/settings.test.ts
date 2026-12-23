@@ -10,6 +10,8 @@ import { FixedStepLoop } from '../../src/core/loop.ts';
 import {
   DEFAULT_SETTINGS,
   loadSettings,
+  meterPercentToRms,
+  rmsToMeterPercent,
   sanitizeSettings,
   saveSettings,
   type StorageLike,
@@ -65,6 +67,12 @@ describe('Core loop and user settings', () => {
         ambientVolume: 0.3,
         musicVolume: 0.25,
         spatialVoiceMode: 'global',
+        voiceMode: 'open',
+        voiceVadThreshold: 0.008,
+        voiceAudioInputId: 'yeti-mic-id',
+        voiceEchoCancellation: false,
+        voiceNoiseSuppression: false,
+        voiceAutoGainControl: false,
       },
       storage
     );
@@ -81,6 +89,12 @@ describe('Core loop and user settings', () => {
     expect(loaded.ambientVolume).toBeCloseTo(0.3, 5);
     expect(loaded.musicVolume).toBeCloseTo(0.25, 5);
     expect(loaded.spatialVoiceMode).toBe('global');
+    expect(loaded.voiceMode).toBe('open');
+    expect(loaded.voiceVadThreshold).toBeCloseTo(0.008, 5);
+    expect(loaded.voiceAudioInputId).toBe('yeti-mic-id');
+    expect(loaded.voiceEchoCancellation).toBe(false);
+    expect(loaded.voiceNoiseSuppression).toBe(false);
+    expect(loaded.voiceAutoGainControl).toBe(false);
   });
 
   it('falls back safely on corrupted settings payloads', () => {
@@ -94,6 +108,10 @@ describe('Core loop and user settings', () => {
       ambientVolume: -4,
       musicVolume: Number.NaN,
       spatialVoiceMode: 'invalid',
+      voiceMode: 'push-to-talk',
+      voiceVadThreshold: -2,
+      voiceAudioInputId: 12345,
+      voiceEchoCancellation: 'no',
     });
     expect(cleaned.handedness).toBe('right');
     expect(cleaned.gripToPutt).toBe(false);
@@ -104,6 +122,12 @@ describe('Core loop and user settings', () => {
     expect(cleaned.ambientVolume).toBe(0);
     expect(cleaned.musicVolume).toBe(DEFAULT_SETTINGS.musicVolume);
     expect(cleaned.spatialVoiceMode).toBe('spatial');
+    expect(cleaned.voiceMode).toBe('voice-activity');
+    expect(cleaned.voiceVadThreshold).toBe(0.001);
+    expect(cleaned.voiceAudioInputId).toBe('');
+    expect(cleaned.voiceEchoCancellation).toBe(true);
+    expect(DEFAULT_SETTINGS.voiceVadThreshold).toBe(0.01);
+    expect(meterPercentToRms(rmsToMeterPercent(0.01))).toBeCloseTo(0.01, 4);
   });
 
   it('resolves soundscape themes cleanly and operates headlessly without Web Audio', () => {

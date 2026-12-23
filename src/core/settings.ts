@@ -7,6 +7,22 @@ import type {
 } from './types.ts';
 
 export type ShadowQuality = 'off' | 'low' | 'high';
+export type VoiceInputModeSetting = 'voice-activity' | 'open';
+
+export const MIN_VAD_RMS = 0.001;
+export const MAX_VAD_RMS = 0.35;
+
+/** Maps linear RMS (0..0.35) to a perceptual 0..100 slider scale. */
+export function rmsToMeterPercent(rms: number): number {
+  const norm = Math.max(0, Math.min(1, rms / MAX_VAD_RMS));
+  return Math.sqrt(norm) * 100;
+}
+
+/** Inverse of `rmsToMeterPercent`: maps 0..100 slider value back to RMS. */
+export function meterPercentToRms(percent: number): number {
+  const p = Math.max(0, Math.min(100, percent)) / 100;
+  return Math.max(MIN_VAD_RMS, Math.min(MAX_VAD_RMS, p * p * MAX_VAD_RMS));
+}
 
 export interface UserSettings {
   handedness: Handedness;
@@ -27,6 +43,12 @@ export interface UserSettings {
   musicVolume: number; // 0 .. 1
   voiceMasterVolume: number; // 0 .. 2
   spatialVoiceMode: SpatialVoiceMode;
+  voiceMode: VoiceInputModeSetting;
+  voiceVadThreshold: number; // RMS 0.001 .. 0.35
+  voiceAudioInputId: string; // '' = System Default
+  voiceEchoCancellation: boolean;
+  voiceNoiseSuppression: boolean;
+  voiceAutoGainControl: boolean;
   ballColor: string;
   avatarColor: string;
 }
@@ -66,6 +88,12 @@ export const DEFAULT_SETTINGS: UserSettings = {
   musicVolume: 0.35,
   voiceMasterVolume: 1.0,
   spatialVoiceMode: 'spatial',
+  voiceMode: 'voice-activity',
+  voiceVadThreshold: 0.01,
+  voiceAudioInputId: '',
+  voiceEchoCancellation: true,
+  voiceNoiseSuppression: true,
+  voiceAutoGainControl: true,
   ballColor: '#ffffff',
   avatarColor: '#38bdf8',
 };
@@ -152,6 +180,28 @@ export function sanitizeSettings(raw: unknown): UserSettings {
         : DEFAULT_SETTINGS.voiceMasterVolume,
     spatialVoiceMode:
       obj.spatialVoiceMode === 'global' ? 'global' : 'spatial',
+    voiceMode: obj.voiceMode === 'open' ? 'open' : 'voice-activity',
+    voiceVadThreshold:
+      typeof obj.voiceVadThreshold === 'number' &&
+      Number.isFinite(obj.voiceVadThreshold)
+        ? clamp(obj.voiceVadThreshold, MIN_VAD_RMS, MAX_VAD_RMS)
+        : DEFAULT_SETTINGS.voiceVadThreshold,
+    voiceAudioInputId:
+      typeof obj.voiceAudioInputId === 'string'
+        ? obj.voiceAudioInputId.trim()
+        : DEFAULT_SETTINGS.voiceAudioInputId,
+    voiceEchoCancellation:
+      typeof obj.voiceEchoCancellation === 'boolean'
+        ? obj.voiceEchoCancellation
+        : DEFAULT_SETTINGS.voiceEchoCancellation,
+    voiceNoiseSuppression:
+      typeof obj.voiceNoiseSuppression === 'boolean'
+        ? obj.voiceNoiseSuppression
+        : DEFAULT_SETTINGS.voiceNoiseSuppression,
+    voiceAutoGainControl:
+      typeof obj.voiceAutoGainControl === 'boolean'
+        ? obj.voiceAutoGainControl
+        : DEFAULT_SETTINGS.voiceAutoGainControl,
     ballColor:
       typeof obj.ballColor === 'string' && /^#[0-9a-fA-F]{6}$/.test(obj.ballColor)
         ? obj.ballColor

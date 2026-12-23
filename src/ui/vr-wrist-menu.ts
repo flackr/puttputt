@@ -1006,14 +1006,14 @@ export class VrWristMenu {
     if (this.settingsSubtab === 'audio') {
       return [
         ...headerButtons,
-        // Game SFX Volume row (y = 176)
+        // Game SFX Volume row (y = 166)
         {
           id: 's-sfx-down',
           label: '−',
           x: 432,
-          y: 176,
+          y: 166,
           w: 76,
-          h: 64,
+          h: 58,
           accent: '#10b981',
           onClick: () =>
             h.updateSettings?.({
@@ -1024,23 +1024,23 @@ export class VrWristMenu {
           id: 's-sfx-up',
           label: '+',
           x: 666,
-          y: 176,
+          y: 166,
           w: 76,
-          h: 64,
+          h: 58,
           accent: '#10b981',
           onClick: () =>
             h.updateSettings?.({
               sfxVolume: Math.min(1, Number((s.sfxVolume + 0.1).toFixed(2))),
             }),
         },
-        // Ambient Volume row (y = 258)
+        // Ambient Volume row (y = 236)
         {
           id: 's-ambient-down',
           label: '−',
           x: 432,
-          y: 258,
+          y: 236,
           w: 76,
-          h: 64,
+          h: 58,
           accent: '#38bdf8',
           onClick: () =>
             h.updateSettings?.({
@@ -1054,9 +1054,9 @@ export class VrWristMenu {
           id: 's-ambient-up',
           label: '+',
           x: 666,
-          y: 258,
+          y: 236,
           w: 76,
-          h: 64,
+          h: 58,
           accent: '#38bdf8',
           onClick: () =>
             h.updateSettings?.({
@@ -1066,14 +1066,14 @@ export class VrWristMenu {
               ),
             }),
         },
-        // Music Volume row (y = 340)
+        // Music Volume row (y = 306)
         {
           id: 's-music-down',
           label: '−',
           x: 432,
-          y: 340,
+          y: 306,
           w: 76,
-          h: 64,
+          h: 58,
           accent: '#a855f7',
           onClick: () =>
             h.updateSettings?.({
@@ -1087,9 +1087,9 @@ export class VrWristMenu {
           id: 's-music-up',
           label: '+',
           x: 666,
-          y: 340,
+          y: 306,
           w: 76,
-          h: 64,
+          h: 58,
           accent: '#a855f7',
           onClick: () =>
             h.updateSettings?.({
@@ -1099,24 +1099,78 @@ export class VrWristMenu {
               ),
             }),
         },
-        // Personal Spatial Voice toggle (y = 426)
+        // Spatial Voice + Voice Input Mode side-by-side (y = 376)
         {
           id: 's-spatial-voice',
           label:
             s.spatialVoiceMode === 'spatial'
-              ? 'My Voice Audio: 3D Spatial'
-              : 'My Voice Audio: Global (Non-Spatial)',
-          sublabel: 'Personal setting — only affects how you hear players',
+              ? 'Voice: 3D Spatial'
+              : 'Voice: Global',
+          sublabel: 'Personal spatial mix',
           x: 26,
-          y: 426,
-          w: 716,
-          h: 82,
+          y: 376,
+          w: 348,
+          h: 68,
           accent: '#6366f1',
           onClick: () =>
             h.updateSettings?.({
               spatialVoiceMode:
                 s.spatialVoiceMode === 'spatial' ? 'global' : 'spatial',
             }),
+        },
+        {
+          id: 's-voice-mode',
+          label:
+            s.voiceMode === 'open' ? 'Mic: Open Mic' : 'Mic: Voice Activity',
+          sublabel: 'Tap to switch gating',
+          x: 394,
+          y: 376,
+          w: 348,
+          h: 68,
+          accent: '#0ea5e9',
+          onClick: () =>
+            h.updateSettings?.({
+              voiceMode: s.voiceMode === 'open' ? 'voice-activity' : 'open',
+            }),
+        },
+        // Mic VAD Threshold row (y = 456)
+        {
+          id: 's-vad-down',
+          label: '−',
+          x: 432,
+          y: 456,
+          w: 76,
+          h: 58,
+          accent: '#22c55e',
+          disabled: s.voiceMode === 'open',
+          onClick: () => {
+            if (s.voiceMode === 'open') return;
+            h.updateSettings?.({
+              voiceVadThreshold: Math.max(
+                0.001,
+                Number((s.voiceVadThreshold - 0.005).toFixed(3))
+              ),
+            });
+          },
+        },
+        {
+          id: 's-vad-up',
+          label: '+',
+          x: 666,
+          y: 456,
+          w: 76,
+          h: 58,
+          accent: '#22c55e',
+          disabled: s.voiceMode === 'open',
+          onClick: () => {
+            if (s.voiceMode === 'open') return;
+            h.updateSettings?.({
+              voiceVadThreshold: Math.min(
+                0.35,
+                Number((s.voiceVadThreshold + 0.005).toFixed(3))
+              ),
+            });
+          },
         },
       ];
     }
@@ -1320,6 +1374,8 @@ export class VrWristMenu {
       state.settings.ambientVolume.toFixed(2),
       state.settings.musicVolume.toFixed(2),
       state.settings.spatialVoiceMode,
+      state.settings.voiceMode,
+      state.settings.voiceVadThreshold.toFixed(3),
       state.settings.voiceMasterVolume.toFixed(2),
       state.settings.shadowQuality,
       state.activeRoom ? `${state.activeRoom.players.length}:${state.activeRoom.isBroadcaster ? 1 : 0}` : '0',
@@ -1441,48 +1497,65 @@ export class VrWristMenu {
       }
     } else if (this.menuPage === 'settings') {
       if (this.settingsSubtab === 'audio') {
-        const rows: Array<{ label: string; sub: string; pct: number; y: number }> = [
+        const rows: Array<{
+          label: string;
+          sub: string;
+          valueText: string;
+          y: number;
+        }> = [
           {
             label: '⛳ Game Sound Volume',
             sub: 'Putts, bounces, cups, alerts',
-            pct: Math.round(state.settings.sfxVolume * 100),
-            y: 176,
+            valueText: `${Math.round(state.settings.sfxVolume * 100)}%`,
+            y: 166,
           },
           {
             label: '🌿 Ambient Sound Volume',
             sub: 'Ocean breeze, wind, birds, crickets',
-            pct: Math.round(state.settings.ambientVolume * 100),
-            y: 258,
+            valueText: `${Math.round(state.settings.ambientVolume * 100)}%`,
+            y: 236,
           },
           {
             label: '🎵 Music Volume',
             sub: 'Subtle relaxing course tracks',
-            pct: Math.round(state.settings.musicVolume * 100),
-            y: 340,
+            valueText: `${Math.round(state.settings.musicVolume * 100)}%`,
+            y: 306,
+          },
+          {
+            label: '🎙 Mic Threshold',
+            sub:
+              state.settings.voiceMode === 'open'
+                ? 'Open Mic active (always transmitting)'
+                : 'Lower picks up quieter mics',
+            valueText:
+              state.settings.voiceMode === 'open'
+                ? 'Open'
+                : state.settings.voiceVadThreshold.toFixed(3),
+            y: 456,
           },
         ];
         for (const r of rows) {
           ctx.fillStyle = 'rgba(255, 255, 255, 0.06)';
-          drawRoundRect(ctx, 26, r.y, 392, 64, 12);
+          drawRoundRect(ctx, 26, r.y, 392, 58, 12);
           ctx.fill();
           ctx.strokeStyle = 'rgba(255, 255, 255, 0.14)';
           ctx.lineWidth = 1.5;
           ctx.stroke();
 
           ctx.fillStyle = '#f8fafc';
-          ctx.font = 'bold 21px system-ui, sans-serif';
+          ctx.font = 'bold 20px system-ui, sans-serif';
           ctx.textAlign = 'left';
           ctx.textBaseline = 'middle';
-          ctx.fillText(r.label, 42, r.y + 24);
+          ctx.fillText(r.label, 42, r.y + 21);
 
           ctx.fillStyle = '#94a3b8';
-          ctx.font = '15px system-ui, sans-serif';
-          ctx.fillText(r.sub, 42, r.y + 47);
+          ctx.font = '14px system-ui, sans-serif';
+          ctx.fillText(r.sub, 42, r.y + 42);
 
           ctx.fillStyle = '#bae6fd';
-          ctx.font = 'bold 24px system-ui, sans-serif';
+          ctx.font = 'bold 22px system-ui, sans-serif';
           ctx.textAlign = 'center';
-          ctx.fillText(`${r.pct}%`, 587, r.y + 32);
+          ctx.fillText(r.valueText, 587, r.y + 29);
         }
       } else {
         // Walk speed center label between - and + buttons

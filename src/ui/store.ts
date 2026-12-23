@@ -17,7 +17,10 @@ import type {
   RoomSummary,
   RoomVisibility,
 } from '../multiplayer/lobby-types.ts';
+import type { AudioInputDeviceOption } from '../multiplayer/audio-input.ts';
 import type { SpatialVoiceSnapshot } from '../multiplayer/spatial-voice.ts';
+
+export type SettingsSubTab = 'controls' | 'appearance' | 'audio';
 import {
   DEFAULT_MATCH_STATE,
   DEFAULT_ROOM_CONFIG,
@@ -138,6 +141,7 @@ export interface DesignerUiState {
 export interface AppUiState {
   mode: AppMode;
   activeTab: MenuTab;
+  settingsSubTab: SettingsSubTab;
   menuCollapsed: boolean;
   pointerLocked: boolean;
   platform: PlatformKind;
@@ -152,6 +156,7 @@ export interface AppUiState {
   roomsLoading: boolean;
   activeRoom: ActiveRoomUiState | null;
   voice: SpatialVoiceSnapshot;
+  audioInputDevices: AudioInputDeviceOption[];
   courses: CourseCatalogItem[];
   selectedSoloCourseId: string;
   settings: UserSettings;
@@ -271,6 +276,7 @@ export interface UiActionHandlers {
   skipCurrentTurn(): Promise<void>;
   playAgain(): Promise<void>;
   updateSettings(partial: Partial<UserSettings>): void;
+  refreshAudioDevices(): Promise<void>;
 }
 
 const DEFAULT_VOICE_SNAPSHOT: SpatialVoiceSnapshot = {
@@ -284,6 +290,9 @@ const DEFAULT_VOICE_SNAPSHOT: SpatialVoiceSnapshot = {
   masterVolume: 1.0,
   participants: [],
   lastError: null,
+  activeMicLabel: '',
+  activeMicFallback: false,
+  activeMicMismatch: false,
 };
 
 export const BUILTIN_COURSE_CATALOG: CourseCatalogItem[] = BUILTIN_COURSES.map(
@@ -403,6 +412,7 @@ export class AppStore {
     this.state = {
       mode: 'clubhouse',
       activeTab: 'home',
+      settingsSubTab: 'controls',
       menuCollapsed: false,
       pointerLocked: false,
       platform: 'desktop',
@@ -417,6 +427,7 @@ export class AppStore {
       roomsLoading: false,
       activeRoom: null,
       voice: { ...DEFAULT_VOICE_SNAPSHOT },
+      audioInputDevices: [],
       courses: mergedCourses,
       selectedSoloCourseId: mergedCourses[0].id,
       settings: { ...DEFAULT_SETTINGS },
@@ -570,6 +581,15 @@ export class AppStore {
 
   setVoiceSnapshot(voice: SpatialVoiceSnapshot): void {
     this.setState({ voice });
+  }
+
+  setSettingsSubTab(settingsSubTab: SettingsSubTab): void {
+    if (this.state.settingsSubTab === settingsSubTab) return;
+    this.setState({ settingsSubTab });
+  }
+
+  setAudioInputDevices(audioInputDevices: AudioInputDeviceOption[]): void {
+    this.setState({ audioInputDevices });
   }
 
   setSelectedSoloCourse(courseId: string): void {

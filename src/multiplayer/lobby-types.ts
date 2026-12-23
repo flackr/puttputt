@@ -82,6 +82,7 @@ export interface VoiceConnectOptions {
   mode?: VoiceTransmissionMode;
   muted?: boolean;
   receiveOnly?: boolean;
+  stream?: MediaStream;
   audioConstraints?: boolean | MediaTrackConstraints;
   vadThreshold?: number;
   vadHoldMs?: number;
@@ -134,6 +135,7 @@ export interface VoiceChatLike {
   setMuted(muted: boolean): void;
   setMode(mode: VoiceTransmissionMode): void;
   setPushToTalkActive(active: boolean): void;
+  setVadConfig?(config: { threshold?: number; holdMs?: number }): void;
   setMasterVolume(volume: number): void;
   setPeerAudio(clientId: string, settings: PeerAudioSettings): void;
   setSpatialConfig?(config: SpatialAudioConfig): void;

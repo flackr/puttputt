@@ -3,13 +3,19 @@ import {
   willReturnToClubhouseLeaveRoom,
   type AppStore,
   type AppUiState,
+  type SettingsSubTab,
 } from './store.ts';
 import type {
   RoomVisibility,
   VoicePeerState,
 } from '../multiplayer/lobby-types.ts';
 import type { GameRoundMode, ScoringMode } from '../core/types.ts';
-import { BALL_COLOR_PRESETS } from '../core/settings.ts';
+import {
+  BALL_COLOR_PRESETS,
+  meterPercentToRms,
+  rmsToMeterPercent,
+  type VoiceInputModeSetting,
+} from '../core/settings.ts';
 import {
   attachDesignerEvents,
   renderDesignerLibraryTab,
@@ -79,6 +85,20 @@ export class DomUiController {
         const cid = row.dataset.playerRow ?? '';
         row.classList.toggle('speaking', this.liveSpeakingIds.has(cid));
       });
+  }
+
+  /**
+   * Updates the live mic input level bar in Settings → Audio in-place without
+   * triggering a full DOM morph.
+   */
+  updateVoiceInputMeter(rms: number, speaking: boolean): void {
+    const fill = this.root.querySelector<HTMLElement>(
+      '#setting-voice-meter-fill'
+    );
+    if (!fill) return;
+    const pct = Math.max(0, Math.min(100, rmsToMeterPercent(rms)));
+    fill.style.width = `${pct.toFixed(1)}%`;
+    fill.classList.toggle('speaking', speaking);
   }
 
   private render(state: AppUiState): void {
@@ -1087,51 +1107,49 @@ export class DomUiController {
   }
 
   private renderSettingsTab(state: AppUiState): string {
-    const s = state.settings;
+    const sub = state.settingsSubTab;
     return `
       <div class="section stack-sm">
-        <h2 class="panel-subtitle">Audio & Soundscape</h2>
+        <div class="settings-subtabs" role="tablist" aria-label="Settings categories">
+          <button
+            type="button"
+            role="tab"
+            aria-selected="${sub === 'controls' ? 'true' : 'false'}"
+            class="subtab-btn ${sub === 'controls' ? 'active' : ''}"
+            data-settings-tab="controls"
+          >Controls</button>
+          <button
+            type="button"
+            role="tab"
+            aria-selected="${sub === 'appearance' ? 'true' : 'false'}"
+            class="subtab-btn ${sub === 'appearance' ? 'active' : ''}"
+            data-settings-tab="appearance"
+          >Appearance</button>
+          <button
+            type="button"
+            role="tab"
+            aria-selected="${sub === 'audio' ? 'true' : 'false'}"
+            class="subtab-btn ${sub === 'audio' ? 'active' : ''}"
+            data-settings-tab="audio"
+          >Audio</button>
+        </div>
 
-        <label class="field-row">
-          <span>Game Sound Volume (${Math.round(s.sfxVolume * 100)}%)</span>
-          <input id="setting-sfx-vol" type="range" min="0" max="1" step="0.05" value="${s.sfxVolume}" />
-        </label>
+        ${
+          sub === 'controls'
+            ? this.renderControlsSettings(state)
+            : sub === 'appearance'
+              ? this.renderAppearanceSettings(state)
+              : this.renderAudioSettings(state)
+        }
+      </div>
+    `;
+  }
 
-        <label class="field-row">
-          <span>Ambient Sound Volume (${Math.round(s.ambientVolume * 100)}%)</span>
-          <input id="setting-ambient-vol" type="range" min="0" max="1" step="0.05" value="${s.ambientVolume}" />
-        </label>
-
-        <label class="field-row">
-          <span>Music Volume (${Math.round(s.musicVolume * 100)}%)</span>
-          <input id="setting-music-vol" type="range" min="0" max="1" step="0.05" value="${s.musicVolume}" />
-        </label>
-
-        <label class="field-row">
-          <span>Voice Spatial Audio (Personal)</span>
-          <select id="setting-spatial-voice" class="select-input">
-            <option value="spatial" ${s.spatialVoiceMode === 'spatial' ? 'selected' : ''}>3D Spatial (Directional)</option>
-            <option value="global" ${s.spatialVoiceMode === 'global' ? 'selected' : ''}>Global (Non-Spatial)</option>
-          </select>
-        </label>
-
-        <div class="divider"></div>
-
-        <h2 class="panel-subtitle">Controls & Comfort Settings</h2>
-
-        <label class="field-row">
-          <span>Shadow Quality</span>
-          <select id="setting-shadows" class="select-input">
-            <option value="off" ${s.shadowQuality === 'off' ? 'selected' : ''}>Off (Fastest)</option>
-            <option value="low" ${s.shadowQuality === 'low' ? 'selected' : ''}>Low (1024 — VR/Balanced)</option>
-            <option value="high" ${s.shadowQuality === 'high' ? 'selected' : ''}>High (2048 — Crisp)</option>
-          </select>
-        </label>
-
-        <label class="checkbox-row">
-          <input id="setting-occlusion-fade" type="checkbox" ${s.occlusionFade ? 'checked' : ''} />
-          <span>Fade blocking terrain &amp; structures between camera and ball</span>
-        </label>
+  private renderControlsSettings(state: AppUiState): string {
+    const s = state.settings;
+    return `
+      <div class="stack-sm">
+        <h2 class="panel-subtitle">Controls &amp; Comfort</h2>
 
         <label class="field-row">
           <span>Locomotion (VR / Roam)</span>
@@ -1172,12 +1190,167 @@ export class DomUiController {
           <span>Mouse Swing Sensitivity (${s.mouseSensitivity.toFixed(1)}x)</span>
           <input id="setting-mouse-sens" type="range" min="0.4" max="2.5" step="0.1" value="${s.mouseSensitivity}" />
         </label>
+      </div>
+    `;
+  }
+
+  private renderAppearanceSettings(state: AppUiState): string {
+    const s = state.settings;
+    return `
+      <div class="stack-sm">
+        <h2 class="panel-subtitle">Graphics &amp; Style</h2>
+
+        <label class="field-row">
+          <span>Shadow Quality</span>
+          <select id="setting-shadows" class="select-input">
+            <option value="off" ${s.shadowQuality === 'off' ? 'selected' : ''}>Off (Fastest)</option>
+            <option value="low" ${s.shadowQuality === 'low' ? 'selected' : ''}>Low (1024 — VR/Balanced)</option>
+            <option value="high" ${s.shadowQuality === 'high' ? 'selected' : ''}>High (2048 — Crisp)</option>
+          </select>
+        </label>
+
+        <label class="checkbox-row">
+          <input id="setting-occlusion-fade" type="checkbox" ${s.occlusionFade ? 'checked' : ''} />
+          <span>Fade blocking terrain &amp; structures between camera and ball</span>
+        </label>
+
+        <div class="divider"></div>
+
+        <h2 class="panel-subtitle">Player Customization</h2>
 
         ${this.renderBallColorPicker(s.ballColor)}
 
         <label class="field-row">
           <span>Avatar Color</span>
           <input id="setting-avatar-color" type="color" value="${escapeHtml(s.avatarColor)}" title="Avatar Color" />
+        </label>
+      </div>
+    `;
+  }
+
+  private renderAudioSettings(state: AppUiState): string {
+    const s = state.settings;
+    const voice = state.voice;
+    const vadPct = Math.round(rmsToMeterPercent(s.voiceVadThreshold));
+    const livePct = Math.max(0, Math.min(100, rmsToMeterPercent(voice.inputLevel)));
+    const hasSavedInList =
+      !s.voiceAudioInputId ||
+      state.audioInputDevices.some((d) => d.deviceId === s.voiceAudioInputId);
+
+    const micOptionsHtml = [
+      `<option value="" ${s.voiceAudioInputId === '' ? 'selected' : ''}>System Default</option>`,
+      ...state.audioInputDevices.map(
+        (d) =>
+          `<option value="${escapeHtml(d.deviceId)}" ${s.voiceAudioInputId === d.deviceId ? 'selected' : ''}>${escapeHtml(d.label)}</option>`
+      ),
+      ...(!hasSavedInList
+        ? [
+            `<option value="${escapeHtml(s.voiceAudioInputId)}" selected>Saved Microphone (disconnected)</option>`,
+          ]
+        : []),
+    ].join('');
+
+    let micHintText =
+      'Choose a specific microphone or follow your system default. Join voice to reveal full device names.';
+    let micHintClass = 'mic-hint';
+    if (voice.connected && !voice.receiveOnly && voice.activeMicLabel) {
+      if (voice.activeMicMismatch) {
+        micHintText = `Warning: OS/browser routed audio to "${voice.activeMicLabel}" instead of the selected mic.`;
+        micHintClass = 'mic-hint mic-hint-warn';
+      } else if (voice.activeMicFallback) {
+        micHintText = `Saved mic unavailable — using "${voice.activeMicLabel}".`;
+        micHintClass = 'mic-hint mic-hint-warn';
+      } else {
+        micHintText = `Active mic: ${voice.activeMicLabel}`;
+      }
+    }
+
+    return `
+      <div class="stack-sm">
+        <h2 class="panel-subtitle">Game &amp; Soundscape</h2>
+
+        <label class="field-row">
+          <span>Game Sound Volume (${Math.round(s.sfxVolume * 100)}%)</span>
+          <input id="setting-sfx-vol" type="range" min="0" max="1" step="0.05" value="${s.sfxVolume}" />
+        </label>
+
+        <label class="field-row">
+          <span>Ambient Sound Volume (${Math.round(s.ambientVolume * 100)}%)</span>
+          <input id="setting-ambient-vol" type="range" min="0" max="1" step="0.05" value="${s.ambientVolume}" />
+        </label>
+
+        <label class="field-row">
+          <span>Music Volume (${Math.round(s.musicVolume * 100)}%)</span>
+          <input id="setting-music-vol" type="range" min="0" max="1" step="0.05" value="${s.musicVolume}" />
+        </label>
+
+        <div class="divider"></div>
+
+        <h2 class="panel-subtitle">Voice Chat &amp; Microphone</h2>
+
+        <label class="field-row">
+          <span>Voice Volume (${Math.round(s.voiceMasterVolume * 100)}%)</span>
+          <input id="setting-voice-vol" type="range" min="0" max="2" step="0.05" value="${s.voiceMasterVolume}" />
+        </label>
+
+        <label class="field-row">
+          <span>Spatial Audio (Personal)</span>
+          <select id="setting-spatial-voice" class="select-input">
+            <option value="spatial" ${s.spatialVoiceMode === 'spatial' ? 'selected' : ''}>3D Spatial (Directional)</option>
+            <option value="global" ${s.spatialVoiceMode === 'global' ? 'selected' : ''}>Global (Non-Spatial)</option>
+          </select>
+        </label>
+
+        <label class="field-row">
+          <span>Voice Input Mode</span>
+          <select id="setting-voice-mode" class="select-input">
+            <option value="voice-activity" ${s.voiceMode === 'voice-activity' ? 'selected' : ''}>Voice Activity</option>
+            <option value="open" ${s.voiceMode === 'open' ? 'selected' : ''}>Open Mic</option>
+          </select>
+        </label>
+
+        ${
+          s.voiceMode === 'voice-activity'
+            ? `
+          <div class="voice-vad-box">
+            <label class="field-row">
+              <span>Activation Threshold (${s.voiceVadThreshold.toFixed(3)})</span>
+              <input id="setting-voice-vad" type="range" min="5" max="95" step="1" value="${vadPct}" />
+            </label>
+            <div class="voice-meter-track" title="Live microphone level vs. activation threshold">
+              <div id="setting-voice-meter-fill" class="voice-meter-fill ${voice.speaking ? 'speaking' : ''}" style="width:${livePct.toFixed(1)}%"></div>
+              <div class="voice-meter-threshold" style="left:${vadPct}%"></div>
+            </div>
+            <div class="mic-hint">Lower threshold picks up quieter microphones (default 0.010).</div>
+          </div>
+        `
+            : ''
+        }
+
+        <div class="mic-select-group">
+          <div class="field-row">
+            <label for="setting-voice-mic">Microphone</label>
+            <button type="button" class="chip-btn" data-action="refresh-audio-devices">Refresh</button>
+          </div>
+          <select id="setting-voice-mic" class="select-input mic-select-full">
+            ${micOptionsHtml}
+          </select>
+          <div class="${micHintClass}">${escapeHtml(micHintText)}</div>
+        </div>
+
+        <label class="checkbox-row">
+          <input id="setting-voice-echo" type="checkbox" ${s.voiceEchoCancellation ? 'checked' : ''} />
+          <span>Echo Cancellation</span>
+        </label>
+
+        <label class="checkbox-row">
+          <input id="setting-voice-noise" type="checkbox" ${s.voiceNoiseSuppression ? 'checked' : ''} />
+          <span>Noise Suppression</span>
+        </label>
+
+        <label class="checkbox-row">
+          <input id="setting-voice-agc" type="checkbox" ${s.voiceAutoGainControl ? 'checked' : ''} />
+          <span>Auto Gain Control</span>
         </label>
       </div>
     `;
@@ -1202,6 +1375,18 @@ export class DomUiController {
       this.store.setActiveTab(tab);
       if (tab === 'multiplayer' && state.authUser && !state.activeRoom) {
         void handlers.refreshRooms?.();
+      } else if (tab === 'settings' && state.settingsSubTab === 'audio') {
+        void handlers.refreshAudioDevices?.();
+      }
+      return;
+    }
+
+    const settingsTabBtn = target.closest<HTMLElement>('[data-settings-tab]');
+    if (settingsTabBtn?.dataset.settingsTab) {
+      const subTab = settingsTabBtn.dataset.settingsTab as SettingsSubTab;
+      this.store.setSettingsSubTab(subTab);
+      if (subTab === 'audio') {
+        void handlers.refreshAudioDevices?.();
       }
       return;
     }
@@ -1415,6 +1600,9 @@ export class DomUiController {
       case 'voice-leave':
         handlers.disconnectVoice?.();
         return;
+      case 'refresh-audio-devices':
+        void handlers.refreshAudioDevices?.();
+        return;
       case 'voice-spatial-toggle': {
         const next =
           state.settings.spatialVoiceMode === 'spatial' ? 'global' : 'spatial';
@@ -1490,6 +1678,19 @@ export class DomUiController {
     if (el.id === 'setting-music-vol') {
       handlers.updateSettings?.({
         musicVolume: Number((el as HTMLInputElement).value),
+      });
+      return;
+    }
+    if (el.id === 'setting-voice-vol') {
+      handlers.updateSettings?.({
+        voiceMasterVolume: Number((el as HTMLInputElement).value),
+      });
+      return;
+    }
+    if (el.id === 'setting-voice-vad') {
+      const pct = Number((el as HTMLInputElement).value);
+      handlers.updateSettings?.({
+        voiceVadThreshold: Number(meterPercentToRms(pct).toFixed(4)),
       });
       return;
     }
@@ -1577,6 +1778,31 @@ export class DomUiController {
           spatialVoiceMode: (el as HTMLSelectElement).value as
             | 'spatial'
             | 'global',
+        });
+        return;
+      case 'setting-voice-mode':
+        handlers.updateSettings?.({
+          voiceMode: (el as HTMLSelectElement).value as VoiceInputModeSetting,
+        });
+        return;
+      case 'setting-voice-mic':
+        handlers.updateSettings?.({
+          voiceAudioInputId: (el as HTMLSelectElement).value,
+        });
+        return;
+      case 'setting-voice-echo':
+        handlers.updateSettings?.({
+          voiceEchoCancellation: (el as HTMLInputElement).checked,
+        });
+        return;
+      case 'setting-voice-noise':
+        handlers.updateSettings?.({
+          voiceNoiseSuppression: (el as HTMLInputElement).checked,
+        });
+        return;
+      case 'setting-voice-agc':
+        handlers.updateSettings?.({
+          voiceAutoGainControl: (el as HTMLInputElement).checked,
         });
         return;
       case 'setting-shadows':

@@ -275,7 +275,16 @@
             4.2
           ]
         }
-      ]
+      ],
+      "featuredView": {
+        "position": [
+          -5.04,
+          3.65,
+          6.33
+        ],
+        "yawDeg": -39.7,
+        "pitchDeg": -23.4
+      }
     },
     {
       "id": "sc-h2",
@@ -789,7 +798,16 @@
           ],
           "color": "#b45309"
         }
-      ]
+      ],
+      "featuredView": {
+        "position": [
+          -3.15,
+          5.82,
+          -10.05
+        ],
+        "yawDeg": -160.6,
+        "pitchDeg": -29.1
+      }
     },
     {
       "id": "sc-h3",
@@ -1019,7 +1037,16 @@
           ],
           "color": "#b45309"
         }
-      ]
+      ],
+      "featuredView": {
+        "position": [
+          -3.21,
+          5.89,
+          8.76
+        ],
+        "yawDeg": -19.9,
+        "pitchDeg": -32.6
+      }
     },
     {
       "id": "sc-h4",
@@ -1296,7 +1323,16 @@
           ],
           "color": "#9a3412"
         }
-      ]
+      ],
+      "featuredView": {
+        "position": [
+          5.16,
+          4.48,
+          -7.95
+        ],
+        "yawDeg": 146.3,
+        "pitchDeg": -26.4
+      }
     },
     {
       "id": "sc-h5",
@@ -1715,7 +1751,16 @@
           ],
           "color": "#b45309"
         }
-      ]
+      ],
+      "featuredView": {
+        "position": [
+          3.4,
+          5.19,
+          -7.86
+        ],
+        "yawDeg": 152.4,
+        "pitchDeg": -31.3
+      }
     },
     {
       "id": "sc-h6",
@@ -2151,7 +2196,16 @@
           ],
           "color": "#b45309"
         }
-      ]
+      ],
+      "featuredView": {
+        "position": [
+          -6.12,
+          5.77,
+          -8.89
+        ],
+        "yawDeg": -147.6,
+        "pitchDeg": -26.4
+      }
     },
     {
       "id": "sc-h7",
@@ -2637,7 +2691,16 @@
           ],
           "color": "#9a3412"
         }
-      ]
+      ],
+      "featuredView": {
+        "position": [
+          3.01,
+          6.5,
+          -8.99
+        ],
+        "yawDeg": 161.4,
+        "pitchDeg": -36.6
+      }
     },
     {
       "id": "sc-h8",
@@ -3041,7 +3104,16 @@
           ],
           "color": "#9a3412"
         }
-      ]
+      ],
+      "featuredView": {
+        "position": [
+          6.9,
+          5.77,
+          -6.31
+        ],
+        "yawDeg": 133.9,
+        "pitchDeg": -28.8
+      }
     },
     {
       "id": "sc-h9",
@@ -3611,8 +3683,18 @@
             -6.4
           ]
         }
-      ]
+      ],
+      "featuredView": {
+        "position": [
+          10.48,
+          6.56,
+          -6.09
+        ],
+        "yawDeg": 119.1,
+        "pitchDeg": -26.1
+      }
     }
   ],
-  "updatedAt": 1797887664684
+  "updatedAt": 1798064106937,
+  "featuredHoleIndex": 1
 }

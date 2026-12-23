@@ -5,7 +5,7 @@
   "author": "PuttPutt",
   "description": "Sunny 9-hole seaside mini-golf featuring doglegs, twin ridges, a rotating windmill, sweeping S-curve, open-water tidepool bridge, and cliffside finale.",
   "theme": "coastal",
-  "updatedAt": 1734739200000,
+  "updatedAt": 1798064007561,
   "environment": {
     "skyTopColor": "#2a90d9",
     "skyHorizonColor": "#cdeeff",
@@ -202,7 +202,16 @@
           ],
           "color": "#fbbf24"
         }
-      ]
+      ],
+      "featuredView": {
+        "position": [
+          4.78,
+          3.13,
+          5.3
+        ],
+        "yawDeg": 40,
+        "pitchDeg": -22.3
+      }
     },
     {
       "id": "cb-hole-2",
@@ -424,7 +433,16 @@
           ],
           "color": "#fbbf24"
         }
-      ]
+      ],
+      "featuredView": {
+        "position": [
+          -5,
+          2.94,
+          0.29
+        ],
+        "yawDeg": -79.2,
+        "pitchDeg": -20.7
+      }
     },
     {
       "id": "cb-hole-3",
@@ -666,7 +684,16 @@
           "affectGreen": true,
           "affectIsland": false
         }
-      ]
+      ],
+      "featuredView": {
+        "position": [
+          3.77,
+          3.26,
+          4.9
+        ],
+        "yawDeg": 40.4,
+        "pitchDeg": -27
+      }
     },
     {
       "id": "cb-hole-4",
@@ -933,7 +960,16 @@
           ],
           "color": "#fbbf24"
         }
-      ]
+      ],
+      "featuredView": {
+        "position": [
+          6.2,
+          3.29,
+          2.15
+        ],
+        "yawDeg": 60,
+        "pitchDeg": -23.6
+      }
     },
     {
       "id": "cb-hole-5",
@@ -1120,7 +1156,16 @@
           ],
           "yawDeg": 80
         }
-      ]
+      ],
+      "featuredView": {
+        "position": [
+          3.86,
+          3.05,
+          6.17
+        ],
+        "yawDeg": 34.7,
+        "pitchDeg": -21.6
+      }
     },
     {
       "id": "cb-hole-6",
@@ -1324,7 +1369,16 @@
           ],
           "color": "#fbbf24"
         }
-      ]
+      ],
+      "featuredView": {
+        "position": [
+          3.98,
+          3.1,
+          7.58
+        ],
+        "yawDeg": 30.1,
+        "pitchDeg": -19.5
+      }
     },
     {
       "id": "cb-hole-7",
@@ -1664,7 +1718,16 @@
           "yawDeg": 60,
           "scale": 0.9
         }
-      ]
+      ],
+      "featuredView": {
+        "position": [
+          4.55,
+          3.28,
+          5.57
+        ],
+        "yawDeg": 41.2,
+        "pitchDeg": -23.4
+      }
     },
     {
       "id": "cb-hole-8",
@@ -1961,7 +2024,16 @@
           ],
           "color": "#fbbf24"
         }
-      ]
+      ],
+      "featuredView": {
+        "position": [
+          5.59,
+          3.77,
+          4.39
+        ],
+        "yawDeg": 47.8,
+        "pitchDeg": -27.6
+      }
     },
     {
       "id": "cb-hole-9",
@@ -2275,7 +2347,17 @@
           ],
           "yawDeg": 0
         }
-      ]
+      ],
+      "featuredView": {
+        "position": [
+          3.62,
+          3.75,
+          7.49
+        ],
+        "yawDeg": 30.1,
+        "pitchDeg": -21.6
+      }
     }
-  ]
+  ],
+  "featuredHoleIndex": 6
 }

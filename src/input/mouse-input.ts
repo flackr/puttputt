@@ -1,10 +1,32 @@
 import type { UserSettings } from '../core/settings.ts';
-import type { Vec3Tuple } from '../core/types.ts';
+import type { Handedness, Vec3Tuple } from '../core/types.ts';
 import type { PutterHeadState } from '../physics/putter-impact.ts';
 import {
   PUTTER_ADDRESS_OFFSET,
   updatePutterStateFromLocalSwing,
 } from './swing-math.ts';
+
+/**
+ * Maps raw 2D mouse delta (pixels) into putter swing (forward, lateral) deltas.
+ * - Classic putting (`walkPutting === false`): push mouse up (-dy) -> forward, +dx -> lateral right.
+ * - Walk-Putting side stance (`walkPutting === true`):
+ *   - Right-handed (hole on screen LEFT): move mouse left (-dx) -> forward, up (-dy) -> +right.
+ *   - Left-handed (hole on screen RIGHT): move mouse right (+dx) -> forward, down (+dy) -> +right.
+ */
+export function mapMouseDeltaToSwingAxes(
+  dx: number,
+  dy: number,
+  walkPutting: boolean,
+  handedness: Handedness
+): { forwardDelta: number; lateralDelta: number } {
+  if (!walkPutting) {
+    return { forwardDelta: -dy, lateralDelta: dx };
+  }
+  if (handedness === 'left') {
+    return { forwardDelta: dx, lateralDelta: dy };
+  }
+  return { forwardDelta: -dx, lateralDelta: -dy };
+}
 
 interface MouseSwingSample {
   timeSec: number;
@@ -51,6 +73,8 @@ export class MouseSwingInput {
   private readonly canvas: HTMLCanvasElement;
   private enabled = false;
   private canSwing = true;
+  private walkPuttingMode = false;
+  private handedness: Handedness = 'right';
   private armed = false;
   private aimingDrag = false;
   private lastSwingX = 0;
@@ -93,8 +117,21 @@ export class MouseSwingInput {
     }
   }
 
+  setWalkPuttingMode(active: boolean, handedness: Handedness = 'right'): void {
+    this.walkPuttingMode = active;
+    this.handedness = handedness;
+  }
+
   isArmed(): boolean {
     return this.armed;
+  }
+
+  isAimingDrag(): boolean {
+    return this.aimingDrag;
+  }
+
+  isFollowThroughActive(): boolean {
+    return this.followThroughTimer > 0;
   }
 
   /**
@@ -154,7 +191,10 @@ export class MouseSwingInput {
       this.pendingForwardDelta = 0;
       this.pendingLateralDelta = 0;
       this.ringCount = 0;
-    } else if (e.button === 2 || (e.button === 0 && !this.canSwing)) {
+    } else if (
+      e.button === 2 ||
+      (e.button === 0 && !this.canSwing && !this.walkPuttingMode)
+    ) {
       this.aimingDrag = true;
       this.lastAimX = e.clientX;
       this.lastAimY = e.clientY;
@@ -163,22 +203,32 @@ export class MouseSwingInput {
 
   private readonly onPointerMove = (e: PointerEvent): void => {
     if (!this.enabled || e.pointerType === 'touch') return;
+    const locked =
+      typeof document !== 'undefined' &&
+      document.pointerLockElement === this.canvas;
 
     if (this.armed) {
-      const dx = e.clientX - this.lastSwingX;
-      const dy = e.clientY - this.lastSwingY;
+      const dx = locked ? e.movementX : e.clientX - this.lastSwingX;
+      const dy = locked ? e.movementY : e.clientY - this.lastSwingY;
       this.lastSwingX = e.clientX;
       this.lastSwingY = e.clientY;
-      // Moving mouse up (-dy) pushes the putter head forward through the ball
-      this.pendingForwardDelta += -dy;
-      this.pendingLateralDelta += dx;
+      const mapped = mapMouseDeltaToSwingAxes(
+        dx,
+        dy,
+        this.walkPuttingMode,
+        this.handedness
+      );
+      this.pendingForwardDelta += mapped.forwardDelta;
+      this.pendingLateralDelta += mapped.lateralDelta;
     } else if (this.aimingDrag) {
-      const dx = e.clientX - this.lastAimX;
-      const dy = e.clientY - this.lastAimY;
+      const dx = locked ? e.movementX : e.clientX - this.lastAimX;
+      const dy = locked ? e.movementY : e.clientY - this.lastAimY;
       this.lastAimX = e.clientX;
       this.lastAimY = e.clientY;
-      this.aimYawDelta -= dx * 0.0055;
-      this.aimPitchDelta += dy * 0.0045;
+      this.aimYawDelta -= dx * (this.walkPuttingMode ? 0.0042 : 0.0055);
+      if (!this.walkPuttingMode) {
+        this.aimPitchDelta += dy * 0.0045;
+      }
     }
   };
 
@@ -200,7 +250,8 @@ export class MouseSwingInput {
     dt: number
   ): void {
     this.canSwing = ballAtRest;
-    if (!this.enabled) {
+    this.handedness = settings.handedness;
+    if (!this.enabled && this.followThroughTimer <= 0) {
       putterOut.active = false;
       putterOut.visible = false;
       return;

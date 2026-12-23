@@ -307,6 +307,67 @@ async function boot(): Promise<void> {
     moving: false,
     sunk: false,
   };
+  const walkPosScratch: Vec3Tuple = [0, 0, 0];
+  const walkSpawnScratch: Vec3Tuple = [0, 0, 0];
+  const lastWalkAlignedBallPos: Vec3Tuple = [Number.NaN, Number.NaN, Number.NaN];
+
+  const isWalkModeActive = (): boolean => {
+    const st = store.getState();
+    return (
+      st.putting.walkMode &&
+      !sceneRenderer.isInXr() &&
+      st.platform === 'desktop'
+    );
+  };
+
+  const exitWalkPuttingStance = (): void => {
+    cameraRig.exitWalkPutting();
+    mouseSwing.setEnabled(false);
+    mouseSwing.setWalkPuttingMode(false, store.getState().settings.handedness);
+    if (store.getState().putting.walkPutting) {
+      store.updatePutting({ walkPutting: false, armed: false });
+    }
+  };
+
+  const getNearestCupDistance = (): number => {
+    if (activeHole.cups.length === 0) return 10;
+    let best = Infinity;
+    for (const cup of activeHole.cups) {
+      const d = Math.hypot(
+        cup.position[0] - localBall.position[0],
+        cup.position[2] - localBall.position[2]
+      );
+      if (d < best) best = d;
+    }
+    return Number.isFinite(best) ? best : 10;
+  };
+
+  const enterWalkPuttingStance = (): void => {
+    const st = store.getState();
+    const dx = localBall.position[0] - lastWalkAlignedBallPos[0];
+    const dy = localBall.position[1] - lastWalkAlignedBallPos[1];
+    const dz = localBall.position[2] - lastWalkAlignedBallPos[2];
+    if (
+      !Number.isFinite(lastWalkAlignedBallPos[0]) ||
+      dx * dx + dy * dy + dz * dz > 0.02 * 0.02
+    ) {
+      alignAimToNearestCup();
+      lastWalkAlignedBallPos[0] = localBall.position[0];
+      lastWalkAlignedBallPos[1] = localBall.position[1];
+      lastWalkAlignedBallPos[2] = localBall.position[2];
+    }
+    snapShotViewerToBall(false);
+    cameraRig.enterWalkPutting(
+      localBall.position,
+      aimYawRad,
+      st.settings.handedness,
+      true,
+      getNearestCupDistance()
+    );
+    mouseSwing.setWalkPuttingMode(true, st.settings.handedness);
+    mouseSwing.setEnabled(true);
+    store.updatePutting({ walkPutting: true, armed: false });
+  };
 
   const snapShotViewerToBall = (alignCup = false): void => {
     shotViewerPos[0] = localBall.position[0];
@@ -397,6 +458,77 @@ async function boot(): Promise<void> {
       }
     }
 
+    // Desktop camera mode hotkeys: P -> Putt (leaves pointer lock), W -> Walk, H -> Hole/Island (leaves pointer lock)
+    if (
+      !e.repeat &&
+      stNow.platform === 'desktop' &&
+      !sceneRenderer.isInXr() &&
+      stNow.mode !== 'designer' &&
+      !e.ctrlKey &&
+      !e.metaKey &&
+      !e.altKey
+    ) {
+      if (e.code === 'KeyP') {
+        store.getHandlers().enterPracticePutting?.();
+        return;
+      }
+      if (e.code === 'KeyH') {
+        store.setMenuCollapsed(true);
+        store.getHandlers().setCameraPreset?.('island_overview');
+        return;
+      }
+      if (e.code === 'KeyW' && !stNow.putting.walkMode) {
+        store.getHandlers().enterFreeWalk?.();
+        return;
+      }
+    }
+
+    if (
+      stNow.putting.walkMode &&
+      !sceneRenderer.isInXr() &&
+      stNow.platform === 'desktop' &&
+      stNow.mode !== 'designer'
+    ) {
+      if (!stNow.menuCollapsed || stNow.match.scorecardOpen) return;
+      if (e.code === 'KeyE' && !e.repeat) {
+        if (stNow.putting.walkPutting) {
+          exitWalkPuttingStance();
+        } else {
+          const isTurnBasedNow = stNow.match.mode === 'turn_based';
+          const readyNow = isTurnBasedNow
+            ? !physics.hasMovingBalls()
+            : localBall.atRest && !localBall.sunk;
+          const allowedNow =
+            !puttSim.isTurnBasedPlaybackActive() &&
+            !committingLocalShot &&
+            pendingLocalCommit === null &&
+            readyNow &&
+            (stNow.match.phase === 'clubhouse' || stNow.match.canPutt);
+          cameraRig.getFreeWalkPosition(walkPosScratch);
+          const nearBall =
+            Math.hypot(
+              walkPosScratch[0] - localBall.position[0],
+              walkPosScratch[2] - localBall.position[2]
+            ) <= 2.75 &&
+            Math.abs(walkPosScratch[1] - 1.65 - localBall.position[1]) <= 1.6;
+          if (allowedNow && nearBall) {
+            enterWalkPuttingStance();
+          }
+        }
+        return;
+      }
+      if (e.code === 'KeyR' && !e.repeat) {
+        snapFreeWalkToBallOrSpectate();
+        return;
+      }
+      if (e.code === 'KeyT' && !e.repeat && stNow.match.phase === 'clubhouse') {
+        exitWalkPuttingStance();
+        store.getHandlers().resetBallToTee?.();
+        return;
+      }
+      return;
+    }
+
     if (!stNow.putting.active) return;
 
     if (e.code === 'KeyR') {
@@ -407,7 +539,7 @@ async function boot(): Promise<void> {
     ) {
       store.getHandlers().resetBallToTee?.();
     } else if (
-      e.code === 'KeyP' &&
+      e.code === 'KeyB' &&
       (stNow.match.phase === 'clubhouse' || stNow.mode === 'designer')
     ) {
       store.getHandlers().togglePlaceBallMode?.();
@@ -472,8 +604,12 @@ async function boot(): Promise<void> {
     snapShotViewerToBall(false);
     cameraRig.resetSpectateOrbit();
     if (!sceneRenderer.isInXr()) {
-      store.updatePutting({ active: true });
-      syncPuttingDrivers(true);
+      if (isWalkModeActive()) {
+        exitWalkPuttingStance();
+      } else {
+        store.updatePutting({ active: true });
+        syncPuttingDrivers(true);
+      }
     }
     if (turnNotifyTimer !== null) {
       window.clearTimeout(turnNotifyTimer);
@@ -1475,6 +1611,8 @@ async function boot(): Promise<void> {
     snapShotViewerToBall(false);
     spectateAnchorInitialized = false;
     spectateAnchorClientId = null;
+    lastWalkAlignedBallPos[0] = Number.NaN;
+    cameraRig.exitWalkPutting();
     if (!options.preserveCamera) {
       cameraRig.snapToHoleTee(activeHole.tee.position, aimYawRad);
       if (sceneRenderer.isInXr()) {
@@ -1496,6 +1634,7 @@ async function boot(): Promise<void> {
       sunkCupLabel: null,
       armed: false,
       placingBall: false,
+      walkPutting: false,
     });
   };
 
@@ -1688,6 +1827,48 @@ async function boot(): Promise<void> {
       handednessOverride ?? st.settings.handedness
     );
     xrPutter.resetTracking();
+  };
+
+  const snapFreeWalkToBallOrSpectate = (): void => {
+    const st = store.getState();
+    const m = st.match;
+    const shouldSpectate =
+      m.phase === 'playing' &&
+      m.unfinishedPlayers.length > 0 &&
+      (localBall.sunk || (m.mode === 'turn_based' && !m.isLocalTurn));
+    if (shouldSpectate) {
+      const preferredId =
+        m.mode === 'turn_based' &&
+        m.activeTurnClientId &&
+        m.unfinishedPlayers.some((u) => u.clientId === m.activeTurnClientId)
+          ? m.activeTurnClientId
+          : (m.spectateTargetClientId ?? m.unfinishedPlayers[0].clientId);
+      const ballPos = resolveSpectatedBallPosition(
+        preferredId,
+        spectateBallScratch
+      );
+      const cupPos = activeHole.cups[0]?.position ?? activeHole.tee.position;
+      const pose = stateSync?.getPoses()[preferredId];
+      const handedness =
+        latestRoomSnapshot?.players[preferredId]?.handedness ?? 'right';
+      exitWalkPuttingStance();
+      cameraRig.snapFreeWalkToSpectate(
+        ballPos,
+        cupPos,
+        pose?.headPos ?? null,
+        handedness
+      );
+      return;
+    }
+    alignAimToNearestCup();
+    lastWalkAlignedBallPos[0] = localBall.position[0];
+    lastWalkAlignedBallPos[1] = localBall.position[1];
+    lastWalkAlignedBallPos[2] = localBall.position[2];
+    cameraRig.snapFreeWalkToBall(
+      localBall.position,
+      aimYawRad,
+      st.settings.handedness
+    );
   };
 
   // Off-hand VR Wrist Menu (look at wrist or press B/Y to toggle)
@@ -2100,15 +2281,23 @@ async function boot(): Promise<void> {
     cameraRig.setDesignerOrbitMode(false);
     cameraRig.setSpectateActive(false);
     cameraRig.resetSpectateOrbit();
+    const keepWalkMode = isWalkModeActive();
     if (activeHoleIndex !== -1) {
-      mountHole(clubhouseCourse, 0, true, { preserveCamera: true });
+      mountHole(clubhouseCourse, 0, true, { preserveCamera: !keepWalkMode });
     }
     store.setMode('clubhouse');
     store.setMenuCollapsed(false);
-    store.updatePutting({ active: false, placingBall: false, armed: false });
+    store.updatePutting({
+      active: false,
+      placingBall: false,
+      armed: false,
+      walkPutting: false,
+    });
     store.updateMatch({ ...DEFAULT_MATCH_HUD });
     syncPuttingDrivers(false);
-    cameraRig.applyPreset('practice_green', true);
+    if (!keepWalkMode) {
+      cameraRig.applyPreset('practice_green', true);
+    }
   };
 
   const applyMultiplayerSnapshot = (snap: SyncedRoomSnapshot): void => {
@@ -2202,8 +2391,14 @@ async function boot(): Promise<void> {
       cameraRig.resetSpectateOrbit();
       store.setMode('playing');
       store.setMenuCollapsed(true);
-      store.updatePutting({ active: true });
-      syncPuttingDrivers(true);
+      if (isWalkModeActive()) {
+        exitWalkPuttingStance();
+        store.updatePutting({ active: false, walkPutting: false });
+        cameraRig.enterFreeWalk(false);
+      } else {
+        store.updatePutting({ active: true });
+        syncPuttingDrivers(true);
+      }
 
       // Restore returning player's exact lie, strokes & sunk status on browser refresh/rejoin!
       const restoredBall = snap.committedBalls[snap.localClientId];
@@ -2634,7 +2829,7 @@ async function boot(): Promise<void> {
     touchSwing.setEnabled(useFlatDrivers && isMobile, isMotion);
     motionSwing.setEnabled(useFlatDrivers && isMobile && isMotion);
 
-    if (puttingActive && !st.inXr) {
+    if (puttingActive && !st.inXr && !st.putting.walkMode) {
       cameraRig.enterPuttingMode(isMotion && !st.putting.placingBall);
     }
   };
@@ -2822,7 +3017,13 @@ async function boot(): Promise<void> {
         }
         store.setMode('clubhouse');
         store.updateMatch({ ...DEFAULT_MATCH_HUD });
-        store.getHandlers().enterPracticePutting?.();
+        if (isWalkModeActive()) {
+          store.setMenuCollapsed(true);
+          exitWalkPuttingStance();
+          cameraRig.enterFreeWalk(false);
+        } else {
+          store.getHandlers().enterPracticePutting?.();
+        }
         return;
       }
 
@@ -2831,7 +3032,13 @@ async function boot(): Promise<void> {
       mountHole(course, 0, false);
       store.setMode('playing');
       refreshSoloMatchHud();
-      store.getHandlers().enterPracticePutting?.();
+      if (isWalkModeActive()) {
+        store.setMenuCollapsed(true);
+        exitWalkPuttingStance();
+        cameraRig.enterFreeWalk(false);
+      } else {
+        store.getHandlers().enterPracticePutting?.();
+      }
     },
 
     async startRoomMatch() {
@@ -2870,8 +3077,13 @@ async function boot(): Promise<void> {
         if (hasNext) {
           mountHole(soloSession.course, soloSession.holeIndex, false);
           refreshSoloMatchHud();
-          store.updatePutting({ active: true });
-          syncPuttingDrivers(true);
+          if (isWalkModeActive()) {
+            exitWalkPuttingStance();
+            cameraRig.enterFreeWalk(false);
+          } else {
+            store.updatePutting({ active: true });
+            syncPuttingDrivers(true);
+          }
         } else {
           refreshSoloMatchHud();
         }
@@ -2896,8 +3108,13 @@ async function boot(): Promise<void> {
         if (soloSession.jumpToHole(targetIndex)) {
           mountHole(soloSession.course, soloSession.holeIndex, false);
           refreshSoloMatchHud();
-          store.updatePutting({ active: true });
-          syncPuttingDrivers(true);
+          if (isWalkModeActive()) {
+            exitWalkPuttingStance();
+            cameraRig.enterFreeWalk(false);
+          } else {
+            store.updatePutting({ active: true });
+            syncPuttingDrivers(true);
+          }
         }
         return;
       }
@@ -2959,8 +3176,15 @@ async function boot(): Promise<void> {
     },
 
     enterPracticePutting() {
+      cameraRig.exitWalkPutting();
+      mouseSwing.setWalkPuttingMode(false, store.getState().settings.handedness);
       store.setMenuCollapsed(true);
-      store.updatePutting({ active: true });
+      store.updatePutting({
+        active: true,
+        walkMode: false,
+        walkPutting: false,
+        walkNearBall: false,
+      });
       alignAimToNearestCup();
       snapShotViewerToBall(false);
       syncPuttingDrivers(true);
@@ -3108,7 +3332,15 @@ async function boot(): Promise<void> {
       );
       store.setMode('designer');
       store.setMenuCollapsed(true);
-      store.updatePutting({ active: false, placingBall: false });
+      cameraRig.exitWalkPutting();
+      mouseSwing.setWalkPuttingMode(false, store.getState().settings.handedness);
+      store.updatePutting({
+        active: false,
+        placingBall: false,
+        walkMode: false,
+        walkPutting: false,
+        walkNearBall: false,
+      });
       store.updateMatch({ ...DEFAULT_MATCH_HUD });
       syncPuttingDrivers(false);
       cameraRig.setDesignerOrbitMode(true);
@@ -3548,17 +3780,40 @@ async function boot(): Promise<void> {
 
     setCameraPreset(preset) {
       cameraRig.setSpectateActive(false);
-      store.updatePutting({ active: false });
+      cameraRig.exitWalkPutting();
+      mouseSwing.setWalkPuttingMode(false, store.getState().settings.handedness);
+      store.updatePutting({
+        active: false,
+        walkMode: false,
+        walkPutting: false,
+        walkNearBall: false,
+      });
       syncPuttingDrivers(false);
       cameraRig.applyPreset(preset);
     },
 
     enterFreeWalk() {
       cameraRig.setSpectateActive(false);
-      store.updatePutting({ active: false });
+      cameraRig.exitWalkPutting();
+      mouseSwing.setWalkPuttingMode(false, store.getState().settings.handedness);
+      store.setMenuCollapsed(true);
+      store.updatePutting({
+        active: false,
+        walkMode: true,
+        walkPutting: false,
+        placingBall: false,
+        armed: false,
+      });
       syncPuttingDrivers(false);
       const cupPos = activeHole.cups[0]?.position;
-      cameraRig.enterFreeWalk(true, localBall.position, cupPos);
+      // Spawn cleanly 1.35 m behind the ball looking toward the cup (not on top of the ball!)
+      const dx = cupPos ? cupPos[0] - localBall.position[0] : 0;
+      const dz = cupPos ? cupPos[2] - localBall.position[2] : -1;
+      const d = Math.hypot(dx, dz) || 1;
+      walkSpawnScratch[0] = localBall.position[0] - (dx / d) * 1.35;
+      walkSpawnScratch[1] = localBall.position[1];
+      walkSpawnScratch[2] = localBall.position[2] - (dz / d) * 1.35;
+      cameraRig.enterFreeWalk(true, walkSpawnScratch, cupPos);
     },
 
     updateSettings(partial) {
@@ -3741,6 +3996,10 @@ async function boot(): Promise<void> {
     }
 
     const followBallSetting = currentState.settings.followBall;
+    const walkModeActive =
+      !presenting &&
+      currentState.platform === 'desktop' &&
+      currentState.putting.walkMode;
     const useMagic =
       !presenting &&
       currentState.putting.active &&
@@ -3768,8 +4027,11 @@ async function boot(): Promise<void> {
       }
     } else {
       // Desktop / Mobile Touch: anchor tracks ball while at rest (not sunk), and freezes
-      // at the shot spot while rolling or after sinking when Follow Ball is off.
-      if (followBallSetting || (localBall.atRest && !localBall.sunk)) {
+      // at the shot spot while rolling or after sinking when Follow Ball is off or in Walk Mode.
+      if (
+        (followBallSetting && !walkModeActive) ||
+        (localBall.atRest && !localBall.sunk)
+      ) {
         shotViewerPos[0] = localBall.position[0];
         shotViewerPos[1] = localBall.position[1];
         shotViewerPos[2] = localBall.position[2];
@@ -3794,7 +4056,36 @@ async function boot(): Promise<void> {
       !(useMagic && !followBallSetting && magicAwayFromBall) &&
       (currentState.match.phase === 'clubhouse' || currentState.match.canPutt);
 
-    // 1. Update active physical putter driver (VR, Desktop Mouse, Mobile Touch, or Magic Window Motion)
+    let walkPuttingActive = walkModeActive && currentState.putting.walkPutting;
+
+    if (walkModeActive) {
+      cameraRig.getFreeWalkPosition(walkPosScratch);
+      const nearBall =
+        Math.hypot(
+          walkPosScratch[0] - localBall.position[0],
+          walkPosScratch[2] - localBall.position[2]
+        ) <= 2.75 &&
+        Math.abs(walkPosScratch[1] - 1.65 - localBall.position[1]) <= 1.6;
+      if (nearBall !== currentState.putting.walkNearBall) {
+        store.updatePutting({ walkNearBall: nearBall });
+      }
+      if (
+        walkPuttingActive &&
+        (!canPuttRightNow ||
+          !currentState.menuCollapsed ||
+          currentState.match.scorecardOpen ||
+          currentState.match.phase === 'hole_summary' ||
+          currentState.match.phase === 'course_complete')
+      ) {
+        if (!canPuttRightNow) {
+          // Ball was struck (or turn ended): return seamlessly to free walking right at this spot!
+          exitWalkPuttingStance();
+          walkPuttingActive = false;
+        }
+      }
+    }
+
+    // 1. Update active physical putter driver (VR, Desktop Walk-Putting, Desktop Mouse, Mobile Touch, or Magic Window Motion)
     let shaftLengthMeters = 0.88;
     if (presenting) {
       // Update VR locomotion & VR floating menus FIRST on the same frame so joystick movement
@@ -3856,6 +4147,58 @@ async function boot(): Promise<void> {
         emitLocalPuttEvent('drop', 0.25, 1);
       }
     } else if (
+      walkPuttingActive &&
+      currentState.menuCollapsed &&
+      !currentState.match.scorecardOpen &&
+      currentState.match.phase !== 'hole_summary' &&
+      currentState.match.phase !== 'course_complete'
+    ) {
+      // Desktop Walk-Putting: W/S (and A/D) adjust angle at half speed; RMB drag adjusts angle;
+      // Hold Q to peek up toward the hole; LMB swings left/right; free mouse-look when unarmed!
+      cameraRig.setWalkPuttLookUpHeld(puttKeys.has('KeyQ'));
+      const aimSpeed = 0.675;
+      const handSign = currentState.settings.handedness === 'left' ? -1 : 1;
+      if (puttKeys.has('KeyW') || puttKeys.has('ArrowUp')) {
+        aimYawRad -= handSign * aimSpeed * dt;
+      }
+      if (puttKeys.has('KeyS') || puttKeys.has('ArrowDown')) {
+        aimYawRad += handSign * aimSpeed * dt;
+      }
+      if (puttKeys.has('KeyA') || puttKeys.has('ArrowLeft')) {
+        aimYawRad += aimSpeed * dt;
+      }
+      if (puttKeys.has('KeyD') || puttKeys.has('ArrowRight')) {
+        aimYawRad -= aimSpeed * dt;
+      }
+      aimYawRad += mouseSwing.consumeAimYawDelta();
+      mouseSwing.consumeAimPitchDelta();
+
+      mouseSwing.setWalkPuttingMode(true, currentState.settings.handedness);
+      mouseSwing.update(
+        putterState,
+        localBall.position,
+        localBall.atRest,
+        aimYawRad,
+        currentState.settings,
+        dt
+      );
+      const nowArmed = putterState.active;
+      if (nowArmed !== lastArmedUi) {
+        lastArmedUi = nowArmed;
+        store.updatePutting({ armed: nowArmed });
+      }
+    } else if (walkModeActive && mouseSwing.isFollowThroughActive()) {
+      // Finish brief post-strike follow-through right at the shot origin while the player watches/walks!
+      mouseSwing.update(
+        putterState,
+        shotViewerPos,
+        false,
+        aimYawRad,
+        currentState.settings,
+        dt
+      );
+      putterState.active = false;
+    } else if (
       currentState.putting.active &&
       (!currentState.menuCollapsed ||
         currentState.putting.placingBall ||
@@ -3867,8 +4210,8 @@ async function boot(): Promise<void> {
       putterState.active = false;
       putterState.visible = false;
     } else if (currentState.putting.active) {
-      // Smooth keyboard aiming (A/D or ArrowLeft/ArrowRight)
-      const aimSpeed = 1.35;
+      // Smooth keyboard aiming (A/D or ArrowLeft/ArrowRight — fine half-rate precision)
+      const aimSpeed = 0.675;
       if (puttKeys.has('KeyA') || puttKeys.has('ArrowLeft')) {
         aimYawRad += aimSpeed * dt;
       }
@@ -4020,7 +4363,7 @@ async function boot(): Promise<void> {
 
     const showAimGuide =
       localBallPlaced &&
-      currentState.putting.active &&
+      (currentState.putting.active || walkPuttingActive) &&
       currentState.menuCollapsed &&
       !presenting &&
       canPuttRightNow &&
@@ -4057,7 +4400,7 @@ async function boot(): Promise<void> {
 
     cameraRig.setSpectateActive(spectatingActive);
     if (!presenting && currentState.platform === 'desktop') {
-      const wantMousePutt =
+      const wantClassicMousePutt =
         currentState.putting.active &&
         currentState.menuCollapsed &&
         !currentState.putting.placingBall &&
@@ -4069,7 +4412,18 @@ async function boot(): Promise<void> {
           currentState.match.canPutt ||
           !localBall.atRest) &&
         cameraRig.getMode() !== 'free_walk';
-      mouseSwing.setEnabled(wantMousePutt);
+      const wantWalkMousePutt =
+        walkPuttingActive &&
+        currentState.menuCollapsed &&
+        !currentState.match.scorecardOpen &&
+        currentState.match.phase !== 'hole_summary' &&
+        currentState.match.phase !== 'course_complete' &&
+        canPuttRightNow;
+      mouseSwing.setWalkPuttingMode(
+        wantWalkMousePutt,
+        currentState.settings.handedness
+      );
+      mouseSwing.setEnabled(wantClassicMousePutt || wantWalkMousePutt);
     }
 
     if (spectatingActive) {
@@ -4153,7 +4507,17 @@ async function boot(): Promise<void> {
       }
     } else {
       if (!presenting) {
-        cameraRig.update(dt, currentState.settings);
+        if (walkPuttingActive && cameraRig.isWalkPutting()) {
+          cameraRig.updateWalkPuttingCamera(
+            dt,
+            localBall.position,
+            aimYawRad,
+            currentState.settings.handedness,
+            getNearestCupDistance()
+          );
+        } else {
+          cameraRig.update(dt, currentState.settings);
+        }
       }
       if (
         presenting ||
@@ -4232,6 +4596,19 @@ async function boot(): Promise<void> {
           if (distHeadToBall < 2.8) activeNow = true;
         }
       } else {
+        if (walkModeActive) {
+          const headMoved = Math.hypot(
+            listenerPose.position[0] - lastVrActivityHeadPos[0],
+            listenerPose.position[1] - lastVrActivityHeadPos[1],
+            listenerPose.position[2] - lastVrActivityHeadPos[2]
+          );
+          if (headMoved > 0.035) {
+            lastVrActivityHeadPos[0] = listenerPose.position[0];
+            lastVrActivityHeadPos[1] = listenerPose.position[1];
+            lastVrActivityHeadPos[2] = listenerPose.position[2];
+            activeNow = true;
+          }
+        }
         if (
           Math.abs(aimYawRad - lastCheckedAimYaw) > 0.005 ||
           putterState.active ||

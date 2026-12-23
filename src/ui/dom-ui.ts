@@ -183,6 +183,11 @@ export class DomUiController {
       ? 'Leave multiplayer match and return to Clubhouse'
       : 'Return to Clubhouse';
 
+    const isDesktop = state.platform === 'desktop';
+    const puttKeyHint = isDesktop ? ' (P)' : '';
+    const walkKeyHint = isDesktop ? ' (W)' : '';
+    const holeKeyHint = isDesktop ? ' (H)' : '';
+
     const topPopupHtml = this.topPopupOpen
       ? `
         <div class="top-popup-backdrop" data-action="close-top-popup" data-key="top-popup-backdrop"></div>
@@ -198,10 +203,10 @@ export class DomUiController {
           <div class="top-popup-section">
             <span class="top-popup-label">Camera &amp; Play</span>
             <div class="top-popup-grid">
-              <button class="chip-btn ${state.putting.active ? 'chip-live' : ''}" data-action="cam-putt" data-popup-close="1">⛳ Putt</button>
-              <button class="chip-btn ${state.pointerLocked && !state.putting.active ? 'chip-live' : ''}" data-action="cam-walk" data-popup-close="1">🚶 Walk</button>
+              <button class="chip-btn ${state.putting.active && !state.putting.walkMode ? 'chip-live' : ''}" data-action="cam-putt" data-popup-close="1">⛳ Putt${puttKeyHint}</button>
+              <button class="chip-btn ${state.putting.walkMode ? 'chip-live' : ''}" data-action="cam-walk" data-popup-close="1">🚶 Walk${walkKeyHint}</button>
               ${onCourse ? '' : '<button class="chip-btn" data-action="cam-board" data-popup-close="1">📋 Board</button>'}
-              <button class="chip-btn" data-action="cam-overview" data-popup-close="1">🗺 ${onCourse ? 'Hole' : 'Island'}</button>
+              <button class="chip-btn ${!state.putting.active && !state.putting.walkMode ? 'chip-live' : ''}" data-action="cam-overview" data-popup-close="1">🗺 ${onCourse ? 'Hole' : 'Island'}${holeKeyHint}</button>
             </div>
           </div>
           <div class="top-popup-section">
@@ -246,10 +251,10 @@ export class DomUiController {
           <div class="top-inline-extras">
             ${hostHoleSwitcherHtml('bar')}
             <div class="preset-group" role="group" aria-label="Camera Views">
-              <button class="chip-btn ${state.putting.active ? 'chip-live' : ''}" data-action="cam-putt">⛳ Putt</button>
-              <button class="chip-btn ${state.pointerLocked && !state.putting.active ? 'chip-live' : ''}" data-action="cam-walk">Walk</button>
+              <button class="chip-btn ${state.putting.active && !state.putting.walkMode ? 'chip-live' : ''}" data-action="cam-putt">⛳ Putt${puttKeyHint}</button>
+              <button class="chip-btn ${state.putting.walkMode ? 'chip-live' : ''}" data-action="cam-walk">Walk${walkKeyHint}</button>
               ${onCourse ? '' : '<button class="chip-btn" data-action="cam-board">Board</button>'}
-              <button class="chip-btn" data-action="cam-overview">${onCourse ? 'Hole' : 'Island'}</button>
+              <button class="chip-btn ${!state.putting.active && !state.putting.walkMode ? 'chip-live' : ''}" data-action="cam-overview">${onCourse ? 'Hole' : 'Island'}${holeKeyHint}</button>
             </div>
             ${
               onCourse
@@ -510,19 +515,6 @@ export class DomUiController {
   }
 
   private renderCollapsedHud(state: AppUiState): string {
-    if (!state.putting.active) {
-      return `
-        ${state.pointerLocked ? '<div class="crosshair" aria-hidden="true"></div>' : ''}
-        <div class="roam-hint">
-          ${
-            state.pointerLocked
-              ? 'Move mouse to look • WASD walk • Space hover/fly (land to walk) • Esc unlock'
-              : 'Click scene to mouse-look & walk (WASD, Space to hover) • Or click ⛳ Putt above'
-          }
-        </div>
-      `;
-    }
-
     const p = state.putting;
     const m = state.match;
     const onCourse = m.phase === 'playing';
@@ -544,6 +536,102 @@ export class DomUiController {
           </div>
         `
         : '';
+
+    const sunkCard =
+      p.sunk && m.phase === 'clubhouse'
+        ? `
+          <div class="sunk-toast">
+            <strong>⛳ Sunk ${escapeHtml(p.sunkCupLabel ?? 'Cup')}!</strong>
+            <span>${p.strokes} stroke${p.strokes === 1 ? '' : 's'}</span>
+            <button class="primary-btn" data-action="reset-ball">Drop Ball on Tee</button>
+          </div>
+        `
+        : p.sunk && onCourse
+          ? `
+            <div class="sunk-toast">
+              <strong>⛳ ${escapeHtml(m.lastHoleCallout ?? 'In the Cup!')}</strong>
+              <span>${p.strokes} stroke${p.strokes === 1 ? '' : 's'} • Finishing hole…</span>
+            </div>
+          `
+          : '';
+
+    // Persistent Desktop Walk Mode HUD (first-person walking + E to putt over the ball)
+    if (p.walkMode) {
+      const canPuttNow =
+        p.ballAtRest &&
+        !p.sunk &&
+        (m.phase === 'clubhouse' || m.canPutt);
+      const waitingOther =
+        onCourse &&
+        m.isMultiplayer &&
+        m.mode === 'turn_based' &&
+        !m.isLocalTurn &&
+        !p.sunk;
+      const skipBtn =
+        waitingOther && state.activeRoom?.isBroadcaster
+          ? `<button class="chip-btn" data-action="skip-turn" ${
+              m.canSkipTurn ? '' : 'disabled'
+            } title="${
+              m.canSkipTurn
+                ? 'Skip inactive player turn'
+                : 'Cannot skip while player is actively playing'
+            }">${
+              m.canSkipTurn
+                ? 'Skip Turn'
+                : m.skipTurnWaitSec > 0
+                  ? `Skip (${m.skipTurnWaitSec}s)`
+                  : 'Playing…'
+            }</button>`
+          : '';
+      const statusBadge = p.sunk
+        ? `⛳ ${escapeHtml(m.lastHoleCallout ?? 'Finished')} (${p.strokes})`
+        : `Strokes: <strong>${p.strokes}${onCourse ? `/${m.strokeCap}` : ''}</strong>`;
+      const hintText = p.walkPutting
+        ? p.armed
+          ? 'Swing mouse Left / Right through the ball!'
+          : 'Hold LMB & swing Left/Right • Move mouse look • Hold Q peek hole • W/S or RMB aim • E stand up'
+        : waitingOther
+          ? `👀 ${escapeHtml(m.activeTurnAlias ?? 'Other player')}'s turn • WASD walk • R watch shot • Tab scores`
+          : !state.pointerLocked
+            ? 'Click scene to look & walk • WASD walk • E near ball to putt • R snap to ball'
+            : canPuttNow && p.walkNearBall
+              ? '⛳ Press E to Putt • WASD walk • R snap to ball • Space hover • Esc menu'
+              : canPuttNow
+                ? 'Walk up to your ball & press E to putt • R snap to ball • Space hover • Esc menu'
+                : p.ballAtRest
+                  ? 'WASD walk • R snap to view • Space hover • Tab scores • Esc menu'
+                  : 'Ball rolling… • Move mouse to watch • WASD walk • R snap to ball';
+
+      return `
+        ${turnBanner}
+        ${sunkCard}
+        ${state.pointerLocked && !p.walkPutting ? '<div class="crosshair" aria-hidden="true"></div>' : ''}
+        <div class="putt-hud-bar" data-key="walk-hud-bar">
+          <span class="stroke-badge">${statusBadge}</span>
+          <span class="putt-hint">${hintText}</span>
+          ${skipBtn}
+          ${
+            onCourse && !p.sunk && (m.isLocalTurn || m.mode !== 'turn_based')
+              ? `<button class="chip-btn" data-action="reset-last-safe" ${p.canResetBall ? '' : 'disabled'} title="${p.canResetBall ? 'Reset ball to previous lie (+1 stroke)' : 'Cannot reset from the initial tee'}">↺ Reset (+1)</button>`
+              : ''
+          }
+          ${onCourse ? '<button class="chip-btn" data-action="toggle-scorecard">📋 Score (Tab)</button>' : ''}
+        </div>
+      `;
+    }
+
+    if (!state.putting.active) {
+      return `
+        ${state.pointerLocked ? '<div class="crosshair" aria-hidden="true"></div>' : ''}
+        <div class="roam-hint">
+          ${
+            state.platform === 'desktop'
+              ? 'Drag to orbit • Scroll zoom • Press W to Walk or P to Putt'
+              : 'Drag to orbit • Pinch zoom • Tap ⛳ Putt above'
+          }
+        </div>
+      `;
+    }
 
     const waitingOnOtherTurn =
       onCourse &&
@@ -603,31 +691,13 @@ export class DomUiController {
           <button class="chip-btn" data-action="spectate-view">${viewLabel}</button>
           ${
             !isMobile
-              ? `<button class="chip-btn ${state.pointerLocked ? 'chip-live' : ''}" data-action="cam-walk">🚶 Walk</button>`
+              ? `<button class="chip-btn ${state.putting.walkMode ? 'chip-live' : ''}" data-action="cam-walk">🚶 Walk (W)</button>`
               : ''
           }
           <button class="chip-btn" data-action="toggle-scorecard">📋 Score${isMobile ? '' : ' (Tab)'}</button>
         </div>
       `;
     }
-
-    const sunkCard =
-      p.sunk && m.phase === 'clubhouse'
-        ? `
-          <div class="sunk-toast">
-            <strong>⛳ Sunk ${escapeHtml(p.sunkCupLabel ?? 'Cup')}!</strong>
-            <span>${p.strokes} stroke${p.strokes === 1 ? '' : 's'}</span>
-            <button class="primary-btn" data-action="reset-ball">Drop Ball on Tee</button>
-          </div>
-        `
-        : p.sunk && onCourse
-          ? `
-            <div class="sunk-toast">
-              <strong>⛳ ${escapeHtml(m.lastHoleCallout ?? 'In the Cup!')}</strong>
-              <span>${p.strokes} stroke${p.strokes === 1 ? '' : 's'} • Finishing hole…</span>
-            </div>
-          `
-          : '';
 
     // When sunk on a course (waiting for hole summary transition), never show putting controls
     if (p.sunk && onCourse) {
@@ -640,17 +710,17 @@ export class DomUiController {
         <span class="putt-hint">
           ${
             p.placingBall
-              ? 'Click anywhere on the green to drop your ball (P or Esc to cancel)'
+              ? 'Click anywhere on the green to drop your ball (B or Esc to cancel)'
               : p.ballAtRest
                 ? p.armed
                   ? 'Pull back & push mouse forward through the ball!'
                   : onCourse
                     ? 'Hold Left Click & push mouse forward • Right-Drag aim/tilt • Hold Tab scores • V overview'
-                    : 'Hold Left Click & push mouse forward • Right-Drag aim/tilt • P place ball • V overview'
+                    : 'Hold Left Click & push mouse forward • Right-Drag aim/tilt • B place ball • V overview'
                 : 'Ball rolling…'
           }
         </span>
-        ${onCourse ? '' : `<button class="chip-btn ${p.placingBall ? 'chip-accent' : ''}" data-action="place-ball">📍 Place (P)</button>`}
+        ${onCourse ? '' : `<button class="chip-btn ${p.placingBall ? 'chip-accent' : ''}" data-action="place-ball">📍 Place (B)</button>`}
         ${
           onCourse && !p.sunk && (m.isLocalTurn || m.mode !== 'turn_based')
             ? `<button class="chip-btn" data-action="reset-last-safe" ${p.canResetBall ? '' : 'disabled'} title="${p.canResetBall ? 'Reset ball to previous lie (+1 stroke)' : 'Cannot reset from the initial tee'}">↺ Reset (+1)</button>`
@@ -1158,6 +1228,14 @@ export class DomUiController {
     return `
       <div class="stack-sm">
         <h2 class="panel-subtitle">Controls &amp; Comfort</h2>
+
+        <label class="field-row">
+          <span>Handedness (Walk / Motion)</span>
+          <select id="setting-handedness" class="select-input">
+            <option value="right" ${s.handedness === 'right' ? 'selected' : ''}>Right-Handed</option>
+            <option value="left" ${s.handedness === 'left' ? 'selected' : ''}>Left-Handed</option>
+          </select>
+        </label>
 
         <label class="field-row">
           <span>Locomotion (VR / Roam)</span>
@@ -1840,6 +1918,12 @@ export class DomUiController {
       case 'setting-follow-ball':
         handlers.updateSettings?.({
           followBall: (el as HTMLInputElement).checked,
+        });
+        return;
+      case 'setting-handedness':
+        handlers.updateSettings?.({
+          handedness:
+            (el as HTMLSelectElement).value === 'left' ? 'left' : 'right',
         });
         return;
       case 'setting-locomotion':

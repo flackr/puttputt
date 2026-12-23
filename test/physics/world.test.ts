@@ -11,7 +11,10 @@ import {
   cutCupHoleFromTriangles,
 } from '../../src/course/compiler.ts';
 import { pushQuad } from '../../src/course/modular-pieces.ts';
-import { computeMouseClubSpeed } from '../../src/input/mouse-input.ts';
+import {
+  computeMouseClubSpeed,
+  mapMouseDeltaToSwingAxes,
+} from '../../src/input/mouse-input.ts';
 import { MotionSwingInput } from '../../src/input/motion-input.ts';
 import { computeSwipeStrike } from '../../src/input/touch-input.ts';
 import { updatePutterStateFromLocalSwing } from '../../src/input/swing-math.ts';
@@ -1225,6 +1228,36 @@ describe('Deterministic 240 Hz mini-golf physics & cup cutouts', () => {
     expect(strong).toBeGreaterThan(medium * 1.8);
     // Deliberate slow push stays gentle even after a deep backswing
     expect(slowDespiteDeepBackswing).toBeCloseTo(gentle, 5);
+  });
+
+  it('maps left/right mouse deltas for Walk-Putting side stance based on handedness', () => {
+    // Classic putting: pushing mouse up (-dy) swings forward, +dx shifts lateral right
+    expect(mapMouseDeltaToSwingAxes(6, -10, false, 'right')).toEqual({
+      forwardDelta: 10,
+      lateralDelta: 6,
+    });
+
+    // Right-handed Walk-Putting (hole on screen LEFT): moving mouse LEFT (-dx) swings forward,
+    // moving mouse UP (-dy) shifts putter away from feet (+right)
+    expect(mapMouseDeltaToSwingAxes(-12, -4, true, 'right')).toEqual({
+      forwardDelta: 12,
+      lateralDelta: 4,
+    });
+    expect(mapMouseDeltaToSwingAxes(8, 3, true, 'right')).toEqual({
+      forwardDelta: -8,
+      lateralDelta: -3,
+    });
+
+    // Left-handed Walk-Putting (hole on screen RIGHT): moving mouse RIGHT (+dx) swings forward,
+    // moving mouse UP (-dy) shifts putter away from feet (-right)
+    expect(mapMouseDeltaToSwingAxes(12, -4, true, 'left')).toEqual({
+      forwardDelta: 12,
+      lateralDelta: -4,
+    });
+    expect(mapMouseDeltaToSwingAxes(-8, 3, true, 'left')).toEqual({
+      forwardDelta: -8,
+      lateralDelta: 3,
+    });
   });
 
   it('aligns Magic Window putter face 1:1 with the phone’s horizontal rotation', () => {

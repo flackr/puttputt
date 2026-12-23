@@ -36,6 +36,113 @@ export interface XrStandPose {
   desiredWorldYaw: number;
 }
 
+export interface WalkPuttStancePose {
+  standX: number;
+  standZ: number;
+  eyeOffsetY: number;
+  stanceYaw: number;
+  stancePitch: number;
+  /** Eye-to-ball distance (m) used to compute exact local neck-turn angle to a cup */
+  eyeToBallDist: number;
+  /** Default local neck-axis turn (rad) when holding Q (+left for RH, -right for LH) */
+  lookUpNeckTurnRad: number;
+  /** Maximum local neck-axis turn (rad) so peeking never looks further than the hole */
+  maxNeckTurnRad: number;
+}
+
+const LOCAL_Y_AXIS = new THREE.Vector3(0, 1, 0);
+const LOCAL_X_AXIS = new THREE.Vector3(1, 0, 0);
+
+function wrapAngleRad(angle: number): number {
+  let a = angle;
+  while (a > Math.PI) a -= Math.PI * 2;
+  while (a < -Math.PI) a += Math.PI * 2;
+  return a;
+}
+
+/**
+ * Computes the Desktop Walk-Putting first-person stance square beside the ball:
+ * stands directly to the side of the ball (`±0.52 m`, hole to screen-left for
+ * right-handed, screen-right for left-handed) looking straight down at the ball.
+ *
+ * Because the camera's local XZ plane contains both the eye->ball ray and the
+ * putting line, rotating purely around the camera's local +Y axis (holding Q)
+ * keeps the entire putting line (ball, club guide, and hole) running straight
+ * across the exact middle of the screen (ndcY = 0) at every peek angle!
+ */
+export function computeWalkPuttStance(
+  ballPos: Vec3Tuple,
+  aimYawRad: number,
+  handedness: Handedness,
+  cupDistMeters = 10
+): WalkPuttStancePose {
+  const sinY = Math.sin(aimYawRad);
+  const cosY = Math.cos(aimYawRad);
+  const rightX = cosY;
+  const rightZ = -sinY;
+  const side = handedness === 'right' ? -0.52 : 0.52;
+  const standX = ballPos[0] + rightX * side;
+  const standZ = ballPos[2] + rightZ * side;
+  const eyeOffsetY = 1.52;
+  const dy = eyeOffsetY - 0.02;
+  const absSide = Math.abs(side);
+  const eyeToBallDist = Math.hypot(absSide, dy);
+
+  // Square to the clubface & putting line so swinging mouse left/right is 1:1 horizontal
+  const stanceYaw =
+    aimYawRad + (handedness === 'right' ? -Math.PI / 2 : Math.PI / 2);
+  const stancePitch = -Math.atan2(dy, absSide);
+
+  // Exact local Y turn angle to center the hole at `cupDistMeters` — never look past the hole!
+  const cupAngle = Math.atan2(Math.max(0.2, cupDistMeters), eyeToBallDist);
+  const maxMag = Math.min((82 * Math.PI) / 180, cupAngle);
+  const defaultMag = Math.min((60 * Math.PI) / 180, maxMag);
+  const handSign = handedness === 'right' ? 1 : -1;
+
+  return {
+    standX,
+    standZ,
+    eyeOffsetY,
+    stanceYaw,
+    stancePitch,
+    eyeToBallDist,
+    lookUpNeckTurnRad: handSign * defaultMag,
+    maxNeckTurnRad: maxMag,
+  };
+}
+
+/**
+ * Computes the Walk-Putting camera orientation quaternion by applying free head-look
+ * (`relYaw`, `relPitch`) and the pure bent-over local neck turn (`neckTurnRad`,
+ * plus optional local `neckPitchRad` tilt while holding Q).
+ */
+export function computeWalkPuttCameraQuat(
+  stance: WalkPuttStancePose,
+  relYaw: number,
+  relPitch: number,
+  neckTurnRad: number,
+  outQuat: THREE.Quaternion,
+  scratchEuler: THREE.Euler,
+  scratchNeckQuat: THREE.Quaternion,
+  neckPitchRad = 0,
+  scratchPitchQuat?: THREE.Quaternion
+): THREE.Quaternion {
+  const pitch = Math.max(-1.48, Math.min(1.35, stance.stancePitch + relPitch));
+  const yaw = stance.stanceYaw + relYaw;
+  scratchEuler.set(pitch, yaw, 0, 'YXZ');
+  outQuat.setFromEuler(scratchEuler);
+  if (Math.abs(neckTurnRad) > 1e-5) {
+    scratchNeckQuat.setFromAxisAngle(LOCAL_Y_AXIS, neckTurnRad);
+    outQuat.multiply(scratchNeckQuat);
+  }
+  if (Math.abs(neckPitchRad) > 1e-5) {
+    const qP = scratchPitchQuat ?? new THREE.Quaternion();
+    qP.setFromAxisAngle(LOCAL_X_AXIS, neckPitchRad);
+    outQuat.multiply(qP);
+  }
+  return outQuat;
+}
+
 export interface XrRoomscaleHeightResult {
   targetFootY: number;
   enterHover: boolean;
@@ -269,6 +376,22 @@ export class CameraRigController {
   private fpYaw = 0; // 0 looks along -Z toward Clubhouse Board & green
   private fpPitch = -0.08;
   private fpHovering = false;
+  private walkPutting = false;
+  private walkPuttLookUpHeld = false;
+  private walkPuttHandSign = 1; // +1 right-handed, -1 left-handed
+  private walkPuttDefaultPeekMag = (60 * Math.PI) / 180;
+  private walkPuttMaxPeekMag = (82 * Math.PI) / 180;
+  private walkPuttNeckTurnRad = 0;
+  private walkPuttTargetNeckTurnRad = 0;
+  private walkPuttNeckPitchRad = 0;
+  private walkPuttTargetNeckPitchRad = 0;
+  private walkPuttRelYaw = 0;
+  private walkPuttRelPitch = 0;
+  private walkPuttTargetRelYaw = 0;
+  private walkPuttTargetRelPitch = 0;
+  private walkPuttLastStancePitch = -1.24;
+  private readonly scratchWalkNeckQuat = new THREE.Quaternion();
+  private readonly scratchWalkPitchQuat = new THREE.Quaternion();
   private readonly fpEuler = new THREE.Euler(0, 0, 0, 'YXZ');
   private walkable: WalkableCollider | null = null;
   private targetXrFootY = 0;
@@ -527,9 +650,327 @@ export class CameraRigController {
       document.exitPointerLock?.();
     }
     this.fpHovering = false;
+    this.walkPutting = false;
     if (this.mode === 'free_walk') {
       this.mode = 'orbit';
     }
+  }
+
+  getFreeWalkPosition(out: Vec3Tuple): Vec3Tuple {
+    out[0] = this.fpPos.x;
+    out[1] = this.fpPos.y;
+    out[2] = this.fpPos.z;
+    return out;
+  }
+
+  isWalkPutting(): boolean {
+    return this.walkPutting;
+  }
+
+  enterWalkPutting(
+    ballPos: Vec3Tuple,
+    aimYawRad: number,
+    handedness: Handedness,
+    requestLock = true,
+    cupDistMeters = 10
+  ): void {
+    const stance = computeWalkPuttStance(
+      ballPos,
+      aimYawRad,
+      handedness,
+      cupDistMeters
+    );
+    this.mode = 'free_walk';
+    this.fpHovering = false;
+    this.walkPutting = true;
+    this.walkPuttLookUpHeld = false;
+    this.walkPuttHandSign = handedness === 'right' ? 1 : -1;
+    this.walkPuttDefaultPeekMag = Math.abs(stance.lookUpNeckTurnRad);
+    this.walkPuttMaxPeekMag = stance.maxNeckTurnRad;
+    this.walkPuttNeckTurnRad = 0;
+    this.walkPuttTargetNeckTurnRad = 0;
+    this.walkPuttNeckPitchRad = 0;
+    this.walkPuttTargetNeckPitchRad = 0;
+    this.walkPuttLastStancePitch = stance.stancePitch;
+    // Start damping smoothly from current head orientation down onto the ball
+    this.walkPuttRelYaw = wrapAngleRad(this.fpYaw - stance.stanceYaw);
+    this.walkPuttRelPitch = this.fpPitch - stance.stancePitch;
+    this.walkPuttTargetRelYaw = 0;
+    this.walkPuttTargetRelPitch = 0;
+
+    if (
+      requestLock &&
+      typeof this.canvas.requestPointerLock === 'function' &&
+      document.pointerLockElement !== this.canvas
+    ) {
+      try {
+        const result = this.canvas.requestPointerLock() as unknown;
+        if (result && typeof (result as Promise<void>).catch === 'function') {
+          void (result as Promise<void>).catch(() => {
+            // Pointer lock may be rejected without a direct user gesture
+          });
+        }
+      } catch {
+        // Ignore if pointer lock is unsupported in this browser
+      }
+    }
+  }
+
+  exitWalkPutting(): void {
+    if (this.walkPutting) {
+      // Preserve current facing yaw/pitch while leveling any sideways neck roll cleanly
+      this.fpEuler.setFromQuaternion(this.camera.quaternion, 'YXZ');
+      this.fpYaw = this.fpEuler.y;
+      this.fpPitch = Math.max(-1.38, Math.min(1.38, this.fpEuler.x));
+    }
+    this.walkPutting = false;
+    this.walkPuttLookUpHeld = false;
+    this.walkPuttNeckTurnRad = 0;
+    this.walkPuttTargetNeckTurnRad = 0;
+    this.walkPuttNeckPitchRad = 0;
+    this.walkPuttTargetNeckPitchRad = 0;
+  }
+
+  /**
+   * Hold Q in Desktop Walk-Putting stance to do a pure local left/right head turn
+   * along your putting line (never further than the hole); moving the mouse left/right
+   * while holding Q peeks further or less, and releasing Q smoothly returns you
+   * 100% square and aligned with your club over the ball.
+   */
+  setWalkPuttLookUpHeld(held: boolean): void {
+    if (!this.walkPutting) {
+      this.walkPuttLookUpHeld = false;
+      return;
+    }
+    if (held === this.walkPuttLookUpHeld) return;
+    this.walkPuttLookUpHeld = held;
+    this.walkPuttTargetRelYaw = 0;
+    this.walkPuttTargetRelPitch = 0;
+    if (held) {
+      this.walkPuttTargetNeckTurnRad =
+        this.walkPuttHandSign * this.walkPuttDefaultPeekMag;
+      this.walkPuttTargetNeckPitchRad = 0;
+    } else {
+      this.walkPuttTargetNeckTurnRad = 0;
+      this.walkPuttTargetNeckPitchRad = 0;
+    }
+  }
+
+  updateWalkPuttingCamera(
+    dt: number,
+    ballPos: Vec3Tuple,
+    aimYawRad: number,
+    handedness: Handedness,
+    cupDistMeters = 10
+  ): void {
+    if (this.renderer.xr.isPresenting || !this.walkPutting) return;
+
+    const stance = computeWalkPuttStance(
+      ballPos,
+      aimYawRad,
+      handedness,
+      cupDistMeters
+    );
+    const nextHandSign = handedness === 'right' ? 1 : -1;
+    if (nextHandSign !== this.walkPuttHandSign) {
+      this.walkPuttHandSign = nextHandSign;
+      if (this.walkPuttLookUpHeld) {
+        this.walkPuttTargetNeckTurnRad = stance.lookUpNeckTurnRad;
+      }
+    }
+    this.walkPuttDefaultPeekMag = Math.abs(stance.lookUpNeckTurnRad);
+    this.walkPuttMaxPeekMag = stance.maxNeckTurnRad;
+
+    const anchorY = Math.max(-0.05, ballPos[1] - 0.02);
+    let standX = stance.standX;
+    let standZ = stance.standZ;
+    let standFootY = anchorY;
+    if (this.walkable) {
+      this.scratchStandAnchor[0] = ballPos[0];
+      this.scratchStandAnchor[1] = anchorY;
+      this.scratchStandAnchor[2] = ballPos[2];
+      this.scratchStandOffset[0] = stance.standX - ballPos[0];
+      this.scratchStandOffset[1] = stance.standZ - ballPos[2];
+      const safe = this.walkable.resolveSafeStandPosition(
+        this.scratchStandAnchor,
+        this.scratchStandOffset,
+        {
+          maxStepUp: 0.65,
+          maxDropDown: 0.65,
+          minOffsetScale: 0.45,
+          steps: 5,
+        },
+        this.scratchSafeStand
+      );
+      standX = safe.x;
+      standFootY = safe.y;
+      standZ = safe.z;
+    }
+
+    // Match stance pitch to the actual resolved eye->ball vector so the putting line
+    // stays dead across the screen centerline even on sloped greens or elevated lies!
+    const actualHoriz = Math.max(
+      0.12,
+      Math.hypot(standX - ballPos[0], standZ - ballPos[2])
+    );
+    const actualDy = Math.max(
+      0.25,
+      standFootY + stance.eyeOffsetY - ballPos[1]
+    );
+    stance.stancePitch = -Math.atan2(actualDy, actualHoriz);
+    this.walkPuttLastStancePitch = stance.stancePitch;
+
+    const posDamp = 1 - Math.exp(-10 * dt);
+    this.fpPos.x += (standX - this.fpPos.x) * posDamp;
+    this.fpPos.y += (standFootY + stance.eyeOffsetY - this.fpPos.y) * posDamp;
+    this.fpPos.z += (standZ - this.fpPos.z) * posDamp;
+    this.fpFootY = this.fpPos.y - EYE_HEIGHT;
+    this.targetFpFootY = standFootY;
+
+    const rotDamp = 1 - Math.exp(-12 * dt);
+    const yawDiff = wrapAngleRad(
+      this.walkPuttTargetRelYaw - this.walkPuttRelYaw
+    );
+    this.walkPuttRelYaw = wrapAngleRad(this.walkPuttRelYaw + yawDiff * rotDamp);
+    this.walkPuttRelPitch +=
+      (this.walkPuttTargetRelPitch - this.walkPuttRelPitch) * rotDamp;
+
+    if (this.walkPuttLookUpHeld) {
+      const clampedMag = Math.max(
+        0,
+        Math.min(this.walkPuttMaxPeekMag, Math.abs(this.walkPuttTargetNeckTurnRad))
+      );
+      this.walkPuttTargetNeckTurnRad = this.walkPuttHandSign * clampedMag;
+    }
+    this.walkPuttNeckTurnRad +=
+      (this.walkPuttTargetNeckTurnRad - this.walkPuttNeckTurnRad) * rotDamp;
+    this.walkPuttNeckPitchRad +=
+      (this.walkPuttTargetNeckPitchRad - this.walkPuttNeckPitchRad) * rotDamp;
+
+    this.xrRig.position.set(0, 0, 0);
+    this.xrRig.rotation.set(0, 0, 0);
+    this.camera.position.copy(this.fpPos);
+    computeWalkPuttCameraQuat(
+      stance,
+      this.walkPuttRelYaw,
+      this.walkPuttRelPitch,
+      this.walkPuttNeckTurnRad,
+      this.camera.quaternion,
+      this.fpEuler,
+      this.scratchWalkNeckQuat,
+      this.walkPuttNeckPitchRad,
+      this.scratchWalkPitchQuat
+    );
+    this.fpEuler.setFromQuaternion(this.camera.quaternion, 'YXZ');
+    this.fpYaw = this.fpEuler.y;
+    this.fpPitch = this.fpEuler.x;
+  }
+
+  /**
+   * Desktop Walk equivalent of VR reset-to-ball button (R key):
+   * teleports the player cleanly beside their ball facing it and the cup,
+   * using the same safe-stand resolver as VR so you never fall off cliffs or clip into walls.
+   */
+  snapFreeWalkToBall(
+    ballPos: Vec3Tuple,
+    aimYawRad: number,
+    handedness: Handedness
+  ): void {
+    const stance = computeWalkPuttStance(ballPos, aimYawRad, handedness);
+    const anchorY = Math.max(-0.05, ballPos[1] - 0.02);
+    let standX = stance.standX;
+    let standFootY = anchorY;
+    let standZ = stance.standZ;
+    let hover = false;
+    if (this.walkable) {
+      this.scratchStandAnchor[0] = ballPos[0];
+      this.scratchStandAnchor[1] = anchorY;
+      this.scratchStandAnchor[2] = ballPos[2];
+      this.scratchStandOffset[0] = stance.standX - ballPos[0];
+      this.scratchStandOffset[1] = stance.standZ - ballPos[2];
+      const safe = this.walkable.resolveSafeStandPosition(
+        this.scratchStandAnchor,
+        this.scratchStandOffset,
+        {
+          maxStepUp: 0.65,
+          maxDropDown: 0.65,
+          minOffsetScale: 0.35,
+          steps: 5,
+        },
+        this.scratchSafeStand
+      );
+      standX = safe.x;
+      standFootY = safe.y;
+      standZ = safe.z;
+      hover = safe.hover;
+    }
+    this.fpFootY = standFootY;
+    this.targetFpFootY = standFootY;
+    this.fpHovering = this.walkPutting ? false : hover;
+    const eyeH = this.walkPutting ? stance.eyeOffsetY : EYE_HEIGHT;
+    this.fpPos.set(standX, standFootY + eyeH, standZ);
+    this.fpYaw = stance.stanceYaw;
+    this.fpPitch = this.walkPutting ? stance.stancePitch : -0.36;
+    if (this.walkPutting) {
+      this.walkPuttRelYaw = 0;
+      this.walkPuttRelPitch = 0;
+      this.walkPuttTargetRelYaw = 0;
+      this.walkPuttTargetRelPitch = 0;
+    }
+    this.syncDesktopCamera();
+  }
+
+  /**
+   * Desktop Walk equivalent of VR reset-to-spectate (R key on another player's turn):
+   * teleports behind & off to the side of the active player facing mostly toward the hole.
+   */
+  snapFreeWalkToSpectate(
+    targetBallPos: Vec3Tuple,
+    cupPos: Vec3Tuple,
+    targetPlayerPos?: Vec3Tuple | null,
+    targetPlayerHandedness: Handedness = 'right'
+  ): void {
+    const { standX, standZ, desiredWorldYaw } = computeXrSpectateStand(
+      targetBallPos,
+      cupPos,
+      targetPlayerPos,
+      targetPlayerHandedness
+    );
+    const anchorY = Math.max(-0.05, targetBallPos[1] - 0.02);
+    let safeX = standX;
+    let safeY = anchorY;
+    let safeZ = standZ;
+    let hover = false;
+    if (this.walkable) {
+      this.scratchStandAnchor[0] = targetBallPos[0];
+      this.scratchStandAnchor[1] = anchorY;
+      this.scratchStandAnchor[2] = targetBallPos[2];
+      this.scratchStandOffset[0] = standX - targetBallPos[0];
+      this.scratchStandOffset[1] = standZ - targetBallPos[2];
+      const safe = this.walkable.resolveSafeStandPosition(
+        this.scratchStandAnchor,
+        this.scratchStandOffset,
+        {
+          maxStepUp: 0.85,
+          maxDropDown: 0.75,
+          minOffsetScale: 0.25,
+          steps: 6,
+        },
+        this.scratchSafeStand
+      );
+      safeX = safe.x;
+      safeY = safe.y;
+      safeZ = safe.z;
+      hover = safe.hover;
+    }
+    this.walkPutting = false;
+    this.fpFootY = safeY;
+    this.targetFpFootY = safeY;
+    this.fpHovering = hover;
+    this.fpPos.set(safeX, safeY + EYE_HEIGHT, safeZ);
+    this.fpYaw = desiredWorldYaw;
+    this.fpPitch = -0.18;
+    this.syncDesktopCamera();
   }
 
   isHovering(): boolean {
@@ -563,6 +1004,7 @@ export class CameraRigController {
     if (document.pointerLockElement === this.canvas) {
       document.exitPointerLock?.();
     }
+    this.walkPutting = false;
     this.mode = magicWindow ? 'magic_window' : 'putting';
     this.puttAerialPreview = false;
     this.isPointerDragging = false;
@@ -884,6 +1326,8 @@ export class CameraRigController {
     const groundY =
       this.walkable?.sampleGroundHeight(standX, standZ, teePos[1]) ?? teePos[1];
 
+    this.fpHovering = false;
+    this.walkPutting = false;
     this.fpFootY = groundY;
     this.targetFpFootY = groundY;
     this.fpPos.set(standX, groundY + EYE_HEIGHT, standZ);
@@ -898,6 +1342,10 @@ export class CameraRigController {
     this.target.copy(this.desiredTarget);
 
     if (!this.renderer.xr.isPresenting) {
+      if (this.mode === 'free_walk') {
+        this.syncDesktopCamera();
+        return;
+      }
       const dist = this.puttZoom;
       this.camera.position.set(
         teePos[0] - fwdX * dist,
@@ -1079,6 +1527,12 @@ export class CameraRigController {
     if (e.button !== 0 && e.button !== 2) return;
 
     // In free_walk mode, clicking the canvas locks the mouse immediately for mouse-look
+    if (this.mode === 'free_walk' && this.walkPutting) {
+      if (!this.pointerLocked && e.button === 0) {
+        this.enterFreeWalk(true);
+      }
+      return;
+    }
     if (this.mode === 'free_walk' && !this.pointerLocked && e.button === 0) {
       this.enterFreeWalk(true);
       return;
@@ -1108,6 +1562,53 @@ export class CameraRigController {
     if (this.mode === 'putting' || this.mode === 'magic_window') return;
 
     if (this.pointerLocked) {
+      // In Walk-Putting stance, free head-look only runs when neither LMB (swing)
+      // nor RMB (aim angle) is being held!
+      if (this.walkPutting) {
+        if ((e.buttons & 3) !== 0) return;
+        const sensitivity = 0.0024;
+        if (this.walkPuttLookUpHeld) {
+          // While holding Q, moving mouse left/right adjusts how far you peek
+          // along your putting line (never past the hole), and up/down tilts pitch!
+          const curMag = Math.abs(this.walkPuttTargetNeckTurnRad);
+          // RH (+1): moving mouse LEFT (-movementX) increases peek; LH (-1): RIGHT (+movementX) increases peek
+          const deltaMag = -e.movementX * sensitivity * this.walkPuttHandSign;
+          const nextMag = Math.max(
+            0,
+            Math.min(this.walkPuttMaxPeekMag, curMag + deltaMag)
+          );
+          this.walkPuttTargetNeckTurnRad = this.walkPuttHandSign * nextMag;
+          this.walkPuttNeckTurnRad = this.walkPuttTargetNeckTurnRad;
+          this.walkPuttTargetNeckPitchRad = Math.max(
+            -0.35,
+            Math.min(0.42, this.walkPuttTargetNeckPitchRad - e.movementY * sensitivity)
+          );
+          this.walkPuttNeckPitchRad = this.walkPuttTargetNeckPitchRad;
+          return;
+        }
+        // While smoothly un-peeking right after releasing Q, ignore accidental mouse jitter
+        // so you always settle back cleanly square with the club!
+        if (Math.abs(this.walkPuttNeckTurnRad) > 0.04) {
+          return;
+        }
+        this.walkPuttTargetRelYaw = wrapAngleRad(
+          this.walkPuttTargetRelYaw - e.movementX * sensitivity
+        );
+        this.walkPuttRelYaw = this.walkPuttTargetRelYaw;
+        const nextAbsPitch = Math.max(
+          -1.48,
+          Math.min(
+            1.28,
+            this.walkPuttLastStancePitch +
+              this.walkPuttTargetRelPitch -
+              e.movementY * sensitivity
+          )
+        );
+        this.walkPuttTargetRelPitch =
+          nextAbsPitch - this.walkPuttLastStancePitch;
+        this.walkPuttRelPitch = this.walkPuttTargetRelPitch;
+        return;
+      }
       // Mouse-lock first-person look: moving the mouse directly changes look angle
       const sensitivity = 0.0024;
       this.fpYaw -= e.movementX * sensitivity;
@@ -1200,6 +1701,7 @@ export class CameraRigController {
     if (document.pointerLockElement === this.canvas) {
       document.exitPointerLock?.();
     }
+    this.walkPutting = false;
     this.mode = 'orbit';
     const spec = PRESETS[preset];
     this.desiredTarget.set(spec.target[0], spec.target[1], spec.target[2]);
@@ -1673,6 +2175,9 @@ export class CameraRigController {
     }
 
     if (this.mode === 'free_walk') {
+      if (this.walkPutting) {
+        return;
+      }
       const spaceHeld = this.keysPressed.has('Space');
       const descHeld =
         this.keysPressed.has('ShiftLeft') ||

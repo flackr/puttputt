@@ -16,7 +16,10 @@ import {
   saveSettings,
   type StorageLike,
 } from '../../src/core/settings.ts';
+import * as THREE from 'three';
 import {
+  computeWalkPuttCameraQuat,
+  computeWalkPuttStance,
   computeXrBallSnapStand,
   computeXrSpectateStand,
   evaluateXrRoomscaleHeight,
@@ -271,5 +274,53 @@ describe('Core loop and user settings', () => {
     expect(lookZ).toBeLessThan(-0.9); // mostly toward the hole (-Z)
     expect(lookX).toBeLessThan(-0.1); // partly angled toward the player (-X)
     expect(lookX).toBeGreaterThan(-0.5);
+  });
+
+  it('computes square Desktop Walk-Putting stance with pure local neck turn keeping the putting line centered', () => {
+    const ball: [number, number, number] = [0, 0, 0];
+    // Aiming straight North (-Z, aimYawRad = 0), cup 6 m ahead
+    const rightStance = computeWalkPuttStance(ball, 0, 'right', 6);
+    // Right-handed stands squarely on -X (left of shot line, z = 0)
+    expect(rightStance.standX).toBeCloseTo(-0.52, 4);
+    expect(rightStance.standZ).toBeCloseTo(0, 4);
+    // Square to the club (-PI/2) looking directly down at the ball
+    expect(rightStance.stanceYaw).toBeCloseTo(-Math.PI / 2, 5);
+    expect(rightStance.stancePitch).toBeLessThan(-1.1);
+
+    // Pure local neck turn keeps the entire putting line (ball -> cup) centered along ndcY = 0!
+    const qLookUp = computeWalkPuttCameraQuat(
+      rightStance,
+      0,
+      0,
+      rightStance.lookUpNeckTurnRad,
+      new THREE.Quaternion(),
+      new THREE.Euler(0, 0, 0, 'YXZ'),
+      new THREE.Quaternion()
+    );
+    const cam = new THREE.PerspectiveCamera(60, 16 / 9, 0.08, 220);
+    cam.position.set(rightStance.standX, rightStance.eyeOffsetY, rightStance.standZ);
+    cam.quaternion.copy(qLookUp);
+    cam.updateMatrixWorld(true);
+    const midLineNdc = new THREE.Vector3(0, 0.02, -4).project(cam);
+    expect(Math.abs(midLineNdc.y)).toBeLessThan(0.03); // putting line passes dead through screen center!
+
+    // Never peeks further than a nearby hole (1.2 m tap-in)
+    const shortStance = computeWalkPuttStance(ball, 0, 'right', 1.2);
+    expect(shortStance.maxNeckTurnRad).toBeLessThan((40 * Math.PI) / 180);
+    expect(Math.abs(shortStance.lookUpNeckTurnRad)).toBeCloseTo(
+      shortStance.maxNeckTurnRad,
+      5
+    );
+
+    // Left-handed mirrors symmetrically (+X stand, +PI/2 yaw, -Y neck turn)
+    const leftStance = computeWalkPuttStance(ball, 0, 'left', 6);
+    expect(leftStance.standX).toBeCloseTo(-rightStance.standX, 5);
+    expect(leftStance.standZ).toBeCloseTo(rightStance.standZ, 5);
+    expect(leftStance.stanceYaw).toBeCloseTo(-rightStance.stanceYaw, 5);
+    expect(leftStance.stancePitch).toBeCloseTo(rightStance.stancePitch, 5);
+    expect(leftStance.lookUpNeckTurnRad).toBeCloseTo(
+      -rightStance.lookUpNeckTurnRad,
+      5
+    );
   });
 });

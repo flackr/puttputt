@@ -67,6 +67,9 @@ export interface PuttingHudState {
   placingBall: boolean;
   motionPermission: MotionPermissionState;
   magicAwayFromBall: boolean;
+  walkMode: boolean;
+  walkPutting: boolean;
+  walkNearBall: boolean;
   lastPuttSpeed: number;
 }
 
@@ -444,6 +447,9 @@ export class AppStore {
         placingBall: false,
         motionPermission: 'unknown',
         magicAwayFromBall: false,
+        walkMode: false,
+        walkPutting: false,
+        walkNearBall: false,
         lastPuttSpeed: 0,
       },
       match: { ...DEFAULT_MATCH_HUD },

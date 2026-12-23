@@ -5,6 +5,7 @@ import type {
   Vec3Tuple,
 } from '../core/types.ts';
 import type { WallOpening } from './schema.ts';
+import type { PipeMouthJoinSpec } from './freeform-geometry.ts';
 import {
   addEdgeSkirt,
   computeNormal,
@@ -12,6 +13,18 @@ import {
   pushTri,
   type CurbSegment,
 } from './modular-pieces.ts';
+
+/**
+ * Surface & border metadata for a course owner (piece, spline, or polygon),
+ * used by `'ledge'` spline mouths so extended ledges match the connected parent!
+ */
+export interface OwnerSurfaceMeta {
+  surface: SurfaceMaterialId;
+  thickness: number;
+  bumperMaterial: SurfaceMaterialId;
+  bumperWidth: number;
+  bumperHeight: number;
+}
 
 /**
  * Standardized open (uncapped) end of a modular piece or spline track.
@@ -33,6 +46,12 @@ export interface OpenTrackEnd {
   bumperHeight: number;
   thickness: number;
   isFlat: boolean;
+  /** Which endpoint of a spline this open end represents (for pipe mouth conformance). */
+  splineEnd?: 'start' | 'end';
+  /** Spline mouth connection mode ('shaped' or 'ledge'; 'open'/'closed' ends are omitted). */
+  mouthKind?: 'shaped' | 'ledge';
+  /** True for unified cylindrical pipe / half-pipe splines. */
+  isPipe?: boolean;
 }
 
 export interface CurbCutout {
@@ -115,6 +134,10 @@ export interface JunctionSolveResult {
   cutouts: CurbCutout[];
   groundClips: PlaneClipZone[];
   heightBlends: HeightBlendZone[];
+  pipeMouthJoins: Map<
+    string,
+    { start?: PipeMouthJoinSpec; end?: PipeMouthJoinSpec }
+  >;
   angledJoinCount: number;
   wallBranchCount: number;
 }
@@ -551,7 +574,8 @@ function sliceChainPts(
  */
 export function resolveHoleJunctions(
   openEnds: readonly OpenTrackEnd[],
-  curbs: readonly CurbSegment[]
+  curbs: readonly CurbSegment[],
+  ownerSurfaceMeta?: ReadonlyMap<string, OwnerSurfaceMeta>
 ): JunctionSolveResult {
   const addedSurfaceTriangles: PhysicsTriangle[] = [];
   const addedSkirtTriangles: PhysicsTriangle[] = [];
@@ -559,8 +583,25 @@ export function resolveHoleJunctions(
   const cutouts: CurbCutout[] = [];
   const groundClips: PlaneClipZone[] = [];
   const heightBlends: HeightBlendZone[] = [];
+  const pipeMouthJoins = new Map<
+    string,
+    { start?: PipeMouthJoinSpec; end?: PipeMouthJoinSpec }
+  >();
   let angledJoinCount = 0;
   let wallBranchCount = 0;
+
+  const registerPipeMouthJoin = (
+    ownerId: string,
+    end: 'start' | 'end',
+    spec: PipeMouthJoinSpec
+  ): void => {
+    let entry = pipeMouthJoins.get(ownerId);
+    if (!entry) {
+      entry = {};
+      pipeMouthJoins.set(ownerId, entry);
+    }
+    entry[end] = spec;
+  };
 
   const matchedEndIndices = new Set<number>();
   // Track transitive connected track components via Union-Find so multi-story spirals
@@ -610,8 +651,12 @@ export function resolveHoleJunctions(
       matchedEndIndices.add(j);
       unionOwners(rawA.ownerId, rawB.ownerId);
 
-      // Prefer the flat segment as reference A so raised/sloped spline B blends smoothly onto A!
-      const endA = rawB.isFlat && !rawA.isFlat ? rawB : rawA;
+      // Prefer a non-pipe flat segment as reference A so pipes & sloped splines conform smoothly onto A!
+      const endA =
+        (rawA.isPipe && !rawB.isPipe) ||
+        (!rawA.isFlat && rawB.isFlat && !rawB.isPipe)
+          ? rawB
+          : rawA;
       const endB = endA === rawA ? rawB : rawA;
       const flatY = endA.center[1];
 
@@ -621,8 +666,96 @@ export function resolveHoleJunctions(
       const cosAng = uA[0] * vB[0] + uA[1] * vB[1];
       const sinAng = uA[0] * vB[1] - uA[1] * vB[0];
 
+      // Shaped pipe end-to-end conformance (pipe-to-flat OR pipe-to-pipe)
+      if (endB.isPipe && endB.mouthKind === 'shaped' && endB.splineEnd) {
+        if (!endA.isPipe) {
+          const edgeDx = endA.rightPt[0] - endA.leftPt[0];
+          const edgeDz = endA.rightPt[2] - endA.leftPt[2];
+          const edgeLenSq = edgeDx * edgeDx + edgeDz * edgeDz;
+          const sampleEndAY = (x: number, z: number): number => {
+            if (edgeLenSq < 1e-6) return flatY;
+            const t = Math.max(
+              0,
+              Math.min(
+                1,
+                ((x - endA.leftPt[0]) * edgeDx + (z - endA.leftPt[2]) * edgeDz) /
+                  edgeLenSq
+              )
+            );
+            return endA.leftPt[1] + (endA.rightPt[1] - endA.leftPt[1]) * t;
+          };
+          registerPipeMouthJoin(endB.ownerId, endB.splineEnd, {
+            signedDist: (x, z) =>
+              (x - endA.center[0]) * uA[0] + (z - endA.center[2]) * uA[1],
+            sampleY: sampleEndAY,
+            wallNormal: [uA[0], uA[1]],
+          });
+          // Remove internal end-cap skirt partition on flat endA across shared doorway
+          const sharedHW = Math.min(endA.width, endB.width) * 0.5;
+          const lxA = endA.outDir[1];
+          const lzA = -endA.outDir[0];
+          cutouts.push({
+            ownerId: endA.ownerId,
+            a: [
+              endA.center[0] + lxA * sharedHW,
+              endA.center[1],
+              endA.center[2] + lzA * sharedHW,
+            ],
+            b: [
+              endA.center[0] - lxA * sharedHW,
+              endA.center[1],
+              endA.center[2] - lzA * sharedHW,
+            ],
+            y: endA.center[1],
+            skirtOnly: true,
+          });
+          angledJoinCount++;
+          break;
+        }
+        if (endA.isPipe && endA.mouthKind === 'shaped' && endA.splineEnd) {
+          const midX = 0.5 * (endA.center[0] + endB.center[0]);
+          const midY = 0.5 * (endA.center[1] + endB.center[1]);
+          const midZ = 0.5 * (endA.center[2] + endB.center[2]);
+          let nx = uA[0] - uB[0];
+          let nz = uA[1] - uB[1];
+          const nLen = detHypot(nx, nz);
+          if (nLen > 1e-4) {
+            nx /= nLen;
+            nz /= nLen;
+            registerPipeMouthJoin(endB.ownerId, endB.splineEnd, {
+              signedDist: (x, z) => (x - midX) * nx + (z - midZ) * nz,
+              sampleY: () => midY,
+              wallNormal: [nx, nz],
+            });
+            registerPipeMouthJoin(endA.ownerId, endA.splineEnd, {
+              signedDist: (x, z) => (x - midX) * -nx + (z - midZ) * -nz,
+              sampleY: () => midY,
+              wallNormal: [-nx, -nz],
+            });
+          }
+          angledJoinCount++;
+          break;
+        }
+      }
+
+      const stage1LedgeMode = endB.mouthKind === 'ledge';
+      const stage1SurfaceB = stage1LedgeMode ? endA.surface : endB.surface;
+      const stage1ThicknessB = stage1LedgeMode ? endA.thickness : endB.thickness;
+      const stage1BumperMatB = stage1LedgeMode
+        ? endA.bumperMaterial
+        : endB.bumperMaterial;
+      const stage1BumperWidthB = stage1LedgeMode
+        ? endA.bumperWidth
+        : endB.bumperWidth;
+      const stage1BumperHeightB = stage1LedgeMode
+        ? endA.bumperHeight
+        : endB.bumperHeight;
+
       // Blend elevation only when B is vertically offset from A or joins at an angle while sloped
-      if (distY > 0.005 || (!endB.isFlat && Math.abs(sinAng) > 0.04)) {
+      if (
+        !(stage1LedgeMode && endB.isPipe) &&
+        (distY > 0.005 || (!endB.isFlat && Math.abs(sinAng) > 0.04))
+      ) {
         const stage1BlendDist = Math.min(
           6.0,
           Math.max(1.6, endB.width * 0.9, distY * 2.6)
@@ -730,9 +863,9 @@ export function resolveHoleJunctions(
             M,
             ptB,
             flatCenterA,
-            endB.surface,
+            stage1SurfaceB,
             addedSkirtTriangles,
-            endB.thickness
+            stage1ThicknessB
           );
           if (endA.thickness > 0.001) {
             addEdgeSkirt(
@@ -744,14 +877,14 @@ export function resolveHoleJunctions(
               endA.thickness
             );
           }
-          if (endB.thickness > 0.001) {
+          if (stage1ThicknessB > 0.001) {
             addEdgeSkirt(
               addedSkirtTriangles,
               ptB,
               M,
               outB[0],
               outB[1],
-              endB.thickness
+              stage1ThicknessB
             );
           }
           if (hasWallA) {
@@ -767,16 +900,16 @@ export function resolveHoleJunctions(
             );
             addedCurbs[addedCurbs.length - 1].ownerId = endA.ownerId;
           }
-          if (hasWallB) {
+          if (hasWallB || (stage1LedgeMode && hasWallA)) {
             pushCurbSegment(
               addedCurbs,
               M,
               ptB,
               outB[0],
               outB[1],
-              endB.bumperWidth,
-              endB.bumperHeight,
-              endB.bumperMaterial
+              stage1BumperWidthB,
+              stage1BumperHeightB,
+              stage1BumperMatB
             );
             addedCurbs[addedCurbs.length - 1].ownerId = endB.ownerId;
           }
@@ -893,7 +1026,8 @@ export function resolveHoleJunctions(
     let bestWall: CurbSegment | null = null;
     let bestWallY = endB.center[1];
     let bestScore = Infinity;
-    const maxXZDistSq = 0.34 * 0.34;
+    const maxXZDist = endB.isPipe ? 0.42 : 0.34;
+    const maxXZDistSq = maxXZDist * maxXZDist;
 
     for (const seg of curbs) {
       if (!seg.ownerId || seg.ownerId === endB.ownerId) continue;
@@ -980,6 +1114,56 @@ export function resolveHoleJunctions(
       (hitLeft.point[2] + hitRight.point[2]) * 0.5,
     ];
 
+    // Shaped pipe wall-branch: open the exact doorway along the parent wall chain and
+    // conform the pipe's 3D flared funnel mouth directly onto the wall chain (trimming
+    // acute overhang & extending obtuse flanks flush with 0.000 mm vertical seam!).
+    if (endB.isPipe && endB.mouthKind === 'shaped' && endB.splineEnd) {
+      for (let k = 0; k + 1 < doorwayChain.length; k++) {
+        const a = doorwayChain[k];
+        const b = doorwayChain[k + 1];
+        cutouts.push({
+          ownerId: bestWall.ownerId,
+          a,
+          b,
+          y: (a[1] + b[1]) * 0.5,
+          preserveSkirt: true,
+        });
+      }
+      registerPipeMouthJoin(endB.ownerId, endB.splineEnd, {
+        signedDist: chainEval.signedDist,
+        sampleY: chainEval.sampleY,
+        wallNormal: [nChordX, nChordZ],
+      });
+      wallBranchCount++;
+      continue;
+    }
+
+    const isLedgeMode = endB.mouthKind === 'ledge';
+    const parentMeta = ownerSurfaceMeta?.get(bestWall.ownerId);
+    const bridgeSurface =
+      isLedgeMode && parentMeta ? parentMeta.surface : endB.surface;
+    const bridgeThickness =
+      isLedgeMode && parentMeta ? parentMeta.thickness : endB.thickness;
+    const bridgeBumperMat =
+      isLedgeMode && parentMeta
+        ? parentMeta.bumperMaterial
+        : isLedgeMode
+          ? bestWall.material
+          : endB.bumperMaterial;
+    const bridgeBumperW =
+      isLedgeMode && parentMeta
+        ? parentMeta.bumperWidth
+        : isLedgeMode
+          ? bestWall.width
+          : endB.bumperWidth;
+    const bridgeBumperH =
+      isLedgeMode && parentMeta
+        ? parentMeta.bumperHeight
+        : isLedgeMode
+          ? bestWall.height
+          : endB.bumperHeight;
+    const ledgeHasSideWalls = isLedgeMode && bestWall.height > 0.005;
+
     const deltaY = Math.max(
       Math.abs(hitLeft.point[1] - endB.leftPt[1]),
       Math.abs(hitRight.point[1] - endB.rightPt[1]),
@@ -988,9 +1172,10 @@ export function resolveHoleJunctions(
     const rawDLeftWall = chainEval.signedDist(endB.leftPt[0], endB.leftPt[2]);
     const rawDRightWall = chainEval.signedDist(endB.rightPt[0], endB.rightPt[2]);
     const needsBranchBlend =
-      deltaY > 0.005 ||
-      (!endB.isFlat &&
-        (Math.abs(rawDLeftWall) > 0.02 || Math.abs(rawDRightWall) > 0.02));
+      !(isLedgeMode && endB.isPipe) &&
+      (deltaY > 0.005 ||
+        (!endB.isFlat &&
+          (Math.abs(rawDLeftWall) > 0.02 || Math.abs(rawDRightWall) > 0.02)));
 
     let blendedLeftB: Vec3Tuple = [...endB.leftPt];
     let blendedRightB: Vec3Tuple = [...endB.rightPt];
@@ -1044,6 +1229,20 @@ export function resolveHoleJunctions(
 
     // 2. Cut the exact doorway along EVERY spanned segment of the parent wall chain
     //    so curved & sloped parent splines have zero leftover curb or skirt stubs!
+    const dLeftWall = chainEval.signedDist(blendedLeftB[0], blendedLeftB[2]);
+    const dRightWall = chainEval.signedDist(blendedRightB[0], blendedRightB[2]);
+    const edgeCrossings = findSegmentChainCrossings(
+      blendedLeftB,
+      blendedRightB,
+      doorwayChain
+    );
+    const emitsLedgeFloor =
+      (edgeCrossings.length === 0 &&
+        dLeftWall >= -1e-4 &&
+        dRightWall >= -1e-4 &&
+        (dLeftWall > 0.005 || dRightWall > 0.005 || doorwayChain.length > 2)) ||
+      (edgeCrossings.length > 0 && (dLeftWall > 0.005 || dRightWall > 0.005));
+
     for (let k = 0; k + 1 < doorwayChain.length; k++) {
       const a = doorwayChain[k];
       const b = doorwayChain[k + 1];
@@ -1052,27 +1251,24 @@ export function resolveHoleJunctions(
         a,
         b,
         y: (a[1] + b[1]) * 0.5,
-        preserveSkirt: endB.thickness <= 0.01,
+        preserveSkirt:
+          isLedgeMode
+            ? !(emitsLedgeFloor && bridgeThickness > 0.01)
+            : endB.thickness <= 0.01,
       });
     }
     // Also remove endB's internal open-end skirt partition right at the joined doorway
-    cutouts.push({
-      ownerId: endB.ownerId,
-      a: blendedLeftB,
-      b: blendedRightB,
-      y: (blendedLeftB[1] + blendedRightB[1]) * 0.5,
-      skirtOnly: true,
-    });
+    if (!endB.isPipe) {
+      cutouts.push({
+        ownerId: endB.ownerId,
+        a: blendedLeftB,
+        b: blendedRightB,
+        y: (blendedLeftB[1] + blendedRightB[1]) * 0.5,
+        skirtOnly: true,
+      });
+    }
 
     // 3. Exact bridge ground & wall extension on the obtuse side(s); trim acute side(s) cleanly!
-    const dLeftWall = chainEval.signedDist(blendedLeftB[0], blendedLeftB[2]);
-    const dRightWall = chainEval.signedDist(blendedRightB[0], blendedRightB[2]);
-    const edgeCrossings = findSegmentChainCrossings(
-      blendedLeftB,
-      blendedRightB,
-      doorwayChain
-    );
-
     if (edgeCrossings.length === 0) {
       if (dLeftWall >= -1e-4 && dRightWall >= -1e-4) {
         // Entire start edge sits outside/on the wall -> stitch cleanly to EVERY vertex of doorwayChain
@@ -1083,9 +1279,9 @@ export function resolveHoleJunctions(
               blendedLeftB,
               doorwayChain[k],
               doorwayChain[k + 1],
-              endB.surface,
+              bridgeSurface,
               addedSkirtTriangles,
-              endB.thickness
+              bridgeThickness
             );
           }
           pushUpwardTri(
@@ -1093,10 +1289,21 @@ export function resolveHoleJunctions(
             blendedLeftB,
             doorwayChain[doorwayChain.length - 1],
             blendedRightB,
-            endB.surface,
+            bridgeSurface,
             addedSkirtTriangles,
-            endB.thickness
+            bridgeThickness
           );
+          // For a pipe ledge, seal the front underside skirt directly beneath the pipe mouth
+          if (isLedgeMode && endB.isPipe && bridgeThickness > 0.001) {
+            addEdgeSkirt(
+              addedSkirtTriangles,
+              blendedLeftB,
+              blendedRightB,
+              vB[0],
+              vB[1],
+              bridgeThickness
+            );
+          }
         }
       }
     } else if (edgeCrossings.length === 1) {
@@ -1116,9 +1323,19 @@ export function resolveHoleJunctions(
             blendedLeftB,
             leftChain[k],
             leftChain[k + 1],
-            endB.surface,
+            bridgeSurface,
             addedSkirtTriangles,
-            endB.thickness
+            bridgeThickness
+          );
+        }
+        if (isLedgeMode && endB.isPipe && bridgeThickness > 0.001) {
+          addEdgeSkirt(
+            addedSkirtTriangles,
+            blendedLeftB,
+            cross.point,
+            vB[0],
+            vB[1],
+            bridgeThickness
           );
         }
       }
@@ -1136,9 +1353,19 @@ export function resolveHoleJunctions(
             blendedRightB,
             rightChain[k + 1],
             rightChain[k],
-            endB.surface,
+            bridgeSurface,
             addedSkirtTriangles,
-            endB.thickness
+            bridgeThickness
+          );
+        }
+        if (isLedgeMode && endB.isPipe && bridgeThickness > 0.001) {
+          addEdgeSkirt(
+            addedSkirtTriangles,
+            cross.point,
+            blendedRightB,
+            vB[0],
+            vB[1],
+            bridgeThickness
           );
         }
       }
@@ -1161,9 +1388,9 @@ export function resolveHoleJunctions(
             blendedLeftB,
             leftChain[k],
             leftChain[k + 1],
-            endB.surface,
+            bridgeSurface,
             addedSkirtTriangles,
-            endB.thickness
+            bridgeThickness
           );
         }
       }
@@ -1181,9 +1408,9 @@ export function resolveHoleJunctions(
             blendedRightB,
             rightChain[k + 1],
             rightChain[k],
-            endB.surface,
+            bridgeSurface,
             addedSkirtTriangles,
-            endB.thickness
+            bridgeThickness
           );
         }
       }
@@ -1196,30 +1423,32 @@ export function resolveHoleJunctions(
       hasWall: boolean
     ) => {
       if (hit.tA < -0.008) {
-        if (endB.thickness > 0.001) {
+        if (bridgeThickness > 0.001) {
           addEdgeSkirt(
             addedSkirtTriangles,
             cornerPt,
             hit.point,
             sideOut[0],
             sideOut[1],
-            endB.thickness
+            bridgeThickness
           );
         }
-        if (hasWall) {
+        if (hasWall || ledgeHasSideWalls) {
           pushCurbSegment(
             addedCurbs,
             hit.point,
             cornerPt,
             sideOut[0],
             sideOut[1],
-            endB.bumperWidth,
-            endB.bumperHeight,
-            endB.bumperMaterial
+            bridgeBumperW,
+            bridgeBumperH,
+            bridgeBumperMat
           );
-          addedCurbs[addedCurbs.length - 1].ownerId = endB.ownerId;
+          addedCurbs[addedCurbs.length - 1].ownerId = isLedgeMode
+            ? bestWall.ownerId
+            : endB.ownerId;
         }
-      } else if (hit.tA > 0.008) {
+      } else if (hit.tA > 0.008 && !(isLedgeMode && endB.isPipe)) {
         // Trim protruding wall & stone skirt back cleanly to `hit.point` on the wall line!
         cutouts.push({
           ownerId: endB.ownerId,
@@ -1234,8 +1463,8 @@ export function resolveHoleJunctions(
     handleBranchWall(hitRight, blendedRightB, rightOutB, endB.hasRightWall);
 
     // 4. Slice off ANY acute floor AND stone skirt of endB extending past wall into parent!
-    //    Skip emitting a clip plane completely when endB sits flush/outside a flat wall
-    //    (prevents raised 270°–360° spiral ramps from ever having their upper deck clipped!).
+    //    Skip clipping when in `'ledge'` mode on a pipe (pipe keeps its full circular barrel)
+    //    or when endB sits flush/outside a flat wall.
     let maxBulgeOut = 0;
     let isConvexCurve = doorwayChain.length > 2;
     const convexPlanes: HalfPlane2D[] = [];
@@ -1247,7 +1476,8 @@ export function resolveHoleJunctions(
       if (bulge > maxBulgeOut) maxBulgeOut = bulge;
     }
     const protrudesPastWall =
-      rawDLeftWall < -0.005 || rawDRightWall < -0.005 || maxBulgeOut > 0.005;
+      !(isLedgeMode && endB.isPipe) &&
+      (rawDLeftWall < -0.005 || rawDRightWall < -0.005 || maxBulgeOut > 0.005);
 
     if (protrudesPastWall) {
       // Ground clips run BEFORE heightBlends, so center vertically on endB's pre-blend
@@ -1321,6 +1551,7 @@ export function resolveHoleJunctions(
     cutouts,
     groundClips,
     heightBlends,
+    pipeMouthJoins,
     angledJoinCount,
     wallBranchCount,
   };

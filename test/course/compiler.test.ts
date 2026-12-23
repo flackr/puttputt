@@ -459,4 +459,300 @@ describe('Course schema & unified geometry compiler', () => {
 
     compiled.dispose();
   });
+
+  it('unifies half-pipe and pipe via per-point fillAngleDeg and rotates the filled arc with bankDeg', () => {
+    // 1. Banked 180° half-pipe (+35° bank along -Z -> right is +X):
+    //    right wall wraps higher (> 1.3 * R) while left side opens lower (< 0.6 * R)!
+    const bankedPipe = buildSplineTrack({
+      id: 'banked-hp',
+      profile: 'half_pipe',
+      surface: 'ice',
+      bumperMaterial: 'wood_bumper',
+      samplesPerSegment: 6,
+      startMouth: 'open',
+      endMouth: 'open',
+      points: [
+        { position: [0, 0, 2], width: 1.2, bankDeg: 35, fillAngleDeg: 180 },
+        { position: [0, 0, -2], width: 1.2, bankDeg: 35, fillAngleDeg: 180 },
+      ],
+    });
+    const innerIceVerts = bankedPipe.surfaceTriangles
+      .filter((t) => t.material === 'ice')
+      .flatMap((t) => [t.a, t.b, t.c]);
+    const leftMaxY = Math.max(
+      ...innerIceVerts.filter((v) => v[0] < -0.35).map((v) => v[1])
+    );
+    const rightMaxY = Math.max(
+      ...innerIceVerts.filter((v) => v[0] > 0.35).map((v) => v[1])
+    );
+    // R = 0.6: left rim at -55° -> y ≈ 0.256m; right rim at +125° -> y ≈ 0.944m!
+    expect(leftMaxY).toBeLessThan(0.35);
+    expect(rightMaxY).toBeGreaterThan(0.85);
+    expect(rightMaxY - leftMaxY).toBeGreaterThan(0.55);
+
+    // 2. Same spline seamlessly transitioning from 180° half-pipe -> 360° full pipe!
+    const morphPipe = buildSplineTrack({
+      id: 'morph-pipe',
+      profile: 'half_pipe',
+      surface: 'fairway',
+      bumperMaterial: 'stone',
+      samplesPerSegment: 8,
+      startMouth: 'open',
+      endMouth: 'open',
+      points: [
+        { position: [0, 0, 3], width: 1.0, bankDeg: 0, fillAngleDeg: 180 },
+        { position: [0, 0, -3], width: 1.0, bankDeg: 0, fillAngleDeg: 360 },
+      ],
+    });
+    const startMaxY = Math.max(
+      ...morphPipe.surfaceTriangles
+        .flatMap((t) => [t.a, t.b, t.c])
+        .filter((v) => v[2] > 2.8)
+        .map((v) => v[1])
+    );
+    const endMaxY = Math.max(
+      ...morphPipe.surfaceTriangles
+        .flatMap((t) => [t.a, t.b, t.c])
+        .filter((v) => v[2] < -2.8)
+        .map((v) => v[1])
+    );
+    // Start (180°, R = 0.5) rises to ~0.5m; end (360°, 2R = 1.0) closes overhead at ~1.07m!
+    expect(startMaxY).toBeLessThan(0.6);
+    expect(endMaxY).toBeGreaterThan(0.98);
+
+    // 3. Closed partial-arc (180°) end caps emit upward-facing top chord faces at BOTH start & end!
+    const cappedHalfPipe = buildSplineTrack({
+      id: 'capped-hp',
+      profile: 'half_pipe',
+      surface: 'fairway',
+      bumperMaterial: 'wood_bumper',
+      samplesPerSegment: 4,
+      startMouth: 'closed',
+      endMouth: 'closed',
+      points: [
+        { position: [0, 0, 2], width: 1.0, bankDeg: 0, fillAngleDeg: 180 },
+        { position: [0, 0, -2], width: 1.0, bankDeg: 0, fillAngleDeg: 180 },
+      ],
+    });
+    const startCapTopTris = cappedHalfPipe.surfaceTriangles.filter(
+      (t) =>
+        t.material === 'wood_bumper' &&
+        t.normal[1] > 0.9 &&
+        Math.max(t.a[2], t.b[2], t.c[2]) > 2.02
+    );
+    const endCapTopTris = cappedHalfPipe.surfaceTriangles.filter(
+      (t) =>
+        t.material === 'wood_bumper' &&
+        t.normal[1] > 0.9 &&
+        Math.min(t.a[2], t.b[2], t.c[2]) < -2.02
+    );
+    expect(startCapTopTris.length).toBeGreaterThanOrEqual(4);
+    expect(endCapTopTris.length).toBeGreaterThanOrEqual(4);
+  });
+
+  it('supports shaped, ledge, open, and closed spline mouths with flush joins, parent-matched ledges, and physics', () => {
+    // 1. Shaped mouth funnels an off-center ball smoothly into a pipe & out onto a lower green!
+    const shapedHole = compileHole({
+      id: 'mouth-shaped-test',
+      name: 'Shaped Mouth Test',
+      par: 3,
+      oobMinY: -5,
+      tee: { position: [0, 0.5, 2.0], yawDeg: 0 },
+      cups: [{ id: 'c1', position: [0, 0, -4.5] }],
+      pieces: [],
+      polygons: [
+        {
+          id: 'upper-pad',
+          position: [0, 0.5, 1.8],
+          surface: 'fairway',
+          thickness: 0.35,
+          bumperMaterial: 'wood_bumper',
+          vertices: [
+            { x: -1.8, z: 1.4, bumperToNext: true },
+            { x: 1.8, z: 1.4, bumperToNext: true },
+            { x: 1.8, z: -1.4, bumperToNext: true },
+            { x: -1.8, z: -1.4, bumperToNext: true },
+          ],
+        },
+        {
+          id: 'lower-pad',
+          position: [0, 0, -4.2],
+          surface: 'fairway',
+          thickness: 0.35,
+          bumperMaterial: 'wood_bumper',
+          vertices: [
+            { x: -2.0, z: 1.4, bumperToNext: true },
+            { x: 2.0, z: 1.4, bumperToNext: true },
+            { x: 2.0, z: -1.4, bumperToNext: true },
+            { x: -2.0, z: -1.4, bumperToNext: true },
+          ],
+        },
+      ],
+      splines: [
+        {
+          id: 'sp-shaped',
+          profile: 'tube',
+          surface: 'fairway',
+          bumperMaterial: 'stone',
+          samplesPerSegment: 10,
+          startMouth: 'shaped',
+          endMouth: 'shaped',
+          points: [
+            { position: [0, 0.5, 0.35], width: 0.72, fillAngleDeg: 360 },
+            { position: [0, 0.25, -1.2], width: 0.72, fillAngleDeg: 270 },
+            { position: [0, 0.0, -2.85], width: 0.72, fillAngleDeg: 180 },
+          ],
+        },
+      ],
+      obstacles: [],
+      props: [],
+    });
+
+    const wShaped = new PhysicsWorld({
+      triangles: shapedHole.staticTriangles,
+      cups: [],
+      oobMinY: -5,
+    });
+    // Start 0.22 m off-center (near the flared funnel cheek!) and putt straight -Z
+    const bShaped = wShaped.spawnBall('p1', [0.22, 0.5, 1.5]);
+    wShaped.applyBallImpulse('p1', [0, 0, -2.8]);
+    let oobShaped = false;
+    wShaped.onEvent((e) => {
+      if (e.type === 'oob') oobShaped = true;
+    });
+    for (let i = 0; i < 1400; i++) {
+      wShaped.step(1 / 120);
+      if (bShaped.atRest) break;
+    }
+    expect(oobShaped).toBe(false);
+    expect(bShaped.position[2]).toBeLessThan(-2.9);
+    expect(bShaped.position[1]).toBeLessThan(0.1);
+    shapedHole.dispose();
+
+    // 2. Ledge mouth extends the CONNECTED parent's surface material ('ice') & stone bumpers
+    //    flush to the pipe opening without recoloring the ledge to the pipe's own surface!
+    const ledgeHole = compileHole({
+      id: 'mouth-ledge-test',
+      name: 'Ledge Mouth Test',
+      par: 2,
+      oobMinY: -5,
+      tee: { position: [0, 0, 1.5], yawDeg: 0 },
+      cups: [{ id: 'c1', position: [0, 0, -3.5] }],
+      pieces: [],
+      polygons: [
+        {
+          id: 'ice-parent',
+          position: [0, 0, 1.0],
+          surface: 'ice',
+          thickness: 0.35,
+          bumperMaterial: 'stone',
+          vertices: [
+            { x: -1.6, z: 1.2, bumperToNext: true },
+            { x: 1.6, z: 1.2, bumperToNext: true },
+            { x: 1.6, z: -1.0, bumperToNext: true },
+            { x: -1.6, z: -1.0, bumperToNext: true },
+          ],
+        },
+      ],
+      splines: [
+        {
+          id: 'sp-ledge',
+          profile: 'tube',
+          surface: 'fairway',
+          bumperMaterial: 'wood_bumper',
+          samplesPerSegment: 8,
+          startMouth: 'ledge',
+          endMouth: 'closed',
+          points: [
+            { position: [0, 0, -0.32], width: 0.72, fillAngleDeg: 360 },
+            { position: [0, 0, -2.5], width: 0.72, fillAngleDeg: 360 },
+          ],
+        },
+      ],
+      obstacles: [],
+      props: [],
+    });
+    // Ledge bridge lies between parent edge (z = 0.0) and pipe start (z = -0.32) -> MUST be 'ice'!
+    const iceLedgeTris = ledgeHole.staticTriangles.filter((t) => {
+      const cz = (t.a[2] + t.b[2] + t.c[2]) / 3;
+      return t.material === 'ice' && t.normal[1] > 0.9 && cz < -0.02 && cz > -0.34;
+    });
+    expect(iceLedgeTris.length).toBeGreaterThanOrEqual(2);
+
+    // Closed end cap at z = -2.5 MUST block a ball shot down the pipe!
+    const wClosed = new PhysicsWorld({
+      triangles: ledgeHole.staticTriangles,
+      cups: [],
+      oobMinY: -5,
+    });
+    const bClosed = wClosed.spawnBall('p1', [0, 0, -0.8]);
+    wClosed.applyBallImpulse('p1', [0, 0, -3.5]);
+    let minZClosed = bClosed.position[2];
+    for (let i = 0; i < 360; i++) {
+      wClosed.step(1 / 120);
+      if (bClosed.position[2] < minZClosed) minZClosed = bClosed.position[2];
+    }
+    expect(minZClosed).toBeGreaterThan(-2.55);
+    expect(bClosed.position[2]).toBeGreaterThan(-2.4);
+    ledgeHole.dispose();
+
+    // 3. Open mouth placed right against a walled green makes ZERO wall cutout!
+    const openMouthHole = compileHole({
+      id: 'mouth-open-no-join',
+      name: 'Open Mouth No Join',
+      par: 2,
+      oobMinY: -5,
+      tee: { position: [0, 0, 1.0], yawDeg: 0 },
+      cups: [{ id: 'c1', position: [0, 0, -1.0] }],
+      pieces: [],
+      polygons: [
+        {
+          id: 'walled-green',
+          position: [0, 0, 1.0],
+          surface: 'fairway',
+          thickness: 0.35,
+          bumperMaterial: 'wood_bumper',
+          vertices: [
+            { x: -1.5, z: 1.0, bumperToNext: true },
+            { x: 1.5, z: 1.0, bumperToNext: true },
+            { x: 1.5, z: -1.0, bumperToNext: true },
+            { x: -1.5, z: -1.0, bumperToNext: true },
+          ],
+        },
+      ],
+      splines: [
+        {
+          id: 'sp-open-detached',
+          profile: 'half_pipe',
+          surface: 'ice',
+          bumperMaterial: 'stone',
+          samplesPerSegment: 6,
+          startMouth: 'open',
+          endMouth: 'open',
+          points: [
+            { position: [0, 0, -0.05], width: 1.0, fillAngleDeg: 180 },
+            { position: [0, 0, -2.5], width: 1.0, fillAngleDeg: 180 },
+          ],
+        },
+      ],
+      obstacles: [],
+      props: [],
+    });
+    const wOpen = new PhysicsWorld({
+      triangles: openMouthHole.staticTriangles,
+      cups: [],
+      oobMinY: -5,
+    });
+    const bOpen = wOpen.spawnBall('p1', [0, 0, 1.0]);
+    wOpen.applyBallImpulse('p1', [0, 0, -2.5]);
+    let minZOpen = bOpen.position[2];
+    for (let i = 0; i < 240; i++) {
+      wOpen.step(1 / 120);
+      if (bOpen.position[2] < minZOpen) minZOpen = bOpen.position[2];
+    }
+    // Intact front bumper at z = 0 must bounce the ball back into the green!
+    expect(minZOpen).toBeGreaterThan(-0.02);
+    expect(bOpen.position[2]).toBeGreaterThan(0.15);
+    openMouthHole.dispose();
+  });
 });

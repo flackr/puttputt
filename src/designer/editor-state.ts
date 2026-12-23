@@ -6,6 +6,7 @@ import {
   samplePolygonPerimeter,
 } from '../course/freeform-geometry.ts';
 import {
+  isPipeSplineProfile,
   resolveFeaturedHoleIndex,
   resolveSlidingGateSpec,
   validateCourseDefinition,
@@ -15,6 +16,7 @@ import {
   type HoleViewpoint,
   type ObstacleKind,
   type PropKind,
+  type SplineMouthKind,
   type SplineProfileKind,
   type WeatherEffectKind,
 } from '../course/schema.ts';
@@ -486,7 +488,7 @@ export class CourseDesignerEngine {
 
   setSplineProfile(profile: SplineProfileKind, entryHole = false): void {
     this.splineProfile = profile;
-    this.splineEntryHole = profile === 'tube' && entryHole;
+    this.splineEntryHole = isPipeSplineProfile(profile) && entryHole;
     this.tool = 'place_spline';
     this.emit(false);
   }
@@ -2302,13 +2304,40 @@ export class CourseDesignerEngine {
           const surface = str('surface');
           const startCap = bool('startCapBumper');
           const endCap = bool('endCapBumper');
+          const startMouth = str('startMouth');
+          const endMouth = str('endMouth');
           const allRails = bool('allRails');
+          const allFillAngleDeg = num('allFillAngleDeg');
           const bottomCap = bool('bottomCap');
           const spThickness = num('thickness');
           const spBumperH = num('bumperHeight');
           if (surface !== undefined) sp.surface = surface as typeof sp.surface;
-          if (startCap !== undefined) sp.startCapBumper = startCap;
-          if (endCap !== undefined) sp.endCapBumper = endCap;
+          if (startCap !== undefined) {
+            sp.startCapBumper = startCap;
+            sp.startMouth = startCap ? 'closed' : 'shaped';
+          }
+          if (endCap !== undefined) {
+            sp.endCapBumper = endCap;
+            sp.endMouth = endCap ? 'closed' : 'shaped';
+          }
+          if (
+            startMouth === 'shaped' ||
+            startMouth === 'ledge' ||
+            startMouth === 'open' ||
+            startMouth === 'closed'
+          ) {
+            sp.startMouth = startMouth as SplineMouthKind;
+            sp.startCapBumper = startMouth === 'closed';
+          }
+          if (
+            endMouth === 'shaped' ||
+            endMouth === 'ledge' ||
+            endMouth === 'open' ||
+            endMouth === 'closed'
+          ) {
+            sp.endMouth = endMouth as SplineMouthKind;
+            sp.endCapBumper = endMouth === 'closed';
+          }
           if (bottomCap !== undefined) sp.bottomCap = bottomCap;
           if (spThickness !== undefined) {
             sp.thickness = Number(
@@ -2328,6 +2357,16 @@ export class CourseDesignerEngine {
             if (!allRails) {
               sp.startCapBumper = false;
               sp.endCapBumper = false;
+              if (sp.startMouth === 'closed') sp.startMouth = 'shaped';
+              if (sp.endMouth === 'closed') sp.endMouth = 'shaped';
+            }
+          }
+          if (allFillAngleDeg !== undefined) {
+            const clampedFill = Math.round(
+              Math.max(30, Math.min(360, allFillAngleDeg))
+            );
+            for (const p of sp.points) {
+              p.fillAngleDeg = clampedFill;
             }
           }
           const profile = str('profile');
@@ -2339,6 +2378,7 @@ export class CourseDesignerEngine {
             profile === 'walkway' ||
             profile === 'river'
           ) {
+            const prevProfile = sp.profile ?? 'flat';
             sp.profile = profile;
             if (profile === 'walkway' && !sp.surface) {
               sp.surface = 'wood_bumper';
@@ -2349,6 +2389,14 @@ export class CourseDesignerEngine {
               if (sp.recessionDepth === undefined) sp.recessionDepth = 0.45;
               if (sp.flowSpeed === undefined) sp.flowSpeed = 1.0;
               if (!sp.bankStyle) sp.bankStyle = 'terrain';
+            } else if (
+              (profile === 'tube' || profile === 'half_pipe') &&
+              prevProfile !== profile
+            ) {
+              const targetFill = profile === 'tube' ? 360 : 180;
+              for (const p of sp.points) {
+                p.fillAngleDeg = targetFill;
+              }
             }
           }
           const spRecessionDepth = num('recessionDepth');
@@ -2404,16 +2452,26 @@ export class CourseDesignerEngine {
               const z = num('z');
               const width = num('width');
               const bankDeg = num('bankDeg');
+              const fillAngleDeg = num('fillAngleDeg');
               const leftBumper = bool('leftBumper');
               const rightBumper = bool('rightBumper');
+              const isPipe = isPipeSplineProfile(sp.profile);
               if (x !== undefined) pt.position[0] = x;
               if (y !== undefined) pt.position[1] = y;
               if (z !== undefined) pt.position[2] = z;
               if (width !== undefined) {
-                const minW = sp.profile === 'tube' ? 0.36 : 0.6;
+                const minW = isPipe ? 0.36 : 0.6;
                 pt.width = Math.max(minW, width);
               }
-              if (bankDeg !== undefined) pt.bankDeg = Math.max(-80, Math.min(80, bankDeg));
+              if (bankDeg !== undefined) {
+                const maxBank = isPipe ? 180 : 80;
+                pt.bankDeg = Math.max(-maxBank, Math.min(maxBank, bankDeg));
+              }
+              if (fillAngleDeg !== undefined) {
+                pt.fillAngleDeg = Math.round(
+                  Math.max(30, Math.min(360, fillAngleDeg))
+                );
+              }
               if (leftBumper !== undefined) pt.leftBumper = leftBumper;
               if (rightBumper !== undefined) pt.rightBumper = rightBumper;
             }

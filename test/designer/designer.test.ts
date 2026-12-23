@@ -2035,4 +2035,41 @@ describe('Hybrid 3D Course Designer engine, snapping, craft checks & storage', (
     gizmos.setCtrlInsertPreview(null, null);
     gizmos.dispose();
   });
+
+  it('edits spline mouth modes, per-point fillAngleDeg, and wide pipe bank angles in CourseDesignerEngine', () => {
+    const engine = new CourseDesignerEngine(
+      createNewCustomCourse('Pipe Mouths Designer'),
+      createMemoryStorage()
+    );
+    engine.setSplineProfile('half_pipe');
+    const spId = engine.placeOrExtendSplineAt([0, 0.2, 0]);
+    const sp = engine.getActiveHole().splines.find((s) => s.id === spId)!;
+    expect(sp.startMouth).toBe('shaped');
+    expect(sp.endMouth).toBe('shaped');
+    expect(sp.points[0].fillAngleDeg).toBe(180);
+
+    // Edit mouths & bulk fill angle at spline level
+    engine.setSelection({ kind: 'spline', id: spId });
+    engine.updateSelected({
+      startMouth: 'ledge',
+      endMouth: 'closed',
+      allFillAngleDeg: 270,
+    });
+    expect(sp.startMouth).toBe('ledge');
+    expect(sp.endMouth).toBe('closed');
+    expect(sp.endCapBumper).toBe(true);
+    expect(sp.startCapBumper).toBe(false);
+    expect(sp.points.every((p) => p.fillAngleDeg === 270)).toBe(true);
+
+    // Edit individual point fillAngleDeg (360°) & bankDeg (+110°)
+    engine.setSelection({ kind: 'spline_point', id: spId, subIndex: 1 });
+    engine.updateSelected({ fillAngleDeg: 360, bankDeg: 110 });
+    expect(sp.points[1].fillAngleDeg).toBe(360);
+    expect(sp.points[1].bankDeg).toBe(110);
+
+    // Insert a midpoint between pt0 (270°) and pt1 (360°) -> smoothly interpolates fillAngleDeg (315°)!
+    engine.setSelection({ kind: 'spline_point', id: spId, subIndex: 0 });
+    engine.insertSubPointOnSelected();
+    expect(sp.points[1].fillAngleDeg).toBe(315);
+  });
 });

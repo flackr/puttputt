@@ -22,6 +22,7 @@ import {
   buildAutoJoinedBumpers,
   buildPolygonSurface,
   buildSplineTrack,
+  computePipeMouthSpan,
   evalElevationForTarget,
   samplePolygonPerimeter,
   triangulatePolygonXZ,
@@ -35,6 +36,7 @@ import {
   clipTrianglesByHalfPlaneNear,
   resolveHoleJunctions,
   type OpenTrackEnd,
+  type OwnerSurfaceMeta,
 } from './junction-solver.ts';
 import {
   buildModularPiece,
@@ -48,8 +50,11 @@ import {
   type PieceSocket,
 } from './modular-pieces.ts';
 import {
+  isPipeSplineProfile,
   resolvePolygonEdgeWallHeight,
   resolveSlidingGateSpec,
+  resolveSplineMouth,
+  resolveSplinePointFillAngleDeg,
   type CupDefinition,
   type ElevationNode,
   type HoleDefinition,
@@ -2004,7 +2009,14 @@ function cutTubePortalsFromSkirts(
   }> = [];
 
   for (const sp of splines) {
-    if (sp.profile !== 'tube' || sp.points.length < 2) continue;
+    if (!isPipeSplineProfile(sp.profile) || sp.points.length < 2) continue;
+    const maxPipeFill = sp.points.reduce(
+      (m, pt) => Math.max(m, resolveSplinePointFillAngleDeg(sp, pt)),
+      0
+    );
+    // Open half-pipe troughs (< 220° without an underground floor entryHole) don't tunnel
+    // through cliff skirts; enclosed tunnels (>= 220°) and entryHole pipes do!
+    if (!sp.entryHole && maxPipeFill < 220) continue;
     const pts = sp.points;
     const samples = Math.max(4, Math.min(10, sp.samplesPerSegment ?? 8));
     const centers: Array<{ pos: Vec3Tuple; r: number }> = [];
@@ -2524,10 +2536,19 @@ export function compileHole(
     };
   };
 
+  const ownerSurfaceMeta = new Map<string, OwnerSurfaceMeta>();
+
   for (const piece of hole.pieces) {
     const built = getOrBuildPiece(piece);
     ownerTriangles.set(piece.id, cloneTriList(built.surfaceTriangles));
     ownerSkirts.set(piece.id, cloneTriList(built.skirtTriangles));
+    ownerSurfaceMeta.set(piece.id, {
+      surface: piece.surface ?? 'fairway',
+      thickness: piece.thickness ?? 0.35,
+      bumperMaterial: piece.bumperMaterial ?? 'wood_bumper',
+      bumperWidth: piece.bumperWidth ?? 0.08,
+      bumperHeight: piece.bumperHeight ?? 0.12,
+    });
     sockets.push(...built.sockets);
     for (const seg of cloneCurbList(built.curbSegments)) {
       seg.ownerId = piece.id;
@@ -2664,12 +2685,21 @@ export function compileHole(
       riverSplines.push(spline);
       continue;
     }
-    if (profile === 'half_pipe' || profile === 'tube') {
+    if (isPipeSplineProfile(profile)) {
       shapedPipeSplineIds.add(spline.id);
     }
     const built = getOrBuildSpline(spline);
     ownerTriangles.set(spline.id, cloneTriList(built.surfaceTriangles));
     ownerSkirts.set(spline.id, cloneTriList(built.skirtTriangles));
+    ownerSurfaceMeta.set(spline.id, {
+      surface: spline.surface ?? 'fairway',
+      thickness: spline.thickness ?? (profile === 'cliff_ledge' ? 3.6 : 0.35),
+      bumperMaterial:
+        spline.bumperMaterial ??
+        (profile === 'cliff_ledge' || profile === 'tube' ? 'stone' : 'wood_bumper'),
+      bumperWidth: spline.bumperWidth ?? 0.08,
+      bumperHeight: spline.bumperHeight ?? 0.12,
+    });
     if (built.cliffEdgeTriangles && built.cliffEdgeTriangles.length > 0) {
       ownerCliffEdges.set(spline.id, {
         triangles: cloneTriList(built.cliffEdgeTriangles),
@@ -2690,13 +2720,18 @@ export function compileHole(
       const bumperHeight = spline.bumperHeight ?? 0.12;
       const thickness =
         spline.thickness ?? (profile === 'cliff_ledge' ? 3.6 : 0.35);
-      const isPipe = profile === 'half_pipe' || profile === 'tube';
+      const isPipe = isPipeSplineProfile(profile);
+      const startMouth = resolveSplineMouth(spline, 'start');
+      const endMouth = resolveSplineMouth(spline, 'end');
       const p0 = spline.points[0];
       const p1 = spline.points[1];
       const pPrev = spline.points[spline.points.length - 2];
       const pLast = spline.points[spline.points.length - 1];
 
-      if (!spline.startCapBumper && !(profile === 'tube' && spline.entryHole)) {
+      if (
+        (startMouth === 'shaped' || startMouth === 'ledge') &&
+        !(isPipe && spline.entryHole)
+      ) {
         const dx = p1.position[0] - p0.position[0];
         const dz = p1.position[2] - p0.position[2];
         const len = detHypot(dx, dz) || 1;
@@ -2714,24 +2749,45 @@ export function compileHole(
           isOpen: true,
           isClosedRing: false,
         });
-        openEnds.push(
-          makeOpenEnd(
-            spline.id,
-            p0.position,
-            [-dx / len, -dz / len],
+        let startCenter: Vec3Tuple = [...p0.position];
+        let startW = p0.width;
+        if (isPipe) {
+          const span = computePipeMouthSpan(
             p0.width,
-            !isPipe && p0.rightBumper !== false,
-            !isPipe && p0.leftBumper !== false,
-            surface,
-            bumperMat,
-            isPipe ? 0 : thickness,
-            startFlat,
-            bumperWidth,
-            bumperHeight
-          )
+            resolveSplinePointFillAngleDeg(spline, p0),
+            p0.bankDeg ?? 0,
+            startMouth
+          );
+          // Frame right vector = (-dz/len, 0, dx/len)
+          const rx = -dz / len;
+          const rz = dx / len;
+          startCenter = [
+            p0.position[0] + rx * span.centerOffset,
+            p0.position[1],
+            p0.position[2] + rz * span.centerOffset,
+          ];
+          startW = span.spanWidth;
+        }
+        const openEnd = makeOpenEnd(
+          spline.id,
+          startCenter,
+          [-dx / len, -dz / len],
+          startW,
+          !isPipe && p0.rightBumper !== false,
+          !isPipe && p0.leftBumper !== false,
+          surface,
+          bumperMat,
+          isPipe ? 0 : thickness,
+          startFlat,
+          bumperWidth,
+          bumperHeight
         );
+        openEnd.splineEnd = 'start';
+        openEnd.mouthKind = startMouth;
+        openEnd.isPipe = isPipe;
+        openEnds.push(openEnd);
       }
-      if (!spline.endCapBumper) {
+      if (endMouth === 'shaped' || endMouth === 'ledge') {
         const dx = pLast.position[0] - pPrev.position[0];
         const dz = pLast.position[2] - pPrev.position[2];
         const len = detHypot(dx, dz) || 1;
@@ -2749,22 +2805,42 @@ export function compileHole(
           isOpen: true,
           isClosedRing: false,
         });
-        openEnds.push(
-          makeOpenEnd(
-            spline.id,
-            pLast.position,
-            [dx / len, dz / len],
+        let endCenter: Vec3Tuple = [...pLast.position];
+        let endW = pLast.width;
+        if (isPipe) {
+          const span = computePipeMouthSpan(
             pLast.width,
-            !isPipe && pLast.leftBumper !== false,
-            !isPipe && pLast.rightBumper !== false,
-            surface,
-            bumperMat,
-            isPipe ? 0 : thickness,
-            endFlat,
-            bumperWidth,
-            bumperHeight
-          )
+            resolveSplinePointFillAngleDeg(spline, pLast),
+            pLast.bankDeg ?? 0,
+            endMouth
+          );
+          const rx = -dz / len;
+          const rz = dx / len;
+          endCenter = [
+            pLast.position[0] + rx * span.centerOffset,
+            pLast.position[1],
+            pLast.position[2] + rz * span.centerOffset,
+          ];
+          endW = span.spanWidth;
+        }
+        const openEnd = makeOpenEnd(
+          spline.id,
+          endCenter,
+          [dx / len, dz / len],
+          endW,
+          !isPipe && pLast.leftBumper !== false,
+          !isPipe && pLast.rightBumper !== false,
+          surface,
+          bumperMat,
+          isPipe ? 0 : thickness,
+          endFlat,
+          bumperWidth,
+          bumperHeight
         );
+        openEnd.splineEnd = 'end';
+        openEnd.mouthKind = endMouth;
+        openEnd.isPipe = isPipe;
+        openEnds.push(openEnd);
       }
     }
   }
@@ -2801,6 +2877,15 @@ export function compileHole(
     const built = getOrBuildPolygon(poly, false);
     ownerTriangles.set(poly.id, cloneTriList(built.surfaceTriangles));
     ownerSkirts.set(poly.id, cloneTriList(built.skirtTriangles));
+    ownerSurfaceMeta.set(poly.id, {
+      surface: poly.surface,
+      thickness: poly.thickness ?? 0.35,
+      bumperMaterial:
+        poly.bumperMaterial ??
+        (poly.borderStyle === 'rock_wall' ? 'stone' : 'wood_bumper'),
+      bumperWidth: poly.bumperWidth ?? 0.08,
+      bumperHeight: poly.bumperHeight ?? 0.12,
+    });
     if (built.cliffEdgeTriangles && built.cliffEdgeTriangles.length > 0) {
       ownerCliffEdges.set(poly.id, {
         triangles: cloneTriList(built.cliffEdgeTriangles),
@@ -2884,6 +2969,15 @@ export function compileHole(
       const built = getOrBuildPolygon(poly, needsTerrainCarving);
       ownerTriangles.set(poly.id, cloneTriList(built.surfaceTriangles));
       ownerSkirts.set(poly.id, cloneTriList(built.skirtTriangles));
+      ownerSurfaceMeta.set(poly.id, {
+        surface: poly.surface,
+        thickness: poly.thickness ?? 0.35,
+        bumperMaterial:
+          poly.bumperMaterial ??
+          (poly.borderStyle === 'rock_wall' ? 'stone' : 'wood_bumper'),
+        bumperWidth: poly.bumperWidth ?? 0.08,
+        bumperHeight: poly.bumperHeight ?? 0.12,
+      });
       if (built.cliffEdgeTriangles && built.cliffEdgeTriangles.length > 0) {
         ownerCliffEdges.set(poly.id, {
           triangles: cloneTriList(built.cliffEdgeTriangles),
@@ -3042,7 +3136,25 @@ export function compileHole(
   }
 
   // Automatically resolve angled end-to-end miters & side-wall branch connections!
-  const junctionRes = resolveHoleJunctions(openEnds, allCurbSegments);
+  const junctionRes = resolveHoleJunctions(
+    openEnds,
+    allCurbSegments,
+    ownerSurfaceMeta
+  );
+
+  // 0. Conform `'shaped'` pipe mouths flush onto connected parent edges (exact 3D trim/extend + height match!)
+  if (junctionRes.pipeMouthJoins.size > 0) {
+    for (const [splineId, joins] of junctionRes.pipeMouthJoins.entries()) {
+      const sp = hole.splines.find((item) => item.id === splineId);
+      if (!sp) continue;
+      const conformed = buildSplineTrack(sp, {
+        deferCurbs: true,
+        pipeMouthJoins: joins,
+      });
+      ownerTriangles.set(splineId, conformed.surfaceTriangles);
+      ownerSkirts.set(splineId, conformed.skirtTriangles);
+    }
+  }
 
   // 1. Clip acute floor overlaps, protruding stone side skirts, AND curved wooden rails along mating planes FIRST
   //    (so exact boundary vertices are created right ON the mating plane dPlane = 0!).
@@ -3673,7 +3785,7 @@ export function compileHole(
   pipeHoleVisuals = [];
   for (const spline of hole.splines) {
     if (
-      spline.profile === 'tube' &&
+      isPipeSplineProfile(spline.profile) &&
       spline.entryHole &&
       !spline.closed &&
       spline.points.length >= 2

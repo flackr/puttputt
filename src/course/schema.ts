@@ -110,6 +110,8 @@ export interface SplineControlPoint {
   position: Vec3Tuple;
   width: number;
   bankDeg?: number;
+  /** For pipe/half-pipe splines: angular cross-section span in degrees (30..360; 180 = half-pipe, 360 = full pipe). */
+  fillAngleDeg?: number;
   leftBumper?: boolean;
   rightBumper?: boolean;
   surface?: SurfaceMaterialId;
@@ -122,6 +124,8 @@ export type SplineProfileKind =
   | 'cliff_ledge'
   | 'walkway'
   | 'river';
+
+export type SplineMouthKind = 'shaped' | 'ledge' | 'open' | 'closed';
 
 export type WalkwayGroundBorderKind = 'none' | 'bumper' | 'rock_wall';
 export type PolygonBorderStyle = 'bumper' | 'rock_wall';
@@ -141,9 +145,13 @@ export interface SplineTrack {
   thickness?: number;
   /** Whether to generate a solid underside bottom face across the bottom of the skirt (default: true) */
   bottomCap?: boolean;
+  /** Start mouth behavior: 'shaped' (flared guiding mouth flush-joined to edge), 'ledge' (extends connected surface flush to pipe), 'open' (raw open end, no connection), 'closed' (solid end cap, no connection). */
+  startMouth?: SplineMouthKind;
+  /** End mouth behavior (same options as `startMouth`). */
+  endMouth?: SplineMouthKind;
   startCapBumper?: boolean;
   endCapBumper?: boolean;
-  /** For `profile: 'tube'`, cuts a cup-like circular floor hole into the green at `points[0]` with a smooth curved elbow into the pipe */
+  /** For pipe splines (`half_pipe` / `tube`), cuts a cup-like circular floor hole into the green at `points[0]` with a smooth curved elbow into the pipe */
   entryHole?: boolean;
   /** Optional floor entry hole radius in meters (default: 0.075 m) */
   entryHoleRadius?: number;
@@ -164,6 +172,68 @@ export interface SplineTrack {
   points: SplineControlPoint[];
   /** Optional parent object ID this spline moves/rotates with in the Course Designer */
   anchorId?: string;
+}
+
+/**
+ * Returns true when a spline profile uses the unified cylindrical pipe builder
+ * (`half_pipe` and `tube`, distinguished only by default `fillAngleDeg`).
+ */
+export function isPipeSplineProfile(profile?: SplineProfileKind): boolean {
+  return profile === 'half_pipe' || profile === 'tube';
+}
+
+/**
+ * Resolves the effective filled cross-section angle (30..360 deg) for a pipe
+ * spline control point (default: 360 for `tube`, 180 for `half_pipe`).
+ */
+export function resolveSplinePointFillAngleDeg(
+  track: Pick<SplineTrack, 'profile'>,
+  point: Pick<SplineControlPoint, 'fillAngleDeg'>
+): number {
+  if (
+    typeof point.fillAngleDeg === 'number' &&
+    Number.isFinite(point.fillAngleDeg)
+  ) {
+    return Math.max(30, Math.min(360, point.fillAngleDeg));
+  }
+  return track.profile === 'tube' ? 360 : 180;
+}
+
+/**
+ * Resolves the effective mouth behavior (`'shaped' | 'ledge' | 'open' | 'closed'`)
+ * at the start or end of a spline track, remaining backwards compatible with
+ * legacy `startCapBumper` / `endCapBumper` / `entryHole` fields.
+ */
+export function resolveSplineMouth(
+  track: Pick<
+    SplineTrack,
+    | 'profile'
+    | 'startMouth'
+    | 'endMouth'
+    | 'startCapBumper'
+    | 'endCapBumper'
+    | 'entryHole'
+  >,
+  end: 'start' | 'end'
+): SplineMouthKind {
+  const explicit = end === 'start' ? track.startMouth : track.endMouth;
+  if (
+    explicit === 'shaped' ||
+    explicit === 'ledge' ||
+    explicit === 'open' ||
+    explicit === 'closed'
+  ) {
+    return explicit;
+  }
+  const capped =
+    end === 'start'
+      ? Boolean(track.startCapBumper)
+      : Boolean(track.endCapBumper);
+  if (capped) return 'closed';
+  if (end === 'start' && isPipeSplineProfile(track.profile) && track.entryHole) {
+    return 'open';
+  }
+  return 'shaped';
 }
 
 export interface PolygonVertex {
@@ -709,9 +779,34 @@ export function validateCourseDefinition(course: unknown): ValidationResult {
         warnings.push(`${prefix} has no playable surface geometry`);
       }
       if (Array.isArray(hole.splines)) {
+        const validMouths = new Set<string>(['shaped', 'ledge', 'open', 'closed']);
         hole.splines.forEach((sp, spIdx) => {
           if (!Array.isArray(sp.points) || sp.points.length < 2) {
             errors.push(`${prefix} spline[${spIdx}] needs at least 2 points`);
+          } else {
+            sp.points.forEach((pt, ptIdx) => {
+              if (
+                pt.fillAngleDeg !== undefined &&
+                (typeof pt.fillAngleDeg !== 'number' ||
+                  !Number.isFinite(pt.fillAngleDeg) ||
+                  pt.fillAngleDeg < 30 ||
+                  pt.fillAngleDeg > 360)
+              ) {
+                errors.push(
+                  `${prefix} spline[${spIdx}].points[${ptIdx}].fillAngleDeg must be between 30 and 360`
+                );
+              }
+            });
+          }
+          if (sp.startMouth !== undefined && !validMouths.has(sp.startMouth)) {
+            errors.push(
+              `${prefix} spline[${spIdx}].startMouth has invalid value "${String(sp.startMouth)}"`
+            );
+          }
+          if (sp.endMouth !== undefined && !validMouths.has(sp.endMouth)) {
+            errors.push(
+              `${prefix} spline[${spIdx}].endMouth has invalid value "${String(sp.endMouth)}"`
+            );
           }
         });
       }

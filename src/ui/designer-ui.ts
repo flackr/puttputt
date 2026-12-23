@@ -1,13 +1,17 @@
 import { resolvePieceRailHeights } from '../course/modular-pieces.ts';
 import {
+  isPipeSplineProfile,
   resolveFeaturedHoleIndex,
   resolvePolygonEdgeSkirtHeight,
   resolvePolygonEdgeWallHeight,
   resolveSlidingGateSpec,
+  resolveSplineMouth,
+  resolveSplinePointFillAngleDeg,
   type CourseThemeId,
   type HoleDefinition,
   type ObstacleKind,
   type PropKind,
+  type SplineMouthKind,
   type SplineProfileKind,
   type WeatherEffectKind,
 } from '../course/schema.ts';
@@ -671,6 +675,16 @@ function renderSelectionInspectorCard(
       sel.kind === 'spline_point' && sel.subIndex !== undefined
         ? sp.points[sel.subIndex]
         : null;
+    const isPipe = isPipeSplineProfile(sp.profile);
+    const startMouth = resolveSplineMouth(sp, 'start');
+    const endMouth = resolveSplineMouth(sp, 'end');
+    const ptFillDeg = pt ? resolveSplinePointFillAngleDeg(sp, pt) : 180;
+    const mouthOptions = (selected: SplineMouthKind): string => `
+      <option value="shaped" ${selected === 'shaped' ? 'selected' : ''}>Shaped (Flush Funnel)</option>
+      <option value="ledge" ${selected === 'ledge' ? 'selected' : ''}>Ledge (Extend Surface)</option>
+      <option value="open" ${selected === 'open' ? 'selected' : ''}>Open (No Join)</option>
+      <option value="closed" ${selected === 'closed' ? 'selected' : ''}>Closed (End Cap)</option>
+    `;
     return `
       <div class="des-sel-card">
         <div class="des-sel-header">
@@ -685,12 +699,19 @@ function renderSelectionInspectorCard(
             ${numField('Y', 'y', pt.position[1])}
             ${numField('Z', 'z', pt.position[2])}
             ${numField('Wid', 'width', pt.width, 0.1)}
-            ${numField('Bank°', 'bankDeg', pt.bankDeg ?? 0, 2)}
+            ${numField('Bank°', 'bankDeg', pt.bankDeg ?? 0, isPipe ? 5 : 2)}
+            ${isPipe ? numField('Fill°', 'fillAngleDeg', ptFillDeg, 15) : ''}
           </div>
+          ${
+            !isPipe && sp.profile !== 'river'
+              ? `
           <div class="des-check-grid">
             ${checkField('Left Rail', 'leftBumper', pt.leftBumper !== false)}
             ${checkField('Right Rail', 'rightBumper', pt.rightBumper !== false)}
           </div>
+          `
+              : ''
+          }
         `
             : ''
         }
@@ -756,8 +777,16 @@ function renderSelectionInspectorCard(
             : ''
         }
         ${
-          sp.profile === 'tube'
+          isPipe
             ? `
+          <div class="des-hole-ops">
+            <button class="chip-btn" data-sel-quick-num="${pt ? 'fillAngleDeg' : 'allFillAngleDeg'}:180">180° Half</button>
+            <button class="chip-btn" data-sel-quick-num="${pt ? 'fillAngleDeg' : 'allFillAngleDeg'}:270">270° 3/4</button>
+            <button class="chip-btn" data-sel-quick-num="${pt ? 'fillAngleDeg' : 'allFillAngleDeg'}:360">360° Full</button>
+          </div>
+          <p class="muted small">
+            Set <strong>Fill°</strong> per point (30°–360°) &amp; <strong>Bank°</strong> to rotate the open side!
+          </p>
           <div class="des-check-grid">
             ${checkField('Floor Entry Hole', 'entryHole', Boolean(sp.entryHole))}
           </div>
@@ -769,10 +798,24 @@ function renderSelectionInspectorCard(
         `
             : ''
         }
-        <div class="des-check-grid">
-          ${checkField('Start Cap', 'startCapBumper', Boolean(sp.startCapBumper))}
-          ${checkField('End Cap', 'endCapBumper', Boolean(sp.endCapBumper))}
-        </div>
+        ${
+          !sp.closed && sp.profile !== 'river' && sp.profile !== 'walkway'
+            ? `
+          <label class="des-inline-field">
+            <span>Start Mouth</span>
+            <select class="select-input compact" data-sel-str="startMouth">
+              ${mouthOptions(startMouth)}
+            </select>
+          </label>
+          <label class="des-inline-field">
+            <span>End Mouth</span>
+            <select class="select-input compact" data-sel-str="endMouth">
+              ${mouthOptions(endMouth)}
+            </select>
+          </label>
+        `
+            : ''
+        }
         <details class="des-advanced" data-key="adv-spline-heights">
           <summary>Advanced: Rail &amp; Skirt Heights</summary>
           <div class="des-num-grid">
@@ -783,10 +826,16 @@ function renderSelectionInspectorCard(
             ${checkField('Bottom Face', 'bottomCap', sp.bottomCap !== false)}
           </div>
         </details>
+        ${
+          !isPipe && sp.profile !== 'river'
+            ? `
         <div class="des-hole-ops">
           <button class="chip-btn" data-sel-quick-bool="allRails:true">All Rails</button>
           <button class="chip-btn" data-sel-quick-bool="allRails:false">No Walls</button>
         </div>
+        `
+            : ''
+        }
         <div class="des-hole-ops">
           <button class="secondary-btn compact-btn" data-action="des-insert-sub">+ Insert Pt</button>
           ${
@@ -1631,6 +1680,16 @@ export function attachDesignerEvents(
       const [k, raw] = quickStrBtn.dataset.selQuickStr.split(':');
       if (k && raw !== undefined) {
         handlers.designerUpdateSelected?.({ [k]: raw });
+      }
+      return;
+    }
+
+    const quickNumBtn = target.closest<HTMLElement>('[data-sel-quick-num]');
+    if (quickNumBtn?.dataset.selQuickNum) {
+      const [k, raw] = quickNumBtn.dataset.selQuickNum.split(':');
+      const val = Number(raw);
+      if (k && Number.isFinite(val)) {
+        handlers.designerUpdateSelected?.({ [k]: val });
       }
     }
   };

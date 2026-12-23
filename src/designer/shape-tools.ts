@@ -11,8 +11,10 @@ import {
   type CurbSegment,
 } from '../course/modular-pieces.ts';
 import {
+  isPipeSplineProfile,
   resolvePolygonEdgeWallHeight,
   resolveSlidingGateSpec,
+  resolveSplinePointFillAngleDeg,
   type BumperPath,
   type ElevationNode,
   type HoleDefinition,
@@ -45,12 +47,14 @@ export function createSplineAt(
 ): SplineTrack {
   const id = `sp-${Math.random().toString(36).slice(2, 6)}`;
   const [x, y, z] = pos;
+  const isPipe = isPipeSplineProfile(profile);
   const isTube = profile === 'tube';
   const isHalfPipe = profile === 'half_pipe';
   const isCliff = profile === 'cliff_ledge';
   const isWalkway = profile === 'walkway';
   const isRiver = profile === 'river';
-  const isPipeHole = isTube && Boolean(options.entryHole);
+  const isPipeHole = isPipe && Boolean(options.entryHole);
+  const defaultFillDeg = isTube ? 360 : isHalfPipe ? 180 : undefined;
   const defaultW = isPipeHole
     ? 0.28
     : isTube
@@ -62,7 +66,7 @@ export function createSplineAt(
           : isRiver
             ? 1.35
             : 1.85;
-  const isGuided = isTube || isHalfPipe || isWalkway || isRiver;
+  const isGuided = isPipe || isWalkway || isRiver;
   return {
     id,
     profile,
@@ -78,6 +82,16 @@ export function createSplineAt(
     thickness: isCliff ? 3.6 : 0.35,
     startCapBumper: !isGuided,
     endCapBumper: !isGuided,
+    ...(!isWalkway && !isRiver
+      ? {
+          startMouth: isPipeHole
+            ? ('open' as const)
+            : isPipe
+              ? ('shaped' as const)
+              : ('closed' as const),
+          endMouth: isPipe ? ('shaped' as const) : ('closed' as const),
+        }
+      : {}),
     ...(isPipeHole ? { entryHole: true, entryHoleRadius: 0.078 } : {}),
     ...(isRiver
       ? {
@@ -99,6 +113,7 @@ export function createSplineAt(
         position: isPipeHole ? [x, y, z] : [x, isRiver ? y - 0.06 : y, z + 2.2],
         width: defaultW,
         bankDeg: 0,
+        ...(defaultFillDeg !== undefined ? { fillAngleDeg: defaultFillDeg } : {}),
         leftBumper: !isRiver,
         rightBumper: !isCliff && !isRiver,
       },
@@ -118,6 +133,7 @@ export function createSplineAt(
         ],
         width: defaultW,
         bankDeg: 0,
+        ...(defaultFillDeg !== undefined ? { fillAngleDeg: defaultFillDeg } : {}),
         leftBumper: !isRiver,
         rightBumper: !isCliff && !isRiver,
       },
@@ -137,6 +153,7 @@ export function createSplineAt(
         ],
         width: isGuided ? defaultW : 2.0,
         bankDeg: 0,
+        ...(defaultFillDeg !== undefined ? { fillAngleDeg: defaultFillDeg } : {}),
         leftBumper: !isRiver,
         rightBumper: !isCliff && !isRiver,
       },
@@ -149,10 +166,17 @@ export function appendSplineControlPoint(
   pos: Vec3Tuple
 ): number {
   const prev = spline.points[spline.points.length - 1];
+  const fillAngleDeg =
+    prev?.fillAngleDeg !== undefined
+      ? prev.fillAngleDeg
+      : isPipeSplineProfile(spline.profile)
+        ? resolveSplinePointFillAngleDeg(spline, {})
+        : undefined;
   const next: SplineControlPoint = {
     position: [pos[0], pos[1], pos[2]],
     width: prev?.width ?? 1.85,
     bankDeg: prev?.bankDeg ?? 0,
+    ...(fillAngleDeg !== undefined ? { fillAngleDeg } : {}),
     leftBumper: prev?.leftBumper ?? true,
     rightBumper: prev?.rightBumper ?? true,
   };
@@ -224,6 +248,12 @@ export function insertSplineControlPointAt(
   const a = spline.points[clampedIdx];
   const b = spline.points[nextIdx];
   const u = Math.max(0, Math.min(1, t));
+  const hasFill =
+    isPipeSplineProfile(spline.profile) ||
+    a.fillAngleDeg !== undefined ||
+    b.fillAngleDeg !== undefined;
+  const fillA = resolveSplinePointFillAngleDeg(spline, a);
+  const fillB = resolveSplinePointFillAngleDeg(spline, b);
   const inserted: SplineControlPoint = {
     position: [
       Number(position[0].toFixed(3)),
@@ -234,6 +264,9 @@ export function insertSplineControlPointAt(
     bankDeg: Number(
       ((a.bankDeg ?? 0) + ((b.bankDeg ?? 0) - (a.bankDeg ?? 0)) * u).toFixed(1)
     ),
+    ...(hasFill
+      ? { fillAngleDeg: Number((fillA + (fillB - fillA) * u).toFixed(0)) }
+      : {}),
     leftBumper: a.leftBumper ?? true,
     rightBumper: a.rightBumper ?? true,
   };
@@ -251,6 +284,12 @@ export function extendSplineEndpoint(
     end === 'start'
       ? spline.points[0]
       : spline.points[spline.points.length - 1];
+  const fillAngleDeg =
+    ref?.fillAngleDeg !== undefined
+      ? ref.fillAngleDeg
+      : isPipeSplineProfile(spline.profile)
+        ? resolveSplinePointFillAngleDeg(spline, {})
+        : undefined;
   const next: SplineControlPoint = {
     position: [
       Number(position[0].toFixed(3)),
@@ -259,6 +298,7 @@ export function extendSplineEndpoint(
     ],
     width: ref?.width ?? 1.8,
     bankDeg: ref?.bankDeg ?? 0,
+    ...(fillAngleDeg !== undefined ? { fillAngleDeg } : {}),
     leftBumper: ref?.leftBumper ?? true,
     rightBumper: ref?.rightBumper ?? true,
   };
@@ -277,6 +317,12 @@ export function insertSplineControlPointAfter(
   const a = spline.points[index];
   const b = spline.points[Math.min(spline.points.length - 1, index + 1)];
   if (!a || !b) return index;
+  const hasFill =
+    isPipeSplineProfile(spline.profile) ||
+    a.fillAngleDeg !== undefined ||
+    b.fillAngleDeg !== undefined;
+  const fillA = resolveSplinePointFillAngleDeg(spline, a);
+  const fillB = resolveSplinePointFillAngleDeg(spline, b);
   const mid: SplineControlPoint = {
     position: [
       Number(((a.position[0] + b.position[0]) * 0.5).toFixed(3)),
@@ -285,6 +331,9 @@ export function insertSplineControlPointAfter(
     ],
     width: Number(((a.width + b.width) * 0.5).toFixed(2)),
     bankDeg: Number((((a.bankDeg ?? 0) + (b.bankDeg ?? 0)) * 0.5).toFixed(1)),
+    ...(hasFill
+      ? { fillAngleDeg: Number(((fillA + fillB) * 0.5).toFixed(0)) }
+      : {}),
     leftBumper: a.leftBumper ?? true,
     rightBumper: a.rightBumper ?? true,
   };

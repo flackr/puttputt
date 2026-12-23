@@ -15,14 +15,18 @@ import {
   type CurbSegment,
 } from './modular-pieces.ts';
 import {
+  isPipeSplineProfile,
   resolvePolygonEdgeBorderStyle,
   resolvePolygonEdgeSkirtHeight,
   resolvePolygonEdgeWallHeight,
+  resolveSplineMouth,
+  resolveSplinePointFillAngleDeg,
   type BumperPath,
   type ElevationNode,
   type PolygonBorderStyle,
   type PolygonSurface,
   type SplineControlPoint,
+  type SplineMouthKind,
   type SplineTrack,
 } from './schema.ts';
 
@@ -324,9 +328,24 @@ interface SampledFrame {
   right: Vec3Tuple;
   width: number;
   bankRad: number;
+  fillAngleRad: number;
   leftBumper: boolean;
   rightBumper: boolean;
   surface: SurfaceMaterialId;
+}
+
+/**
+ * Mating boundary descriptor passed from `resolveHoleJunctions` back into
+ * `buildSplineTrack` so a `'shaped'` pipe mouth seamlessly trims or extends
+ * its 3D funnel rings flush onto an angled or curved parent edge.
+ */
+export interface PipeMouthJoinSpec {
+  /** Signed distance outside the connected parent boundary (`> 0` outside, `< 0` inside). */
+  signedDist: (x: number, z: number) => number;
+  /** Exact parent surface elevation at `(x, z)` along the doorway. */
+  sampleY: (x: number, z: number) => number;
+  /** Unit XZ outward normal of the parent boundary at the doorway. */
+  wallNormal: [number, number];
 }
 
 export interface SplineBuildOptions extends CurbBuildOptions {
@@ -334,6 +353,98 @@ export interface SplineBuildOptions extends CurbBuildOptions {
   sampleGroundY?: (x: number, z: number, maxY: number) => number | null;
   /** Fallback floor Y for elevated walkway support pilings over open water (default: -3.6) */
   defaultSupportFloorY?: number;
+  /** Optional mating-wall specs for `'shaped'` pipe mouths computed by junction solver */
+  pipeMouthJoins?: {
+    start?: PipeMouthJoinSpec;
+    end?: PipeMouthJoinSpec;
+  };
+}
+
+/**
+ * Evaluates a single cross-section point `(xIn, yIn, xOut, yOut)` relative to a pipe
+ * spline centerline `(pos.x, pos.y, pos.z)` at cylinder angle `theta` (`0` = bottom,
+ * `+pi/2` = right, `-pi/2` = left, `±pi` = top).
+ * When `mouthWeight > 0` (`'shaped'` mouth), widens into a smooth guiding funnel with
+ * a gently flattened lower floor apron and a gently arched roof portal.
+ */
+function evalPipeCrossSectionPoint(
+  theta: number,
+  radius: number,
+  wallThick: number,
+  mouthWeight: number
+): { xIn: number; yIn: number; xOut: number; yOut: number } {
+  const sinT = detSin(theta);
+  const cosT = detCos(theta);
+  if (mouthWeight <= 1e-5) {
+    const rOut = radius + wallThick;
+    return {
+      xIn: radius * sinT,
+      yIn: radius * (1 - cosT),
+      xOut: rOut * sinT,
+      yOut: radius - rOut * cosT,
+    };
+  }
+  const upperT = cosT < 0 ? -cosT : 0;
+  const flareX = 1 + (0.36 - 0.18 * upperT * upperT) * mouthWeight;
+  const xIn = radius * sinT * flareX;
+  const yCyl = radius * (1 - cosT);
+  let yIn: number;
+  if (cosT >= 0) {
+    // Smooth flat-bottomed guiding funnel threshold: at the mouth (`mouthWeight = 1`),
+    // the entire lower entry apron (`|theta| <= ~53°`) sits dead-flush at `y = 0` so
+    // off-center balls roll in with zero vertical lip and are steered smoothly inward
+    // as the trough curves into the full circular pipe barrel!
+    const cFlat = 0.6;
+    const yMouth =
+      cosT >= cFlat
+        ? 0
+        : radius * ((cFlat - cosT) / cFlat) * ((cFlat - cosT) / cFlat);
+    yIn = yCyl + (yMouth - yCyl) * mouthWeight;
+  } else {
+    const archLift = 0.16 * radius * mouthWeight * -cosT;
+    yIn = yCyl + archLift;
+  }
+  const xOut = xIn + wallThick * sinT;
+  const yOut = yIn - wallThick * cosT;
+  return { xIn, yIn, xOut, yOut };
+}
+
+/**
+ * Computes the exact horizontal opening span `[minX, maxX]` (along `right`) at a pipe
+ * spline mouth so parent wall cutouts and ledges match the pipe's actual `fillAngleDeg`,
+ * `bankDeg`, and `'shaped'` mouth flare!
+ */
+export function computePipeMouthSpan(
+  width: number,
+  fillAngleDeg: number,
+  bankDeg: number,
+  mouthKind: SplineMouthKind
+): { minX: number; maxX: number; centerOffset: number; spanWidth: number } {
+  const r = Math.max(0.18, width * 0.5);
+  const wallThick = 0.068;
+  const fillRad = (Math.max(30, Math.min(360, fillAngleDeg)) * Math.PI) / 180;
+  const bankRad = (bankDeg * Math.PI) / 180;
+  const halfArc = fillRad * 0.5;
+  const mouthW = mouthKind === 'shaped' ? 1 : 0;
+  const samples = 16;
+  let minX = Infinity;
+  let maxX = -Infinity;
+  for (let c = 0; c <= samples; c++) {
+    const theta = bankRad - halfArc + (c / samples) * fillRad;
+    const pt = evalPipeCrossSectionPoint(theta, r, wallThick, mouthW);
+    const xVal = mouthKind === 'shaped' ? pt.xOut : pt.xIn;
+    if (xVal < minX) minX = xVal;
+    if (xVal > maxX) maxX = xVal;
+  }
+  if (!Number.isFinite(minX) || !Number.isFinite(maxX)) {
+    return { minX: -r, maxX: r, centerOffset: 0, spanWidth: Math.max(0.24, r * 2) };
+  }
+  return {
+    minX,
+    maxX,
+    centerOffset: (minX + maxX) * 0.5,
+    spanWidth: Math.max(0.24, maxX - minX),
+  };
 }
 
 function pushVerticalPost(
@@ -442,6 +553,7 @@ export function buildSplineTrack(
     pos: Vec3Tuple;
     width: number;
     bankRad: number;
+    fillAngleRad: number;
     leftBumper: boolean;
     rightBumper: boolean;
     surface: SurfaceMaterialId;
@@ -452,6 +564,8 @@ export function buildSplineTrack(
     const p1 = getPt(s);
     const p2 = getPt(s + 1);
     const p3 = getPt(s + 2);
+    const fill1 = resolveSplinePointFillAngleDeg(track, p1);
+    const fill2 = resolveSplinePointFillAngleDeg(track, p2);
 
     const steps = s === segCount - 1 && !closed ? samplesPerSeg : samplesPerSeg;
     for (let i = 0; i < steps; i++) {
@@ -467,6 +581,7 @@ export function buildSplineTrack(
           (((p1.bankDeg ?? 0) + ((p2.bankDeg ?? 0) - (p1.bankDeg ?? 0)) * t) *
             Math.PI) /
           180,
+        fillAngleRad: ((fill1 + (fill2 - fill1) * t) * Math.PI) / 180,
         leftBumper: p1.leftBumper ?? true,
         rightBumper: p1.rightBumper ?? true,
         surface: p1.surface ?? defaultSurface,
@@ -480,6 +595,7 @@ export function buildSplineTrack(
       pos: [...last.position],
       width: last.width,
       bankRad: ((last.bankDeg ?? 0) * Math.PI) / 180,
+      fillAngleRad: (resolveSplinePointFillAngleDeg(track, last) * Math.PI) / 180,
       leftBumper: last.leftBumper ?? true,
       rightBumper: last.rightBumper ?? true,
       surface: last.surface ?? defaultSurface,
@@ -1374,153 +1490,45 @@ export function buildSplineTrack(
     return { surfaceTriangles, skirtTriangles, curbSegments, cliffEdgeTriangles };
   }
 
-  // Specialized 3D cross-section spline profiles: guided `half_pipe` chute & enclosed `tube`!
-  if (profile === 'half_pipe' || profile === 'tube') {
-    const quadCount = closed ? frames.length : frames.length - 1;
-    if (profile === 'half_pipe') {
-      const cols = 8;
-      const maxArc = 1.16; // ~66 deg curved U-channel walls guiding the ball smoothly (all inner normals upward!)
-      const sinMax = detSin(maxArc);
-      const wallThick = 0.07;
+  // Unified 3D cylindrical pipe / half-pipe builder (`isPipeSplineProfile`):
+  // - Half-pipe and full pipe share ONE unified arc-swept geometry differentiated solely
+  //   by per-point `fillAngleDeg` (30°..360°), allowing seamless transitions along a spline!
+  // - `bankDeg` rotates the center angle of the filled arc (so a banked 180° pipe is more
+  //   open on one side and wraps higher on the banked outer side to catch fast balls).
+  // - Mouth modes (`startMouth`, `endMouth`): `'shaped'` (flared guiding funnel + flush
+  //   conformance to connected edges), `'ledge'`, `'open'`, and `'closed'` (solid 3D cap).
+  if (isPipeSplineProfile(profile)) {
+    const startMouth = resolveSplineMouth(track, 'start');
+    const endMouth = resolveSplineMouth(track, 'end');
+    const cols = 12;
+    const wallThick = 0.068;
+    const fullCircleRad = (359.5 * Math.PI) / 180;
+    const useEntryHole = !closed && Boolean(track.entryHole) && frames.length >= 2;
 
-      const innerRings: Vec3Tuple[][] = [];
-      const outerRings: Vec3Tuple[][] = [];
-      const fadeFrames = Math.min(4, Math.max(1, Math.floor(frames.length * 0.2)));
-      for (let fi = 0; fi < frames.length; fi++) {
-        const f = frames[fi];
-        // Gently lower & flare an open half-pipe entrance (`fi === 0`) so balls roll
-        // smoothly into the chute without clipping the front rim!
-        const entryT =
-          !closed && fi < fadeFrames ? 1 - fi / fadeFrames : 0;
-        const entrySmooth = entryT * entryT * (3 - 2 * entryT);
-        const entryDrop = 0.032 * entrySmooth;
-        const flareScale = 1 + 0.14 * entrySmooth;
-
-        const hw = Math.max(0.25, f.width * 0.5) * flareScale;
-        const R = hw / sinMax;
-        const inner: Vec3Tuple[] = [];
-        const outer: Vec3Tuple[] = [];
-        for (let c = 0; c <= cols; c++) {
-          const theta = -maxArc + (c / cols) * (2 * maxArc);
-          const sinT = detSin(theta);
-          const cosT = detCos(theta);
-          const xIn = R * sinT;
-          const yIn = R * (1 - cosT) - entryDrop;
-          inner.push([
-            f.pos[0] + f.right[0] * xIn,
-            f.pos[1] + yIn,
-            f.pos[2] + f.right[2] * xIn,
-          ]);
-          const rOut = R + wallThick;
-          const xOut = rOut * sinT;
-          const yOut = R - rOut * cosT - entryDrop;
-          outer.push([
-            f.pos[0] + f.right[0] * xOut,
-            f.pos[1] + yOut,
-            f.pos[2] + f.right[2] * xOut,
-          ]);
-        }
-        innerRings.push(inner);
-        outerRings.push(outer);
-      }
-
-      for (let i = 0; i < quadCount; i++) {
-        const j = (i + 1) % frames.length;
-        const f = frames[i];
-        const inA = innerRings[i];
-        const inB = innerRings[j];
-        const outA = outerRings[i];
-        const outB = outerRings[j];
-
-        for (let c = 0; c < cols; c++) {
-          // Entire smooth inner U-trough uses `f.surface` (e.g. green fairway half-pipes,
-          // ice bobsled chutes, sandstone sluices — every inner normal faces upward > 0.35!)
-          const segMat: SurfaceMaterialId = f.surface;
-          if (((i + c) & 1) === 0) {
-            pushTri(surfaceTriangles, inA[c], inA[c + 1], inB[c + 1], segMat, true);
-            pushTri(surfaceTriangles, inA[c], inB[c + 1], inB[c], segMat, true);
-          } else {
-            pushTri(surfaceTriangles, inA[c], inA[c + 1], inB[c], segMat, true);
-            pushTri(surfaceTriangles, inA[c + 1], inB[c + 1], inB[c], segMat, true);
-          }
-
-          // Outer trough shell (outward + downward normals, reversed winding)
-          pushQuad(
-            skirtTriangles,
-            outA[c],
-            outB[c],
-            outB[c + 1],
-            outA[c + 1],
-            bumperMat,
-            false
-          );
-        }
-
-        // Top lip strips along left (c=0) and right (c=cols) edges of the U-channel
-        pushQuad(
-          surfaceTriangles,
-          outA[0],
-          inA[0],
-          inB[0],
-          outB[0],
-          bumperMat,
-          false
-        );
-        pushQuad(
-          surfaceTriangles,
-          inA[cols],
-          outA[cols],
-          outB[cols],
-          inB[cols],
-          bumperMat,
-          false
-        );
-      }
-
-      // Solid U-shaped end-cap lip faces at open start & exit so pipe ends never look hollow/clipped!
-      if (!closed) {
-        const last = frames.length - 1;
-        const in0 = innerRings[0];
-        const out0 = outerRings[0];
-        const inL = innerRings[last];
-        const outL = outerRings[last];
-        for (let c = 0; c < cols; c++) {
-          // Start lip cap (faces outward along -fwd)
-          pushQuad(
-            surfaceTriangles,
-            in0[c],
-            out0[c],
-            out0[c + 1],
-            in0[c + 1],
-            bumperMat,
-            false
-          );
-          // Exit lip cap (faces outward along +fwd)
-          pushQuad(
-            surfaceTriangles,
-            outL[c],
-            inL[c],
-            inL[c + 1],
-            outL[c + 1],
-            bumperMat,
-            false
-          );
-        }
-      }
-
-      return { surfaceTriangles, skirtTriangles, curbSegments };
+    // Compute cumulative physical arc length along spline frames so mouth flares & wall
+    // conformance spans are measured in real meters independent of `samplesPerSegment`.
+    const frameArcS: number[] = new Array(frames.length).fill(0);
+    for (let fi = 1; fi < frames.length; fi++) {
+      const a = frames[fi - 1].pos;
+      const b = frames[fi].pos;
+      frameArcS[fi] =
+        frameArcS[fi - 1] + detHypot(b[0] - a[0], b[1] - a[1], b[2] - a[2]);
     }
+    const totalSplineLen = frameArcS[frames.length - 1] || 1;
+    const flareLen = Math.min(0.85, totalSplineLen * 0.32);
 
-    // Enclosed cylindrical pipe / golf tunnel (`profile === 'tube'`)
-    // Supports both open horizontal entrances AND cup-like in-green `entryHole` vertical elbows!
-    const sides = 12;
-    const wallThick = 0.065;
     const innerRings: Vec3Tuple[][] = [];
     const outerRings: Vec3Tuple[][] = [];
+    const ringThetas: number[][] = [];
     const ringSurfaces: SurfaceMaterialId[] = [];
+    const ringFillRad: number[] = [];
+    const ringBankRad: number[] = [];
+    const ringRadius: number[] = [];
+    const ringCenters: Vec3Tuple[] = [];
+    const ringArcS: number[] = [];
     const ringIsElbow: boolean[] = [];
 
-    const pushTubeRing = (
+    const pushElbowRing = (
       cx: number,
       cy: number,
       cz: number,
@@ -1528,13 +1536,17 @@ export function buildSplineTrack(
       uBottom: Vec3Tuple,
       rIn: number,
       rOut: number,
-      surface: SurfaceMaterialId,
-      isElbow: boolean
+      bankRad: number,
+      arcS: number,
+      surface: SurfaceMaterialId
     ): void => {
       const inner: Vec3Tuple[] = [];
       const outer: Vec3Tuple[] = [];
-      for (let c = 0; c < sides; c++) {
-        const theta = (c / sides) * Math.PI * 2;
+      const thetas: number[] = [];
+      const startTheta = bankRad - Math.PI;
+      for (let c = 0; c <= cols; c++) {
+        const theta = startTheta + (c / cols) * Math.PI * 2;
+        thetas.push(theta);
         const sinT = detSin(theta);
         const cosT = detCos(theta);
         inner.push([
@@ -1548,15 +1560,91 @@ export function buildSplineTrack(
           cz + uRight[2] * (rOut * sinT) + uBottom[2] * (rOut * cosT),
         ]);
       }
+      // Close exact 360° seam cleanly
+      inner[cols] = [...inner[0]];
+      outer[cols] = [...outer[0]];
       innerRings.push(inner);
       outerRings.push(outer);
+      ringThetas.push(thetas);
       ringSurfaces.push(surface);
-      ringIsElbow.push(isElbow);
+      ringFillRad.push(Math.PI * 2);
+      ringBankRad.push(bankRad);
+      ringRadius.push(rIn);
+      ringCenters.push([cx, cy, cz]);
+      ringArcS.push(arcS);
+      ringIsElbow.push(true);
     };
 
-    if (!closed && track.entryHole && frames.length >= 2) {
+    const pushStandardPipeRing = (
+      px: number,
+      py: number,
+      pz: number,
+      right: Vec3Tuple,
+      rIn: number,
+      fillRad: number,
+      bankRad: number,
+      mouthWeight: number,
+      arcS: number,
+      surface: SurfaceMaterialId
+    ): void => {
+      const inner: Vec3Tuple[] = [];
+      const outer: Vec3Tuple[] = [];
+      const thetas: number[] = [];
+      const halfArc = fillRad * 0.5;
+      const isFull = fillRad >= fullCircleRad;
+      for (let c = 0; c <= cols; c++) {
+        const theta = bankRad - halfArc + (c / cols) * fillRad;
+        thetas.push(theta);
+        const pt = evalPipeCrossSectionPoint(theta, rIn, wallThick, mouthWeight);
+        inner.push([
+          px + right[0] * pt.xIn,
+          py + pt.yIn,
+          pz + right[2] * pt.xIn,
+        ]);
+        outer.push([
+          px + right[0] * pt.xOut,
+          py + pt.yOut,
+          pz + right[2] * pt.xOut,
+        ]);
+      }
+      if (isFull) {
+        inner[cols] = [...inner[0]];
+        outer[cols] = [...outer[0]];
+      }
+      innerRings.push(inner);
+      outerRings.push(outer);
+      ringThetas.push(thetas);
+      ringSurfaces.push(surface);
+      ringFillRad.push(fillRad);
+      ringBankRad.push(bankRad);
+      ringRadius.push(rIn);
+      ringCenters.push([px, py + rIn, pz]);
+      ringArcS.push(arcS);
+      ringIsElbow.push(false);
+    };
+
+    const computeMouthWeight = (
+      distFromStart: number,
+      distFromEnd: number
+    ): number => {
+      if (closed || flareLen <= 1e-4) return 0;
+      let w = 0;
+      if (!useEntryHole && startMouth === 'shaped' && distFromStart < flareLen) {
+        const u = distFromStart / flareLen;
+        const s = (1 - u) * (1 - u) * (1 + 2 * u);
+        if (s > w) w = s;
+      }
+      if (endMouth === 'shaped' && distFromEnd < flareLen) {
+        const u = distFromEnd / flareLen;
+        const s = (1 - u) * (1 - u) * (1 + 2 * u);
+        if (s > w) w = s;
+      }
+      return w;
+    };
+
+    if (useEntryHole) {
       // Cup-like circular floor hole at `points[0]` curving via a smooth 90° vertical-to-horizontal
-      // elbow straight into the underground/elevated pipe!
+      // elbow straight into the pipe (which can then hold 360° or open smoothly to any fillAngleDeg!)
       const p0 = frames[0].pos;
       const holeR = Math.max(0.055, Math.min(0.16, track.entryHoleRadius ?? 0.075));
       const basePipeR = Math.max(
@@ -1564,16 +1652,15 @@ export function buildSplineTrack(
         Math.min(0.24, frames[0].width * 0.5)
       );
       const hRight: Vec3Tuple = [frames[0].right[0], 0, frames[0].right[2]];
-      // right = (-fwdZ, 0, fwdX) => fwd = (rightZ, 0, -rightX)
       const hFwdX = hRight[2];
       const hFwdZ = -hRight[0];
+      const initBank = frames[0].bankRad;
 
       const straightDrop = 0.045;
       const bendR = 0.24;
       const elbowSteps = 8;
 
-      // 1. Vertical cup throat from green surface `p0.y` down `straightDrop`
-      pushTubeRing(
+      pushElbowRing(
         p0[0],
         p0[1] + 0.001,
         p0[2],
@@ -1581,10 +1668,11 @@ export function buildSplineTrack(
         [-hFwdX, 0, -hFwdZ],
         holeR,
         holeR + wallThick * 0.55,
-        bumperMat,
-        true
+        initBank,
+        0,
+        bumperMat
       );
-      // 2. Smooth 90° curved elbow guiding falling ball smoothly into horizontal pipe velocity
+
       const arcCx = p0[0] + hFwdX * bendR;
       const arcCy = p0[1] - straightDrop;
       const arcCz = p0[2] + hFwdZ * bendR;
@@ -1598,7 +1686,7 @@ export function buildSplineTrack(
         const cz = arcCz - hFwdZ * (bendR * cosP);
         const rIn = holeR + (basePipeR - holeR) * (u * u * (3 - 2 * u));
         const rOut = rIn + wallThick * (0.55 + 0.45 * u);
-        pushTubeRing(
+        pushElbowRing(
           cx,
           cy,
           cz,
@@ -1606,16 +1694,16 @@ export function buildSplineTrack(
           [-hFwdX * cosP, -sinP, -hFwdZ * cosP],
           rIn,
           rOut,
-          bumperMat,
-          true
+          initBank,
+          straightDrop + bendR * phi,
+          bumperMat
         );
       }
 
       const elbowEndX = arcCx;
-      const elbowEndY = arcCy - bendR; // pipe center Y at elbow exit
+      const elbowEndY = arcCy - bendR;
       const elbowEndZ = arcCz;
 
-      // 3. Connect smoothly onto the remaining spline frames past `bendR`
       let startIdx = 1;
       while (startIdx < frames.length - 1) {
         const df = detHypot(
@@ -1635,14 +1723,10 @@ export function buildSplineTrack(
       for (let fi = startIdx; fi < frames.length; fi++) {
         const f = frames[fi];
         const rIn = Math.max(holeR + 0.015, Math.min(0.28, f.width * 0.5));
-        const rOut = rIn + wallThick;
         const uRem = (fi - startIdx) / remainSpan;
-        // Smoothly taper the vertical offset from the elbow exit (uRem=0) to the
-        // exact exit spline elevation (uRem=1) with zero internal kinks or steps!
-        const shiftWeight = 1 - (uRem * uRem * (3 - 2 * uRem));
-        const cy = f.pos[1] + rIn + yShiftAtStart * shiftWeight;
+        const shiftWeight = 1 - uRem * uRem * (3 - 2 * uRem);
+        const py = f.pos[1] + yShiftAtStart * shiftWeight;
         const k = fi - startIdx;
-        // Keep XZ progressing cleanly past elbowEnd
         const px =
           k === 0 && detHypot(f.pos[0] - elbowEndX, f.pos[2] - elbowEndZ) < 0.08
             ? elbowEndX + hFwdX * 0.12
@@ -1651,46 +1735,161 @@ export function buildSplineTrack(
           k === 0 && detHypot(f.pos[0] - elbowEndX, f.pos[2] - elbowEndZ) < 0.08
             ? elbowEndZ + hFwdZ * 0.12
             : f.pos[2];
-        pushTubeRing(
+        const distFromEnd = totalSplineLen - frameArcS[fi];
+        const mouthW = computeMouthWeight(Infinity, distFromEnd);
+        pushStandardPipeRing(
           px,
-          cy,
+          py,
           pz,
           f.right,
-          [0, -1, 0],
           rIn,
-          rOut,
-          bumperMat,
-          false
+          f.fillAngleRad,
+          f.bankRad,
+          mouthW,
+          frameArcS[fi],
+          f.surface
         );
       }
     } else {
-      const fadeFrames = Math.min(4, Math.max(1, Math.floor(frames.length * 0.2)));
       for (let fi = 0; fi < frames.length; fi++) {
         const f = frames[fi];
-        const entryT = !closed && fi < fadeFrames ? 1 - fi / fadeFrames : 0;
-        const entrySmooth = entryT * entryT * (3 - 2 * entryT);
-        const entryDrop = 0.032 * entrySmooth;
-        const flareScale = 1 + 0.12 * entrySmooth;
-
-        const rIn = Math.max(0.18, f.width * 0.5) * flareScale;
-        const rOut = rIn + wallThick;
-        const cy = f.pos[1] + rIn - entryDrop;
-        pushTubeRing(
+        const rIn = Math.max(0.18, f.width * 0.5);
+        const distFromStart = frameArcS[fi];
+        const distFromEnd = totalSplineLen - frameArcS[fi];
+        const mouthW = computeMouthWeight(distFromStart, distFromEnd);
+        pushStandardPipeRing(
           f.pos[0],
-          cy,
+          f.pos[1],
           f.pos[2],
           f.right,
-          [0, -1, 0],
           rIn,
-          rOut,
-          f.surface,
-          false
+          f.fillAngleRad,
+          f.bankRad,
+          mouthW,
+          frameArcS[fi],
+          f.surface
         );
       }
     }
 
-    const tubeQuadCount = closed ? innerRings.length : innerRings.length - 1;
-    for (let i = 0; i < tubeQuadCount; i++) {
+    // Conform `'shaped'` mouths flush onto connected parent edges (both trimming acute
+    // overhang AND extending obtuse sides cleanly onto the mating wall plane/curve while
+    // preserving the full 3D pipe cross-section height!).
+    const conformPipeMouthToJoin = (
+      end: 'start' | 'end',
+      join: PipeMouthJoinSpec
+    ): { ringIdx: number; targetYs: number[] } | null => {
+      if (closed || innerRings.length < 2) return null;
+      const isStart = end === 'start';
+      if (isStart && useEntryHole) return null;
+      const ringIdx = isStart ? 0 : innerRings.length - 1;
+      const frameEnd = isStart ? frames[0] : frames[frames.length - 1];
+      // `inward` points from the mouth INTO the pipe body (same side as parent wallNormal)
+      const fwdX = frameEnd.right[2];
+      const fwdZ = -frameEnd.right[0];
+      const inX = isStart ? fwdX : -fwdX;
+      const inZ = isStart ? fwdZ : -fwdZ;
+      const denom = inX * join.wallNormal[0] + inZ * join.wallNormal[1];
+      if (denom < 0.18) return null;
+
+      const mouthW = Math.max(0.4, frameEnd.width);
+      const maxExtend = Math.min(2.2, mouthW * 1.65);
+      const maxTrim = Math.min(totalSplineLen * 0.42, mouthW * 1.5);
+      const baseFloorY = frameEnd.pos[1];
+
+      const solveColumnShift = (p: Vec3Tuple): number => {
+        let ds = -join.signedDist(p[0], p[2]) / denom;
+        ds = Math.max(-maxExtend, Math.min(maxTrim, ds));
+        for (let iter = 0; iter < 3; iter++) {
+          const dCur = join.signedDist(p[0] + inX * ds, p[2] + inZ * ds);
+          if (Math.abs(dCur) < 1e-4) break;
+          ds = Math.max(-maxExtend, Math.min(maxTrim, ds - dCur / denom));
+        }
+        return ds;
+      };
+
+      const dsIn: number[] = new Array(cols + 1);
+      const dsOut: number[] = new Array(cols + 1);
+      const dyCol: number[] = new Array(cols + 1);
+      const targetYs: number[] = new Array(cols + 1);
+      let maxPosDs = 0;
+      let maxAbsDs = 0;
+
+      for (let c = 0; c <= cols; c++) {
+        const pIn = innerRings[ringIdx][c];
+        const pOut = outerRings[ringIdx][c];
+        const sIn = solveColumnShift(pIn);
+        const sOut = solveColumnShift(pOut);
+        dsIn[c] = sIn;
+        dsOut[c] = sOut;
+        if (sIn > maxPosDs) maxPosDs = sIn;
+        if (sOut > maxPosDs) maxPosDs = sOut;
+        maxAbsDs = Math.max(maxAbsDs, Math.abs(sIn), Math.abs(sOut));
+        const wx = pIn[0] + inX * sIn;
+        const wz = pIn[2] + inZ * sIn;
+        const tY = join.sampleY(wx, wz);
+        targetYs[c] = tY;
+        dyCol[c] = tY - baseFloorY;
+      }
+
+      if (ringFillRad[ringIdx] >= fullCircleRad) {
+        dsIn[cols] = dsIn[0];
+        dsOut[cols] = dsOut[0];
+        dyCol[cols] = dyCol[0];
+        targetYs[cols] = targetYs[0];
+      }
+
+      // Guarantee fold-free monotonicity along the spline (`morphLen >= 2.2 * maxPosDs`)
+      const morphLen = Math.min(
+        totalSplineLen * 0.92,
+        Math.max(flareLen, 0.9, maxPosDs * 2.25, maxAbsDs * 1.45)
+      );
+      const refArcS = ringArcS[ringIdx];
+
+      for (let ri = 0; ri < innerRings.length; ri++) {
+        if (ringIsElbow[ri]) continue;
+        const distFromEnd = Math.abs(ringArcS[ri] - refArcS);
+        if (distFromEnd >= morphLen) continue;
+        const u = distFromEnd / morphLen;
+        const w = (1 - u) * (1 - u) * (1 + 2 * u);
+        const inR = innerRings[ri];
+        const outR = outerRings[ri];
+        for (let c = 0; c <= cols; c++) {
+          inR[c] = [
+            inR[c][0] + inX * dsIn[c] * w,
+            inR[c][1] + dyCol[c] * w,
+            inR[c][2] + inZ * dsIn[c] * w,
+          ];
+          outR[c] = [
+            outR[c][0] + inX * dsOut[c] * w,
+            outR[c][1] + dyCol[c] * w,
+            outR[c][2] + inZ * dsOut[c] * w,
+          ];
+        }
+        ringCenters[ri] = [
+          ringCenters[ri][0] + inX * dsIn[Math.floor(cols * 0.5)] * w,
+          ringCenters[ri][1] + dyCol[Math.floor(cols * 0.5)] * w,
+          ringCenters[ri][2] + inZ * dsIn[Math.floor(cols * 0.5)] * w,
+        ];
+      }
+
+      return { ringIdx, targetYs };
+    };
+
+    const startConformed =
+      startMouth === 'shaped' && options?.pipeMouthJoins?.start
+        ? conformPipeMouthToJoin('start', options.pipeMouthJoins.start)
+        : null;
+    const endConformed =
+      endMouth === 'shaped' && options?.pipeMouthJoins?.end
+        ? conformPipeMouthToJoin('end', options.pipeMouthJoins.end)
+        : null;
+
+    const uniformEnclosedTube =
+      !useEntryHole && ringFillRad.every((r) => r >= (300 * Math.PI) / 180);
+
+    const pipeQuadCount = closed ? innerRings.length : innerRings.length - 1;
+    for (let i = 0; i < pipeQuadCount; i++) {
       const j = (i + 1) % innerRings.length;
       const inA = innerRings[i];
       const inB = innerRings[j];
@@ -1698,55 +1897,222 @@ export function buildSplineTrack(
       const outB = outerRings[j];
       const surf = ringSurfaces[i];
       const elbow = ringIsElbow[i];
+      const segMaxFill = Math.max(ringFillRad[i], ringFillRad[j]);
+      const segMinFill = Math.min(ringFillRad[i], ringFillRad[j]);
+      const isOpenArcSeg = segMinFill < fullCircleRad;
+      // Enclosed barrel segments (>= 300°) keep their exterior shell in `surfaceTriangles`
+      // with `bumperMat` so `cutTubePortalsFromSkirts` never punches holes in them;
+      // open half-pipe troughs (< 300°) place exterior shells in `skirtTriangles` to blend
+      // seamlessly with terrain cliffs and preserve watertight skirt metrics.
+      const outerTarget =
+        elbow || segMaxFill >= (300 * Math.PI) / 180
+          ? surfaceTriangles
+          : skirtTriangles;
 
-      for (let c = 0; c < sides; c++) {
-        const cNext = (c + 1) % sides;
-        const thetaMid = ((c + 0.5) / sides) * Math.PI * 2;
-        // Inside elbows use smooth stone/bumperMat (prevents upward-playable warnings on vertical throat);
-        // horizontal bottom trough uses playable surface!
-        const innerMat: SurfaceMaterialId =
-          !elbow && detCos(thetaMid) > 0.4 ? surf : bumperMat;
-        pushTri(surfaceTriangles, inA[c], inA[cNext], inB[cNext], innerMat, true);
-        pushTri(surfaceTriangles, inA[c], inB[cNext], inB[c], innerMat, true);
+      for (let c = 0; c < cols; c++) {
+        const thetaMid =
+          0.25 *
+          (ringThetas[i][c] +
+            ringThetas[i][c + 1] +
+            ringThetas[j][c] +
+            ringThetas[j][c + 1]);
+        const innerMat: SurfaceMaterialId = elbow
+          ? bumperMat
+          : uniformEnclosedTube
+            ? detCos(thetaMid) > 0.35
+              ? surf
+              : bumperMat
+            : surf;
+
+        if (((i + c) & 1) === 0) {
+          pushTri(surfaceTriangles, inA[c], inA[c + 1], inB[c + 1], innerMat, true);
+          pushTri(surfaceTriangles, inA[c], inB[c + 1], inB[c], innerMat, true);
+        } else {
+          pushTri(surfaceTriangles, inA[c], inA[c + 1], inB[c], innerMat, true);
+          pushTri(surfaceTriangles, inA[c + 1], inB[c + 1], inB[c], innerMat, true);
+        }
 
         // Outward-facing exterior pipe shell (reversed winding)
         pushQuad(
-          surfaceTriangles,
+          outerTarget,
           outA[c],
           outB[c],
-          outB[cNext],
-          outA[cNext],
+          outB[c + 1],
+          outA[c + 1],
+          bumperMat,
+          false
+        );
+      }
+
+      // Longitudinal side rim lips along the open edges (c = 0 and c = cols) whenever the arc < 360°
+      if (isOpenArcSeg) {
+        pushQuad(
+          surfaceTriangles,
+          outA[0],
+          inA[0],
+          inB[0],
+          outB[0],
+          bumperMat,
+          false
+        );
+        pushQuad(
+          surfaceTriangles,
+          inA[cols],
+          outA[cols],
+          outB[cols],
+          inB[cols],
           bumperMat,
           false
         );
       }
     }
 
-    // Crisp entrance & exit collar rings connecting inner wall to outer shell
-    if (!closed && innerRings.length >= 2) {
-      const last = innerRings.length - 1;
-      for (let c = 0; c < sides; c++) {
-        const cNext = (c + 1) % sides;
-        pushQuad(
-          surfaceTriangles,
-          innerRings[0][c],
-          outerRings[0][c],
-          outerRings[0][cNext],
-          innerRings[0][cNext],
-          bumperMat,
-          false
-        );
-        pushQuad(
-          surfaceTriangles,
-          outerRings[last][c],
-          innerRings[last][c],
-          innerRings[last][cNext],
-          outerRings[last][cNext],
-          bumperMat,
-          false
-        );
+    // Mouth collars, solid `'closed'` 3D end caps, and flush cheek abutments for `'shaped'` joins!
+    const emitPipeEndFace = (
+      end: 'start' | 'end',
+      mouth: SplineMouthKind,
+      conformed: { ringIdx: number; targetYs: number[] } | null
+    ): void => {
+      if (closed || innerRings.length < 2) return;
+      const isStart = end === 'start';
+      const ringIdx = isStart ? 0 : innerRings.length - 1;
+      const inR = innerRings[ringIdx];
+      const outR = outerRings[ringIdx];
+      const thetas = ringThetas[ringIdx];
+      const fillRad = ringFillRad[ringIdx];
+      const isFull = fillRad >= fullCircleRad;
+
+      if (mouth === 'closed' && !(isStart && useEntryHole)) {
+        // Watertight 3D solid end cap spanning the exact filled arc (30°..360°)
+        const frameEnd = isStart ? frames[0] : frames[frames.length - 1];
+        const fwdX = frameEnd.right[2];
+        const fwdZ = -frameEnd.right[0];
+        const outSign = isStart ? -1 : 1;
+        const capShiftX = fwdX * outSign * wallThick;
+        const capShiftZ = fwdZ * outSign * wallThick;
+
+        const capCenterIn: Vec3Tuple =
+          fillRad <= Math.PI + 1e-3
+            ? [
+                0.5 * (inR[0][0] + inR[cols][0]),
+                0.5 * (inR[0][1] + inR[cols][1]),
+                0.5 * (inR[0][2] + inR[cols][2]),
+              ]
+            : [...ringCenters[ringIdx]];
+        const capCenterOut: Vec3Tuple = [
+          capCenterIn[0] + capShiftX,
+          capCenterIn[1],
+          capCenterIn[2] + capShiftZ,
+        ];
+        const outBack: Vec3Tuple[] = outR.map((p) => [
+          p[0] + capShiftX,
+          p[1],
+          p[2] + capShiftZ,
+        ]);
+
+        // Inner blocking cap face (faces INTO the pipe) + outer exterior face + outward rim thickness
+        for (let c = 0; c < cols; c++) {
+          if (isStart) {
+            pushTri(surfaceTriangles, capCenterIn, inR[c + 1], inR[c], bumperMat, false);
+            pushTri(surfaceTriangles, capCenterOut, outBack[c], outBack[c + 1], bumperMat, false);
+            pushQuad(surfaceTriangles, outBack[c], outR[c], outR[c + 1], outBack[c + 1], bumperMat, false);
+          } else {
+            pushTri(surfaceTriangles, capCenterIn, inR[c], inR[c + 1], bumperMat, false);
+            pushTri(surfaceTriangles, capCenterOut, outBack[c + 1], outBack[c], bumperMat, false);
+            pushQuad(surfaceTriangles, outR[c], outBack[c], outBack[c + 1], outR[c + 1], bumperMat, false);
+          }
+        }
+        if (!isFull) {
+          // Close the straight top chord of a partial-arc solid end cap
+          const chordInA = inR[cols];
+          const chordInB = inR[0];
+          const chordOutA = outR[cols];
+          const chordOutB = outR[0];
+          const chordBackA = outBack[cols];
+          const chordBackB = outBack[0];
+          if (fillRad > Math.PI + 1e-3) {
+            if (isStart) {
+              pushTri(surfaceTriangles, capCenterIn, chordInB, chordInA, bumperMat, false);
+              pushTri(surfaceTriangles, capCenterOut, chordBackA, chordBackB, bumperMat, false);
+            } else {
+              pushTri(surfaceTriangles, capCenterIn, chordInA, chordInB, bumperMat, false);
+              pushTri(surfaceTriangles, capCenterOut, chordBackB, chordBackA, bumperMat, false);
+            }
+          }
+          // Solid top bar across the chord between inner lip and outer back cap (outward/upward facing!)
+          if (isStart) {
+            pushQuad(surfaceTriangles, chordInB, chordBackB, chordBackA, chordInA, bumperMat, false);
+            pushTri(surfaceTriangles, chordInA, chordBackA, chordOutA, bumperMat, false);
+            pushTri(surfaceTriangles, chordInB, chordOutB, chordBackB, bumperMat, false);
+          } else {
+            pushQuad(surfaceTriangles, chordBackB, chordInB, chordInA, chordBackA, bumperMat, false);
+            pushTri(surfaceTriangles, chordInA, chordOutA, chordBackA, bumperMat, false);
+            pushTri(surfaceTriangles, chordInB, chordBackB, chordOutB, bumperMat, false);
+          }
+        }
+        return;
       }
-    }
+
+      // Open / Ledge / Shaped mouth: crisp perimeter collar connecting inner wall to outer shell
+      for (let c = 0; c < cols; c++) {
+        if (isStart) {
+          pushQuad(
+            surfaceTriangles,
+            inR[c],
+            outR[c],
+            outR[c + 1],
+            inR[c + 1],
+            bumperMat,
+            false
+          );
+        } else {
+          pushQuad(
+            surfaceTriangles,
+            outR[c],
+            inR[c],
+            inR[c + 1],
+            outR[c + 1],
+            bumperMat,
+            false
+          );
+        }
+      }
+
+      // When a `'shaped'` mouth is joined to a parent green/wall edge, seal the lower curved
+      // cheeks cleanly down onto the parent floor (`targetY`) right on the wall plane so no
+      // triangular pinhole gap appears under the curved pipe flanks and off-center balls
+      // bounce cleanly off the framed stone/wood portal cheeks!
+      if (conformed) {
+        for (let c = 0; c < cols; c++) {
+          const thetaMid = 0.5 * (thetas[c] + thetas[c + 1]);
+          if (detCos(thetaMid) < -0.05) continue; // skip upper tunnel roof arch!
+          const tYA = conformed.targetYs[c];
+          const tYB = conformed.targetYs[c + 1];
+          const oA = outR[c];
+          const oB = outR[c + 1];
+          if (oA[1] <= tYA + 0.004 && oB[1] <= tYB + 0.004) continue;
+          const topA: Vec3Tuple = [oA[0], Math.max(oA[1], tYA), oA[2]];
+          const topB: Vec3Tuple = [oB[0], Math.max(oB[1], tYB), oB[2]];
+          const botA: Vec3Tuple = [oA[0], tYA - 0.015, oA[2]];
+          const botB: Vec3Tuple = [oB[0], tYB - 0.015, oB[2]];
+          // Face toward the connected green (blocks balls rolling under curved cheeks)
+          if (isStart) {
+            pushQuad(surfaceTriangles, topA, botA, botB, topB, bumperMat, false);
+          } else {
+            pushQuad(surfaceTriangles, botA, topA, topB, botB, bumperMat, false);
+          }
+          // Back-face so cheek foundation is solid when viewed from behind/underneath too
+          if (isStart) {
+            pushQuad(surfaceTriangles, botA, topA, topB, botB, bumperMat, false);
+          } else {
+            pushQuad(surfaceTriangles, topA, botA, botB, topB, bumperMat, false);
+          }
+        }
+      }
+    };
+
+    emitPipeEndFace('start', startMouth, startConformed);
+    emitPipeEndFace('end', endMouth, endConformed);
 
     return { surfaceTriangles, skirtTriangles, curbSegments };
   }
@@ -2009,7 +2375,9 @@ export function buildSplineTrack(
 
     // Close capped open ends with matching 2-tier rock faces so no cliff end shows an open seam
     if (!closed && nFrames >= 2) {
-      if (track.startCapBumper) {
+      const cliffStartMouth = resolveSplineMouth(track, 'start');
+      const cliffEndMouth = resolveSplineMouth(track, 'end');
+      if (cliffStartMouth === 'closed' || cliffStartMouth === 'open') {
         pushQuad(
           skirtTriangles,
           leftTop[0],
@@ -2030,7 +2398,7 @@ export function buildSplineTrack(
         );
       }
       const last = nFrames - 1;
-      if (track.endCapBumper) {
+      if (cliffEndMouth === 'closed' || cliffEndMouth === 'open') {
         pushQuad(
           skirtTriangles,
           rightTop[last],
@@ -2110,7 +2478,10 @@ export function buildSplineTrack(
     const endOut: [number, number] = [fEnd.right[2], -fEnd.right[0]];
     const startOut: [number, number] = [-fStart.right[2], fStart.right[0]];
 
-    if (track.endCapBumper) {
+    const flatStartMouth = resolveSplineMouth(track, 'start');
+    const flatEndMouth = resolveSplineMouth(track, 'end');
+
+    if (flatEndMouth === 'closed') {
       pushCurbSegment(
         curbSegments,
         lEnd,
@@ -2122,8 +2493,10 @@ export function buildSplineTrack(
         bumperMat
       );
       addEdgeSkirt(skirtTriangles, rEnd, lEnd, endOut[0], endOut[1], thickness);
+    } else if (flatEndMouth === 'open' && profile !== 'cliff_ledge' && thickness > 0.001) {
+      addEdgeSkirt(skirtTriangles, rEnd, lEnd, endOut[0], endOut[1], thickness);
     }
-    if (track.startCapBumper) {
+    if (flatStartMouth === 'closed') {
       pushCurbSegment(
         curbSegments,
         rStart,
@@ -2134,6 +2507,15 @@ export function buildSplineTrack(
         bumperH,
         bumperMat
       );
+      addEdgeSkirt(
+        skirtTriangles,
+        lStart,
+        rStart,
+        startOut[0],
+        startOut[1],
+        thickness
+      );
+    } else if (flatStartMouth === 'open' && profile !== 'cliff_ledge' && thickness > 0.001) {
       addEdgeSkirt(
         skirtTriangles,
         lStart,

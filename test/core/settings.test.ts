@@ -63,6 +63,7 @@ describe('Core loop and user settings', () => {
         turnMode: 'smooth',
         walkSpeed: 99, // clamped to 4.5
         mobileSwingMode: 'motion',
+        mouseLookSensitivity: 0.6,
         motionArmLength: 0.72,
         shadowQuality: 'low',
         followBall: false,
@@ -86,6 +87,7 @@ describe('Core loop and user settings', () => {
     expect(loaded.turnMode).toBe('smooth');
     expect(loaded.walkSpeed).toBe(4.5);
     expect(loaded.mobileSwingMode).toBe('motion');
+    expect(loaded.mouseLookSensitivity).toBeCloseTo(0.6, 5);
     expect(loaded.motionArmLength).toBeCloseTo(0.72, 5);
     expect(loaded.shadowQuality).toBe('low');
     expect(loaded.followBall).toBe(false);
@@ -110,6 +112,7 @@ describe('Core loop and user settings', () => {
       ballColor: 'not-a-color',
       shadowQuality: 'ultra',
       followBall: 'nope',
+      mouseLookSensitivity: Number.NaN,
       sfxVolume: 9,
       ambientVolume: -4,
       musicVolume: Number.NaN,
@@ -125,6 +128,9 @@ describe('Core loop and user settings', () => {
     expect(cleaned.ballColor).toBe(DEFAULT_SETTINGS.ballColor);
     expect(cleaned.shadowQuality).toBe(DEFAULT_SETTINGS.shadowQuality);
     expect(cleaned.followBall).toBe(DEFAULT_SETTINGS.followBall);
+    expect(cleaned.mouseLookSensitivity).toBe(
+      DEFAULT_SETTINGS.mouseLookSensitivity
+    );
     expect(cleaned.sfxVolume).toBe(1);
     expect(cleaned.ambientVolume).toBe(0);
     expect(cleaned.musicVolume).toBe(DEFAULT_SETTINGS.musicVolume);

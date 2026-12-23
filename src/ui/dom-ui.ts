@@ -1276,6 +1276,11 @@ export class DomUiController {
           <span>Mouse Swing Sensitivity (${s.mouseSensitivity.toFixed(1)}x)</span>
           <input id="setting-mouse-sens" type="range" min="0.4" max="2.5" step="0.1" value="${s.mouseSensitivity}" />
         </label>
+
+        <label class="field-row">
+          <span>Mouse Look Sensitivity (${s.mouseLookSensitivity.toFixed(1)}x)</span>
+          <input id="setting-mouse-look-sens" type="range" min="0.2" max="2.5" step="0.1" value="${s.mouseLookSensitivity}" />
+        </label>
       </div>
     `;
   }
@@ -1800,6 +1805,12 @@ export class DomUiController {
     if (el.id === 'setting-mouse-sens') {
       handlers.updateSettings?.({
         mouseSensitivity: Number((el as HTMLInputElement).value),
+      });
+      return;
+    }
+    if (el.id === 'setting-mouse-look-sens') {
+      handlers.updateSettings?.({
+        mouseLookSensitivity: Number((el as HTMLInputElement).value),
       });
     }
   };

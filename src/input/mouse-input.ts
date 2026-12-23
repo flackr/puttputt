@@ -75,6 +75,7 @@ export class MouseSwingInput {
   private canSwing = true;
   private walkPuttingMode = false;
   private handedness: Handedness = 'right';
+  private lookSensitivity = 1.0;
   private armed = false;
   private aimingDrag = false;
   private lastSwingX = 0;
@@ -225,9 +226,10 @@ export class MouseSwingInput {
       const dy = locked ? e.movementY : e.clientY - this.lastAimY;
       this.lastAimX = e.clientX;
       this.lastAimY = e.clientY;
-      this.aimYawDelta -= dx * (this.walkPuttingMode ? 0.0042 : 0.0055);
+      this.aimYawDelta -=
+        dx * (this.walkPuttingMode ? 0.0042 : 0.0055) * this.lookSensitivity;
       if (!this.walkPuttingMode) {
-        this.aimPitchDelta += dy * 0.0045;
+        this.aimPitchDelta += dy * 0.0045 * this.lookSensitivity;
       }
     }
   };
@@ -251,6 +253,7 @@ export class MouseSwingInput {
   ): void {
     this.canSwing = ballAtRest;
     this.handedness = settings.handedness;
+    this.lookSensitivity = settings.mouseLookSensitivity;
     if (!this.enabled && this.followThroughTimer <= 0) {
       putterOut.active = false;
       putterOut.visible = false;

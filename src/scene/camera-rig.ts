@@ -439,6 +439,7 @@ export class CameraRigController {
 
   private isPointerDragging = false;
   private designerOrbitMode = false;
+  private mouseLookSensitivity = 1.0;
   private lastPointerX = 0;
   private lastPointerY = 0;
   private readonly keysPressed = new Set<string>();
@@ -526,6 +527,12 @@ export class CameraRigController {
     this.desiredDistance = Math.max(3.5, Math.min(28, distance));
     this.desiredPitch = pitch;
     this.desiredYaw = yaw;
+  }
+
+  setMouseLookSensitivity(sensitivity: number): void {
+    if (Number.isFinite(sensitivity)) {
+      this.mouseLookSensitivity = Math.max(0.2, Math.min(2.5, sensitivity));
+    }
   }
 
   isPointerLocked(): boolean {
@@ -1551,10 +1558,13 @@ export class CameraRigController {
       const dy = e.clientY - this.lastPointerY;
       this.lastPointerX = e.clientX;
       this.lastPointerY = e.clientY;
-      this.spectateDesiredYaw -= dx * 0.0055;
+      this.spectateDesiredYaw -= dx * 0.0055 * this.mouseLookSensitivity;
       this.spectateDesiredPitch = Math.max(
         0.1,
-        Math.min(1.38, this.spectateDesiredPitch + dy * 0.0045)
+        Math.min(
+          1.38,
+          this.spectateDesiredPitch + dy * 0.0045 * this.mouseLookSensitivity
+        )
       );
       return;
     }
@@ -1566,7 +1576,7 @@ export class CameraRigController {
       // nor RMB (aim angle) is being held!
       if (this.walkPutting) {
         if ((e.buttons & 3) !== 0) return;
-        const sensitivity = 0.0024;
+        const sensitivity = 0.0024 * this.mouseLookSensitivity;
         if (this.walkPuttLookUpHeld) {
           // While holding Q, moving mouse left/right adjusts how far you peek
           // along your putting line (never past the hole), and up/down tilts pitch!
@@ -1610,7 +1620,7 @@ export class CameraRigController {
         return;
       }
       // Mouse-lock first-person look: moving the mouse directly changes look angle
-      const sensitivity = 0.0024;
+      const sensitivity = 0.0024 * this.mouseLookSensitivity;
       this.fpYaw -= e.movementX * sensitivity;
       this.fpPitch = Math.max(
         -1.38,
@@ -1627,15 +1637,18 @@ export class CameraRigController {
 
     if (this.mode === 'free_walk') {
       // Fallback drag-look if pointer lock is unavailable
-      this.fpYaw -= dx * 0.0045;
-      this.fpPitch = Math.max(-1.35, Math.min(1.35, this.fpPitch - dy * 0.004));
+      this.fpYaw -= dx * 0.0045 * this.mouseLookSensitivity;
+      this.fpPitch = Math.max(
+        -1.35,
+        Math.min(1.35, this.fpPitch - dy * 0.004 * this.mouseLookSensitivity)
+      );
       return;
     }
 
-    this.desiredYaw -= dx * 0.0055;
+    this.desiredYaw -= dx * 0.0055 * this.mouseLookSensitivity;
     this.desiredPitch = Math.max(
       0.08,
-      Math.min(1.32, this.desiredPitch + dy * 0.0045)
+      Math.min(1.32, this.desiredPitch + dy * 0.0045 * this.mouseLookSensitivity)
     );
   };
 

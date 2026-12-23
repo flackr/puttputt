@@ -37,6 +37,7 @@ export interface UserSettings {
   followBall: boolean;
   mobileSwingMode: MobileSwingMode;
   mouseSensitivity: number; // 0.4 .. 2.5
+  mouseLookSensitivity: number; // 0.2 .. 2.5
   motionArmLength: number; // virtual pendulum length in meters (0.45 .. 0.9)
   motionSensitivity: number; // 0.5 .. 2.0
   sfxVolume: number; // 0 .. 1
@@ -83,6 +84,7 @@ export const DEFAULT_SETTINGS: UserSettings = {
   followBall: true,
   mobileSwingMode: 'touch',
   mouseSensitivity: 1.0,
+  mouseLookSensitivity: 1.0,
   motionArmLength: 0.65,
   motionSensitivity: 1.0,
   sfxVolume: 0.8,
@@ -157,6 +159,11 @@ export function sanitizeSettings(raw: unknown): UserSettings {
       Number.isFinite(obj.mouseSensitivity)
         ? clamp(obj.mouseSensitivity, 0.4, 2.5)
         : DEFAULT_SETTINGS.mouseSensitivity,
+    mouseLookSensitivity:
+      typeof obj.mouseLookSensitivity === 'number' &&
+      Number.isFinite(obj.mouseLookSensitivity)
+        ? clamp(obj.mouseLookSensitivity, 0.2, 2.5)
+        : DEFAULT_SETTINGS.mouseLookSensitivity,
     motionArmLength:
       typeof obj.motionArmLength === 'number' &&
       Number.isFinite(obj.motionArmLength)

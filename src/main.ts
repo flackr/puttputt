@@ -186,6 +186,7 @@ async function boot(): Promise<void> {
       xrControllers,
     }
   );
+  cameraRig.setMouseLookSensitivity(initialSettings.mouseLookSensitivity);
 
   // 2. Active Course & Hole Lifecycle (starts in the 3D Clubhouse & Practice Green)
   const clubhouseCourse = createClubhouseCourse();
@@ -3819,6 +3820,7 @@ async function boot(): Promise<void> {
     updateSettings(partial) {
       const next = store.updateSettings(partial);
       sceneRenderer.applyShadowQuality(next.shadowQuality);
+      cameraRig.setMouseLookSensitivity(next.mouseLookSensitivity);
       sfx.setVolume(next.sfxVolume);
       soundscape.setAmbientVolume(next.ambientVolume);
       soundscape.setMusicVolume(next.musicVolume);

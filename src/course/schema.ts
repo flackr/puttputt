@@ -120,9 +120,12 @@ export type SplineProfileKind =
   | 'half_pipe'
   | 'tube'
   | 'cliff_ledge'
-  | 'walkway';
+  | 'walkway'
+  | 'river';
 
 export type WalkwayGroundBorderKind = 'none' | 'bumper' | 'rock_wall';
+export type PolygonBorderStyle = 'bumper' | 'rock_wall';
+export type PondBankStyle = 'terrain' | 'rock_wall' | 'none';
 
 export interface SplineTrack {
   id: string;
@@ -152,6 +155,12 @@ export interface SplineTrack {
   walkwayStairs?: boolean;
   /** For `profile: 'walkway'`: decorative edge style on ground-level path spans (default: 'rock_wall') */
   walkwayGroundBorder?: WalkwayGroundBorderKind;
+  /** For `profile: 'river'`: depth in meters the river channel cuts below its water surface (default: 0.45) */
+  recessionDepth?: number;
+  /** For `profile: 'river'`: flow velocity multiplier (default: 1.0; flat rivers remain still canals) */
+  flowSpeed?: number;
+  /** For `profile: 'river'`: edge bank style along river sides ('terrain' | 'rock_wall' | 'none') */
+  bankStyle?: PondBankStyle;
   points: SplineControlPoint[];
   /** Optional parent object ID this spline moves/rotates with in the Course Designer */
   anchorId?: string;
@@ -164,6 +173,8 @@ export interface PolygonVertex {
   bumperToNext?: boolean;
   /** Optional per-edge bumper wall height to the next vertex in meters (0 = no wall; overrides `bumperToNext`) */
   wallHeightToNext?: number;
+  /** Optional per-edge border style ('bumper' | 'rock_wall'); overrides polygon `borderStyle` */
+  borderStyleToNext?: PolygonBorderStyle;
   /** Optional per-edge underside skirt depth to the next vertex in meters (0 = no skirt; overrides polygon `thickness`) */
   skirtHeightToNext?: number;
   /** Optional quadratic curve control point [cx, cz] (polygon-local XZ) bending the edge to the next vertex */
@@ -182,6 +193,19 @@ export function resolvePolygonEdgeWallHeight(
     return Math.max(0, v.wallHeightToNext);
   }
   return v.bumperToNext ? Math.max(0, poly.bumperHeight ?? 0.12) : 0;
+}
+
+/**
+ * Resolves the effective border style (`'bumper'` or `'rock_wall'`) for edge `v -> next`.
+ */
+export function resolvePolygonEdgeBorderStyle(
+  poly: Pick<PolygonSurface, 'borderStyle'>,
+  v: Pick<PolygonVertex, 'borderStyleToNext'>
+): PolygonBorderStyle {
+  if (v.borderStyleToNext === 'rock_wall' || v.borderStyleToNext === 'bumper') {
+    return v.borderStyleToNext;
+  }
+  return poly.borderStyle === 'rock_wall' ? 'rock_wall' : 'bumper';
 }
 
 /**
@@ -238,6 +262,12 @@ export interface PolygonSurface {
   bumperHeight?: number;
   bumperWidth?: number;
   bumperMaterial?: SurfaceMaterialId;
+  /** Border wall style for walled edges ('bumper' wood rails or 'rock_wall' boulders scaled by wall height) */
+  borderStyle?: PolygonBorderStyle;
+  /** For ponds (`surface: 'water'`) or frozen ponds (`surface: 'ice'`): depth in meters cut into terrain below surface */
+  recessionDepth?: number;
+  /** For ponds / frozen ponds: surrounding bank/containment style ('terrain' | 'rock_wall' | 'none') */
+  bankStyle?: PondBankStyle;
   subdivisionSpacing?: number;
   /** Optional whole-polygon plane tilt along local X axis (degrees, raises +X side when positive) */
   tiltXDeg?: number;

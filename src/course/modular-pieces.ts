@@ -6,8 +6,10 @@ import type {
 } from '../core/types.ts';
 import type {
   ModularPieceInstance,
+  PolygonBorderStyle,
   SlopeProfileKind,
 } from './schema.ts';
+import { buildRockWallSegments } from './water-builder.ts';
 
 export interface PieceSocket {
   name: string;
@@ -23,6 +25,7 @@ export interface CurbSegment {
   width: number;
   height: number;
   material: SurfaceMaterialId;
+  borderStyle?: PolygonBorderStyle;
   ownerId?: string;
   /**
    * True for explicitly open edges (e.g. `green_pad.openEdges`): excluded from
@@ -35,6 +38,8 @@ export interface CurbSegment {
 
 export interface CurbBuildOptions {
   deferCurbs?: boolean;
+  /** Force regular-grid remeshing of flat/unsculpted polygons (used for terrain carving around ponds/rivers/sunken greens). */
+  forceSubdivide?: boolean;
   /** Signed left-side-up bank angle (radians) at entry (t = 0). Defaults to uniform piece bank. */
   startLeftBankRad?: number;
   /** Signed left-side-up bank angle (radians) at exit (t = 1). Defaults to uniform piece bank. */
@@ -534,7 +539,8 @@ export function pushCurbSegment(
   outDirZ: number,
   width: number,
   height: number,
-  material: SurfaceMaterialId
+  material: SurfaceMaterialId,
+  borderStyle?: PolygonBorderStyle
 ): void {
   const dx = rawP1[0] - rawP0[0];
   const dz = rawP1[2] - rawP0[2];
@@ -545,7 +551,15 @@ export function pushCurbSegment(
   const det = dx * oz - dz * ox;
   const p0: Vec3Tuple = det < 0 ? [...rawP1] : [...rawP0];
   const p1: Vec3Tuple = det < 0 ? [...rawP0] : [...rawP1];
-  segments.push({ p0, p1, out: [ox, oz], width, height, material });
+  segments.push({
+    p0,
+    p1,
+    out: [ox, oz],
+    width,
+    height,
+    material,
+    ...(borderStyle ? { borderStyle } : {}),
+  });
 }
 
 /**
@@ -560,9 +574,14 @@ export function buildStitchedCurbs(
 ): void {
   if (segments.length === 0) return;
 
+  const rockSegments: CurbSegment[] = [];
   const groups = new Map<string, CurbSegment[]>();
   for (const seg of segments) {
     if (seg.virtualOpen) continue;
+    if (seg.borderStyle === 'rock_wall') {
+      rockSegments.push(seg);
+      continue;
+    }
     const key = `${seg.material}|${seg.width.toFixed(4)}`;
     let list = groups.get(key);
     if (!list) {
@@ -570,6 +589,10 @@ export function buildStitchedCurbs(
       groups.set(key, list);
     }
     list.push(seg);
+  }
+
+  if (rockSegments.length > 0) {
+    buildRockWallSegments(surfaceTriangles, rockSegments);
   }
 
   const snapEpsSq = snapEps * snapEps;

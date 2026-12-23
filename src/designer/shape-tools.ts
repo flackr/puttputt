@@ -33,6 +33,8 @@ export type PolygonPresetId =
   | 'sand_overlay'
   | 'ice_overlay'
   | 'boost_overlay'
+  | 'pond'
+  | 'frozen_pond'
   | 'island_lawn'
   | 'cliff_mesa';
 
@@ -47,6 +49,7 @@ export function createSplineAt(
   const isHalfPipe = profile === 'half_pipe';
   const isCliff = profile === 'cliff_ledge';
   const isWalkway = profile === 'walkway';
+  const isRiver = profile === 'river';
   const isPipeHole = isTube && Boolean(options.entryHole);
   const defaultW = isPipeHole
     ? 0.28
@@ -56,18 +59,33 @@ export function createSplineAt(
         ? 1.15
         : isWalkway
           ? 1.15
-          : 1.85;
-  const isGuided = isTube || isHalfPipe || isWalkway;
+          : isRiver
+            ? 1.35
+            : 1.85;
+  const isGuided = isTube || isHalfPipe || isWalkway || isRiver;
   return {
     id,
     profile,
-    surface: isTube ? 'stone' : isWalkway ? 'wood_bumper' : 'fairway',
-    bumperMaterial: isCliff || isTube ? 'stone' : 'wood_bumper',
+    surface: isRiver
+      ? 'water'
+      : isTube
+        ? 'stone'
+        : isWalkway
+          ? 'wood_bumper'
+          : 'fairway',
+    bumperMaterial: isCliff || isTube || isRiver ? 'stone' : 'wood_bumper',
     samplesPerSegment: isWalkway ? 10 : 14,
     thickness: isCliff ? 3.6 : 0.35,
     startCapBumper: !isGuided,
     endCapBumper: !isGuided,
     ...(isPipeHole ? { entryHole: true, entryHoleRadius: 0.078 } : {}),
+    ...(isRiver
+      ? {
+          recessionDepth: 0.45,
+          flowSpeed: 1.0,
+          bankStyle: 'terrain' as const,
+        }
+      : {}),
     ...(isWalkway
       ? {
           walkwaySupports: true,
@@ -78,45 +96,49 @@ export function createSplineAt(
       : {}),
     points: [
       {
-        position: isPipeHole ? [x, y, z] : [x, y, z + 2.2],
+        position: isPipeHole ? [x, y, z] : [x, isRiver ? y - 0.06 : y, z + 2.2],
         width: defaultW,
         bankDeg: 0,
-        leftBumper: true,
-        rightBumper: !isCliff,
+        leftBumper: !isRiver,
+        rightBumper: !isCliff && !isRiver,
       },
       {
         position: [
           x + (isPipeHole ? 0 : 1.1),
           isPipeHole
             ? y - 0.55
-            : isWalkway
-              ? y + 0.65
-              : isGuided
-                ? y - 0.35
-                : y + 0.08,
+            : isRiver
+              ? y - 0.22
+              : isWalkway
+                ? y + 0.65
+                : isGuided
+                  ? y - 0.35
+                  : y + 0.08,
           isPipeHole ? z - 1.8 : z,
         ],
         width: defaultW,
         bankDeg: 0,
-        leftBumper: true,
-        rightBumper: !isCliff,
+        leftBumper: !isRiver,
+        rightBumper: !isCliff && !isRiver,
       },
       {
         position: [
           x,
           isPipeHole
             ? y - 1.1
-            : isWalkway
-              ? y + 1.35
-              : isGuided
-                ? y - 0.7
-                : y + 0.16,
+            : isRiver
+              ? y - 0.42
+              : isWalkway
+                ? y + 1.35
+                : isGuided
+                  ? y - 0.7
+                  : y + 0.16,
           isPipeHole ? z - 3.6 : z - 2.4,
         ],
         width: isGuided ? defaultW : 2.0,
         bankDeg: 0,
-        leftBumper: true,
-        rightBumper: !isCliff,
+        leftBumper: !isRiver,
+        rightBumper: !isCliff && !isRiver,
       },
     ],
   };
@@ -210,6 +232,28 @@ export function createPolygonAt(
     };
   }
 
+  if (preset === 'pond' || preset === 'frozen_pond') {
+    const isFrozen = preset === 'frozen_pond';
+    return {
+      id,
+      position: [x, Number((y - 0.08).toFixed(3)), z],
+      surface: isFrozen ? 'ice' : 'water',
+      recessionDepth: 0.55,
+      bankStyle: isFrozen ? 'rock_wall' : 'terrain',
+      thickness: 0.55,
+      vertices: [
+        { x: -1.45, z: 1.15 },
+        { x: 0.0, z: 1.65 },
+        { x: 1.55, z: 1.1 },
+        { x: 1.9, z: -0.1 },
+        { x: 1.3, z: -1.35 },
+        { x: -0.15, z: -1.65 },
+        { x: -1.55, z: -1.2 },
+        { x: -1.85, z: 0.05 },
+      ],
+    };
+  }
+
   if (preset === 'cliff_mesa') {
     // Elevated cliff-like land / mesa plateau that greens & tracks sit cleanly on top of!
     const mesaY = Math.max(1.4, y + 1.4);
@@ -275,35 +319,51 @@ export function createDrawnPolygonStart(
     preset === 'sand_overlay' ||
     preset === 'ice_overlay' ||
     preset === 'boost_overlay';
+  const isPond = preset === 'pond' || preset === 'frozen_pond';
   const surface: SurfaceMaterialId =
     preset === 'sand_overlay'
       ? 'sand'
-      : preset === 'ice_overlay'
+      : preset === 'ice_overlay' || preset === 'frozen_pond'
         ? 'ice'
-        : preset === 'boost_overlay'
-          ? 'boost'
-          : preset === 'island_lawn' || preset === 'cliff_mesa'
-            ? 'rough'
-            : 'fairway';
+        : preset === 'pond'
+          ? 'water'
+          : preset === 'boost_overlay'
+            ? 'boost'
+            : preset === 'island_lawn' || preset === 'cliff_mesa'
+              ? 'rough'
+              : 'fairway';
 
   const startY =
     preset === 'island_lawn'
       ? -0.06
       : preset === 'cliff_mesa'
         ? Math.max(1.4, y + 1.4)
-        : y;
+        : isPond
+          ? Number((y - 0.08).toFixed(3))
+          : y;
 
   return {
     id,
     position: [x, startY, z],
     surface,
+    ...(isPond
+      ? {
+          recessionDepth: 0.55,
+          bankStyle:
+            preset === 'frozen_pond'
+              ? ('rock_wall' as const)
+              : ('terrain' as const),
+        }
+      : {}),
     thickness: isOverlay
       ? 0
-      : preset === 'cliff_mesa'
-        ? startY + 4.2
-        : preset === 'island_lawn'
-          ? 2.75
-          : 0.28,
+      : isPond
+        ? 0.55
+        : preset === 'cliff_mesa'
+          ? startY + 4.2
+          : preset === 'island_lawn'
+            ? 2.75
+            : 0.28,
     subdivisionSpacing: surface === 'fairway' ? 0.45 : undefined,
     vertices: [
       {
@@ -1085,6 +1145,7 @@ export function collectAllHolePerimeterSegments(
   }
 
   for (const spline of hole.splines) {
+    if (spline.profile === 'river' || spline.profile === 'walkway') continue;
     const built = buildSplineTrack(
       {
         ...spline,

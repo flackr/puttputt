@@ -121,16 +121,19 @@ export class SoundEffects {
     });
   }
 
-  playSplash(): void {
+  playSplash(intensity = 0.85, skimmed = false): void {
     const ctx = this.ensureContext();
     if (!ctx) return;
 
     const now = ctx.currentTime;
-    const bufferSize = Math.floor(ctx.sampleRate * 0.28);
+    const power = Math.max(0.2, Math.min(1.2, intensity));
+    const dur = skimmed ? 0.16 : 0.34;
+    const bufferSize = Math.floor(ctx.sampleRate * dur);
     const buffer = ctx.createBuffer(1, bufferSize, ctx.sampleRate);
     const data = buffer.getChannelData(0);
     for (let i = 0; i < bufferSize; i++) {
-      data[i] = (Math.random() * 2 - 1) * Math.exp(-i / (bufferSize * 0.35));
+      const env = Math.exp(-i / (bufferSize * (skimmed ? 0.28 : 0.36)));
+      data[i] = (Math.random() * 2 - 1) * env;
     }
 
     const src = ctx.createBufferSource();
@@ -138,12 +141,19 @@ export class SoundEffects {
 
     const filter = ctx.createBiquadFilter();
     filter.type = 'bandpass';
-    filter.frequency.setValueAtTime(900, now);
-    filter.frequency.exponentialRampToValueAtTime(280, now + 0.25);
+    filter.Q.value = skimmed ? 1.4 : 0.85;
+    filter.frequency.setValueAtTime(skimmed ? 1650 : 980, now);
+    filter.frequency.exponentialRampToValueAtTime(
+      skimmed ? 620 : 240,
+      now + dur * 0.85
+    );
 
     const gain = ctx.createGain();
-    gain.gain.setValueAtTime(0.35 * this.volume, now);
-    gain.gain.exponentialRampToValueAtTime(0.001, now + 0.28);
+    gain.gain.setValueAtTime(
+      (skimmed ? 0.24 : 0.38) * power * this.volume,
+      now
+    );
+    gain.gain.exponentialRampToValueAtTime(0.001, now + dur);
 
     src.connect(filter).connect(gain).connect(ctx.destination);
     src.start(now);

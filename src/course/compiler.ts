@@ -57,6 +57,19 @@ import {
   type PolygonSurface,
   type PropKind,
 } from './schema.ts';
+import {
+  buildPondGeometry,
+  buildRiverSplineGeometry,
+  carveTerrainForWaterAndSunkenShapes,
+  isPondPolygon,
+  resolveRiverPondConnections,
+  sampleRiverSplineFrames,
+  type CompiledRiverFlowPath,
+  type CompiledWaterAudioSource,
+  type CompiledWaterfall,
+  type CompiledWaterVisuals,
+  type RiverSampleFrame,
+} from './water-builder.ts';
 
 export const CUP_RADIUS = 0.054;
 export const CUP_DEPTH = 0.1;
@@ -79,6 +92,9 @@ export interface CompiledHole {
   tee: Transform3D;
   bounds: THREE.Box3;
   sockets: PieceSocket[];
+  waterfalls: CompiledWaterfall[];
+  waterAudioSources: CompiledWaterAudioSource[];
+  riverFlowPaths: CompiledRiverFlowPath[];
   boardMountTransform: {
     position: THREE.Vector3;
     quaternion: THREE.Quaternion;
@@ -798,6 +814,7 @@ function emitClipPolyTriangles(
 }
 
 function isFlushSurfaceOverlay(poly: PolygonSurface): boolean {
+  if (isPondPolygon(poly)) return false;
   if (
     poly.surface !== 'sand' &&
     poly.surface !== 'ice' &&
@@ -1764,12 +1781,18 @@ export function compileHole(
     { triangles: PhysicsTriangle[]; target: 'green' | 'island' }
   >();
   const walkwaySplines: HoleDefinition['splines'][number][] = [];
+  const riverSplines: HoleDefinition['splines'][number][] = [];
   for (const spline of hole.splines) {
     const profile = spline.profile ?? 'flat';
     if (profile === 'walkway') {
       // Compile pedestrian walkways after sculpted terrain & greens are built so they
       // auto-detect ground level (draping flush paths/landings) and seat supports on real terrain!
       walkwaySplines.push(spline);
+      continue;
+    }
+    if (profile === 'river') {
+      // Compile river/waterfall splines after terrain sculpting & carving!
+      riverSplines.push(spline);
       continue;
     }
     if (profile === 'half_pipe' || profile === 'tube') {
@@ -1878,12 +1901,31 @@ export function compileHole(
   }
 
   const flushOverlays: PolygonSurface[] = [];
+  const pondPolys: PolygonSurface[] = [];
+  const hasSunkenGreens = hole.polygons.some(
+    (p) =>
+      (p.surface === 'fairway' || p.surface === 'sand' || p.surface === 'ice') &&
+      !isPondPolygon(p) &&
+      p.position[1] < -0.02
+  );
+  const needsTerrainCarving =
+    riverSplines.length > 0 ||
+    hasSunkenGreens ||
+    hole.polygons.some((p) => isPondPolygon(p));
+
   for (const poly of hole.polygons) {
+    if (isPondPolygon(poly)) {
+      pondPolys.push(poly);
+      continue;
+    }
     if (isFlushSurfaceOverlay(poly)) {
       flushOverlays.push(poly);
       continue;
     }
-    const built = buildPolygonSurface(poly, { deferCurbs: true });
+    const built = buildPolygonSurface(poly, {
+      deferCurbs: true,
+      forceSubdivide: needsTerrainCarving && poly.surface === 'rough',
+    });
     ownerTriangles.set(poly.id, [...built.surfaceTriangles]);
     ownerSkirts.set(poly.id, [...built.skirtTriangles]);
     if (built.cliffEdgeTriangles && built.cliffEdgeTriangles.length > 0) {
@@ -2200,6 +2242,186 @@ export function compileHole(
     }
   }
 
+  // 4c. Compile Ponds (open water & frozen ice), Rivers, Waterfalls & Sunken-Green Terrain Carving
+  const waterVisuals: CompiledWaterVisuals = {
+    foamTriangles: [],
+    flowingWaterTriangles: [],
+    waterfalls: [],
+    audioSources: [],
+    flowPaths: [],
+  };
+  const waterRockCurbs: CurbSegment[] = [];
+
+  if (needsTerrainCarving) {
+    const pondPerimeters = new Map<string, Array<{ x: number; z: number }>>();
+    const pondBaseTris = new Map<string, Array<[number, number, number]>>();
+    for (const pond of pondPolys) {
+      const sampled = samplePolygonPerimeter(pond);
+      if (sampled.length < 3) continue;
+      const [ox, , oz] = pond.position;
+      const worldPts = sampled.map((v) => ({ x: ox + v.x, z: oz + v.z }));
+      pondPerimeters.set(pond.id, worldPts);
+      pondBaseTris.set(pond.id, triangulatePolygonXZ(sampled));
+    }
+
+    const riverFramesById = new Map<string, RiverSampleFrame[]>();
+    for (const riv of riverSplines) {
+      riverFramesById.set(riv.id, sampleRiverSplineFrames(riv));
+    }
+
+    const { openingsByPondId, connectedEndsByRiverId } =
+      resolveRiverPondConnections(
+        riverSplines,
+        riverFramesById,
+        pondPolys,
+        pondPerimeters
+      );
+
+    // Sample uncarved sculpted ground Y so elevated ponds/rivers build accurate containment berms
+    const preCarveGroundTris: PhysicsTriangle[] = [];
+    for (const tris of ownerTriangles.values()) {
+      for (let i = 0; i < tris.length; i++) {
+        const t = tris[i];
+        if (
+          t.normal[1] >= 0.45 &&
+          (t.material === 'rough' ||
+            t.material === 'fairway' ||
+            t.material === 'stone')
+        ) {
+          preCarveGroundTris.push(t);
+        }
+      }
+    }
+    const samplePreCarveGroundY = (
+      x: number,
+      z: number,
+      refY: number,
+      minDeltaY = -2.0,
+      maxDeltaY = 1.2
+    ): number | null => {
+      let bestY = 0;
+      let bestDist = Infinity;
+      let found = false;
+      const minY = refY + minDeltaY;
+      const maxY = refY + maxDeltaY;
+      for (let i = 0; i < preCarveGroundTris.length; i++) {
+        const tri = preCarveGroundTris[i];
+        const minX = Math.min(tri.a[0], tri.b[0], tri.c[0]);
+        if (x < minX - 1e-4) continue;
+        const maxX = Math.max(tri.a[0], tri.b[0], tri.c[0]);
+        if (x > maxX + 1e-4) continue;
+        const minZ = Math.min(tri.a[2], tri.b[2], tri.c[2]);
+        if (z < minZ - 1e-4) continue;
+        const maxZ = Math.max(tri.a[2], tri.b[2], tri.c[2]);
+        if (z > maxZ + 1e-4) continue;
+        const ax = tri.a[0];
+        const az = tri.a[2];
+        const bx = tri.b[0];
+        const bz = tri.b[2];
+        const cx = tri.c[0];
+        const cz = tri.c[2];
+        const denom = (bz - cz) * (ax - cx) + (cx - bx) * (az - cz);
+        if (Math.abs(denom) < 1e-8) continue;
+        const w1 = ((bz - cz) * (x - cx) + (cx - bx) * (z - cz)) / denom;
+        const w2 = ((cz - az) * (x - cx) + (ax - cx) * (z - cz)) / denom;
+        const w3 = 1 - w1 - w2;
+        if (w1 >= -1e-4 && w2 >= -1e-4 && w3 >= -1e-4) {
+          const y = w1 * tri.a[1] + w2 * tri.b[1] + w3 * tri.c[1];
+          if (y >= minY && y <= maxY) {
+            const d = Math.abs(y - refY);
+            if (d < bestDist) {
+              bestDist = d;
+              bestY = y;
+              found = true;
+            }
+          }
+        }
+      }
+      return found ? bestY : null;
+    };
+
+    const sunkenGreenPerimeters: Array<{
+      pts: Array<{ x: number; z: number }>;
+      y: number;
+    }> = [];
+    for (const poly of hole.polygons) {
+      if (
+        (poly.surface === 'fairway' ||
+          poly.surface === 'sand' ||
+          poly.surface === 'ice') &&
+        !isPondPolygon(poly) &&
+        poly.position[1] < -0.02
+      ) {
+        const sampled = samplePolygonPerimeter(poly);
+        if (sampled.length >= 3) {
+          const [ox, oy, oz] = poly.position;
+          sunkenGreenPerimeters.push({
+            pts: sampled.map((v) => ({ x: ox + v.x, z: oz + v.z })),
+            y: oy,
+          });
+        }
+      }
+    }
+
+    // Carve rough island & cliff-mesa terrain, side walls, and rim strips cleanly for ponds, rivers, waterfalls & sunken greens!
+    carveTerrainForWaterAndSunkenShapes(
+      ownerTriangles,
+      hole,
+      pondPerimeters,
+      riverFramesById,
+      sunkenGreenPerimeters,
+      ownerSkirts,
+      ownerCliffEdges
+    );
+
+    const fallbackFloorY = (hole.oobMinY ?? -4.5) - 0.5;
+    for (const pond of pondPolys) {
+      const worldPts = pondPerimeters.get(pond.id);
+      const baseTris = pondBaseTris.get(pond.id);
+      if (!worldPts || !baseTris) continue;
+      const surfTris: PhysicsTriangle[] = [];
+      const skTris: PhysicsTriangle[] = [];
+      buildPondGeometry(
+        pond,
+        worldPts,
+        baseTris,
+        openingsByPondId.get(pond.id) ?? [],
+        samplePreCarveGroundY,
+        fallbackFloorY,
+        surfTris,
+        skTris,
+        waterRockCurbs
+      );
+      ownerTriangles.set(pond.id, surfTris);
+      ownerSkirts.set(pond.id, skTris);
+    }
+
+    for (const riv of riverSplines) {
+      const frames = riverFramesById.get(riv.id);
+      if (!frames || frames.length < 2) continue;
+      const conn = connectedEndsByRiverId.get(riv.id) ?? {
+        start: false,
+        end: false,
+      };
+      const surfTris: PhysicsTriangle[] = [];
+      const skTris: PhysicsTriangle[] = [];
+      buildRiverSplineGeometry(
+        riv,
+        frames,
+        conn.start,
+        conn.end,
+        samplePreCarveGroundY,
+        fallbackFloorY,
+        surfTris,
+        skTris,
+        waterRockCurbs,
+        waterVisuals
+      );
+      ownerTriangles.set(riv.id, surfTris);
+      ownerSkirts.set(riv.id, skTris);
+    }
+  }
+
   for (const tris of ownerTriangles.values()) {
     staticTriangles.push(...tris);
   }
@@ -2208,10 +2430,12 @@ export function compileHole(
   }
 
   // Apply explicit two-point perimeter wall openings (from Course Designer Remove Wall tool)
-  const finalCurbs =
-    hole.wallOpenings && hole.wallOpenings.length > 0
+  const finalCurbs = [
+    ...(hole.wallOpenings && hole.wallOpenings.length > 0
       ? applyWallOpenings(mergedCurbs, hole.wallOpenings)
-      : mergedCurbs;
+      : mergedCurbs),
+    ...waterRockCurbs,
+  ];
 
   // Stitch & miter ALL touching curbs across pieces, splines, and polygons into
   // continuous watertight rails with zero corner notches or doorway overlaps!
@@ -2582,6 +2806,24 @@ export function compileHole(
     renderGroup.add(cliffEdgeMesh);
   }
 
+  // Batched non-collidable waterfall white-water foam streaks (1 draw call!)
+  if (waterVisuals.foamTriangles.length > 0) {
+    const foamGeo = buildBufferGeometryFromTriangles(waterVisuals.foamTriangles);
+    geometriesToDispose.push(foamGeo);
+    const foamMat = applyCameraOcclusionFade(
+      new THREE.MeshLambertMaterial({
+        color: 0xf0f9ff,
+        flatShading: true,
+        transparent: true,
+        opacity: 0.86,
+        side: THREE.DoubleSide,
+      })
+    );
+    const foamMesh = new THREE.Mesh(foamGeo, foamMat);
+    foamMesh.name = 'surface:waterfall_foam';
+    renderGroup.add(foamMesh);
+  }
+
   // Flush surface-conformed tee mat visual marker (subdivided & conformed to the
   // exact curved/banked green surface + 4.5 mm lift so it never dips into slopes!)
   const sampledTee = sampleSurfaceAtXZ(
@@ -2720,6 +2962,9 @@ export function compileHole(
     },
     bounds,
     sockets,
+    waterfalls: waterVisuals.waterfalls,
+    waterAudioSources: waterVisuals.audioSources,
+    riverFlowPaths: waterVisuals.flowPaths,
     boardMountTransform,
     dispose(): void {
       for (const geo of geometriesToDispose) {

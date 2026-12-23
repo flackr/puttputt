@@ -62,6 +62,8 @@ export interface PhysicsTriangle {
   /** True for non-course structures (e.g. pedestrian walkways) so stopping on them resets OOB */
   offCourse?: boolean;
   boostDirection?: Vec3Tuple;
+  /** World-space water flow velocity (m/s) for flowing rivers & waterfalls (zero/undefined for still ponds/canals) */
+  waterFlow?: Vec3Tuple;
   /** Analytical world-space surface velocity for animated dynamic obstacle triangles */
   motion?: DynamicSurfaceMotion;
 }

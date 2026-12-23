@@ -101,6 +101,7 @@ import {
 import { CameraRigController, type WorldPose } from './scene/camera-rig.ts';
 import { PutterVisual } from './scene/putter-visual.ts';
 import { RemoteBallManager } from './scene/remote-balls.ts';
+import { WaterEffectsManager } from './scene/water-effects.ts';
 import { createSceneRenderer } from './scene/renderer.ts';
 import { DomUiController } from './ui/dom-ui.ts';
 import { AppStore, DEFAULT_MATCH_HUD } from './ui/store.ts';
@@ -210,6 +211,9 @@ async function boot(): Promise<void> {
 
   const ballVisual = new BallVisual(initialSettings.ballColor);
   sceneRenderer.scene.add(ballVisual.group);
+
+  const waterEffects = new WaterEffectsManager();
+  sceneRenderer.scene.add(waterEffects.group);
 
   const remoteBalls = new RemoteBallManager();
   sceneRenderer.scene.add(remoteBalls.group);
@@ -628,10 +632,11 @@ async function boot(): Promise<void> {
       sfx.playRimRattle(ev.speed);
     } else if (ev.type === 'sunk') {
       sfx.playCupDrop();
+    } else if (ev.type === 'water_splash') {
+      waterEffects.spawnBallSplash(ev.position, ev.intensity, ev.skimmed);
+      sfx.playSplash(ev.intensity, ev.skimmed);
     } else if (ev.type === 'oob') {
-      if (ev.reason === 'water') {
-        sfx.playSplash();
-      } else {
+      if (ev.reason !== 'water') {
         sfx.playRimRattle(0.4);
       }
     } else if (ev.type === 'ball_hit') {
@@ -1434,6 +1439,9 @@ async function boot(): Promise<void> {
           refreshSoloMatchHud();
         }
         emitLocalPuttEvent('putt', ev.speed, ev.sweetSpot);
+      } else if (ev.type === 'water_splash') {
+        waterEffects.spawnBallSplash(ev.position, ev.intensity, ev.skimmed);
+        sfx.playSplash(ev.intensity, ev.skimmed);
       } else if (ev.type === 'bounce') {
         sfx.playBounce(ev.speed, ev.material);
       } else if (ev.type === 'rim') {
@@ -1467,9 +1475,7 @@ async function boot(): Promise<void> {
         if (ev.reason !== 'manual') {
           localShotWentOob = true;
         }
-        if (ev.reason === 'water') {
-          sfx.playSplash();
-        } else {
+        if (ev.reason !== 'water') {
           sfx.playRimRattle(0.4);
         }
         ballVisual.clearTrail();
@@ -1601,7 +1607,10 @@ async function boot(): Promise<void> {
       course.environment.groundColor
     );
     sceneRenderer.scene.add(activeHole.renderGroup);
+    waterEffects.setWaterfalls(activeHole.waterfalls);
+    waterEffects.setFlowPaths(activeHole.riverFlowPaths);
     soundscape.setTheme(course.theme, course.environment);
+    soundscape.setWaterSources(activeHole.waterAudioSources);
     sceneRenderer.applyEnvironment(course.environment, activeHole.bounds);
 
     if (vrBoardRef) {
@@ -4694,6 +4703,7 @@ async function boot(): Promise<void> {
     }
 
     sceneRenderer.updateWater(elapsedSec);
+    waterEffects.update(dt);
     if (!presenting) {
       vrBoard.updateXrPointer(sceneRenderer.renderer);
       if (

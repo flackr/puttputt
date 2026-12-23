@@ -834,7 +834,7 @@ export class CourseDesignerEngine {
     this.mutateCourse((_, hole) => {
       const pt: Vec3Tuple = [
         this.snapScalar(worldPos[0]),
-        this.splineProfile === 'walkway'
+        this.splineProfile === 'walkway' || this.splineProfile === 'river'
           ? Number(worldPos[1].toFixed(3))
           : this.resolvePlayablePlacementY(hole, worldPos),
         this.snapScalar(worldPos[2]),
@@ -885,7 +885,8 @@ export class CourseDesignerEngine {
         this.socketSnap &&
         !suppressSnap &&
         !this.splineEntryHole &&
-        this.splineProfile !== 'walkway'
+        this.splineProfile !== 'walkway' &&
+        this.splineProfile !== 'river'
       ) {
         const match = findNearestSocket(
           hole,
@@ -1109,14 +1110,17 @@ export class CourseDesignerEngine {
       const targetSurface: SurfaceMaterialId =
         this.polygonPreset === 'sand_overlay'
           ? 'sand'
-          : this.polygonPreset === 'ice_overlay'
+          : this.polygonPreset === 'ice_overlay' ||
+              this.polygonPreset === 'frozen_pond'
             ? 'ice'
-            : this.polygonPreset === 'boost_overlay'
-              ? 'boost'
-              : this.polygonPreset === 'island_lawn' ||
-                  this.polygonPreset === 'cliff_mesa'
-                ? 'rough'
-                : 'fairway';
+            : this.polygonPreset === 'pond'
+              ? 'water'
+              : this.polygonPreset === 'boost_overlay'
+                ? 'boost'
+                : this.polygonPreset === 'island_lawn' ||
+                    this.polygonPreset === 'cliff_mesa'
+                  ? 'rough'
+                  : 'fairway';
       let anchoredPoly = this.polygonInsertAnchor
         ? holeNow.polygons.find(
             (p) => p.id === this.polygonInsertAnchor!.polyId
@@ -2208,12 +2212,40 @@ export class CourseDesignerEngine {
             profile === 'half_pipe' ||
             profile === 'tube' ||
             profile === 'cliff_ledge' ||
-            profile === 'walkway'
+            profile === 'walkway' ||
+            profile === 'river'
           ) {
             sp.profile = profile;
             if (profile === 'walkway' && !sp.surface) {
               sp.surface = 'wood_bumper';
+            } else if (profile === 'river') {
+              if (sp.surface !== 'water' && sp.surface !== 'ice') {
+                sp.surface = 'water';
+              }
+              if (sp.recessionDepth === undefined) sp.recessionDepth = 0.45;
+              if (sp.flowSpeed === undefined) sp.flowSpeed = 1.0;
+              if (!sp.bankStyle) sp.bankStyle = 'terrain';
             }
+          }
+          const spRecessionDepth = num('recessionDepth');
+          if (spRecessionDepth !== undefined) {
+            sp.recessionDepth = Number(
+              Math.max(0.1, Math.min(3.0, spRecessionDepth)).toFixed(3)
+            );
+          }
+          const spFlowSpeed = num('flowSpeed');
+          if (spFlowSpeed !== undefined) {
+            sp.flowSpeed = Number(
+              Math.max(0, Math.min(3.5, spFlowSpeed)).toFixed(2)
+            );
+          }
+          const spBankStyle = str('bankStyle');
+          if (
+            spBankStyle === 'terrain' ||
+            spBankStyle === 'rock_wall' ||
+            spBankStyle === 'none'
+          ) {
+            sp.bankStyle = spBankStyle;
           }
           const walkwaySupports = bool('walkwaySupports');
           if (walkwaySupports !== undefined) sp.walkwaySupports = walkwaySupports;
@@ -2289,6 +2321,9 @@ export class CourseDesignerEngine {
             const tiltXDeg = num('tiltXDeg');
             const tiltZDeg = num('tiltZDeg');
             const surface = str('surface');
+            const borderStyle = str('borderStyle');
+            const recessionDepth = num('recessionDepth');
+            const bankStyle = str('bankStyle');
             const fillMaterial = str('fillMaterial');
             const fillElevation = num('fillElevation');
             if (x !== undefined) poly.position[0] = x;
@@ -2309,9 +2344,39 @@ export class CourseDesignerEngine {
             if (tiltZDeg !== undefined) {
               poly.tiltZDeg = Math.max(-65, Math.min(65, tiltZDeg));
             }
+            if (borderStyle === 'bumper' || borderStyle === 'rock_wall') {
+              poly.borderStyle = borderStyle;
+            }
+            if (recessionDepth !== undefined) {
+              const clamped = Math.max(0, Math.min(4.0, recessionDepth));
+              if (clamped <= 0.005 && poly.surface !== 'water') {
+                delete poly.recessionDepth;
+              } else {
+                poly.recessionDepth = Number(clamped.toFixed(3));
+              }
+            }
+            if (
+              bankStyle === 'terrain' ||
+              bankStyle === 'rock_wall' ||
+              bankStyle === 'none'
+            ) {
+              poly.bankStyle = bankStyle;
+            }
             if (surface !== undefined) {
               poly.surface = surface as typeof poly.surface;
-              if (surface === 'sand' || surface === 'ice' || surface === 'boost') {
+              if (surface === 'water') {
+                if (poly.recessionDepth === undefined) {
+                  poly.recessionDepth = 0.55;
+                }
+                if (!poly.bankStyle) {
+                  poly.bankStyle = 'terrain';
+                }
+                poly.thickness = Math.max(0.2, poly.recessionDepth);
+              } else if (
+                surface === 'sand' ||
+                surface === 'boost' ||
+                (surface === 'ice' && (poly.recessionDepth ?? 0) <= 0.01)
+              ) {
                 poly.thickness = 0;
               }
             }
@@ -2336,6 +2401,7 @@ export class CourseDesignerEngine {
               const skirtToNext = bool('skirtToNext');
               const wallHeightToNext = num('wallHeightToNext');
               const skirtHeightToNext = num('skirtHeightToNext');
+              const borderStyleToNext = str('borderStyleToNext');
               if (cx !== undefined || cz !== undefined) {
                 const cur = v.curveControl ?? [v.x, v.z];
                 v.curveControl = [
@@ -2367,6 +2433,14 @@ export class CourseDesignerEngine {
                 const clamped = Math.max(0, Math.min(4.0, skirtHeightToNext));
                 v.skirtHeightToNext = Number(clamped.toFixed(3));
               }
+              if (borderStyleToNext === 'inherit') {
+                delete v.borderStyleToNext;
+              } else if (
+                borderStyleToNext === 'bumper' ||
+                borderStyleToNext === 'rock_wall'
+              ) {
+                v.borderStyleToNext = borderStyleToNext;
+              }
             }
           } else if (sel.subIndex !== undefined) {
             const v = poly.vertices[sel.subIndex];
@@ -2378,6 +2452,7 @@ export class CourseDesignerEngine {
               const skirtToNext = bool('skirtToNext');
               const wallHeightToNext = num('wallHeightToNext');
               const skirtHeightToNext = num('skirtHeightToNext');
+              const borderStyleToNext = str('borderStyleToNext');
               if (x !== undefined) v.x = Number((x - poly.position[0]).toFixed(3));
               if (y !== undefined) v.y = Number((y - poly.position[1]).toFixed(3));
               if (z !== undefined) v.z = Number((z - poly.position[2]).toFixed(3));
@@ -2400,6 +2475,14 @@ export class CourseDesignerEngine {
               if (skirtHeightToNext !== undefined) {
                 const clamped = Math.max(0, Math.min(4.0, skirtHeightToNext));
                 v.skirtHeightToNext = Number(clamped.toFixed(3));
+              }
+              if (borderStyleToNext === 'inherit') {
+                delete v.borderStyleToNext;
+              } else if (
+                borderStyleToNext === 'bumper' ||
+                borderStyleToNext === 'rock_wall'
+              ) {
+                v.borderStyleToNext = borderStyleToNext;
               }
             }
           }

@@ -1,0 +1,708 @@
+import { compileHole } from '../../src/course/compiler.ts';
+import type { HoleDefinition } from '../../src/course/schema.ts';
+import { CourseDesignerEngine } from '../../src/designer/editor-state.ts';
+import { PhysicsWorld, type PhysicsEvent } from '../../src/physics/world.ts';
+
+function makeBaseHole(overrides: Partial<HoleDefinition> = {}): HoleDefinition {
+  return {
+    id: 'test-water-hole',
+    name: 'Water Feature Test',
+    par: 3,
+    oobMinY: -4.0,
+    tee: { position: [0, 0, 3.0], yawDeg: 0 },
+    cups: [{ id: 'cup-1', position: [0, 0, -3.5] }],
+    pieces: [],
+    splines: [],
+    polygons: [
+      {
+        id: 'island',
+        position: [0, -0.06, 0],
+        surface: 'rough',
+        thickness: 2.6,
+        vertices: [
+          { x: -6, z: 6 },
+          { x: 6, z: 6 },
+          { x: 6, z: -6 },
+          { x: -6, z: -6 },
+        ],
+      },
+    ],
+    obstacles: [],
+    props: [],
+    ...overrides,
+  };
+}
+
+describe('Ponds, Frozen Ponds, Rivers, Waterfalls & Rock Walls', () => {
+  it('compiles a recessed Pond and carves overlapping rough island terrain below the pond bed', () => {
+    const hole = makeBaseHole({
+      polygons: [
+        {
+          id: 'island',
+          position: [0, -0.06, 0],
+          surface: 'rough',
+          thickness: 2.6,
+          vertices: [
+            { x: -5, z: 5 },
+            { x: 5, z: 5 },
+            { x: 5, z: -5 },
+            { x: -5, z: -5 },
+          ],
+        },
+        {
+          id: 'pond-1',
+          position: [0, -0.1, 0],
+          surface: 'water',
+          recessionDepth: 0.65,
+          bankStyle: 'terrain',
+          vertices: [
+            { x: -1.6, z: 1.4 },
+            { x: 1.6, z: 1.4 },
+            { x: 1.6, z: -1.4 },
+            { x: -1.6, z: -1.4 },
+          ],
+        },
+      ],
+    });
+
+    const compiled = compileHole(hole);
+    const waterTris = compiled.staticTriangles.filter(
+      (t) => t.material === 'water'
+    );
+    expect(waterTris.length).toBeGreaterThanOrEqual(2);
+    // Water surface sits cleanly at pond elevation (-0.1)
+    for (const tri of waterTris) {
+      expect(tri.a[1]).toBeCloseTo(-0.1, 3);
+      expect(tri.waterFlow).toEqual([0, 0, 0]);
+    }
+
+    // Rough island vertices strictly inside the pond footprint were carved below pond bed (-0.75)
+    const roughInside = compiled.staticTriangles.filter((t) => {
+      if (t.material !== 'rough') return false;
+      const cx = (t.a[0] + t.b[0] + t.c[0]) / 3;
+      const cz = (t.a[2] + t.b[2] + t.c[2]) / 3;
+      return Math.abs(cx) < 0.8 && Math.abs(cz) < 0.8;
+    });
+    expect(roughInside.length).toBeGreaterThan(0);
+    for (const tri of roughInside) {
+      const avgY = (tri.a[1] + tri.b[1] + tri.c[1]) / 3;
+      expect(avgY).toBeLessThan(-0.5);
+    }
+
+    compiled.dispose();
+  });
+
+  it('builds automatic raised containment rim for elevated ponds', () => {
+    const hole = makeBaseHole({
+      polygons: [
+        {
+          id: 'island',
+          position: [0, -0.06, 0],
+          surface: 'rough',
+          thickness: 2.6,
+          vertices: [
+            { x: -5, z: 5 },
+            { x: 5, z: 5 },
+            { x: 5, z: -5 },
+            { x: -5, z: -5 },
+          ],
+        },
+        {
+          id: 'elevated-pond',
+          position: [0, 0.8, 0],
+          surface: 'water',
+          recessionDepth: 0.45,
+          bankStyle: 'terrain',
+          vertices: [
+            { x: -1.5, z: 1.5 },
+            { x: 1.5, z: 1.5 },
+            { x: 1.5, z: -1.5 },
+            { x: -1.5, z: -1.5 },
+          ],
+        },
+      ],
+    });
+
+    const compiled = compileHole(hole);
+    // Raised containment rim sits slightly above water level (0.8 + 0.14 = 0.94)
+    const rimTris = compiled.staticTriangles.filter(
+      (t) =>
+        t.material === 'rough' &&
+        t.offCourse === true &&
+        Math.max(t.a[1], t.b[1], t.c[1]) > 0.85
+    );
+    expect(rimTris.length).toBeGreaterThan(0);
+    compiled.dispose();
+  });
+
+  it('compiles frozen ponds (surface="ice", recessionDepth > 0) as slippery solid ice surfaces without water OOB', () => {
+    const hole = makeBaseHole({
+      polygons: [
+        {
+          id: 'island',
+          position: [0, -0.06, 0],
+          surface: 'rough',
+          thickness: 2.6,
+          vertices: [
+            { x: -5, z: 5 },
+            { x: 5, z: 5 },
+            { x: 5, z: -5 },
+            { x: -5, z: -5 },
+          ],
+        },
+        {
+          id: 'frozen-pond',
+          position: [0, 0.0, 0],
+          surface: 'ice',
+          recessionDepth: 0.5,
+          bankStyle: 'rock_wall',
+          vertices: [
+            { x: -2.2, z: 2.2 },
+            { x: 2.2, z: 2.2 },
+            { x: 2.2, z: -2.2 },
+            { x: -2.2, z: -2.2 },
+          ],
+        },
+      ],
+    });
+
+    const compiled = compileHole(hole);
+    const iceTris = compiled.staticTriangles.filter((t) => t.material === 'ice');
+    expect(iceTris.length).toBeGreaterThanOrEqual(2);
+    expect(
+      compiled.staticTriangles.filter((t) => t.material === 'water').length
+    ).toBe(0);
+
+    const world = new PhysicsWorld({
+      triangles: compiled.staticTriangles,
+      cups: [],
+      oobMinY: -4,
+      waterLevel: -2.5,
+    });
+    const events: PhysicsEvent[] = [];
+    world.onEvent((ev) => events.push(ev));
+
+    const ball = world.spawnBall('p1', [0, 0, 1.5]);
+    world.applyBallImpulse('p1', [0, 0, -1.6], true);
+    for (let i = 0; i < 300; i++) {
+      world.step(1 / 240);
+    }
+
+    // Ball slides cleanly on frozen ice pond and never triggers water OOB or splash
+    expect(events.some((e) => e.type === 'water_splash')).toBe(false);
+    expect(events.some((e) => e.type === 'oob' && e.reason === 'water')).toBe(
+      false
+    );
+    expect(ball.position[2]).toBeLessThan(0.2);
+
+    compiled.dispose();
+  });
+
+  it('carves island lawn beneath sunken negative-elevation putting greens', () => {
+    const hole = makeBaseHole({
+      polygons: [
+        {
+          id: 'island',
+          position: [0, -0.06, 0],
+          surface: 'rough',
+          thickness: 2.6,
+          vertices: [
+            { x: -5, z: 5 },
+            { x: 5, z: 5 },
+            { x: 5, z: -5 },
+            { x: -5, z: -5 },
+          ],
+        },
+        {
+          id: 'sunken-green',
+          position: [0, -0.45, 0],
+          surface: 'fairway',
+          thickness: 0.25,
+          vertices: [
+            { x: -1.6, z: 1.6, bumperToNext: true },
+            { x: 1.6, z: 1.6, bumperToNext: true },
+            { x: 1.6, z: -1.6, bumperToNext: true },
+            { x: -1.6, z: -1.6, bumperToNext: true },
+          ],
+        },
+      ],
+    });
+
+    const compiled = compileHole(hole);
+    const roughInside = compiled.staticTriangles.filter((t) => {
+      if (t.material !== 'rough') return false;
+      const cx = (t.a[0] + t.b[0] + t.c[0]) / 3;
+      const cz = (t.a[2] + t.b[2] + t.c[2]) / 3;
+      return Math.abs(cx) < 0.7 && Math.abs(cz) < 0.7;
+    });
+    expect(roughInside.length).toBeGreaterThan(0);
+    for (const tri of roughInside) {
+      const avgY = (tri.a[1] + tri.b[1] + tri.c[1]) / 3;
+      expect(avgY).toBeLessThan(-0.46);
+    }
+    compiled.dispose();
+  });
+
+  it('compiles flat canals (still), sloped rivers (high->low flow), waterfalls, and river-pond joins', () => {
+    const canalHole = makeBaseHole({
+      splines: [
+        {
+          id: 'flat-canal',
+          profile: 'river',
+          surface: 'water',
+          recessionDepth: 0.45,
+          points: [
+            { position: [-2, -0.08, 0], width: 1.2 },
+            { position: [2, -0.08, 0], width: 1.2 },
+          ],
+        },
+      ],
+    });
+    const compiledCanal = compileHole(canalHole);
+    const canalWater = compiledCanal.staticTriangles.filter(
+      (t) => t.material === 'water'
+    );
+    expect(canalWater.length).toBeGreaterThan(0);
+    for (const t of canalWater) {
+      expect(t.waterFlow).toEqual([0, 0, 0]);
+    }
+    expect(compiledCanal.waterfalls.length).toBe(0);
+    expect(compiledCanal.waterAudioSources.length).toBe(0);
+    compiledCanal.dispose();
+
+    // Sloped river -> steep waterfall -> lower pond
+    const waterfallHole = makeBaseHole({
+      polygons: [
+        {
+          id: 'island',
+          position: [0, -0.06, 0],
+          surface: 'rough',
+          thickness: 2.6,
+          vertices: [
+            { x: -6, z: 6 },
+            { x: 6, z: 6 },
+            { x: 6, z: -6 },
+            { x: -6, z: -6 },
+          ],
+        },
+        {
+          id: 'lower-pond',
+          position: [0, -0.1, -3.5],
+          surface: 'water',
+          recessionDepth: 0.55,
+          bankStyle: 'rock_wall',
+          vertices: [
+            { x: -1.8, z: 1.4 },
+            { x: 1.8, z: 1.4 },
+            { x: 1.8, z: -1.4 },
+            { x: -1.8, z: -1.4 },
+          ],
+        },
+      ],
+      splines: [
+        {
+          id: 'mountain-river',
+          profile: 'river',
+          surface: 'water',
+          recessionDepth: 0.4,
+          flowSpeed: 1.1,
+          bankStyle: 'rock_wall',
+          points: [
+            { position: [0, 1.5, 3.0], width: 1.2 },
+            { position: [0, 1.35, 1.0], width: 1.2 },
+            { position: [0, 1.25, 0.2], width: 1.2 },
+            { position: [0, -0.08, -0.4], width: 1.3 },
+            { position: [0, -0.1, -2.2], width: 1.3 },
+          ],
+        },
+      ],
+    });
+
+    const compiledWf = compileHole(waterfallHole);
+    // Flowing segments push in -Z (from higher Z=+3 down to lower Z=-2.2)
+    const flowingTris = compiledWf.staticTriangles.filter(
+      (t) =>
+        t.material === 'water' &&
+        t.waterFlow !== undefined &&
+        Math.hypot(t.waterFlow[0], t.waterFlow[1], t.waterFlow[2]) > 0.2
+    );
+    expect(flowingTris.length).toBeGreaterThan(0);
+    for (const tri of flowingTris) {
+      expect(tri.waterFlow![2]).toBeLessThan(0);
+    }
+
+    // Waterfall detected with animated flow path & positional waterfall audio source!
+    expect(compiledWf.waterfalls.length).toBeGreaterThanOrEqual(1);
+    expect(compiledWf.waterfalls[0].dropHeight).toBeGreaterThan(0.5);
+    expect(
+      compiledWf.waterAudioSources.some((s) => s.isWaterfall)
+    ).toBe(true);
+    expect(compiledWf.riverFlowPaths.length).toBeGreaterThanOrEqual(1);
+    expect(
+      compiledWf.riverFlowPaths[0].points.some((p) => p.isWaterfall)
+    ).toBe(true);
+    compiledWf.dispose();
+  });
+
+  it('propagates continuous river flow across flat stretches when higher/lower points exist along the spline', () => {
+    const hole = makeBaseHole({
+      splines: [
+        {
+          id: 'stepped-river',
+          profile: 'river',
+          surface: 'water',
+          recessionDepth: 0.45,
+          flowSpeed: 1.0,
+          points: [
+            // Completely flat upper plateau (y = 1.4)
+            { position: [0, 1.4, 4.0], width: 1.3 },
+            { position: [0, 1.4, 1.0], width: 1.3 },
+            // Waterfall drop down to completely flat lower stretch (y = -0.1)
+            { position: [0, -0.1, 0.2], width: 1.3 },
+            { position: [0, -0.1, -3.5], width: 1.3 },
+          ],
+        },
+      ],
+    });
+
+    const compiled = compileHole(hole);
+    const waterTris = compiled.staticTriangles.filter(
+      (t) => t.material === 'water'
+    );
+    expect(waterTris.length).toBeGreaterThan(4);
+    // EVERY segment — including the flat upper plateau and flat lower outlet — must flow in -Z!
+    for (const tri of waterTris) {
+      expect(tri.waterFlow).toBeDefined();
+      expect(tri.waterFlow![2]).toBeLessThan(-0.3);
+    }
+    expect(compiled.riverFlowPaths.length).toBe(1);
+    expect(compiled.riverFlowPaths[0].totalLength).toBeGreaterThan(6.5);
+    compiled.dispose();
+  });
+
+  it('compiles putting-green rock walls with boulder size scaling by wall height', () => {
+    const lowRockHole = makeBaseHole({
+      polygons: [
+        {
+          id: 'green-low',
+          position: [0, 0, 0],
+          surface: 'fairway',
+          thickness: 0.25,
+          bumperHeight: 0.14,
+          borderStyle: 'rock_wall',
+          vertices: [
+            { x: -1.5, z: 1.5, bumperToNext: true },
+            { x: 1.5, z: 1.5, bumperToNext: true },
+            { x: 1.5, z: -1.5, bumperToNext: true },
+            { x: -1.5, z: -1.5, bumperToNext: true },
+          ],
+        },
+      ],
+    });
+    const tallRockHole = makeBaseHole({
+      polygons: [
+        {
+          id: 'green-tall',
+          position: [0, 0, 0],
+          surface: 'fairway',
+          thickness: 0.25,
+          bumperHeight: 0.55,
+          borderStyle: 'rock_wall',
+          vertices: [
+            { x: -1.5, z: 1.5, bumperToNext: true },
+            { x: 1.5, z: 1.5, bumperToNext: true },
+            { x: 1.5, z: -1.5, bumperToNext: true },
+            { x: -1.5, z: -1.5, bumperToNext: true },
+          ],
+        },
+      ],
+    });
+
+    const lowCompiled = compileHole(lowRockHole);
+    const tallCompiled = compileHole(tallRockHole);
+
+    const lowStone = lowCompiled.staticTriangles.filter(
+      (t) => t.material === 'stone' && t.nonWalkable === true
+    );
+    const tallStone = tallCompiled.staticTriangles.filter(
+      (t) => t.material === 'stone' && t.nonWalkable === true
+    );
+    expect(lowStone.length).toBeGreaterThan(20);
+    expect(tallStone.length).toBeGreaterThan(10);
+
+    const maxY = (tris: typeof lowStone) =>
+      tris.reduce(
+        (m, t) => Math.max(m, t.a[1], t.b[1], t.c[1]),
+        -Infinity
+      );
+    expect(maxY(tallStone)).toBeGreaterThan(maxY(lowStone) * 2.5);
+
+    // No wood_bumper rails emitted when borderStyle is rock_wall
+    expect(
+      lowCompiled.staticTriangles.filter((t) => t.material === 'wood_bumper')
+        .length
+    ).toBe(0);
+
+    lowCompiled.dispose();
+    tallCompiled.dispose();
+  });
+
+  it('skims fast shallow balls across water, slows & OOBs slow balls in still water, and carries balls down flowing rivers', () => {
+    // 1. Pond flanked by tee fairway (z=+2..+4) and landing fairway (z=-4..-1.8)
+    const pondTriangles = [
+      // Launch green (z: +1.0 to +3.5)
+      {
+        a: [-2, 0, 3.5] as [number, number, number],
+        b: [2, 0, 3.5] as [number, number, number],
+        c: [2, 0, 1.0] as [number, number, number],
+        normal: [0, 1, 0] as [number, number, number],
+        material: 'fairway' as const,
+      },
+      {
+        a: [-2, 0, 3.5] as [number, number, number],
+        b: [2, 0, 1.0] as [number, number, number],
+        c: [-2, 0, 1.0] as [number, number, number],
+        normal: [0, 1, 0] as [number, number, number],
+        material: 'fairway' as const,
+      },
+      // Still pond (z: -0.9 to +1.0, 1.9 m wide)
+      {
+        a: [-2, 0, 1.0] as [number, number, number],
+        b: [2, 0, 1.0] as [number, number, number],
+        c: [2, 0, -0.9] as [number, number, number],
+        normal: [0, 1, 0] as [number, number, number],
+        material: 'water' as const,
+        waterFlow: [0, 0, 0] as [number, number, number],
+      },
+      {
+        a: [-2, 0, 1.0] as [number, number, number],
+        b: [2, 0, -0.9] as [number, number, number],
+        c: [-2, 0, -0.9] as [number, number, number],
+        normal: [0, 1, 0] as [number, number, number],
+        material: 'water' as const,
+        waterFlow: [0, 0, 0] as [number, number, number],
+      },
+      // Far landing green (z: -4.0 to -0.9)
+      {
+        a: [-2, 0, -0.9] as [number, number, number],
+        b: [2, 0, -0.9] as [number, number, number],
+        c: [2, 0, -4.0] as [number, number, number],
+        normal: [0, 1, 0] as [number, number, number],
+        material: 'fairway' as const,
+      },
+      {
+        a: [-2, 0, -0.9] as [number, number, number],
+        b: [2, 0, -4.0] as [number, number, number],
+        c: [-2, 0, -4.0] as [number, number, number],
+        normal: [0, 1, 0] as [number, number, number],
+        material: 'fairway' as const,
+      },
+    ];
+
+    // Fast shallow shot -> SKIMS across pond onto far green!
+    const skimWorld = new PhysicsWorld({
+      triangles: pondTriangles,
+      cups: [],
+      oobMinY: -3,
+      waterLevel: -2,
+    });
+    const skimEvents: PhysicsEvent[] = [];
+    skimWorld.onEvent((ev) => skimEvents.push(ev));
+    const fastBall = skimWorld.spawnBall('fast', [0, 0, 1.5]);
+    skimWorld.applyBallImpulse('fast', [0, 0, -5.2], true);
+    for (let i = 0; i < 600; i++) {
+      skimWorld.step(1 / 240);
+    }
+    expect(
+      skimEvents.some((e) => e.type === 'water_splash' && e.skimmed)
+    ).toBe(true);
+    expect(skimEvents.some((e) => e.type === 'oob')).toBe(false);
+    expect(fastBall.position[2]).toBeLessThan(-1.0);
+
+    // Slow shot -> plunges into still pond with heavy drag and triggers water OOB!
+    const slowWorld = new PhysicsWorld({
+      triangles: pondTriangles,
+      cups: [],
+      oobMinY: -3,
+      waterLevel: -2,
+    });
+    const slowEvents: PhysicsEvent[] = [];
+    slowWorld.onEvent((ev) => slowEvents.push(ev));
+    slowWorld.spawnBall('slow', [0, 0, 1.2]);
+    slowWorld.applyBallImpulse('slow', [0, 0, -1.6], true);
+    for (let i = 0; i < 600; i++) {
+      slowWorld.step(1 / 240);
+    }
+    expect(
+      slowEvents.some((e) => e.type === 'water_splash' && !e.skimmed)
+    ).toBe(true);
+    expect(
+      slowEvents.some((e) => e.type === 'oob' && e.reason === 'water')
+    ).toBe(true);
+
+    // Flowing river carries ball in current direction without falsely OOBing!
+    const riverTriangles = [
+      {
+        a: [-2, 0, 4] as [number, number, number],
+        b: [2, 0, 4] as [number, number, number],
+        c: [2, 0, -6] as [number, number, number],
+        normal: [0, 1, 0] as [number, number, number],
+        material: 'water' as const,
+        waterFlow: [0, 0, -2.2] as [number, number, number],
+      },
+      {
+        a: [-2, 0, 4] as [number, number, number],
+        b: [2, 0, -6] as [number, number, number],
+        c: [-2, 0, -6] as [number, number, number],
+        normal: [0, 1, 0] as [number, number, number],
+        material: 'water' as const,
+        waterFlow: [0, 0, -2.2] as [number, number, number],
+      },
+    ];
+    const riverWorld = new PhysicsWorld({
+      triangles: riverTriangles,
+      cups: [],
+      oobMinY: -3,
+      waterLevel: -2,
+    });
+    const riverEvents: PhysicsEvent[] = [];
+    riverWorld.onEvent((ev) => riverEvents.push(ev));
+    const riverBall = riverWorld.spawnBall('riv', [0, 0, 3.0]);
+    riverWorld.applyBallImpulse('riv', [0, 0, -0.3], true);
+    for (let i = 0; i < 480; i++) {
+      riverWorld.step(1 / 240);
+    }
+    // Carried downstream ~4 m by the -2.2 m/s river current with zero OOB!
+    expect(riverEvents.some((e) => e.type === 'oob')).toBe(false);
+    expect(riverBall.position[2]).toBeLessThan(-0.5);
+    expect(riverBall.velocity[2]).toBeLessThan(-1.8);
+  });
+
+  it('supports placing and editing ponds, frozen ponds, rivers, and rock-wall borders in CourseDesignerEngine', () => {
+    const engine = new CourseDesignerEngine();
+    engine.setPolygonDrawOptions({ mode: 'preset' });
+
+    engine.setPolygonPreset('pond');
+    const pondId = engine.placePolygonAt([2, 0, 0], true);
+    expect(pondId).toBeTruthy();
+    engine.updateSelected({ recessionDepth: 0.7, bankStyle: 'rock_wall' });
+
+    engine.setPolygonPreset('frozen_pond');
+    const frozenId = engine.placePolygonAt([-2, 0, 0], true);
+    expect(frozenId).toBeTruthy();
+
+    engine.setSplineProfile('river');
+    const riverId = engine.placeOrExtendSplineAt([0, 0.5, 2], true);
+    expect(riverId).toBeTruthy();
+    engine.updateSelected({ flowSpeed: 1.5, bankStyle: 'rock_wall' });
+
+    engine.setPolygonPreset('fairway_green');
+    const greenId = engine.placePolygonAt([0, 0, -2.5], true);
+    expect(greenId).toBeTruthy();
+    engine.updateSelected({ borderStyle: 'rock_wall', bumperHeight: 0.35 });
+
+    const compiled = compileHole(engine.getActiveHole());
+    expect(compiled.staticTriangles.some((t) => t.material === 'water')).toBe(
+      true
+    );
+    expect(compiled.staticTriangles.some((t) => t.material === 'ice')).toBe(
+      true
+    );
+    expect(compiled.staticTriangles.some((t) => t.material === 'stone')).toBe(
+      true
+    );
+    compiled.dispose();
+  });
+
+  it('cuts away cliff mesa & island side walls at a waterfall and never adds land in front of the waterfall', () => {
+    const hole = makeBaseHole({
+      polygons: [
+        // Lower island lawn at y = -0.06
+        {
+          id: 'lower-island',
+          position: [0, -0.06, 0],
+          surface: 'rough',
+          thickness: 2.75,
+          vertices: [
+            { x: -6, z: 6 },
+            { x: 6, z: 6 },
+            { x: 6, z: -6 },
+            { x: -6, z: -6 },
+          ],
+        },
+        // Elevated cliff mesa at y = +1.4 whose north cliff edge sits right at z = 0
+        {
+          id: 'cliff-mesa',
+          position: [0, 1.4, 2.5],
+          surface: 'rough',
+          thickness: 5.6,
+          vertices: [
+            { x: -3.5, z: 2.5 },
+            { x: 3.5, z: 2.5 },
+            { x: 3.5, z: -2.5 },
+            { x: -3.5, z: -2.5 },
+          ],
+        },
+      ],
+      splines: [
+        {
+          id: 'cliff-waterfall',
+          profile: 'river',
+          surface: 'water',
+          recessionDepth: 0.45,
+          flowSpeed: 1.0,
+          bankStyle: 'terrain',
+          points: [
+            { position: [0, 1.38, 3.2], width: 1.4 },
+            { position: [0, 1.32, 0.25], width: 1.4 },
+            { position: [0, -0.08, -0.45], width: 1.4 },
+          ],
+        },
+      ],
+    });
+
+    const compiled = compileHole(hole);
+    expect(compiled.waterfalls.length).toBeGreaterThanOrEqual(1);
+
+    // 1. No cliff skirt wall triangles remain blocking the middle of the waterfall face (|x| < 0.35)
+    //    between the cliff lip (z = 0) and the flared lower cliff zone in front (z = -1.6)
+    const blockingCliffTris = compiled.staticTriangles.filter((t) => {
+      if (t.material !== 'stone' && t.material !== 'oob') return false;
+      const cx = (t.a[0] + t.b[0] + t.c[0]) / 3;
+      const cy = (t.a[1] + t.b[1] + t.c[1]) / 3;
+      const cz = (t.a[2] + t.b[2] + t.c[2]) / 3;
+      // Strictly in front of the water curtain & cliff face in the waterfall center
+      return (
+        Math.abs(cx) < 0.35 &&
+        cz < -0.52 &&
+        cz > -1.7 &&
+        cy > 0.05 &&
+        cy < 1.35
+      );
+    });
+    expect(blockingCliffTris.length).toBe(0);
+
+    // 2. Cliff side walls to the left and right of the waterfall (|x| > 1.5) remain intact!
+    const sideCliffTris = compiled.staticTriangles.filter((t) => {
+      const cx = (t.a[0] + t.b[0] + t.c[0]) / 3;
+      const cy = (t.a[1] + t.b[1] + t.c[1]) / 3;
+      const cz = (t.a[2] + t.b[2] + t.c[2]) / 3;
+      return Math.abs(cx) > 1.5 && cz < 0.1 && cz > -1.8 && cy > 0.1 && cy < 1.35;
+    });
+    expect(sideCliffTris.length).toBeGreaterThan(0);
+
+    // 3. Lower island lawn in front of the waterfall (z < -0.55) is NOT raised into a mound/dam!
+    const frontLawnTris = compiled.staticTriangles.filter((t) => {
+      if (t.material !== 'rough') return false;
+      const cx = (t.a[0] + t.b[0] + t.c[0]) / 3;
+      const cz = (t.a[2] + t.b[2] + t.c[2]) / 3;
+      return Math.abs(cx) < 1.5 && cz < -0.55 && cz > -2.5;
+    });
+    expect(frontLawnTris.length).toBeGreaterThan(0);
+    for (const tri of frontLawnTris) {
+      expect(Math.max(tri.a[1], tri.b[1], tri.c[1])).toBeLessThanOrEqual(-0.04);
+    }
+
+    compiled.dispose();
+  });
+});

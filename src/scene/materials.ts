@@ -155,7 +155,7 @@ export function createMaterialLibrary(
       color: baseColor,
       ...(isFairway && turfMap ? { map: turfMap } : {}),
       ...(isBoost && boostMap ? { map: boostMap } : {}),
-      ...(isWater ? { transparent: true, opacity: 0.78 } : {}),
+      ...(isWater ? { transparent: true, opacity: 0.78, side: THREE.DoubleSide } : {}),
       flatShading: !isFairway,
       vertexColors: isFairway,
     });

@@ -74,6 +74,12 @@ export interface BallState {
   /** Displacement anchor & timer for catching balls wedged in steep cliff crevices (even when !grounded) */
   stuckAnchorPos: Vec3Tuple;
   stuckTimer: number;
+  /** True when currently submerged/floating in a pond or flowing river */
+  inWater: boolean;
+  /** Accumulated rest/stalled time in water before triggering water OOB */
+  waterRestTimer: number;
+  /** Brief cooldown preventing duplicate splash events on the same water contact */
+  splashCooldown: number;
   /** Cumulative active boost duration (sec) used during the current shot; fades to 0% so balls always settle */
   boostTimeUsed: number;
   strikeCooldown: number;
@@ -97,7 +103,14 @@ export type PhysicsEvent =
       reason: 'fall' | 'water' | 'hazard' | 'off_green' | 'manual';
     }
   | { type: 'rest'; ballId: string; position: Vec3Tuple }
-  | { type: 'ball_hit'; pair: BallCollisionPairEvent };
+  | { type: 'ball_hit'; pair: BallCollisionPairEvent }
+  | {
+      type: 'water_splash';
+      ballId: string;
+      position: Vec3Tuple;
+      intensity: number;
+      skimmed: boolean;
+    };
 
 export interface BallSnapshot {
   id: string;
@@ -121,6 +134,9 @@ export interface BallSnapshot {
   cupSettleTimer: number;
   stuckAnchorPos: Vec3Tuple;
   stuckTimer: number;
+  inWater: boolean;
+  waterRestTimer: number;
+  splashCooldown: number;
   boostTimeUsed: number;
   strikeCooldown: number;
   rimSoundCooldown: number;
@@ -293,6 +309,9 @@ export class PhysicsWorld {
           b.stuckAnchorPos[2],
         ],
         stuckTimer: b.stuckTimer,
+        inWater: b.inWater,
+        waterRestTimer: b.waterRestTimer,
+        splashCooldown: b.splashCooldown,
         boostTimeUsed: b.boostTimeUsed,
         strikeCooldown: b.strikeCooldown,
         rimSoundCooldown: b.rimSoundCooldown,
@@ -347,6 +366,9 @@ export class PhysicsWorld {
       b.stuckAnchorPos[1] = sb.stuckAnchorPos[1];
       b.stuckAnchorPos[2] = sb.stuckAnchorPos[2];
       b.stuckTimer = sb.stuckTimer;
+      b.inWater = sb.inWater;
+      b.waterRestTimer = sb.waterRestTimer;
+      b.splashCooldown = sb.splashCooldown;
       b.boostTimeUsed = sb.boostTimeUsed;
       b.strikeCooldown = sb.strikeCooldown;
       b.rimSoundCooldown = sb.rimSoundCooldown;
@@ -391,6 +413,9 @@ export class PhysicsWorld {
       cupSettleTimer: 0,
       stuckAnchorPos: [...startPos],
       stuckTimer: 0,
+      inWater: false,
+      waterRestTimer: 0,
+      splashCooldown: 0,
       boostTimeUsed: 0,
       strikeCooldown: 0,
       rimSoundCooldown: 0,
@@ -433,6 +458,9 @@ export class PhysicsWorld {
     ball.stuckAnchorPos[1] = ball.position[1];
     ball.stuckAnchorPos[2] = ball.position[2];
     ball.stuckTimer = 0;
+    ball.inWater = false;
+    ball.waterRestTimer = 0;
+    ball.splashCooldown = 0;
     ball.boostTimeUsed = 0;
     ball.strikeCooldown = 0.2;
     ball.rimSoundCooldown = 0;
@@ -474,6 +502,9 @@ export class PhysicsWorld {
     ball.stuckAnchorPos[1] = ball.position[1];
     ball.stuckAnchorPos[2] = ball.position[2];
     ball.stuckTimer = 0;
+    ball.inWater = false;
+    ball.waterRestTimer = 0;
+    ball.splashCooldown = 0;
     ball.boostTimeUsed = 0;
     ball.strikeCooldown = 0.25;
     ball.rimSoundCooldown = 0;
@@ -744,6 +775,9 @@ export class PhysicsWorld {
     ball.stuckAnchorPos[1] = ball.position[1];
     ball.stuckAnchorPos[2] = ball.position[2];
     ball.stuckTimer = 0;
+    ball.inWater = false;
+    ball.waterRestTimer = 0;
+    ball.splashCooldown = 0;
     ball.boostTimeUsed = 0;
     ball.rimSoundCooldown = 0;
     if (countStroke) {
@@ -782,6 +816,9 @@ export class PhysicsWorld {
     ball.stuckAnchorPos[1] = ball.position[1];
     ball.stuckAnchorPos[2] = ball.position[2];
     ball.stuckTimer = 0;
+    ball.inWater = false;
+    ball.waterRestTimer = 0;
+    ball.splashCooldown = 0;
     ball.boostTimeUsed = 0;
     ball.rimSoundCooldown = 0;
     this.markOverlappingPairsIgnored();
@@ -805,6 +842,9 @@ export class PhysicsWorld {
       }
       if (ball.rimSoundCooldown > 0) {
         ball.rimSoundCooldown = Math.max(0, ball.rimSoundCooldown - dt);
+      }
+      if (ball.splashCooldown > 0) {
+        ball.splashCooldown = Math.max(0, ball.splashCooldown - dt);
       }
       if (ball.sunk || ball.atRest || !ball.inPlay) continue;
       this.stepSingleBall(ball, dt);
@@ -911,6 +951,9 @@ export class PhysicsWorld {
     ball.stuckAnchorPos[1] = ball.position[1];
     ball.stuckAnchorPos[2] = ball.position[2];
     ball.stuckTimer = 0;
+    ball.inWater = false;
+    ball.waterRestTimer = 0;
+    ball.splashCooldown = 0;
     ball.boostTimeUsed = 0;
     ball.strokes++;
     ball.teeGhost = this.isIntersectingTee(ball.position);
@@ -955,6 +998,26 @@ export class PhysicsWorld {
     let hitHazard = false;
     let hitWaterHazard = false;
     let hitDynamicObstacle = false;
+    let touchedWater = false;
+    let waterFlowX = 0;
+    let waterFlowY = 0;
+    let waterFlowZ = 0;
+    let waterFlowSpeedSq = -1;
+    let skimmedThisStep = false;
+
+    const recordWaterFlow = (flow?: Vec3Tuple) => {
+      touchedWater = true;
+      const fx = flow ? flow[0] : 0;
+      const fy = flow ? flow[1] : 0;
+      const fz = flow ? flow[2] : 0;
+      const fSq = fx * fx + fy * fy + fz * fz;
+      if (fSq > waterFlowSpeedSq) {
+        waterFlowSpeedSq = fSq;
+        waterFlowX = fx;
+        waterFlowY = fy;
+        waterFlowZ = fz;
+      }
+    };
 
     const recordGroundContact = (
       nx: number,
@@ -1115,7 +1178,74 @@ export class PhysicsWorld {
         (ball.velocity[0] - ovx) * nx +
         (ball.velocity[1] - ovy) * ny +
         (ball.velocity[2] - ovz) * nz;
-      if (relVn < 0) {
+      if (tri.material === 'water') {
+        recordWaterFlow(tri.waterFlow);
+        if (relVn < 0) {
+          const impactSpeed = -relVn;
+          const horizSpeed = detHypot2(ball.velocity[0], ball.velocity[2]);
+          const canSkim =
+            !ball.inWater &&
+            ny > 0.72 &&
+            horizSpeed >= 2.8 &&
+            impactSpeed <= horizSpeed * 0.55;
+          if (canSkim) {
+            // Fast shallow impact -> skim / skip cleanly across the water surface!
+            const skipUp = Math.max(
+              0.72,
+              impactSpeed * 0.48 + horizSpeed * 0.14
+            );
+            ball.velocity[0] *= 0.8;
+            ball.velocity[2] *= 0.8;
+            ball.velocity[1] = Math.max(ball.velocity[1], skipUp);
+            skimmedThisStep = true;
+            if (ball.splashCooldown <= 0) {
+              ball.splashCooldown = 0.06;
+              this.emit({
+                type: 'water_splash',
+                ballId: ball.id,
+                position: [ball.position[0], ball.position[1], ball.position[2]],
+                intensity: Math.min(1, horizSpeed / 6.5),
+                skimmed: true,
+              });
+            }
+          } else {
+            // Slower or steeper entry -> plunge into water with heavy entry resistance
+            const wasInWater = ball.inWater;
+            ball.inWater = true;
+            // Cancel inward normal without concrete bounce
+            ball.velocity[0] -= relVn * nx;
+            ball.velocity[1] -= relVn * ny;
+            ball.velocity[2] -= relVn * nz;
+            if (!wasInWater) {
+              const entrySpeed = detHypot3(
+                ball.velocity[0],
+                ball.velocity[1],
+                ball.velocity[2]
+              );
+              ball.velocity[0] *= 0.58;
+              ball.velocity[1] *= 0.58;
+              ball.velocity[2] *= 0.58;
+              if (ball.splashCooldown <= 0) {
+                ball.splashCooldown = 0.12;
+                this.emit({
+                  type: 'water_splash',
+                  ballId: ball.id,
+                  position: [
+                    ball.position[0],
+                    ball.position[1],
+                    ball.position[2],
+                  ],
+                  intensity: Math.max(
+                    0.22,
+                    Math.min(1, (entrySpeed + impactSpeed) / 4.2)
+                  ),
+                  skimmed: false,
+                });
+              }
+            }
+          }
+        }
+      } else if (relVn < 0) {
         const impactSpeed = -relVn;
         // Smooth linear restitution ramp across [0.25, 0.30] m/s eliminates the
         // discontinuous step-function cliff at 0.25 m/s while preserving crisp
@@ -1154,7 +1284,7 @@ export class PhysicsWorld {
         }
       }
 
-      if (ny > 0.45) {
+      if (ny > 0.45 && !(tri.material === 'water' && skimmedThisStep)) {
         recordGroundContact(nx, ny, nz, tri.material, Boolean(tri.offCourse));
       }
 
@@ -1258,7 +1388,16 @@ export class PhysicsWorld {
           (ball.velocity[0] - ovx) * nx +
           (ball.velocity[1] - ovy) * ny +
           (ball.velocity[2] - ovz) * nz;
-        if (relVn < 0) {
+        if (tri.material === 'water') {
+          if (!skimmedThisStep) {
+            recordWaterFlow(tri.waterFlow);
+            if (relVn < 0) {
+              ball.velocity[0] -= relVn * nx;
+              ball.velocity[1] -= relVn * ny;
+              ball.velocity[2] -= relVn * nz;
+            }
+          }
+        } else if (relVn < 0) {
           const impactSpeed = -relVn;
           const restFactor =
             impactSpeed <= 0.25
@@ -1276,8 +1415,8 @@ export class PhysicsWorld {
           }
         }
 
-        if (ny > 0.45) {
-          recordGroundContact(nx, ny, nz, tri.material);
+        if (ny > 0.45 && !(tri.material === 'water' && skimmedThisStep)) {
+          recordGroundContact(nx, ny, nz, tri.material, Boolean(tri.offCourse));
         }
       }
     }
@@ -1295,8 +1434,100 @@ export class PhysicsWorld {
     const inCup = this.resolveCupPhysics(ball, dt);
     ball.inCup = inCup || ball.sunk;
 
+    // 4b. Deterministic Water Physics (skimming, heavy drag, river current carry, still-water OOB)
+    const onWaterSurface =
+      !skimmedThisStep &&
+      (touchedWater || (ball.grounded && ball.groundMaterial === 'water'));
+    if (onWaterSurface && !inCup) {
+      if (!ball.inWater) {
+        const horizSpeed = detHypot2(ball.velocity[0], ball.velocity[2]);
+        if (ball.grounded && horizSpeed >= 2.8) {
+          // Ball rolled onto water at high horizontal speed -> skim skip!
+          ball.velocity[0] *= 0.8;
+          ball.velocity[2] *= 0.8;
+          ball.velocity[1] = Math.max(ball.velocity[1], 0.72 + horizSpeed * 0.14);
+          ball.grounded = false;
+          if (ball.splashCooldown <= 0) {
+            ball.splashCooldown = 0.06;
+            this.emit({
+              type: 'water_splash',
+              ballId: ball.id,
+              position: [ball.position[0], ball.position[1], ball.position[2]],
+              intensity: Math.min(1, horizSpeed / 6.5),
+              skimmed: true,
+            });
+          }
+        } else {
+          ball.inWater = true;
+          ball.waterRestTimer = 0;
+          if (ball.splashCooldown <= 0) {
+            ball.splashCooldown = 0.12;
+            const entrySpd = detHypot3(
+              ball.velocity[0],
+              ball.velocity[1],
+              ball.velocity[2]
+            );
+            this.emit({
+              type: 'water_splash',
+              ballId: ball.id,
+              position: [ball.position[0], ball.position[1], ball.position[2]],
+              intensity: Math.max(0.2, Math.min(1, entrySpd / 4.0)),
+              skimmed: false,
+            });
+          }
+        }
+      }
+
+      if (ball.inWater) {
+        // Strong viscous water drag relative to river current (flow = 0 for still ponds/canals)
+        const WATER_DRAG_RATE = 4.6;
+        const decay = detExp(-WATER_DRAG_RATE * dt);
+        ball.velocity[0] =
+          waterFlowX + (ball.velocity[0] - waterFlowX) * decay;
+        ball.velocity[2] =
+          waterFlowZ + (ball.velocity[2] - waterFlowZ) * decay;
+        if (waterFlowY < -0.25) {
+          // Waterfall cascade pushes the ball cleanly down the drop
+          ball.velocity[1] =
+            waterFlowY + (ball.velocity[1] - waterFlowY) * decay;
+        }
+
+        const flowSpeed =
+          waterFlowSpeedSq > 0 ? Math.sqrt(waterFlowSpeedSq) : 0;
+        const actualSpeed =
+          detHypot3(
+            ball.position[0] - prevPosX,
+            ball.position[1] - prevPosY,
+            ball.position[2] - prevPosZ
+          ) / Math.max(1e-6, dt);
+        const currSpeed = detHypot3(
+          ball.velocity[0],
+          ball.velocity[1],
+          ball.velocity[2]
+        );
+        const pushedByRiver = flowSpeed > 0.15 && actualSpeed > 0.08;
+
+        if (pushedByRiver) {
+          ball.waterRestTimer = 0;
+          ball.sleepTimer = 0;
+          ball.slowSettleTimer = 0;
+          ball.stuckTimer = 0;
+        } else if (Math.max(currSpeed, actualSpeed) < 0.18) {
+          ball.waterRestTimer += dt;
+          if (ball.waterRestTimer >= 0.35) {
+            this.resetBallOob(ball, 'water');
+            return;
+          }
+        }
+      }
+    } else if (ball.grounded && ball.groundMaterial !== 'water') {
+      // Exited water cleanly onto solid ground (e.g. carried by river onto a green, or skimmed across)
+      ball.inWater = false;
+      ball.waterRestTimer = 0;
+    }
+
     // 5. Rolling friction & sleep detection when grounded
-    if (ball.grounded && !inCup) {
+    if (ball.grounded && !inCup && ball.groundMaterial !== 'water') {
       const props = SURFACE_PHYSICS[ball.groundMaterial];
       const nx = ball.groundNormal[0];
       const ny = ball.groundNormal[1];
@@ -1505,6 +1736,16 @@ export class PhysicsWorld {
               ball.position[1] < this.waterLevel + BALL_RADIUS
             ? 'water'
             : 'fall';
+      if (reason === 'water' && ball.splashCooldown <= 0) {
+        ball.splashCooldown = 0.12;
+        this.emit({
+          type: 'water_splash',
+          ballId: ball.id,
+          position: [ball.position[0], ball.position[1], ball.position[2]],
+          intensity: 0.9,
+          skimmed: false,
+        });
+      }
       this.resetBallOob(ball, reason);
     }
   }

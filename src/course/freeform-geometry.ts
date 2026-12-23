@@ -15,10 +15,12 @@ import {
   type CurbSegment,
 } from './modular-pieces.ts';
 import {
+  resolvePolygonEdgeBorderStyle,
   resolvePolygonEdgeSkirtHeight,
   resolvePolygonEdgeWallHeight,
   type BumperPath,
   type ElevationNode,
+  type PolygonBorderStyle,
   type PolygonSurface,
   type SplineControlPoint,
   type SplineTrack,
@@ -2900,6 +2902,7 @@ export interface SampledPolygonVertex {
   bumperToNext: boolean;
   wallHeightToNext: number;
   skirtHeightToNext: number;
+  borderStyleToNext?: PolygonBorderStyle;
 }
 
 /**
@@ -2929,6 +2932,7 @@ export function samplePolygonPerimeter(
     const by = b.y ?? 0;
     const wallH = resolvePolygonEdgeWallHeight(poly, a);
     const skirtH = resolvePolygonEdgeSkirtHeight(poly, a);
+    const borderStyle = resolvePolygonEdgeBorderStyle(poly, a);
     const hasBumper = wallH > 0.001;
 
     if (a.curveControl) {
@@ -2944,6 +2948,7 @@ export function samplePolygonPerimeter(
           bumperToNext: hasBumper,
           wallHeightToNext: wallH,
           skirtHeightToNext: skirtH,
+          borderStyleToNext: borderStyle,
         });
       }
     } else {
@@ -2954,6 +2959,7 @@ export function samplePolygonPerimeter(
         bumperToNext: hasBumper,
         wallHeightToNext: wallH,
         skirtHeightToNext: skirtH,
+        borderStyleToNext: borderStyle,
       });
     }
   }
@@ -3081,13 +3087,19 @@ export function buildPolygonSurface(
 
   let perimeterForEdges = taggedPerimeter;
 
-  // If elevation nodes exist, remesh onto a regular alternating-diagonal grid so
-  // large deep mounds & bowls are completely free of ear-clipped slivers and ripples!
-  if (nodes.length > 0 && (poly.subdivisionSpacing ?? 0.36) > 0) {
+  // If elevation nodes exist (or terrain carving requires grid resolution), remesh onto
+  // a regular alternating-diagonal grid so mounds, bowls & water basins deform cleanly!
+  if (
+    (nodes.length > 0 || options?.forceSubdivide) &&
+    (poly.subdivisionSpacing ?? 0.36) > 0
+  ) {
     const isBackdrop = poly.surface === 'rough' || poly.surface === 'oob';
     const targetSpacing = Math.max(
       0.28,
-      Math.min(isBackdrop ? 0.65 : 0.42, poly.subdivisionSpacing ?? (isBackdrop ? 0.55 : 0.36))
+      Math.min(
+        isBackdrop ? 0.65 : 0.42,
+        poly.subdivisionSpacing ?? (isBackdrop ? 0.52 : 0.36)
+      )
     );
     const remeshed = remeshPolygonOnRegularGrid(
       taggedPerimeter,
@@ -3095,7 +3107,7 @@ export function buildPolygonSurface(
       poly.surface,
       {
         spacing: targetSpacing,
-        maxCells: isBackdrop ? 1200 : 1800,
+        maxCells: isBackdrop ? 1400 : 1800,
         smoothSeam: true,
       }
     );
@@ -3230,7 +3242,8 @@ export function buildPolygonSurface(
           edgeOuts[i][1],
           bumperW,
           edgeWallHeights[i],
-          bumperMat
+          bumperMat,
+          perimeterForEdges[i].borderStyleToNext
         );
       }
     }
@@ -3282,7 +3295,8 @@ export function buildPolygonSurface(
           edgeOuts[i][1],
           bumperW,
           edgeWallHeights[i],
-          bumperMat
+          bumperMat,
+          perimeterForEdges[i].borderStyleToNext
         );
       }
     }

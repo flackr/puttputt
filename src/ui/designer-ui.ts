@@ -11,6 +11,7 @@ import {
   type WeatherEffectKind,
 } from '../course/schema.ts';
 import { COURSE_THEMES } from '../course/storage.ts';
+import { isPondPolygon } from '../course/water-builder.ts';
 import {
   getAnchorableIdFromSelection,
   getObjectAnchorId,
@@ -56,6 +57,8 @@ const POLYGON_PRESETS: Array<{ id: PolygonPresetId; label: string }> = [
   { id: 'sand_overlay', label: 'Sand (Flush)' },
   { id: 'ice_overlay', label: 'Ice (Flush)' },
   { id: 'boost_overlay', label: 'Boost (Flush)' },
+  { id: 'pond', label: '💧 Pond' },
+  { id: 'frozen_pond', label: '🧊 Frozen Pond' },
   { id: 'island_lawn', label: 'Island Lawn' },
   { id: 'cliff_mesa', label: 'Cliff Land / Mesa' },
 ];
@@ -95,6 +98,7 @@ const SPLINE_PROFILES: Array<{ id: SplineProfileKind; label: string }> = [
   { id: 'tube', label: 'Pipe / Tube' },
   { id: 'cliff_ledge', label: 'Cliff Ledge' },
   { id: 'walkway', label: '🪜 Walkway' },
+  { id: 'river', label: '🌊 River' },
 ];
 
 export function renderDesignerLibraryTab(state: AppUiState): string {
@@ -702,6 +706,7 @@ function renderSelectionInspectorCard(
           <span>Surface</span>
           <select class="select-input compact" data-sel-str="surface">
             <option value="fairway" ${(sp.surface ?? 'fairway') === 'fairway' ? 'selected' : ''}>Green Fairway</option>
+            <option value="water" ${sp.surface === 'water' ? 'selected' : ''}>Water (River)</option>
             <option value="wood_bumper" ${sp.surface === 'wood_bumper' ? 'selected' : ''}>Wood Boardwalk</option>
             <option value="stone" ${sp.surface === 'stone' ? 'selected' : ''}>Stone Path</option>
             <option value="sand" ${sp.surface === 'sand' ? 'selected' : ''}>Sand Path</option>
@@ -709,6 +714,27 @@ function renderSelectionInspectorCard(
             <option value="boost" ${sp.surface === 'boost' ? 'selected' : ''}>Boost</option>
           </select>
         </label>
+        ${
+          sp.profile === 'river'
+            ? `
+          <div class="des-num-grid">
+            ${numField('Depth', 'recessionDepth', sp.recessionDepth ?? 0.45, 0.05)}
+            ${numField('Flow', 'flowSpeed', sp.flowSpeed ?? 1.0, 0.1)}
+          </div>
+          <label class="des-inline-field">
+            <span>Banks</span>
+            <select class="select-input compact" data-sel-str="bankStyle">
+              <option value="terrain" ${(sp.bankStyle ?? 'terrain') === 'terrain' ? 'selected' : ''}>Earth / Turf</option>
+              <option value="rock_wall" ${sp.bankStyle === 'rock_wall' ? 'selected' : ''}>Rock Wall</option>
+              <option value="none" ${sp.bankStyle === 'none' ? 'selected' : ''}>Open / None</option>
+            </select>
+          </label>
+          <p class="muted small">
+            Flat = still canal • Sloped = flowing river • Steep drop = waterfall • Ends near a Pond auto-connect!
+          </p>
+        `
+            : ''
+        }
         ${
           sp.profile === 'walkway'
             ? `
@@ -811,6 +837,14 @@ function renderSelectionInspectorCard(
             ${checkField('Edge Wall', 'bumperToNext', edgeWallH > 0.001)}
             ${checkField('Edge Skirt', 'skirtToNext', edgeSkirtH > 0.001)}
           </div>
+          <label class="des-inline-field">
+            <span>Edge Border</span>
+            <select class="select-input compact" data-sel-str="borderStyleToNext">
+              <option value="inherit" ${!v.borderStyleToNext ? 'selected' : ''}>Inherit Shape</option>
+              <option value="bumper" ${v.borderStyleToNext === 'bumper' ? 'selected' : ''}>Wood Bumper</option>
+              <option value="rock_wall" ${v.borderStyleToNext === 'rock_wall' ? 'selected' : ''}>Rock Wall</option>
+            </select>
+          </label>
           <details class="des-advanced" data-key="adv-poly-edge-heights">
             <summary>Advanced: Edge Heights</summary>
             <div class="des-num-grid">
@@ -833,6 +867,14 @@ function renderSelectionInspectorCard(
             ${checkField('Edge Wall', 'bumperToNext', edgeWallH > 0.001)}
             ${checkField('Edge Skirt', 'skirtToNext', edgeSkirtH > 0.001)}
           </div>
+          <label class="des-inline-field">
+            <span>Edge Border</span>
+            <select class="select-input compact" data-sel-str="borderStyleToNext">
+              <option value="inherit" ${!v.borderStyleToNext ? 'selected' : ''}>Inherit Shape</option>
+              <option value="bumper" ${v.borderStyleToNext === 'bumper' ? 'selected' : ''}>Wood Bumper</option>
+              <option value="rock_wall" ${v.borderStyleToNext === 'rock_wall' ? 'selected' : ''}>Rock Wall</option>
+            </select>
+          </label>
           <details class="des-advanced" data-key="adv-poly-edge-heights">
             <summary>Advanced: Edge Heights</summary>
             <div class="des-num-grid">
@@ -872,14 +914,51 @@ function renderSelectionInspectorCard(
           <label class="des-inline-field">
             <span>Surface</span>
             <select class="select-input compact" data-sel-str="surface">
-              ${(['fairway', 'sand', 'ice', 'boost', 'rough'] as const)
+              ${(['fairway', 'water', 'sand', 'ice', 'boost', 'rough'] as const)
                 .map(
                   (m) =>
-                    `<option value="${m}" ${poly.surface === m ? 'selected' : ''}>${m}</option>`
+                    `<option value="${m}" ${poly.surface === m ? 'selected' : ''}>${
+                      m === 'water'
+                        ? 'Water (Pond)'
+                        : m === 'ice' && (poly.recessionDepth ?? 0) > 0.01
+                          ? 'Ice (Frozen Pond)'
+                          : m
+                    }</option>`
                 )
                 .join('')}
             </select>
           </label>
+          ${
+            isPondPolygon(poly)
+              ? `
+            <div class="des-num-grid">
+              ${numField('Depth', 'recessionDepth', poly.recessionDepth ?? 0.55, 0.05)}
+              ${numField('Rock H', 'bumperHeight', poly.bumperHeight ?? 0.18, 0.03)}
+            </div>
+            <label class="des-inline-field">
+              <span>Banks</span>
+              <select class="select-input compact" data-sel-str="bankStyle">
+                <option value="terrain" ${(poly.bankStyle ?? 'terrain') === 'terrain' ? 'selected' : ''}>Earth / Turf</option>
+                <option value="rock_wall" ${poly.bankStyle === 'rock_wall' ? 'selected' : ''}>Rock Wall</option>
+                <option value="none" ${poly.bankStyle === 'none' ? 'selected' : ''}>Open / None</option>
+              </select>
+            </label>
+          `
+              : `
+            <label class="des-inline-field">
+              <span>Border Style</span>
+              <select class="select-input compact" data-sel-str="borderStyle">
+                <option value="bumper" ${(poly.borderStyle ?? 'bumper') === 'bumper' ? 'selected' : ''}>Wood Bumper</option>
+                <option value="rock_wall" ${poly.borderStyle === 'rock_wall' ? 'selected' : ''}>Rock Wall (Wall H = size)</option>
+              </select>
+            </label>
+            ${
+              poly.surface === 'ice'
+                ? `<div class="des-num-grid">${numField('Pond Depth', 'recessionDepth', poly.recessionDepth ?? 0, 0.05)}</div>`
+                : ''
+            }
+          `
+          }
           <label class="des-inline-field">
             <span>Basin Fill</span>
             <select class="select-input compact" data-sel-str="fillMaterial">

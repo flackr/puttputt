@@ -120,6 +120,6 @@ export const SURFACE_PHYSICS: Record<SurfaceMaterialId, SurfacePhysicsProps> = {
     staticSlopeThreshold: 0.5,
     restitution: 0.05,
     tangentialDamping: 0.5,
-    isHazard: true,
+    isHazard: false,
   },
 };

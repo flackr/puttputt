@@ -1,4 +1,5 @@
 import type { CourseThemeId, EnvironmentConfig } from '../course/schema.ts';
+import type { CompiledWaterAudioSource } from '../course/water-builder.ts';
 
 export type SoundscapeThemeId =
   | 'coastal'
@@ -322,12 +323,22 @@ export class AmbientSoundscape {
   private delaySend: GainNode | null = null;
 
   // Continuous ambient wind/surf graph
+  private noiseBuffer: AudioBuffer | null = null;
   private windSource: AudioBufferSourceNode | null = null;
   private windFilter: BiquadFilterNode | null = null;
   private windGain: GainNode | null = null;
   private windPanner: StereoPannerNode | null = null;
   private windLfo: OscillatorNode | null = null;
   private windLfoGain: GainNode | null = null;
+
+  // Positional 3D flowing-water & waterfall audio emitters
+  private waterSourceSpecs: CompiledWaterAudioSource[] = [];
+  private activeWaterNodes: Array<{
+    source: AudioBufferSourceNode;
+    filter: BiquadFilterNode;
+    gain: GainNode;
+    panner: AudioNode;
+  }> = [];
 
   private theme: SoundscapeThemeId = 'coastal';
   private ambientVolume = 0.45;
@@ -442,6 +453,99 @@ export class AmbientSoundscape {
 
   getTheme(): SoundscapeThemeId {
     return this.theme;
+  }
+
+  /**
+   * Configures positional 3D Web Audio emitters for flowing rivers, rapids, and
+   * waterfalls on the active hole. Still ponds/canals (flowSpeed <= 0.15) stay silent.
+   */
+  setWaterSources(sources: readonly CompiledWaterAudioSource[]): void {
+    const filtered = sources
+      .filter((s) => s.flowSpeed > 0.15)
+      .sort((a, b) => {
+        if (a.isWaterfall !== b.isWaterfall) return a.isWaterfall ? -1 : 1;
+        return b.flowSpeed - a.flowSpeed;
+      })
+      .slice(0, 5);
+    this.waterSourceSpecs = filtered.map((s) => ({
+      position: [s.position[0], s.position[1], s.position[2]],
+      flowSpeed: s.flowSpeed,
+      isWaterfall: s.isWaterfall,
+      width: s.width,
+    }));
+    this.rebuildWaterSourceNodes();
+  }
+
+  private clearWaterSourceNodes(): void {
+    for (const node of this.activeWaterNodes) {
+      try {
+        node.source.stop();
+      } catch {
+        // Ignore already stopped
+      }
+      try {
+        node.source.disconnect();
+        node.filter.disconnect();
+        node.gain.disconnect();
+        node.panner.disconnect();
+      } catch {
+        // Ignore already disconnected
+      }
+    }
+    this.activeWaterNodes = [];
+  }
+
+  private rebuildWaterSourceNodes(): void {
+    this.clearWaterSourceNodes();
+    if (
+      !this.ctx ||
+      !this.ambientBus ||
+      !this.noiseBuffer ||
+      this.waterSourceSpecs.length === 0
+    ) {
+      return;
+    }
+    const ctx = this.ctx;
+    const bufDur = this.noiseBuffer.duration || 4.0;
+    for (let i = 0; i < this.waterSourceSpecs.length; i++) {
+      const spec = this.waterSourceSpecs[i];
+      const source = ctx.createBufferSource();
+      source.buffer = this.noiseBuffer;
+      source.loop = true;
+
+      const filter = ctx.createBiquadFilter();
+      const gain = ctx.createGain();
+      if (spec.isWaterfall) {
+        filter.type = 'lowpass';
+        filter.frequency.value = Math.min(2600, 1250 + spec.flowSpeed * 140);
+        filter.Q.value = 0.65;
+        gain.gain.value = Math.min(0.46, 0.18 + spec.flowSpeed * 0.055);
+      } else {
+        filter.type = 'bandpass';
+        filter.frequency.value = Math.min(1850, 620 + spec.flowSpeed * 220);
+        filter.Q.value = 0.9;
+        gain.gain.value = Math.min(0.28, 0.06 + spec.flowSpeed * 0.045);
+      }
+
+      const refDist = spec.isWaterfall ? 2.6 : 1.7;
+      const maxDist = spec.isWaterfall ? 28 : 18;
+      const rolloff = spec.isWaterfall ? 1.15 : 1.35;
+      const panner = this.createWorldPanner(
+        ctx,
+        spec.position,
+        refDist,
+        maxDist,
+        rolloff
+      );
+
+      source
+        .connect(filter)
+        .connect(gain)
+        .connect(panner)
+        .connect(this.ambientBus);
+      source.start(0, (i * 0.73) % bufDur);
+      this.activeWaterNodes.push({ source, filter, gain, panner });
+    }
   }
 
   /**
@@ -576,6 +680,7 @@ export class AmbientSoundscape {
 
     // Continuous pink-noise wind / ocean-breeze bed
     const noiseBuf = createPinkNoiseBuffer(ctx);
+    this.noiseBuffer = noiseBuf;
     const windSource = ctx.createBufferSource();
     windSource.buffer = noiseBuf;
     windSource.loop = true;
@@ -611,6 +716,7 @@ export class AmbientSoundscape {
 
     this.applyThemeParams();
     this.applyListenerPoseToContext();
+    this.rebuildWaterSourceNodes();
 
     const now = ctx.currentTime;
     const profile = SOUNDSCAPE_PROFILES[this.theme];
@@ -1032,6 +1138,7 @@ export class AmbientSoundscape {
     if (typeof document !== 'undefined') {
       document.removeEventListener('visibilitychange', this.onVisibilityChange);
     }
+    this.clearWaterSourceNodes();
     try {
       this.windSource?.stop();
       this.windLfo?.stop();

@@ -4,7 +4,7 @@ import fs from 'node:fs';
 import http from 'node:http';
 import os from 'node:os';
 import path from 'node:path';
-import { fileURLToPath } from 'node:url';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 import resolve from '@rollup/plugin-node-resolve';
 import typescript from '@rollup/plugin-typescript';
 import { rollup } from 'rollup';
@@ -159,7 +159,7 @@ function resolveCoursePath(spec) {
   );
 }
 
-function findChromeBinary(override) {
+export function findChromeBinary(override) {
   if (override && fs.existsSync(override)) return override;
   const candidates = [
     '/usr/bin/google-chrome',
@@ -185,7 +185,7 @@ function findChromeBinary(override) {
   );
 }
 
-async function bundleViewer(tmpDir) {
+export async function bundleViewer(tmpDir) {
   const outFile = path.join(tmpDir, 'viewer.js');
   const bundle = await rollup({
     input: path.join(__dirname, 'render-viewer-entry.mjs'),
@@ -207,14 +207,28 @@ async function bundleViewer(tmpDir) {
   return outFile;
 }
 
-async function main() {
-  const args = parseArgs(process.argv.slice(2));
-  if (args.help || !args.course) {
-    printUsage();
-    process.exit(args.help ? 0 : 1);
-  }
+function mimeTypeForPath(filePath) {
+  const ext = path.extname(filePath).toLowerCase();
+  if (ext === '.jpg' || ext === '.jpeg') return 'image/jpeg';
+  if (ext === '.webp') return 'image/webp';
+  return 'image/png';
+}
 
-  const coursePath = resolveCoursePath(args.course);
+export async function renderCourseToFile({
+  coursePath,
+  outPath,
+  holeNumber = null,
+  width = 1280,
+  height = 800,
+  timeSec = 1.2,
+  pos = null,
+  yawDeg = null,
+  pitchDeg = null,
+  target = null,
+  quality = 0.88,
+  chromePath = process.env.CHROME_PATH || null,
+  viewerJsPath: sharedViewerJsPath = null,
+}) {
   const courseRaw = fs.readFileSync(coursePath, 'utf8');
   const course = JSON.parse(courseRaw);
   if (!Array.isArray(course.holes) || course.holes.length === 0) {
@@ -222,13 +236,13 @@ async function main() {
   }
 
   let holeIndex = null;
-  if (args.holeNumber !== null) {
-    if (args.holeNumber > course.holes.length) {
+  if (holeNumber !== null) {
+    if (holeNumber > course.holes.length) {
       throw new Error(
-        `Requested --hole ${args.holeNumber}, but "${course.name}" only has ${course.holes.length} hole(s).`
+        `Requested --hole ${holeNumber}, but "${course.name}" only has ${course.holes.length} hole(s).`
       );
     }
-    holeIndex = args.holeNumber - 1;
+    holeIndex = holeNumber - 1;
   } else {
     const feat = course.featuredHoleIndex;
     holeIndex =
@@ -240,16 +254,17 @@ async function main() {
         : 0;
   }
 
-  const outPath = path.resolve(
+  const resolvedOutPath = path.resolve(
     process.cwd(),
-    args.out || `${course.id || 'course'}-hole-${holeIndex + 1}.png`
+    outPath || `${course.id || 'course'}-hole-${holeIndex + 1}.png`
   );
-  const chromeBin = findChromeBinary(args.chromePath);
+  const chromeBin = findChromeBinary(chromePath);
   const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'puttputt-render-'));
   const profileDir = path.join(tmpDir, 'chrome-profile');
   fs.mkdirSync(profileDir, { recursive: true });
 
-  const viewerJsPath = await bundleViewer(tmpDir);
+  const viewerJsPath = sharedViewerJsPath || (await bundleViewer(tmpDir));
+  const mimeType = mimeTypeForPath(resolvedOutPath);
   const html = `<!doctype html>
 <html>
   <head>
@@ -264,13 +279,15 @@ async function main() {
 
   const renderCfg = {
     holeIndex,
-    width: args.width,
-    height: args.height,
-    timeSec: args.timeSec,
-    pos: args.pos,
-    yawDeg: args.yawDeg,
-    pitchDeg: args.pitchDeg,
-    target: args.target,
+    width,
+    height,
+    timeSec,
+    pos,
+    yawDeg,
+    pitchDeg,
+    target,
+    mimeType,
+    quality,
   };
 
   let resolveResult;
@@ -336,7 +353,7 @@ async function main() {
       '--enable-unsafe-swiftshader',
       '--ignore-gpu-blocklist',
       `--user-data-dir=${profileDir}`,
-      `--window-size=${args.width},${args.height}`,
+      `--window-size=${width},${height}`,
       `http://127.0.0.1:${port}/`,
     ],
     { stdio: ['ignore', 'pipe', 'pipe'] }
@@ -360,16 +377,18 @@ async function main() {
     if (!result.ok) {
       throw new Error(result.error || 'Unknown render failure');
     }
-    const b64 = String(result.dataUrl).replace(/^data:image\/png;base64,/, '');
-    fs.mkdirSync(path.dirname(outPath), { recursive: true });
-    fs.writeFileSync(outPath, Buffer.from(b64, 'base64'));
-    console.log(
-      `Rendered "${result.courseName}" — Hole ${result.holeIndex + 1} (${result.holeName})`
-    );
-    console.log(
-      `  View: pos=[${result.position.join(', ')}], yaw=${result.yawDeg}°, pitch=${result.pitchDeg}°`
-    );
-    console.log(`  Output: ${outPath}`);
+    const b64 = String(result.dataUrl).replace(/^data:image\/[a-z0-9.+-]+;base64,/i, '');
+    fs.mkdirSync(path.dirname(resolvedOutPath), { recursive: true });
+    fs.writeFileSync(resolvedOutPath, Buffer.from(b64, 'base64'));
+    return {
+      courseName: result.courseName,
+      holeIndex: result.holeIndex,
+      holeName: result.holeName,
+      position: result.position,
+      yawDeg: result.yawDeg,
+      pitchDeg: result.pitchDeg,
+      outPath: resolvedOutPath,
+    };
   } finally {
     chrome.kill('SIGKILL');
     server.close();
@@ -377,7 +396,43 @@ async function main() {
   }
 }
 
-main().catch((err) => {
-  console.error(err?.message || err);
-  process.exit(1);
-});
+async function main() {
+  const args = parseArgs(process.argv.slice(2));
+  if (args.help || !args.course) {
+    printUsage();
+    process.exit(args.help ? 0 : 1);
+  }
+
+  const coursePath = resolveCoursePath(args.course);
+  const rendered = await renderCourseToFile({
+    coursePath,
+    outPath: args.out,
+    holeNumber: args.holeNumber,
+    width: args.width,
+    height: args.height,
+    timeSec: args.timeSec,
+    pos: args.pos,
+    yawDeg: args.yawDeg,
+    pitchDeg: args.pitchDeg,
+    target: args.target,
+    chromePath: args.chromePath,
+  });
+
+  console.log(
+    `Rendered "${rendered.courseName}" — Hole ${rendered.holeIndex + 1} (${rendered.holeName})`
+  );
+  console.log(
+    `  View: pos=[${rendered.position.join(', ')}], yaw=${rendered.yawDeg}°, pitch=${rendered.pitchDeg}°`
+  );
+  console.log(`  Output: ${rendered.outPath}`);
+}
+
+if (
+  process.argv[1] &&
+  import.meta.url === pathToFileURL(path.resolve(process.argv[1])).href
+) {
+  main().catch((err) => {
+    console.error(err?.message || err);
+    process.exit(1);
+  });
+}

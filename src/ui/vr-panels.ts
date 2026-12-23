@@ -15,6 +15,8 @@ interface BoardButton {
   swatchColor?: string;
   selected?: boolean;
   disabled?: boolean;
+  thumbnailUrl?: string;
+  isCoursePreview?: boolean;
   onClick: () => void;
 }
 
@@ -85,6 +87,11 @@ export class ClubhouseVrBoard {
   private hoveredButtonId: string | null = null;
   private wasInXr = false;
   private lastDrawSignature = '';
+  private readonly imageCache = new Map<
+    string,
+    { img: HTMLImageElement; status: 'loading' | 'loaded' | 'error' }
+  >();
+  private imageLoadVersion = 0;
 
   isHovered(): boolean {
     return this.mesh.visible && this.hoveredButtonId !== null;
@@ -321,9 +328,9 @@ export class ClubhouseVrBoard {
         id: 'btn-solo-prev',
         label: '◀',
         x: 42,
-        y: 190,
-        w: 74,
-        h: 78,
+        y: 174,
+        w: 62,
+        h: 172,
         accent: '#38bdf8',
         onClick: () => {
           const prev = courses[(soloIdx - 1 + courses.length) % courses.length];
@@ -334,20 +341,22 @@ export class ClubhouseVrBoard {
         id: 'btn-solo-course-info',
         label: soloCourse.name,
         sublabel: `${soloCourse.holeCount} hole${soloCourse.holeCount === 1 ? '' : 's'} • ${formatCourseCategory(soloCourse.category)}`,
-        x: 126,
-        y: 190,
-        w: 400,
-        h: 78,
+        x: 112,
+        y: 174,
+        w: 428,
+        h: 172,
         accent: '#22c55e',
+        thumbnailUrl: soloCourse.thumbnailUrl,
+        isCoursePreview: true,
         onClick: () => handlers.startSoloCourse?.(soloCourse.id),
       },
       {
         id: 'btn-solo-next',
         label: '▶',
-        x: 536,
-        y: 190,
-        w: 74,
-        h: 78,
+        x: 548,
+        y: 174,
+        w: 62,
+        h: 172,
         accent: '#38bdf8',
         onClick: () => {
           const next = courses[(soloIdx + 1) % courses.length];
@@ -359,9 +368,9 @@ export class ClubhouseVrBoard {
         label: `▶ Start Solo: ${soloCourse.name}`,
         sublabel: 'Play full course offline or solo',
         x: 42,
-        y: 284,
+        y: 358,
         w: 568,
-        h: 96,
+        h: 66,
         accent: '#22c55e',
         primary: true,
         onClick: () => handlers.startSoloCourse?.(soloCourse.id),
@@ -372,11 +381,11 @@ export class ClubhouseVrBoard {
           state.settings.locomotionMode === 'smooth_walk'
             ? 'Move: Smooth Walk'
             : 'Move: Teleport Arc',
-        sublabel: 'Left thumbstick movement',
+        sublabel: 'Left thumbstick',
         x: 42,
-        y: 398,
+        y: 436,
         w: 276,
-        h: 92,
+        h: 68,
         accent: '#a855f7',
         onClick: () =>
           handlers.updateSettings?.({
@@ -396,12 +405,12 @@ export class ClubhouseVrBoard {
               : 'Turn: Off (Strafe)',
         sublabel:
           state.settings.turnMode === 'off'
-            ? 'Stick sides walk sideways'
-            : 'Thumbstick turning mode',
+            ? 'Sideways strafe'
+            : 'Thumbstick turning',
         x: 334,
-        y: 398,
+        y: 436,
         w: 276,
-        h: 92,
+        h: 68,
         accent: '#f59e0b',
         onClick: () =>
           handlers.updateSettings?.({
@@ -416,22 +425,22 @@ export class ClubhouseVrBoard {
       {
         id: 'btn-reset-tee',
         label: 'Reset Practice Ball',
-        sublabel: 'Return ball to Clubhouse tee',
+        sublabel: 'Return to tee',
         x: 42,
-        y: 508,
+        y: 516,
         w: 276,
-        h: 88,
+        h: 68,
         accent: '#38bdf8',
         onClick: () => handlers.resetBallToTee?.(),
       },
       {
         id: 'btn-designer',
         label: 'Course Designer',
-        sublabel: 'Build courses (best in 2D)',
+        sublabel: 'Build courses (2D)',
         x: 334,
-        y: 508,
+        y: 516,
         w: 276,
-        h: 88,
+        h: 68,
         accent: '#f59e0b',
         onClick: () => handlers.enterCourseDesigner?.(),
       }
@@ -444,9 +453,9 @@ export class ClubhouseVrBoard {
         id: `btn-ball-color-${idx}`,
         label: '',
         x: 196 + idx * 52,
-        y: 616,
-        w: 44,
-        h: 44,
+        y: 600,
+        w: 42,
+        h: 42,
         swatchColor: preset.hex,
         selected: preset.hex.toLowerCase() === activeBallColor,
         onClick: () => handlers.updateSettings?.({ ballColor: preset.hex }),
@@ -536,34 +545,22 @@ export class ClubhouseVrBoard {
         0,
         courses.findIndex((c) => c.id === roomCourseId)
       );
-      const roomCourse = courses[rIdx] ?? courses[0];
+      const matchedRoomCourse = courses.find((c) => c.id === roomCourseId);
+      const roomCourse = matchedRoomCourse ?? courses[rIdx] ?? courses[0];
+      const roomCourseName = room.course?.courseName ?? roomCourse.name;
+      const roomHoleCount = room.course?.holeCount ?? roomCourse.holeCount;
+      const roomCategoryLabel = matchedRoomCourse
+        ? formatCourseCategory(matchedRoomCourse.category)
+        : 'Shared';
 
       list.push(
-        {
-          id: 'btn-start-room',
-          label: canHost
-            ? `▶ Start Round (${roomCourse.name})`
-            : `⏳ Waiting for Host (${roomCourse.name})`,
-          sublabel: canHost
-            ? `Launch match for all ${room.players.length} player(s)`
-            : 'Only the room host can start the round',
-          x: 650,
-          y: 190,
-          w: 588,
-          h: 96,
-          accent: canHost ? '#22c55e' : '#475569',
-          primary: canHost,
-          onClick: () => {
-            if (canHost) void handlers.startRoomMatch?.();
-          },
-        },
         {
           id: 'btn-room-course-prev',
           label: '◀',
           x: 650,
-          y: 302,
-          w: 72,
-          h: 72,
+          y: 174,
+          w: 62,
+          h: 172,
           accent: canHost ? '#38bdf8' : '#475569',
           onClick: () => {
             if (!canHost) return;
@@ -573,13 +570,15 @@ export class ClubhouseVrBoard {
         },
         {
           id: 'btn-room-course-name',
-          label: `Course: ${roomCourse.name}`,
-          sublabel: `${roomCourse.holeCount} hole${roomCourse.holeCount === 1 ? '' : 's'} • ${formatCourseCategory(roomCourse.category)}${canHost ? '' : ' (Host)'}`,
-          x: 732,
-          y: 302,
-          w: 424,
-          h: 72,
+          label: roomCourseName,
+          sublabel: `${roomHoleCount} hole${roomHoleCount === 1 ? '' : 's'} • ${roomCategoryLabel}${canHost ? '' : ' (Host)'}`,
+          x: 720,
+          y: 174,
+          w: 448,
+          h: 172,
           accent: canHost ? '#38bdf8' : '#475569',
+          thumbnailUrl: matchedRoomCourse?.thumbnailUrl,
+          isCoursePreview: true,
           onClick: () => {
             if (!canHost) return;
             const next = courses[(rIdx + 1) % courses.length];
@@ -589,10 +588,10 @@ export class ClubhouseVrBoard {
         {
           id: 'btn-room-course-next',
           label: '▶',
-          x: 1166,
-          y: 302,
-          w: 72,
-          h: 72,
+          x: 1176,
+          y: 174,
+          w: 62,
+          h: 172,
           accent: canHost ? '#38bdf8' : '#475569',
           onClick: () => {
             if (!canHost) return;
@@ -601,14 +600,32 @@ export class ClubhouseVrBoard {
           },
         },
         {
+          id: 'btn-start-room',
+          label: canHost
+            ? `▶ Start Round (${roomCourseName})`
+            : `⏳ Waiting for Host (${roomCourseName})`,
+          sublabel: canHost
+            ? `Launch match for ${room.players.length} player(s)`
+            : 'Only the room host can start',
+          x: 650,
+          y: 358,
+          w: 588,
+          h: 66,
+          accent: canHost ? '#22c55e' : '#475569',
+          primary: canHost,
+          onClick: () => {
+            if (canHost) void handlers.startRoomMatch?.();
+          },
+        },
+        {
           id: 'btn-room-mode',
           label:
             room.config.mode === 'turn_based' ? 'Turn-Based' : 'Simultaneous',
-          sublabel: canHost ? 'Round mode' : 'Round mode (Host)',
+          sublabel: canHost ? 'Round mode' : 'Host only',
           x: 650,
-          y: 390,
+          y: 436,
           w: 188,
-          h: 84,
+          h: 68,
           accent: canHost ? '#6366f1' : '#475569',
           onClick: () => {
             if (!canHost) return;
@@ -628,12 +645,12 @@ export class ClubhouseVrBoard {
               : 'Score: Strokes',
           sublabel:
             room.config.scoringMode === 'ranked'
-              ? 'Hole rank (1, 1, 3…)'
+              ? 'Rank (1, 1, 3…)'
               : 'Total putts',
           x: 850,
-          y: 390,
+          y: 436,
           w: 188,
-          h: 84,
+          h: 68,
           accent: canHost
             ? room.config.scoringMode === 'ranked'
               ? '#eab308'
@@ -650,11 +667,11 @@ export class ClubhouseVrBoard {
         {
           id: 'btn-room-coll',
           label: room.config.ballCollisions ? 'Bump: On' : 'Bump: Off',
-          sublabel: canHost ? 'Ball collisions' : 'Collisions (Host)',
+          sublabel: canHost ? 'Ball collisions' : 'Host only',
           x: 1050,
-          y: 390,
+          y: 436,
           w: 188,
-          h: 84,
+          h: 68,
           accent: canHost && room.config.ballCollisions ? '#f59e0b' : '#475569',
           onClick: () => {
             if (!canHost) return;
@@ -678,9 +695,9 @@ export class ClubhouseVrBoard {
               ? 'First time? Exit VR if mic prompt hidden'
               : 'Talk & listen with room players',
           x: 650,
-          y: 490,
+          y: 516,
           w: 382,
-          h: 92,
+          h: 68,
           accent: state.voice.connected ? '#10b981' : '#0ea5e9',
           onClick: () => {
             if (state.voice.connected) {
@@ -695,9 +712,9 @@ export class ClubhouseVrBoard {
           label: 'Leave Room',
           sublabel: `Code: ${room.code ?? '—'}`,
           x: 1046,
-          y: 490,
+          y: 516,
           w: 192,
-          h: 92,
+          h: 68,
           accent: '#ef4444',
           onClick: () => void handlers.leaveRoom?.(),
         }
@@ -707,14 +724,44 @@ export class ClubhouseVrBoard {
     return list;
   }
 
+  private getCourseImage(url?: string): HTMLImageElement | null {
+    if (!url || typeof Image === 'undefined') return null;
+    const cached = this.imageCache.get(url);
+    if (cached) {
+      return cached.status === 'loaded' ? cached.img : null;
+    }
+    const img = new Image();
+    const entry: { img: HTMLImageElement; status: 'loading' | 'loaded' | 'error' } =
+      { img, status: 'loading' };
+    this.imageCache.set(url, entry);
+    img.onload = () => {
+      entry.status = 'loaded';
+      this.imageLoadVersion++;
+      this.redraw(this.store.getState());
+    };
+    img.onerror = () => {
+      entry.status = 'error';
+    };
+    img.src = url;
+    return null;
+  }
+
   private computeDrawSignature(state: AppUiState): string {
     const r = state.activeRoom;
+    const soloThumb =
+      state.courses.find((c) => c.id === state.selectedSoloCourseId)
+        ?.thumbnailUrl ?? '';
+    const roomThumb =
+      state.courses.find((c) => c.id === r?.course?.courseId)?.thumbnailUrl ??
+      '';
     return [
       state.inXr ? '1' : '0',
       state.xrSupported ? '1' : '0',
       state.lobbyAvailable ? '1' : '0',
       state.authUser?.alias ?? '',
       state.selectedSoloCourseId,
+      soloThumb.slice(0, 64),
+      soloThumb.length,
       state.courses.length,
       state.rooms.map((rm) => rm.id).join(','),
       state.roomsLoading ? '1' : '0',
@@ -726,6 +773,8 @@ export class ClubhouseVrBoard {
       r?.code ?? '',
       r?.players.length ?? 0,
       r?.course?.courseId ?? '',
+      roomThumb.slice(0, 64),
+      roomThumb.length,
       r?.config.mode ?? '',
       r?.config.scoringMode ?? '',
       r?.config.ballCollisions ? '1' : '0',
@@ -736,6 +785,7 @@ export class ClubhouseVrBoard {
       state.voice.participants.length,
       state.voice.lastError ?? '',
       this.hoveredButtonId ?? '',
+      this.imageLoadVersion,
     ].join('|');
   }
 
@@ -830,7 +880,7 @@ export class ClubhouseVrBoard {
     ctx.font = 'bold 20px system-ui, sans-serif';
     ctx.textAlign = 'left';
     ctx.textBaseline = 'middle';
-    ctx.fillText('BALL COLOR:', 44, 638);
+    ctx.fillText('BALL COLOR:', 44, 621);
 
     // Draw all interactive buttons
     for (const btn of this.buttons) {
@@ -846,6 +896,84 @@ export class ClubhouseVrBoard {
         ctx.lineWidth = btn.selected ? 5 : hovered ? 4 : 2;
         ctx.strokeStyle =
           btn.selected || hovered ? '#ffffff' : 'rgba(255, 255, 255, 0.35)';
+        ctx.stroke();
+        continue;
+      }
+
+      if (btn.isCoursePreview) {
+        const img = this.getCourseImage(btn.thumbnailUrl);
+        ctx.save();
+        drawRoundRectPath(ctx, btn.x, btn.y, btn.w, btn.h, 14);
+        ctx.clip();
+
+        if (img && img.naturalWidth > 0 && img.naturalHeight > 0) {
+          const imgAspect = img.naturalWidth / img.naturalHeight;
+          const boxAspect = btn.w / btn.h;
+          let drawW = btn.w;
+          let drawH = btn.h;
+          let drawX = btn.x;
+          let drawY = btn.y;
+          if (imgAspect > boxAspect) {
+            drawW = btn.h * imgAspect;
+            drawX = btn.x - (drawW - btn.w) * 0.5;
+          } else {
+            drawH = btn.w / imgAspect;
+            drawY = btn.y - (drawH - btn.h) * 0.5;
+          }
+          ctx.drawImage(img, drawX, drawY, drawW, drawH);
+        } else {
+          const fallbackGrad = ctx.createLinearGradient(
+            btn.x,
+            btn.y,
+            btn.x + btn.w,
+            btn.y + btn.h
+          );
+          fallbackGrad.addColorStop(0, '#164e3b');
+          fallbackGrad.addColorStop(1, '#0f2938');
+          ctx.fillStyle = fallbackGrad;
+          ctx.fillRect(btn.x, btn.y, btn.w, btn.h);
+          ctx.fillStyle = 'rgba(255, 255, 255, 0.35)';
+          ctx.font = 'bold 46px system-ui, sans-serif';
+          ctx.textAlign = 'center';
+          ctx.textBaseline = 'middle';
+          ctx.fillText('⛳', btn.x + btn.w * 0.5, btn.y + btn.h * 0.42);
+        }
+
+        // Bottom dark scrim for high-contrast VR readability
+        const scrim = ctx.createLinearGradient(
+          0,
+          btn.y + btn.h * 0.38,
+          0,
+          btn.y + btn.h
+        );
+        scrim.addColorStop(0, 'rgba(6, 20, 16, 0.0)');
+        scrim.addColorStop(1, 'rgba(6, 20, 16, 0.90)');
+        ctx.fillStyle = scrim;
+        ctx.fillRect(btn.x, btn.y, btn.w, btn.h);
+
+        if (hovered) {
+          ctx.fillStyle = 'rgba(255, 255, 255, 0.14)';
+          ctx.fillRect(btn.x, btn.y, btn.w, btn.h);
+        }
+
+        ctx.textAlign = 'left';
+        ctx.textBaseline = 'bottom';
+        ctx.fillStyle = '#f8fafc';
+        ctx.font = 'bold 26px system-ui, -apple-system, sans-serif';
+        ctx.fillText(btn.label, btn.x + 16, btn.y + btn.h - 32);
+
+        if (btn.sublabel) {
+          ctx.fillStyle = '#cbd5e1';
+          ctx.font = '18px system-ui, -apple-system, sans-serif';
+          ctx.fillText(btn.sublabel, btn.x + 16, btn.y + btn.h - 10);
+        }
+        ctx.restore();
+
+        drawRoundRectPath(ctx, btn.x, btn.y, btn.w, btn.h, 14);
+        ctx.strokeStyle = hovered
+          ? '#ffffff'
+          : (btn.accent ?? 'rgba(255, 255, 255, 0.28)');
+        ctx.lineWidth = hovered ? 4 : 2.5;
         ctx.stroke();
         continue;
       }
@@ -876,23 +1004,28 @@ export class ClubhouseVrBoard {
       } else {
         // Left accent stripe
         ctx.fillStyle = btn.accent ?? '#38bdf8';
-        drawRoundRectPath(ctx, btn.x + 10, btn.y + 12, 8, btn.h - 24, 4);
+        drawRoundRectPath(ctx, btn.x + 10, btn.y + 10, 8, btn.h - 20, 4);
         ctx.fill();
 
+        const compact = btn.h <= 72;
         ctx.textAlign = 'left';
         ctx.textBaseline = btn.sublabel ? 'top' : 'middle';
         ctx.fillStyle = '#f8fafc';
-        ctx.font = 'bold 25px system-ui, -apple-system, sans-serif';
+        ctx.font = compact
+          ? 'bold 22px system-ui, -apple-system, sans-serif'
+          : 'bold 25px system-ui, -apple-system, sans-serif';
         ctx.fillText(
           btn.label,
-          btn.x + 30,
-          btn.sublabel ? btn.y + 14 : btn.y + btn.h * 0.5
+          btn.x + 28,
+          btn.sublabel ? btn.y + (compact ? 11 : 14) : btn.y + btn.h * 0.5
         );
 
         if (btn.sublabel) {
           ctx.fillStyle = '#cbd5e1';
-          ctx.font = '19px system-ui, -apple-system, sans-serif';
-          ctx.fillText(btn.sublabel, btn.x + 30, btn.y + 48);
+          ctx.font = compact
+            ? '17px system-ui, -apple-system, sans-serif'
+            : '19px system-ui, -apple-system, sans-serif';
+          ctx.fillText(btn.sublabel, btn.x + 28, btn.y + (compact ? 40 : 48));
         }
       }
     }
@@ -907,13 +1040,14 @@ export class ClubhouseVrBoard {
     ctx.fillStyle =
       state.voice.lastError || state.voice.receiveOnly ? '#fde68a' : '#94d3b8';
     ctx.font = '20px system-ui, sans-serif';
-    ctx.fillText(note, 44, 654);
+    ctx.fillText(note, 44, 678);
 
     this.texture.needsUpdate = true;
   }
 
   dispose(): void {
     this.unsubscribe();
+    this.imageCache.clear();
     this.mesh.geometry.dispose();
     (this.mesh.material as THREE.Material).dispose();
     this.texture.dispose();

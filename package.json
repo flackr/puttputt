@@ -5,8 +5,12 @@
   "type": "module",
   "scripts": {
     "sync-courses": "node scripts/generate-builtin-courses.mjs",
+    "prescreenshots": "npm run sync-courses",
+    "screenshots": "node scripts/generate-course-screenshots.mjs",
+    "postscreenshots": "npm run sync-courses",
+    "verify-screenshots": "node scripts/generate-course-screenshots.mjs --verify",
     "postinstall": "node scripts/generate-builtin-courses.mjs",
-    "prebuild": "npm run sync-courses",
+    "prebuild": "npm run sync-courses && npm run verify-screenshots",
     "build": "rollup -c rollup.config.js",
     "predev": "npm run sync-courses",
     "dev": "rollup -c rollup.config.js -w",

@@ -16,6 +16,7 @@ export interface BuiltinCourseMeta {
   totalPar: number;
   source: 'builtin';
   category: BuiltinCourseCategory;
+  thumbnailUrl?: string;
   create: () => CourseDefinition;
 }
 
@@ -26,6 +27,7 @@ function cloneCourseDefinition(course: CourseDefinition): CourseDefinition {
 function makeMeta(
   course: CourseDefinition,
   category: BuiltinCourseCategory,
+  thumbnailUrl: string | undefined,
   create: () => CourseDefinition
 ): BuiltinCourseMeta {
   return {
@@ -36,6 +38,7 @@ function makeMeta(
     totalPar: course.holes.reduce((sum, h) => sum + h.par, 0),
     source: 'builtin',
     category,
+    ...(thumbnailUrl ? { thumbnailUrl } : {}),
     create,
   };
 }
@@ -46,8 +49,8 @@ function makeMeta(
  *  - `courses/featured/*.json`  (`category: 'featured'`)
  */
 export const BUILTIN_COURSES: readonly BuiltinCourseMeta[] =
-  GENERATED_BUILTIN_COURSES.map(({ category, course }) =>
-    makeMeta(course, category, () => cloneCourseDefinition(course))
+  GENERATED_BUILTIN_COURSES.map(({ category, thumbnailUrl, course }) =>
+    makeMeta(course, category, thumbnailUrl, () => cloneCourseDefinition(course))
   );
 
 export const OFFICIAL_COURSES: readonly BuiltinCourseMeta[] =

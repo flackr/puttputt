@@ -86,7 +86,16 @@ async function run() {
     sceneRenderer.camera.updateMatrixWorld(true);
     sceneRenderer.renderer.render(sceneRenderer.scene, sceneRenderer.camera);
 
-    const dataUrl = canvas.toDataURL('image/png');
+    const mime =
+      cfg.mimeType === 'image/jpeg' || cfg.mimeType === 'image/webp'
+        ? cfg.mimeType
+        : 'image/png';
+    const quality =
+      typeof cfg.quality === 'number' ? cfg.quality : 0.88;
+    const dataUrl =
+      mime === 'image/png'
+        ? canvas.toDataURL('image/png')
+        : canvas.toDataURL(mime, quality);
     await fetch('/result', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },

@@ -887,51 +887,78 @@ export class DomUiController {
     `;
   }
 
+  private renderCourseSelectOptions(
+    courses: AppUiState['courses'],
+    selectedId: string
+  ): string {
+    return (
+      [
+        ['Official', 'official'],
+        ['Featured', 'featured'],
+        ['Custom', 'custom'],
+      ] as const
+    )
+      .map(([label, cat]) => {
+        const items = courses.filter((c) => c.category === cat);
+        if (items.length === 0) return '';
+        const opts = items
+          .map(
+            (c) =>
+              `<option value="${escapeHtml(c.id)}" ${selectedId === c.id ? 'selected' : ''}>${escapeHtml(c.name)} (${c.holeCount} ${c.holeCount === 1 ? 'hole' : 'holes'})</option>`
+          )
+          .join('');
+        return `<optgroup label="${label}">${opts}</optgroup>`;
+      })
+      .join('');
+  }
+
   private renderSoloTab(state: AppUiState): string {
-    const renderCards = (items: AppUiState['courses']): string =>
-      items
-        .map(
-          (c) => `
-      <label class="radio-card ${state.selectedSoloCourseId === c.id ? 'selected' : ''}">
-        <input type="radio" name="solo-course" value="${escapeHtml(c.id)}" ${state.selectedSoloCourseId === c.id ? 'checked' : ''} />
-        <div>
-          <strong>${escapeHtml(c.name)}</strong>
-          <div class="muted small">${escapeHtml(c.description)} • ${c.holeCount} hole${c.holeCount === 1 ? '' : 's'}</div>
-        </div>
-      </label>
-    `
-        )
-        .join('');
-
-    const official = state.courses.filter((c) => c.category === 'official');
-    const featured = state.courses.filter((c) => c.category === 'featured');
-    const custom = state.courses.filter((c) => c.category === 'custom');
-
-    const sections: string[] = [];
-    if (official.length > 0) {
-      sections.push(`
-        <h3 class="section-heading">Official</h3>
-        <div class="stack">${renderCards(official)}</div>
-      `);
-    }
-    if (featured.length > 0) {
-      sections.push(`
-        <h3 class="section-heading">Featured</h3>
-        <div class="stack">${renderCards(featured)}</div>
-      `);
-    }
-    if (custom.length > 0) {
-      sections.push(`
-        <h3 class="section-heading">Custom</h3>
-        <div class="stack">${renderCards(custom)}</div>
-      `);
-    }
+    const selectedCourse =
+      state.courses.find((c) => c.id === state.selectedSoloCourseId) ??
+      state.courses[0];
+    const selectedId = selectedCourse?.id ?? '';
+    const holesLabel = selectedCourse
+      ? `${selectedCourse.holeCount} hole${selectedCourse.holeCount === 1 ? '' : 's'}`
+      : '';
+    const categoryLabel =
+      selectedCourse?.category === 'official'
+        ? 'Official'
+        : selectedCourse?.category === 'featured'
+          ? 'Featured'
+          : 'Custom';
+    const thumbHtml = selectedCourse?.thumbnailUrl
+      ? `<img class="course-card-img" src="${escapeHtml(selectedCourse.thumbnailUrl)}" alt="${escapeHtml(selectedCourse.name)} preview" />`
+      : `<div class="course-card-thumb-fallback" aria-hidden="true">⛳</div>`;
 
     return `
       <div class="section">
         <h2 class="panel-subtitle">Solo Play (Offline Ready)</h2>
         ${this.renderBallColorPicker(state.settings.ballColor)}
-        ${sections.join('')}
+        <h3 class="section-heading">Select Course</h3>
+        <div class="course-picker-row">
+          <button type="button" class="icon-btn course-picker-nav" data-action="solo-course-prev" aria-label="Previous course" ${state.courses.length <= 1 ? 'disabled' : ''}>◀</button>
+          <select id="solo-course-select" class="select-input" aria-label="Select course">
+            ${this.renderCourseSelectOptions(state.courses, selectedId)}
+          </select>
+          <button type="button" class="icon-btn course-picker-nav" data-action="solo-course-next" aria-label="Next course" ${state.courses.length <= 1 ? 'disabled' : ''}>▶</button>
+        </div>
+        ${
+          selectedCourse
+            ? `
+        <div class="course-preview-card">
+          <div class="course-card-thumb">
+            ${thumbHtml}
+            <span class="course-card-cat-badge">${categoryLabel}</span>
+            <span class="course-card-badge">${holesLabel}</span>
+          </div>
+          <div class="course-card-body">
+            <strong>${escapeHtml(selectedCourse.name)}</strong>
+            <div class="muted small course-card-desc">${escapeHtml(selectedCourse.description)}</div>
+          </div>
+        </div>
+        `
+            : ''
+        }
         <button class="primary-btn" data-action="start-solo">Launch Selected Course</button>
       </div>
     `;
@@ -1128,6 +1155,30 @@ export class DomUiController {
         <div class="divider"></div>
 
         <h3 class="section-heading">Course & Room Rules${room.isHost ? '' : ' (Host Only)'}</h3>
+        ${(() => {
+          const selectedId =
+            room.course?.courseId ?? state.courses[0]?.id ?? '';
+          const matchedCourse = state.courses.find((c) => c.id === selectedId);
+          const previewName =
+            room.course?.courseName ?? matchedCourse?.name ?? 'Course';
+          const previewHoles =
+            room.course?.holeCount ?? matchedCourse?.holeCount ?? 1;
+          const previewThumb = matchedCourse?.thumbnailUrl;
+          const thumbHtml = previewThumb
+            ? `<img class="course-card-img" src="${escapeHtml(previewThumb)}" alt="${escapeHtml(previewName)} preview" loading="lazy" />`
+            : `<div class="course-card-thumb-fallback" aria-hidden="true">⛳</div>`;
+          return `
+            <div class="room-course-preview">
+              <div class="course-card-thumb">
+                ${thumbHtml}
+                <div class="room-course-preview-overlay">
+                  <strong>${escapeHtml(previewName)}</strong>
+                  <span class="course-card-badge">${previewHoles} hole${previewHoles === 1 ? '' : 's'}</span>
+                </div>
+              </div>
+            </div>
+          `;
+        })()}
         <select id="active-room-course" class="select-input" ${room.isHost ? '' : 'disabled'}>
           ${
             room.course &&
@@ -1135,27 +1186,10 @@ export class DomUiController {
               ? `<option value="${escapeHtml(room.course.courseId)}" selected>${escapeHtml(room.course.courseName)} (${room.course.holeCount} ${room.course.holeCount === 1 ? 'hole' : 'holes'} • Shared)</option>`
               : ''
           }
-          ${(
-            [
-              ['Official', 'official'],
-              ['Featured', 'featured'],
-              ['Custom', 'custom'],
-            ] as const
-          )
-            .map(([label, cat]) => {
-              const items = state.courses.filter((c) => c.category === cat);
-              if (items.length === 0) return '';
-              const selectedId =
-                room.course?.courseId ?? state.courses[0]?.id ?? '';
-              const opts = items
-                .map(
-                  (c) =>
-                    `<option value="${escapeHtml(c.id)}" ${selectedId === c.id ? 'selected' : ''}>${escapeHtml(c.name)} (${c.holeCount} ${c.holeCount === 1 ? 'hole' : 'holes'})</option>`
-                )
-                .join('');
-              return `<optgroup label="${label}">${opts}</optgroup>`;
-            })
-            .join('')}
+          ${this.renderCourseSelectOptions(
+            state.courses,
+            room.course?.courseId ?? state.courses[0]?.id ?? ''
+          )}
         </select>
         ${this.renderSaveRoomCourseButton(state)}
         <div class="two-col">
@@ -1642,6 +1676,20 @@ export class DomUiController {
       case 'start-practice-putt':
         handlers.enterPracticePutting?.();
         return;
+      case 'solo-course-prev':
+      case 'solo-course-next': {
+        const list = state.courses;
+        if (list.length > 0) {
+          const curIdx = Math.max(
+            0,
+            list.findIndex((c) => c.id === state.selectedSoloCourseId)
+          );
+          const step = action === 'solo-course-next' ? 1 : -1;
+          const next = list[(curIdx + step + list.length) % list.length];
+          if (next) this.store.setSelectedSoloCourse(next.id);
+        }
+        break;
+      }
       case 'start-solo':
         handlers.startSoloCourse?.(this.store.getState().selectedSoloCourseId);
         return;
@@ -1859,6 +1907,9 @@ export class DomUiController {
     }
 
     switch (el.id) {
+      case 'solo-course-select':
+        this.store.setSelectedSoloCourse((el as HTMLSelectElement).value);
+        return;
       case 'create-room-vis':
         this.roomVisibilityDraft = (el as HTMLSelectElement)
           .value as RoomVisibility;

@@ -130,10 +130,17 @@ export function renderDesignerLibraryTab(state: AppUiState): string {
       : saved
           .map(
             (c) => `
-          <div class="room-row">
-            <div>
-              <strong>${esc(c.name)}</strong>
-              <div class="muted small">${c.holeCount} hole${c.holeCount === 1 ? '' : 's'} • ${esc(c.description || 'Custom course')}</div>
+          <div class="room-row designer-saved-row">
+            <div class="designer-saved-main">
+              ${
+                c.thumbnailUrl
+                  ? `<img class="designer-course-thumb" src="${esc(c.thumbnailUrl)}" alt="${esc(c.name)} preview" loading="lazy" />`
+                  : `<div class="designer-course-thumb designer-course-thumb-fallback" aria-hidden="true">⛳</div>`
+              }
+              <div>
+                <strong>${esc(c.name)}</strong>
+                <div class="muted small">${c.holeCount} hole${c.holeCount === 1 ? '' : 's'} • ${esc(c.description || 'Custom course')}</div>
+              </div>
             </div>
             <div class="inline-actions">
               <button class="secondary-btn" data-des-open="${esc(c.id)}">Edit</button>

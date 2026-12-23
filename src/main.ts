@@ -18,17 +18,21 @@ import {
   type CompiledHole,
 } from './course/compiler.ts';
 import {
+  resolveFeaturedHoleIndex,
   resolveHoleViewpoint,
   validateCourseDefinition,
   type CourseDefinition,
 } from './course/schema.ts';
 import {
   computeCourseHash,
+  computeCourseThumbnailHash,
   createNewCustomCourse,
   deleteSavedCustomCourse,
+  loadCustomCourseThumbnail,
   loadSavedCustomCourse,
   parseCourseJson,
   saveCustomCourse,
+  saveCustomCourseThumbnail,
   serializeCourseJson,
 } from './course/storage.ts';
 import {
@@ -103,6 +107,7 @@ import {
   stepCameraOcclusion,
 } from './scene/camera-occlusion.ts';
 import { CameraRigController, type WorldPose } from './scene/camera-rig.ts';
+import { captureLoadedSceneThumbnail } from './scene/course-thumbnail.ts';
 import { PutterVisual } from './scene/putter-visual.ts';
 import { RemoteBallManager } from './scene/remote-balls.ts';
 import { WaterEffectsManager } from './scene/water-effects.ts';
@@ -257,6 +262,14 @@ async function boot(): Promise<void> {
   // Active hole / physics / match runtime state
   let activeCourse: CourseDefinition = clubhouseCourse;
   let activeHoleIndex = -1; // -1 = Clubhouse practice green, 0..N-1 = course hole
+  let mountedHoleIndex = -1; // Actual 0-based hole index currently loaded in scene (-1 = Clubhouse)
+  const thumbnailHiddenObjects: THREE.Object3D[] = [
+    ballVisual.group,
+    remoteBalls.group,
+    putterVisual.group,
+    designerGizmos.group,
+    xrPutter.heldBallMesh,
+  ];
   let activeHole: CompiledHole = compileHole(
     clubhouseCourse.holes[0],
     clubhouseCourse.environment.terrainColor,
@@ -1686,6 +1699,7 @@ async function boot(): Promise<void> {
     remoteBalls.clear();
 
     activeCourse = course;
+    mountedHoleIndex = isClubhouse ? -1 : holeIndex;
     activeHoleIndex =
       options.customHoleIndexTag !== undefined
         ? options.customHoleIndexTag
@@ -1781,6 +1795,51 @@ async function boot(): Promise<void> {
       placingBall: false,
       walkPutting: false,
     });
+
+    // If we just mounted the featured hole of a saved custom course anyway (not mid-drag)
+    // and its cached thumbnail is missing or outdated, capture it straight from the loaded scene.
+    if (
+      !isClubhouse &&
+      !options.deferPhysics &&
+      holeIndex === resolveFeaturedHoleIndex(course) &&
+      store.getState().designer.savedCourses.some((c) => c.id === course.id)
+    ) {
+      if (captureLoadedFeaturedThumbnailIfMatches(course)) {
+        store.refreshSavedCourses();
+      }
+    }
+  };
+
+  /**
+   * Captures a custom course's featured-hole screenshot ONLY when that featured
+   * hole is already loaded in the live scene AND the featured hole/environment
+   * has actually changed since the last cached screenshot (never loads a course
+   * just to screenshot it, and never re-renders on unchanged saves).
+   */
+  const captureLoadedFeaturedThumbnailIfMatches = (
+    course: CourseDefinition
+  ): boolean => {
+    const featuredIdx = resolveFeaturedHoleIndex(course);
+    if (activeCourse.id !== course.id || mountedHoleIndex !== featuredIdx) {
+      return false;
+    }
+    const hole = course.holes[featuredIdx];
+    if (!hole) return false;
+    const thumbHash = computeCourseThumbnailHash(course);
+    const cached = loadCustomCourseThumbnail(course.id);
+    if (cached && cached.hash === thumbHash) {
+      return false;
+    }
+    const dataUrl = captureLoadedSceneThumbnail(
+      sceneRenderer.renderer,
+      sceneRenderer.scene,
+      hole,
+      activeHole.bounds,
+      thumbnailHiddenObjects
+    );
+    if (!dataUrl) return false;
+    saveCustomCourseThumbnail(course.id, thumbHash, dataUrl);
+    return true;
   };
 
   // --- Course Designer Live Mount, Quality Check & Collaborative Sync ---
@@ -2079,6 +2138,16 @@ async function boot(): Promise<void> {
   const vrScorecard = new VrScorecardPanel(store);
   vrScorecard.attachXrControllers(sceneRenderer.renderer);
   sceneRenderer.scene.add(vrScorecard.group);
+
+  thumbnailHiddenObjects.push(
+    avatarManager.group,
+    localShadowCaster.group,
+    vrBoard.mesh,
+    vrWristMenu.group,
+    vrWristMenu.getLaserLine(),
+    vrWristMenu.turnBannerGroup,
+    vrScorecard.group
+  );
 
   // Free Practice Ball Placement & Course Designer 3D Viewport Interaction
   const getCanvasNdc = (e: PointerEvent): [number, number] => {
@@ -3482,6 +3551,7 @@ async function boot(): Promise<void> {
         return;
       }
       saveCustomCourse(payload);
+      captureLoadedFeaturedThumbnailIfMatches(payload);
       store.refreshSavedCourses();
       store.setStatusBanner({
         kind: 'success',
@@ -3865,6 +3935,7 @@ async function boot(): Promise<void> {
     designerSaveCourse() {
       const course = designerEngine.getCourse();
       saveCustomCourse(course);
+      captureLoadedFeaturedThumbnailIfMatches(course);
       store.refreshSavedCourses();
       store.setStatusBanner({
         kind: 'success',
@@ -4231,6 +4302,7 @@ async function boot(): Promise<void> {
         return;
       }
       saveCustomCourse(course);
+      captureLoadedFeaturedThumbnailIfMatches(course);
       store.refreshSavedCourses();
       designerGizmos.rebuild(null, null, 'select', false);
       cameraRig.setDesignerOrbitMode(false);

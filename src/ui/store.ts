@@ -41,6 +41,7 @@ import type {
   WeatherEffectKind,
 } from '../course/schema.ts';
 import {
+  getCustomCourseThumbnailUrl,
   listSavedCustomCourses,
   type SavedCourseSummary,
 } from '../course/storage.ts';
@@ -120,6 +121,7 @@ export interface CourseCatalogItem {
   holeCount: number;
   source: 'builtin' | 'custom';
   category: CourseCategory;
+  thumbnailUrl?: string;
 }
 
 export interface ActiveRoomUiState {
@@ -322,6 +324,7 @@ export const BUILTIN_COURSE_CATALOG: CourseCatalogItem[] = BUILTIN_COURSES.map(
     holeCount: c.holeCount,
     source: c.source,
     category: c.category,
+    ...(c.thumbnailUrl ? { thumbnailUrl: c.thumbnailUrl } : {}),
   })
 );
 
@@ -415,7 +418,10 @@ export class AppStore {
     storage?: StorageLike | null
   ) {
     this.storage = storage;
-    const savedCourses = listSavedCustomCourses(storage);
+    const savedCourses = listSavedCustomCourses(storage).map((c) => {
+      const thumbnailUrl = getCustomCourseThumbnailUrl(c.id, storage);
+      return thumbnailUrl ? { ...c, thumbnailUrl } : c;
+    });
     const mergedCourses: CourseCatalogItem[] = [
       ...BUILTIN_COURSE_CATALOG,
       ...savedCourses.map((c) => ({
@@ -425,6 +431,7 @@ export class AppStore {
         holeCount: c.holeCount,
         source: 'custom' as const,
         category: 'custom' as const,
+        ...(c.thumbnailUrl ? { thumbnailUrl: c.thumbnailUrl } : {}),
       })),
     ];
 
@@ -682,7 +689,10 @@ export class AppStore {
   }
 
   refreshSavedCourses(): SavedCourseSummary[] {
-    const savedCourses = listSavedCustomCourses(this.storage);
+    const savedCourses = listSavedCustomCourses(this.storage).map((c) => {
+      const thumbnailUrl = getCustomCourseThumbnailUrl(c.id, this.storage);
+      return thumbnailUrl ? { ...c, thumbnailUrl } : c;
+    });
     const mergedCourses: CourseCatalogItem[] = [
       ...BUILTIN_COURSE_CATALOG,
       ...savedCourses.map((c) => ({
@@ -692,6 +702,7 @@ export class AppStore {
         holeCount: c.holeCount,
         source: 'custom' as const,
         category: 'custom' as const,
+        ...(c.thumbnailUrl ? { thumbnailUrl: c.thumbnailUrl } : {}),
       })),
     ];
     this.setState({

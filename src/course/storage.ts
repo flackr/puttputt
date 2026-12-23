@@ -1,6 +1,7 @@
 import type { StorageLike } from '../core/settings.ts';
 import {
   COURSE_SCHEMA_VERSION,
+  resolveFeaturedHoleIndex,
   validateCourseDefinition,
   type CourseDefinition,
   type CourseThemeId,
@@ -10,6 +11,7 @@ import {
 
 const CUSTOM_INDEX_KEY = 'puttputt:courses:v1:index';
 const CUSTOM_COURSE_PREFIX = 'puttputt:courses:v1:course:';
+const CUSTOM_THUMB_PREFIX = 'puttputt:courses:v1:thumb:';
 const DESIGNER_DRAFT_KEY = 'puttputt:designer:v1:draft';
 
 export const COURSE_THEMES: Record<
@@ -115,7 +117,13 @@ export interface SavedCourseSummary {
   holeCount: number;
   updatedAt: number;
   courseHash?: string;
+  thumbnailUrl?: string;
   source: 'custom';
+}
+
+export interface CachedCourseThumbnail {
+  hash: string;
+  dataUrl: string;
 }
 
 function getStorage(storage?: StorageLike | null): StorageLike | null {
@@ -233,6 +241,28 @@ export function computeCourseHash(course: CourseDefinition): string {
     hash = Math.imul(hash, 0x01000193);
   }
   return `h${(hash >>> 0).toString(16).padStart(8, '0')}`;
+}
+
+/**
+ * Computes a deterministic hash strictly of the featured hole, featured hole
+ * index, theme, and environment so cached custom course thumbnails are ONLY
+ * regenerated when the featured hole's visual output could actually change.
+ */
+export function computeCourseThumbnailHash(course: CourseDefinition): string {
+  const featuredIdx = resolveFeaturedHoleIndex(course);
+  const featuredHole = course.holes[featuredIdx] ?? null;
+  const str = JSON.stringify({
+    featuredHoleIndex: featuredIdx,
+    theme: course.theme,
+    environment: course.environment,
+    featuredHole,
+  });
+  let hash = 0x811c9dc5;
+  for (let i = 0; i < str.length; i++) {
+    hash ^= str.charCodeAt(i);
+    hash = Math.imul(hash, 0x01000193);
+  }
+  return `t${(hash >>> 0).toString(16).padStart(8, '0')}`;
 }
 
 export function estimateCoursePayloadBytes(course: CourseDefinition): number {
@@ -353,12 +383,61 @@ export function deleteSavedCustomCourse(
     store.setItem(CUSTOM_INDEX_KEY, JSON.stringify(index));
     if (typeof localStorage !== 'undefined' && store === localStorage) {
       localStorage.removeItem(`${CUSTOM_COURSE_PREFIX}${id}`);
+      localStorage.removeItem(`${CUSTOM_THUMB_PREFIX}${id}`);
     } else {
       store.setItem(`${CUSTOM_COURSE_PREFIX}${id}`, '');
+      store.setItem(`${CUSTOM_THUMB_PREFIX}${id}`, '');
     }
   } catch {
     // Ignore storage errors
   }
+}
+
+export function saveCustomCourseThumbnail(
+  id: string,
+  courseHash: string,
+  dataUrl: string,
+  storage?: StorageLike | null
+): void {
+  const store = getStorage(storage);
+  if (!store || !dataUrl) return;
+  try {
+    const payload: CachedCourseThumbnail = { hash: courseHash, dataUrl };
+    store.setItem(`${CUSTOM_THUMB_PREFIX}${id}`, JSON.stringify(payload));
+  } catch {
+    // Ignore storage quota errors
+  }
+}
+
+export function loadCustomCourseThumbnail(
+  id: string,
+  storage?: StorageLike | null
+): CachedCourseThumbnail | null {
+  const store = getStorage(storage);
+  if (!store) return null;
+  try {
+    const raw = store.getItem(`${CUSTOM_THUMB_PREFIX}${id}`);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw) as Partial<CachedCourseThumbnail>;
+    if (
+      parsed &&
+      typeof parsed.hash === 'string' &&
+      typeof parsed.dataUrl === 'string' &&
+      parsed.dataUrl.startsWith('data:image/')
+    ) {
+      return { hash: parsed.hash, dataUrl: parsed.dataUrl };
+    }
+    return null;
+  } catch {
+    return null;
+  }
+}
+
+export function getCustomCourseThumbnailUrl(
+  id: string,
+  storage?: StorageLike | null
+): string | undefined {
+  return loadCustomCourseThumbnail(id, storage)?.dataUrl;
 }
 
 export function saveDesignerDraft(

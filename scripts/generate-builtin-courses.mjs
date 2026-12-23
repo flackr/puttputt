@@ -7,6 +7,11 @@ const __dirname = path.dirname(__filename);
 const REPO_ROOT = path.resolve(__dirname, '..');
 
 export const DEFAULT_COURSES_DIR = path.join(REPO_ROOT, 'courses');
+export const DEFAULT_SCREENSHOTS_DIR = path.join(
+  REPO_ROOT,
+  'public',
+  'course-screenshots'
+);
 export const DEFAULT_OUT_FILE = path.join(
   REPO_ROOT,
   'src',
@@ -74,7 +79,21 @@ function readAndNormalizeCourseFile(fullPath, displayName, fallbackPrefix) {
  */
 export function generateBuiltinCourses(options = {}) {
   const coursesDir = options.coursesDir ?? DEFAULT_COURSES_DIR;
+  const screenshotsDir = options.screenshotsDir ?? DEFAULT_SCREENSHOTS_DIR;
   const outFile = options.outFile ?? DEFAULT_OUT_FILE;
+
+  let screenshotManifest = {};
+  const manifestPath = path.join(screenshotsDir, 'manifest.json');
+  if (fs.existsSync(manifestPath)) {
+    try {
+      const parsed = JSON.parse(fs.readFileSync(manifestPath, 'utf8'));
+      if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+        screenshotManifest = parsed;
+      }
+    } catch {
+      // Ignore malformed screenshot manifest
+    }
+  }
 
   const discoveredFiles = [];
   const entries = [];
@@ -130,7 +149,20 @@ export function generateBuiltinCourses(options = {}) {
       }
       seenIds.add(normalized.id);
       countsByCategory[category]++;
-      entries.push({ category, course: normalized });
+      const shotEntry = screenshotManifest[normalized.id];
+      const shotFile =
+        shotEntry && typeof shotEntry.file === 'string'
+          ? shotEntry.file
+          : `${normalized.id}.jpg`;
+      const shotVer =
+        shotEntry && typeof shotEntry.hash === 'string'
+          ? `?v=${shotEntry.hash.slice(0, 8)}`
+          : '';
+      entries.push({
+        category,
+        thumbnailUrl: `./course-screenshots/${shotFile}${shotVer}`,
+        course: normalized,
+      });
     }
   }
 
@@ -149,6 +181,7 @@ export type BuiltinCourseCategory = 'official' | 'featured';
 
 export interface GeneratedBuiltinCourseEntry {
   category: BuiltinCourseCategory;
+  thumbnailUrl?: string;
   course: CourseDefinition;
 }
 

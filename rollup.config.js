@@ -6,13 +6,24 @@ import {
   DEFAULT_COURSES_DIR,
   generateBuiltinCourses,
 } from './scripts/generate-builtin-courses.mjs';
+import {
+  DEFAULT_SCREENSHOTS_DIR,
+  verifyBuiltinCourseScreenshots,
+} from './scripts/generate-course-screenshots.mjs';
 
 function builtinCoursesPlugin() {
   return {
     name: 'puttputt-builtin-courses',
     buildStart() {
       const result = generateBuiltinCourses();
+      const { stale } = verifyBuiltinCourseScreenshots();
+      if (stale.length > 0) {
+        console.warn(
+          `[screenshots] Warning: ${stale.map((s) => s.id).join(', ')} changed since last screenshot — run "npm run screenshots" to update.`
+        );
+      }
       this.addWatchFile(DEFAULT_COURSES_DIR);
+      this.addWatchFile(DEFAULT_SCREENSHOTS_DIR);
       for (const file of result.files) {
         this.addWatchFile(file);
       }
@@ -41,6 +52,7 @@ export default [
           { src: 'public/sw.js', dest: 'dist' },
           { src: 'public/css/style.css', dest: 'dist/css' },
           { src: 'public/icons/*', dest: 'dist/icons' },
+          { src: 'public/course-screenshots/*', dest: 'dist/course-screenshots' },
         ],
       }),
     ],

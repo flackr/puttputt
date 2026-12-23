@@ -19,7 +19,10 @@ import type {
   VoicePeerState,
 } from '../../src/multiplayer/lobby-types.ts';
 import { SpatialVoiceController } from '../../src/multiplayer/spatial-voice.ts';
-import { RoomStateSync } from '../../src/multiplayer/state-sync.ts';
+import {
+  resolveNextHostClientId,
+  RoomStateSync,
+} from '../../src/multiplayer/state-sync.ts';
 import { BALL_RADIUS } from '../../src/physics/constants.ts';
 
 function createMockSharedState(): RoomSharedStateLike {
@@ -967,5 +970,102 @@ describe('Lobby client, room state sync & 3D spatial voice', () => {
 
     bobSync.dispose();
     sync.dispose();
+  });
+
+  it('tracks session host separately from Lobby broadcaster, enforces host-only config, and supports explicit & departure transfer', async () => {
+    // 1. Pure deterministic host resolver preserves connected host and fails over cleanly when departed
+    expect(
+      resolveNextHostClientId('alice', ['alice', 'bob'], 'bob')
+    ).toBe('alice');
+    expect(
+      resolveNextHostClientId('alice', ['bob', 'carol'], 'carol')
+    ).toBe('carol');
+    expect(resolveNextHostClientId('alice', ['carol', 'bob'])).toBe('bob');
+
+    // 2. Alice creates room as host; Bob joins and becomes Lobby broadcaster (better connection)
+    const { room: aliceRoom } = createMockRoom();
+    const broadcasterListeners: Array<(cid: string) => void> = [];
+    let connectedPeers: Array<{ clientId: string; userId: number; alias?: string }> = [
+      { clientId: 'client-alice', userId: 1, alias: 'Alice' },
+    ];
+    const aliceSync = new RoomStateSync(aliceRoom);
+    await aliceSync.waitUntilReady();
+    aliceSync.publishLocalPlayer({
+      alias: 'Alice',
+      ballColor: '#ffffff',
+      avatarColor: '#38bdf8',
+      handedness: 'right',
+      platform: 'desktop',
+      ready: true,
+      voiceJoined: false,
+    });
+
+    const bobRoom: LobbyRoomLike = {
+      ...aliceRoom,
+      clientId: 'client-bob',
+      userId: 2,
+      isBroadcaster: true,
+      defineState: undefined,
+      getPeers: () => connectedPeers,
+      onBroadcasterChange: (cb) => {
+        broadcasterListeners.push(cb);
+        return () => {};
+      },
+    };
+    const bobSync = new RoomStateSync(bobRoom);
+    await bobSync.waitUntilReady();
+    bobSync.publishLocalPlayer({
+      alias: 'Bob',
+      ballColor: '#ef4444',
+      avatarColor: '#f59e0b',
+      handedness: 'right',
+      platform: 'desktop',
+      ready: true,
+      voiceJoined: false,
+    });
+
+    // Broadcaster migrates to Bob while Alice is still connected -> Alice MUST remain host!
+    for (const cb of broadcasterListeners) cb('client-bob');
+    expect(bobSync.getSnapshot().config.hostClientId).toBe('client-alice');
+    expect(bobSync.getSnapshot().isBroadcaster).toBe(true);
+    expect(bobSync.getSnapshot().isHost).toBe(false);
+    expect(aliceSync.getSnapshot().isHost).toBe(true);
+
+    // Non-host Bob cannot change room rules or select course even though he is broadcaster!
+    await bobSync.updateConfig({ mode: 'turn_based', ballCollisions: true });
+    await bobSync.selectCourse({
+      source: 'builtin',
+      courseId: 'alpine-peaks',
+      courseName: 'Alpine Peaks',
+      holeCount: 9,
+    });
+    expect(bobSync.getSnapshot().config.mode).toBe('simultaneous');
+    expect(bobSync.getSnapshot().config.ballCollisions).toBe(false);
+    expect(bobSync.getSnapshot().course).toBeNull();
+
+    // Host Alice CAN update rules and explicitly transfer host to Bob
+    await aliceSync.updateConfig({ mode: 'turn_based', ballCollisions: true });
+    expect(bobSync.getSnapshot().config.mode).toBe('turn_based');
+    expect(bobSync.getSnapshot().config.ballCollisions).toBe(true);
+
+    const transferred = await aliceSync.transferHost('client-bob');
+    expect(transferred).toBe(true);
+    expect(bobSync.getSnapshot().config.hostClientId).toBe('client-bob');
+    expect(bobSync.getSnapshot().isHost).toBe(true);
+    expect(aliceSync.getSnapshot().isHost).toBe(false);
+
+    // Now Bob (host) can change rules, and when Bob transfers back & Alice departs, Bob auto-becomes host!
+    await bobSync.updateConfig({ scoringMode: 'ranked' });
+    expect(aliceSync.getSnapshot().config.scoringMode).toBe('ranked');
+
+    await bobSync.transferHost('client-alice');
+    expect(bobSync.getSnapshot().isHost).toBe(false);
+    connectedPeers = []; // Alice disconnected!
+    bobSync.ensureHostPresent('client-alice');
+    expect(bobSync.getSnapshot().config.hostClientId).toBe('client-bob');
+    expect(bobSync.getSnapshot().isHost).toBe(true);
+
+    bobSync.dispose();
+    aliceSync.dispose();
   });
 });

@@ -128,6 +128,7 @@ export interface ActiveRoomUiState {
   code: string | null;
   visibility: RoomVisibility;
   isBroadcaster: boolean;
+  isHost: boolean;
   localClientId: string;
   config: RoomMatchConfig;
   course: RoomSelectedCourse | null;
@@ -185,6 +186,7 @@ export interface UiActionHandlers {
   joinRoom(target: { roomId?: number; code?: string }): Promise<void>;
   leaveRoom(): Promise<void>;
   updateRoomConfig(partial: Partial<RoomMatchConfig>): Promise<void>;
+  transferHost(targetClientId: string): Promise<void>;
   selectRoomCourse(courseId: string): Promise<void>;
   saveActiveRoomCourse(): void;
   startSoloCourse(courseId: string): void;
@@ -356,7 +358,7 @@ export function willReturnToClubhouseLeaveRoom(state: AppUiState): boolean {
   return (
     state.match.isMultiplayer &&
     state.match.phase !== 'clubhouse' &&
-    !state.activeRoom?.isBroadcaster &&
+    !state.activeRoom?.isHost &&
     (state.activeRoom?.players.length ?? 0) > 1
   );
 }
@@ -548,6 +550,7 @@ export class AppStore {
     code: string | null;
     visibility: RoomVisibility;
     isBroadcaster: boolean;
+    isHost?: boolean;
     localClientId: string;
   } | null): void {
     if (!meta) {
@@ -557,10 +560,15 @@ export class AppStore {
       });
       return;
     }
+    const isHost = meta.isHost ?? meta.isBroadcaster;
     this.setState({
       activeRoom: {
         ...meta,
-        config: { ...DEFAULT_ROOM_CONFIG, hostClientId: meta.localClientId },
+        isHost,
+        config: {
+          ...DEFAULT_ROOM_CONFIG,
+          hostClientId: isHost ? meta.localClientId : '',
+        },
         course: null,
         match: { ...DEFAULT_MATCH_STATE },
         designer: null,
@@ -574,10 +582,17 @@ export class AppStore {
     const players = Object.values(snapshot.players).sort((a, b) =>
       a.alias.localeCompare(b.alias)
     );
+    const isHost =
+      typeof snapshot.isHost === 'boolean'
+        ? snapshot.isHost
+        : snapshot.config.hostClientId
+          ? snapshot.config.hostClientId === snapshot.localClientId
+          : snapshot.isBroadcaster;
     this.setState({
       activeRoom: {
         ...this.state.activeRoom,
         isBroadcaster: snapshot.isBroadcaster,
+        isHost,
         localClientId: snapshot.localClientId,
         config: snapshot.config,
         course: snapshot.course,

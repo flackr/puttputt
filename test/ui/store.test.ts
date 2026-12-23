@@ -96,6 +96,7 @@ describe('Shared AppStore for 2D DOM & 3D VR panels', () => {
       players: {},
       poses: {},
       isBroadcaster: false,
+      isHost: false,
       localClientId: 'alice',
     });
 
@@ -130,6 +131,7 @@ describe('Shared AppStore for 2D DOM & 3D VR panels', () => {
       players: {},
       poses: {},
       isBroadcaster: false,
+      isHost: false,
       localClientId: 'alice',
     });
     expect(getRoomCourseSaveStatus(store.getState())).toBe('outdated');
@@ -171,32 +173,16 @@ describe('Shared AppStore for 2D DOM & 3D VR panels', () => {
       return players;
     };
 
-    // Non-host in an active 2-player match -> will leave room!
+    // Non-host in an active 2-player match (even if Lobby promoted them to broadcaster!) -> will leave room!
     store.setActiveRoomMeta({
       id: 9,
       name: 'Friends',
       code: 'ABCD',
       visibility: 'public',
-      isBroadcaster: false,
+      isBroadcaster: true,
+      isHost: false,
       localClientId: 'guest-1',
     });
-    store.applyRoomSnapshot({
-      config: { ...DEFAULT_ROOM_CONFIG, hostClientId: 'host' },
-      course: null,
-      match: { ...DEFAULT_MATCH_STATE, phase: 'playing', holeIndex: 0 },
-      designer: null,
-      scores: {},
-      committedBalls: {},
-      puttEvents: {},
-      players: makePlayers(2),
-      poses: {},
-      isBroadcaster: false,
-      localClientId: 'guest-1',
-    });
-    store.updateMatch({ isMultiplayer: true, phase: 'playing' });
-    expect(willReturnToClubhouseLeaveRoom(store.getState())).toBe(true);
-
-    // Host in an active 2-player match -> returns everyone to Clubhouse (does not leave)
     store.applyRoomSnapshot({
       config: { ...DEFAULT_ROOM_CONFIG, hostClientId: 'host' },
       course: null,
@@ -208,6 +194,25 @@ describe('Shared AppStore for 2D DOM & 3D VR panels', () => {
       players: makePlayers(2),
       poses: {},
       isBroadcaster: true,
+      isHost: false,
+      localClientId: 'guest-1',
+    });
+    store.updateMatch({ isMultiplayer: true, phase: 'playing' });
+    expect(willReturnToClubhouseLeaveRoom(store.getState())).toBe(true);
+
+    // Host in an active 2-player match (even if NOT broadcaster!) -> returns everyone to Clubhouse
+    store.applyRoomSnapshot({
+      config: { ...DEFAULT_ROOM_CONFIG, hostClientId: 'host' },
+      course: null,
+      match: { ...DEFAULT_MATCH_STATE, phase: 'playing', holeIndex: 0 },
+      designer: null,
+      scores: {},
+      committedBalls: {},
+      puttEvents: {},
+      players: makePlayers(2),
+      poses: {},
+      isBroadcaster: false,
+      isHost: true,
       localClientId: 'host',
     });
     expect(willReturnToClubhouseLeaveRoom(store.getState())).toBe(false);

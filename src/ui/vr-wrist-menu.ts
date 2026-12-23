@@ -91,6 +91,8 @@ export class VrWristMenu {
   private readonly wristTexture: THREE.CanvasTexture;
 
   private readonly laserLine: THREE.Line;
+  private readonly turnBannerCanvas: HTMLCanvasElement;
+  private readonly turnBannerCtx: CanvasRenderingContext2D | null;
   private readonly turnBannerTexture: THREE.CanvasTexture;
   private turnBannerRemainingSec = 0;
   private readonly raycaster = new THREE.Raycaster();
@@ -207,29 +209,16 @@ export class VrWristMenu {
     this.laserLine.visible = false;
     this.laserLine.renderOrder = 30;
 
-    // 4. Floating 3D VR "⛳ YOUR TURN!" gaze banner
-    const bannerCanvas = document.createElement('canvas');
-    bannerCanvas.width = 512;
-    bannerCanvas.height = 128;
-    const bCtx = bannerCanvas.getContext('2d');
-    if (bCtx) {
-      drawRoundRect(bCtx, 8, 8, 496, 112, 24);
-      bCtx.fillStyle = 'rgba(15, 23, 42, 0.94)';
-      bCtx.fill();
-      bCtx.lineWidth = 4;
-      bCtx.strokeStyle = '#4ade80';
-      bCtx.stroke();
-
-      bCtx.fillStyle = '#4ade80';
-      bCtx.font = 'bold 54px system-ui, -apple-system, sans-serif';
-      bCtx.textAlign = 'center';
-      bCtx.textBaseline = 'middle';
-      bCtx.fillText('⛳ YOUR TURN!', 256, 66);
-    }
-    this.turnBannerTexture = new THREE.CanvasTexture(bannerCanvas);
+    // 4. Floating 3D VR gaze notification banner (turn start, host transfer, etc.)
+    this.turnBannerCanvas = document.createElement('canvas');
+    this.turnBannerCanvas.width = 512;
+    this.turnBannerCanvas.height = 128;
+    this.turnBannerCtx = this.turnBannerCanvas.getContext('2d');
+    this.turnBannerTexture = new THREE.CanvasTexture(this.turnBannerCanvas);
     this.turnBannerTexture.colorSpace = THREE.SRGBColorSpace;
     this.turnBannerTexture.generateMipmaps = false;
     this.turnBannerTexture.minFilter = THREE.LinearFilter;
+    this.drawTurnBanner('⛳ YOUR TURN!', '#4ade80');
     const bannerMesh = new THREE.Mesh(
       new THREE.PlaneGeometry(0.74, 0.185),
       new THREE.MeshBasicMaterial({
@@ -262,11 +251,36 @@ export class VrWristMenu {
     return this.menuOpen && this.pointerOverMenu;
   }
 
-  showTurnNotification(durationSec = 3.2): void {
+  private drawTurnBanner(text: string, accent: string): void {
+    const bCtx = this.turnBannerCtx;
+    if (!bCtx) return;
+    bCtx.clearRect(0, 0, 512, 128);
+    drawRoundRect(bCtx, 8, 8, 496, 112, 24);
+    bCtx.fillStyle = 'rgba(15, 23, 42, 0.94)';
+    bCtx.fill();
+    bCtx.lineWidth = 4;
+    bCtx.strokeStyle = accent;
+    bCtx.stroke();
+
+    bCtx.fillStyle = accent;
+    const fontSize = text.length > 22 ? 32 : text.length > 16 ? 40 : 52;
+    bCtx.font = `bold ${fontSize}px system-ui, -apple-system, sans-serif`;
+    bCtx.textAlign = 'center';
+    bCtx.textBaseline = 'middle';
+    bCtx.fillText(text.slice(0, 32), 256, 66);
+    this.turnBannerTexture.needsUpdate = true;
+  }
+
+  showNotification(text: string, accent = '#38bdf8', durationSec = 3.6): void {
+    this.drawTurnBanner(text, accent);
     this.turnBannerRemainingSec = Math.max(
       this.turnBannerRemainingSec,
       durationSec
     );
+  }
+
+  showTurnNotification(durationSec = 3.2): void {
+    this.showNotification('⛳ YOUR TURN!', '#4ade80', durationSec);
   }
 
   private placeFloatingMenuInFront(camera: THREE.PerspectiveCamera): void {
@@ -483,7 +497,7 @@ export class VrWristMenu {
       !inClubhouse &&
       m.holeCount > 1 &&
       (!m.isMultiplayer ||
-        Boolean(state.activeRoom?.isBroadcaster) ||
+        Boolean(state.activeRoom?.isHost) ||
         (state.activeRoom?.players.length ?? 0) <= 1);
     const peerCount = state.voice.participants.length;
     const playerCount = state.activeRoom?.players.length ?? 1;
@@ -861,8 +875,23 @@ export class VrWristMenu {
       this.playersPageOffset + pageSize
     );
 
+    const isRoomHost = Boolean(state.activeRoom?.isHost);
     visible.forEach((peer, idx) => {
       const rowY = 184 + idx * 82;
+      if (isRoomHost) {
+        list.push({
+          id: `peer-make-host-${peer.clientId}`,
+          label: '👑 Host',
+          x: 304,
+          y: rowY,
+          w: 116,
+          h: 62,
+          accent: '#eab308',
+          onClick: () => {
+            void h.transferHost?.(peer.clientId);
+          },
+        });
+      }
       list.push(
         {
           id: `peer-vol-down-${peer.clientId}`,
@@ -1378,7 +1407,7 @@ export class VrWristMenu {
       state.settings.voiceVadThreshold.toFixed(3),
       state.settings.voiceMasterVolume.toFixed(2),
       state.settings.shadowQuality,
-      state.activeRoom ? `${state.activeRoom.players.length}:${state.activeRoom.isBroadcaster ? 1 : 0}` : '0',
+      state.activeRoom ? `${state.activeRoom.players.length}:${state.activeRoom.isHost ? 1 : 0}:${state.activeRoom.config.hostClientId}` : '0',
       state.voice.connected ? '1' : '0',
       state.voice.receiveOnly ? '1' : '0',
       state.voice.muted ? '1' : '0',

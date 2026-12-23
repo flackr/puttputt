@@ -489,7 +489,7 @@ async function boot(): Promise<void> {
     ) {
       const canAdvance =
         !stNow.match.isMultiplayer ||
-        Boolean(stNow.activeRoom?.isBroadcaster) ||
+        Boolean(stNow.activeRoom?.isHost) ||
         (stNow.activeRoom?.players.length ?? 0) <= 1;
       if (e.code === 'KeyE' && canAdvance) {
         if (stNow.match.phase === 'hole_summary') {
@@ -1646,6 +1646,7 @@ async function boot(): Promise<void> {
     lastMountedHoleStartedAtMs = 0;
     lastSnapshotMatchId = '';
     lastSnapshotHoleStartedAtMs = 0;
+    lastKnownHostClientId = null;
     auditedDesyncKeys.clear();
     configurePuttSimForActiveHole(holeDef, course);
 
@@ -2008,6 +2009,21 @@ async function boot(): Promise<void> {
     const st = store.getState();
 
     // 0. Track clicks on the 3D Clubhouse Board for Desktop/Mobile players
+    //    (in pointer-locked Walk Mode, clicking left mouse activates whichever
+    //    board button the center crosshair is aimed at!)
+    if (
+      !sceneRenderer.isInXr() &&
+      st.mode === 'clubhouse' &&
+      vrBoard.mesh.visible &&
+      st.putting.walkMode &&
+      !st.putting.walkPutting &&
+      cameraRig.isPointerLocked() &&
+      e.button === 0
+    ) {
+      vrBoard.handleDesktopClick(0, 0, sceneRenderer.camera);
+      boardPointerDownPos = null;
+      return;
+    }
     if (
       !sceneRenderer.isInXr() &&
       st.mode === 'clubhouse' &&
@@ -2215,7 +2231,17 @@ async function boot(): Promise<void> {
           sceneRenderer.camera
         );
         canvas.style.cursor = hovering ? 'pointer' : '';
-      } else if (!sceneRenderer.isInXr() && vrBoard.isHovered()) {
+      } else if (
+        !sceneRenderer.isInXr() &&
+        !(
+          st.mode === 'clubhouse' &&
+          vrBoard.mesh.visible &&
+          st.putting.walkMode &&
+          !st.putting.walkPutting &&
+          cameraRig.isPointerLocked()
+        ) &&
+        vrBoard.isHovered()
+      ) {
         vrBoard.clearDesktopHover();
         canvas.style.cursor = '';
       }
@@ -2332,6 +2358,7 @@ async function boot(): Promise<void> {
     lastMountedHoleStartedAtMs = 0;
     lastSnapshotMatchId = '';
     lastSnapshotHoleStartedAtMs = 0;
+    lastKnownHostClientId = null;
     auditedDesyncKeys.clear();
     designerGizmos.rebuild(null, null, 'select', false);
     cameraRig.setDesignerOrbitMode(false);
@@ -2361,6 +2388,37 @@ async function boot(): Promise<void> {
   const applyMultiplayerSnapshot = (snap: SyncedRoomSnapshot): void => {
     latestRoomSnapshot = snap;
     store.applyRoomSnapshot(snap);
+    // Notify everyone in the room whenever the session host changes (via Make Host or host departure)
+    const nextHostId = snap.config.hostClientId;
+    if (lastKnownHostClientId === null) {
+      if (nextHostId) {
+        lastKnownHostClientId = nextHostId;
+      }
+    } else if (nextHostId && nextHostId !== lastKnownHostClientId) {
+      lastKnownHostClientId = nextHostId;
+      if (nextHostId === snap.localClientId) {
+        store.setStatusBanner({
+          kind: 'success',
+          text: '👑 You are now the room host!',
+        });
+        sfx.playYourTurn();
+        vrWristMenu.showNotification('👑 YOU ARE NOW HOST!', '#facc15', 3.8);
+      } else {
+        const hostAlias = snap.players[nextHostId]?.alias ?? 'Another player';
+        store.setStatusBanner({
+          kind: 'info',
+          text: `👑 ${hostAlias} is now the room host.`,
+        });
+        vrWristMenu.showNotification(
+          `👑 ${hostAlias.slice(0, 14)} IS HOST`,
+          '#38bdf8',
+          3.4
+        );
+      }
+    }
+    if (snap.isBroadcaster) {
+      stateSync?.ensureHostPresent();
+    }
     // Spatial audio mode is strictly a per-player local setting (UserSettings.spatialVoiceMode),
     // never overwritten by room-wide config!
     physics.ballCollisions = Boolean(
@@ -2745,6 +2803,7 @@ async function boot(): Promise<void> {
   let lastMountedHoleStartedAtMs = 0;
   let lastSnapshotMatchId = '';
   let lastSnapshotHoleStartedAtMs = 0;
+  let lastKnownHostClientId: string | null = null;
   let trackedTurnClientId: string | null = null;
   let trackedTurnHoleIndex = -1;
   let activeTurnStartedAtMs = Date.now();
@@ -2778,6 +2837,7 @@ async function boot(): Promise<void> {
     lastMountedHoleStartedAtMs = 0;
     lastSnapshotMatchId = '';
     lastSnapshotHoleStartedAtMs = 0;
+    lastKnownHostClientId = null;
     auditedDesyncKeys.clear();
     puttSim.resetAll();
     if (turnNotifyTimer !== null) {
@@ -2789,7 +2849,10 @@ async function boot(): Promise<void> {
     store.setActiveRoomMeta(null);
   };
 
-  const attachRoom = async (room: LobbyRoomLike): Promise<void> => {
+  const attachRoom = async (
+    room: LobbyRoomLike,
+    isRoomCreator = false
+  ): Promise<void> => {
     cleanupRoomSession();
 
     store.setActiveRoomMeta({
@@ -2798,6 +2861,7 @@ async function boot(): Promise<void> {
       code: room.room.code,
       visibility: room.room.visibility,
       isBroadcaster: room.isBroadcaster,
+      isHost: isRoomCreator,
       localClientId: room.clientId,
     });
 
@@ -2959,8 +3023,9 @@ async function boot(): Promise<void> {
           persistenceMode: 'p2p_only',
           description: `Clubhouse • ${options.mode === 'turn_based' ? 'Turn-Based' : 'Simultaneous'}`,
         });
-        await attachRoom(room);
+        await attachRoom(room, true);
         await stateSync?.updateConfig({
+          hostClientId: room.clientId,
           mode: options.mode,
           scoringMode: options.scoringMode ?? 'strokes',
           ballCollisions: options.ballCollisions,
@@ -2999,6 +3064,13 @@ async function boot(): Promise<void> {
       const wasInMultiMatch =
         store.getState().match.isMultiplayer &&
         store.getState().match.phase !== 'clubhouse';
+      if (stateSync?.getSnapshot().isHost) {
+        try {
+          await stateSync.transferHostBeforeLeaving();
+        } catch {
+          // Ignore if room transport is already closing
+        }
+      }
       cleanupRoomSession();
       await lobby.leaveRoom();
       if (wasInMultiMatch) {
@@ -3009,10 +3081,27 @@ async function boot(): Promise<void> {
     },
 
     async updateRoomConfig(partial) {
+      if (stateSync && !stateSync.getSnapshot().isHost) return;
       await stateSync?.updateConfig(partial);
     },
 
+    async transferHost(targetClientId) {
+      if (!stateSync) return;
+      const snap = stateSync.getSnapshot();
+      if (!snap.isHost) return;
+      const targetAlias = snap.players[targetClientId]?.alias ?? 'Player';
+      const ok = await stateSync.transferHost(targetClientId);
+      if (ok) {
+        lastKnownHostClientId = targetClientId;
+        store.setStatusBanner({
+          kind: 'info',
+          text: `👑 Made ${targetAlias} the room host.`,
+        });
+      }
+    },
+
     async selectRoomCourse(courseId) {
+      if (stateSync && !stateSync.getSnapshot().isHost) return;
       const item = store.getState().courses.find((c) => c.id === courseId);
       if (!item) return;
       if (item.source === 'custom') {
@@ -3105,6 +3194,7 @@ async function boot(): Promise<void> {
         return;
       }
       const snap = stateSync.getSnapshot();
+      if (!snap.isHost) return;
       const selectedId = snap.course?.courseId ?? BUILTIN_COURSES[0].id;
       const course =
         snap.course?.customPayload ??
@@ -3152,6 +3242,9 @@ async function boot(): Promise<void> {
       }
       if (stateSync) {
         const snap = stateSync.getSnapshot();
+        const canAdvance =
+          snap.isHost || Object.keys(snap.players).length <= 1;
+        if (!canAdvance) return;
         const course = resolveCourseForRoom(snap);
         const nextIdx = snap.match.holeIndex + 1;
         if (nextIdx >= course.holes.length) {
@@ -3182,7 +3275,7 @@ async function boot(): Promise<void> {
       if (stateSync) {
         const snap = stateSync.getSnapshot();
         const canJump =
-          snap.isBroadcaster || Object.keys(snap.players).length <= 1;
+          snap.isHost || Object.keys(snap.players).length <= 1;
         if (!canJump) return;
         const course = resolveCourseForRoom(snap);
         const clamped = Math.max(
@@ -3197,6 +3290,7 @@ async function boot(): Promise<void> {
 
     async skipCurrentTurn() {
       if (!stateSync) return;
+      if (!stateSync.getSnapshot().isHost) return;
       const stSkip = store.getState().match;
       if (!stSkip.canSkipTurn) {
         store.setStatusBanner({
@@ -3715,7 +3809,7 @@ async function boot(): Promise<void> {
       if (stateSync) {
         const snap = stateSync.getSnapshot();
         if (snap.match.phase !== 'clubhouse') {
-          if (snap.isBroadcaster || Object.keys(snap.players).length <= 1) {
+          if (snap.isHost || Object.keys(snap.players).length <= 1) {
             void stateSync.setMatchPhase('clubhouse', 0);
           } else {
             // Non-host leaving an active multiplayer course exits the room cleanly
@@ -4602,6 +4696,17 @@ async function boot(): Promise<void> {
     sceneRenderer.updateWater(elapsedSec);
     if (!presenting) {
       vrBoard.updateXrPointer(sceneRenderer.renderer);
+      if (
+        walkModeActive &&
+        !walkPuttingActive &&
+        cameraRig.isPointerLocked() &&
+        currentState.mode === 'clubhouse' &&
+        vrBoard.mesh.visible
+      ) {
+        vrBoard.updateDesktopPointer(0, 0, sceneRenderer.camera);
+      } else if (walkModeActive && vrBoard.isHovered()) {
+        vrBoard.clearDesktopHover();
+      }
       vrWristMenu.update(sceneRenderer.renderer, sceneRenderer.camera, dt);
       vrScorecard.update(sceneRenderer.renderer, sceneRenderer.camera);
     }
@@ -4703,7 +4808,7 @@ async function boot(): Promise<void> {
       // Periodically (~2 Hz) evaluate whether Skip Turn should be unlocked for the host
       if (
         latestRoomSnapshot &&
-        latestRoomSnapshot.isBroadcaster &&
+        latestRoomSnapshot.isHost &&
         currentState.match.phase === 'playing' &&
         currentState.match.mode === 'turn_based' &&
         !currentState.match.isLocalTurn &&

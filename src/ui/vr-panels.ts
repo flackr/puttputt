@@ -530,6 +530,7 @@ export class ClubhouseVrBoard {
       }
     } else {
       const room = state.activeRoom;
+      const canHost = room.isHost;
       const roomCourseId = room.course?.courseId ?? courses[0]?.id;
       const rIdx = Math.max(
         0,
@@ -540,15 +541,21 @@ export class ClubhouseVrBoard {
       list.push(
         {
           id: 'btn-start-room',
-          label: `▶ Start Round (${roomCourse.name})`,
-          sublabel: `Launch match for all ${room.players.length} player(s)`,
+          label: canHost
+            ? `▶ Start Round (${roomCourse.name})`
+            : `⏳ Waiting for Host (${roomCourse.name})`,
+          sublabel: canHost
+            ? `Launch match for all ${room.players.length} player(s)`
+            : 'Only the room host can start the round',
           x: 650,
           y: 190,
           w: 588,
           h: 96,
-          accent: '#22c55e',
-          primary: true,
-          onClick: () => void handlers.startRoomMatch?.(),
+          accent: canHost ? '#22c55e' : '#475569',
+          primary: canHost,
+          onClick: () => {
+            if (canHost) void handlers.startRoomMatch?.();
+          },
         },
         {
           id: 'btn-room-course-prev',
@@ -557,8 +564,9 @@ export class ClubhouseVrBoard {
           y: 302,
           w: 72,
           h: 72,
-          accent: '#38bdf8',
+          accent: canHost ? '#38bdf8' : '#475569',
           onClick: () => {
+            if (!canHost) return;
             const prev = courses[(rIdx - 1 + courses.length) % courses.length];
             if (prev) void handlers.selectRoomCourse?.(prev.id);
           },
@@ -566,13 +574,14 @@ export class ClubhouseVrBoard {
         {
           id: 'btn-room-course-name',
           label: `Course: ${roomCourse.name}`,
-          sublabel: `${roomCourse.holeCount} hole${roomCourse.holeCount === 1 ? '' : 's'} • ${formatCourseCategory(roomCourse.category)}`,
+          sublabel: `${roomCourse.holeCount} hole${roomCourse.holeCount === 1 ? '' : 's'} • ${formatCourseCategory(roomCourse.category)}${canHost ? '' : ' (Host)'}`,
           x: 732,
           y: 302,
           w: 424,
           h: 72,
-          accent: '#38bdf8',
+          accent: canHost ? '#38bdf8' : '#475569',
           onClick: () => {
+            if (!canHost) return;
             const next = courses[(rIdx + 1) % courses.length];
             if (next) void handlers.selectRoomCourse?.(next.id);
           },
@@ -584,8 +593,9 @@ export class ClubhouseVrBoard {
           y: 302,
           w: 72,
           h: 72,
-          accent: '#38bdf8',
+          accent: canHost ? '#38bdf8' : '#475569',
           onClick: () => {
+            if (!canHost) return;
             const next = courses[(rIdx + 1) % courses.length];
             if (next) void handlers.selectRoomCourse?.(next.id);
           },
@@ -594,19 +604,21 @@ export class ClubhouseVrBoard {
           id: 'btn-room-mode',
           label:
             room.config.mode === 'turn_based' ? 'Turn-Based' : 'Simultaneous',
-          sublabel: 'Round mode',
+          sublabel: canHost ? 'Round mode' : 'Round mode (Host)',
           x: 650,
           y: 390,
           w: 188,
           h: 84,
-          accent: '#6366f1',
-          onClick: () =>
+          accent: canHost ? '#6366f1' : '#475569',
+          onClick: () => {
+            if (!canHost) return;
             void handlers.updateRoomConfig?.({
               mode:
                 room.config.mode === 'turn_based'
                   ? 'simultaneous'
                   : 'turn_based',
-            }),
+            });
+          },
         },
         {
           id: 'btn-room-scoring',
@@ -622,23 +634,30 @@ export class ClubhouseVrBoard {
           y: 390,
           w: 188,
           h: 84,
-          accent: room.config.scoringMode === 'ranked' ? '#eab308' : '#38bdf8',
-          onClick: () =>
+          accent: canHost
+            ? room.config.scoringMode === 'ranked'
+              ? '#eab308'
+              : '#38bdf8'
+            : '#475569',
+          onClick: () => {
+            if (!canHost) return;
             void handlers.updateRoomConfig?.({
               scoringMode:
                 room.config.scoringMode === 'ranked' ? 'strokes' : 'ranked',
-            }),
+            });
+          },
         },
         {
           id: 'btn-room-coll',
           label: room.config.ballCollisions ? 'Bump: On' : 'Bump: Off',
-          sublabel: 'Ball collisions',
+          sublabel: canHost ? 'Ball collisions' : 'Collisions (Host)',
           x: 1050,
           y: 390,
           w: 188,
           h: 84,
-          accent: room.config.ballCollisions ? '#f59e0b' : '#475569',
+          accent: canHost && room.config.ballCollisions ? '#f59e0b' : '#475569',
           onClick: () => {
+            if (!canHost) return;
             void handlers.updateRoomConfig?.({
               ballCollisions: !room.config.ballCollisions,
             });

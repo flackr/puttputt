@@ -135,7 +135,7 @@ export class DomUiController {
       onCourse &&
       m.holeCount > 1 &&
       (!m.isMultiplayer ||
-        Boolean(state.activeRoom?.isBroadcaster) ||
+        Boolean(state.activeRoom?.isHost) ||
         (state.activeRoom?.players.length ?? 0) <= 1);
     const modeLabel = onCourse
       ? `Hole ${m.holeIndex + 1}/${m.holeCount} • ${m.holeName} • Par ${m.par}`
@@ -433,7 +433,7 @@ export class DomUiController {
 
     const canAdvance =
       !m.isMultiplayer ||
-      Boolean(state.activeRoom?.isBroadcaster) ||
+      Boolean(state.activeRoom?.isHost) ||
       (state.activeRoom?.players.length ?? 0) <= 1;
 
     if (m.phase === 'course_complete') {
@@ -572,7 +572,7 @@ export class DomUiController {
         !m.isLocalTurn &&
         !p.sunk;
       const skipBtn =
-        waitingOther && state.activeRoom?.isBroadcaster
+        waitingOther && state.activeRoom?.isHost
           ? `<button class="chip-btn" data-action="skip-turn" ${
               m.canSkipTurn ? '' : 'disabled'
             } title="${
@@ -668,7 +668,7 @@ export class DomUiController {
       const skipBtn =
         !m.isLocalTurn &&
         m.mode === 'turn_based' &&
-        state.activeRoom?.isBroadcaster
+        state.activeRoom?.isHost
           ? `<button class="chip-btn" data-action="skip-turn" ${
               m.canSkipTurn ? '' : 'disabled'
             } title="${
@@ -1068,17 +1068,22 @@ export class DomUiController {
               <span class="swatch" style="background:${escapeHtml(p.ballColor)}" title="Ball color"></span>
               <div>
                 <strong>${escapeHtml(p.alias)}${isSelf ? ' (You)' : ''}</strong>
-                <div class="muted small">${escapeHtml(p.platform.toUpperCase())}${p.clientId === room.config.hostClientId ? ' • Host' : ''}</div>
+                <div class="muted small">${escapeHtml(p.platform.toUpperCase())}${p.clientId === room.config.hostClientId ? ' • 👑 Host' : ''}</div>
               </div>
             </div>
-            ${
-              !isSelf && voice.connected && vp
-                ? `<div class="peer-audio-controls">
-                     <input type="range" min="0" max="200" value="${volPct}" data-peer-vol="${escapeHtml(p.clientId)}" aria-label="Volume for ${escapeHtml(p.alias)}" />
-                     <button class="icon-btn" data-peer-mute="${escapeHtml(p.clientId)}" data-muted="${vp.muted ? '1' : '0'}">${vp.muted ? '🔇' : '🔊'}</button>
-                   </div>`
-                : ''
-            }
+            <div class="peer-audio-controls">
+              ${
+                room.isHost && !isSelf
+                  ? `<button class="chip-btn" data-make-host="${escapeHtml(p.clientId)}" title="Make ${escapeHtml(p.alias)} the room host">Make Host</button>`
+                  : ''
+              }
+              ${
+                !isSelf && voice.connected && vp
+                  ? `<input type="range" min="0" max="200" value="${volPct}" data-peer-vol="${escapeHtml(p.clientId)}" aria-label="Volume for ${escapeHtml(p.alias)}" />
+                     <button class="icon-btn" data-peer-mute="${escapeHtml(p.clientId)}" data-muted="${vp.muted ? '1' : '0'}">${vp.muted ? '🔇' : '🔊'}</button>`
+                  : ''
+              }
+            </div>
           </div>
         `;
       })
@@ -1122,8 +1127,8 @@ export class DomUiController {
 
         <div class="divider"></div>
 
-        <h3 class="section-heading">Course & Room Rules</h3>
-        <select id="active-room-course" class="select-input">
+        <h3 class="section-heading">Course & Room Rules${room.isHost ? '' : ' (Host Only)'}</h3>
+        <select id="active-room-course" class="select-input" ${room.isHost ? '' : 'disabled'}>
           ${
             room.course &&
             !state.courses.some((c) => c.id === room.course!.courseId)
@@ -1154,17 +1159,17 @@ export class DomUiController {
         </select>
         ${this.renderSaveRoomCourseButton(state)}
         <div class="two-col">
-          <select id="active-room-mode" class="select-input">
+          <select id="active-room-mode" class="select-input" ${room.isHost ? '' : 'disabled'}>
             <option value="simultaneous" ${room.config.mode === 'simultaneous' ? 'selected' : ''}>Simultaneous</option>
             <option value="turn_based" ${room.config.mode === 'turn_based' ? 'selected' : ''}>Turn-Based</option>
           </select>
-          <select id="active-room-scoring" class="select-input" title="Stroke Play counts total putts; Ranked awards each hole's rank (ties share rank, e.g. 1, 1, 3)">
+          <select id="active-room-scoring" class="select-input" ${room.isHost ? '' : 'disabled'} title="Stroke Play counts total putts; Ranked awards each hole's rank (ties share rank, e.g. 1, 1, 3)">
             <option value="strokes" ${room.config.scoringMode !== 'ranked' ? 'selected' : ''}>Stroke Play</option>
             <option value="ranked" ${room.config.scoringMode === 'ranked' ? 'selected' : ''}>Ranked Scoring</option>
           </select>
         </div>
         <label class="checkbox-row" title="Allow live golf balls to collide with each other in both Simultaneous and Turn-Based modes">
-          <input id="active-room-collisions" type="checkbox" ${room.config.ballCollisions ? 'checked' : ''} />
+          <input id="active-room-collisions" type="checkbox" ${room.config.ballCollisions ? 'checked' : ''} ${room.isHost ? '' : 'disabled'} />
           <span>Ball Collisions</span>
         </label>
 
@@ -1179,7 +1184,7 @@ export class DomUiController {
 
         <div class="divider"></div>
         <div class="two-col">
-          <button class="primary-btn" data-action="start-room-match">Start Round</button>
+          <button class="primary-btn" data-action="start-room-match" ${room.isHost ? '' : 'disabled title="Only the room host can start a round"'}>${room.isHost ? 'Start Round' : 'Waiting for Host…'}</button>
           <button class="secondary-btn" data-action="des-join-collab">
             ${room.designer?.active ? '🤝 Join Build' : '🛠 Build Together'}
           </button>
@@ -1497,6 +1502,12 @@ export class DomUiController {
       if (Number.isFinite(roomId)) {
         void handlers.joinRoom?.({ roomId });
       }
+      return;
+    }
+
+    const makeHostBtn = target.closest<HTMLElement>('[data-make-host]');
+    if (makeHostBtn?.dataset.makeHost) {
+      void handlers.transferHost?.(makeHostBtn.dataset.makeHost);
       return;
     }
 

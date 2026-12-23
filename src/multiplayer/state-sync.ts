@@ -144,8 +144,36 @@ export interface SyncedRoomSnapshot {
   puttEvents: Record<string, PuttEvent>;
   players: Record<string, RoomPlayerProfile>;
   poses: Record<string, TransientAvatarPose>;
+  /** Lobby transport/relay broadcaster (may migrate automatically by connection quality). */
   isBroadcaster: boolean;
+  /** Session host (`config.hostClientId === localClientId`): owns room rules, course & match controls. */
+  isHost: boolean;
   localClientId: string;
+}
+
+/**
+ * Deterministically resolves which player should be the session host.
+ * Preserves `currentHostId` whenever they are still present (broadcaster migrations
+ * never steal host!). Only elects a replacement when `currentHostId` is empty or left.
+ */
+export function resolveNextHostClientId(
+  currentHostId: string,
+  presentPlayerIds: readonly string[],
+  preferredClientId?: string
+): string {
+  const unique = Array.from(
+    new Set(
+      presentPlayerIds.filter((id) => typeof id === 'string' && id.length > 0)
+    )
+  );
+  if (currentHostId && unique.includes(currentHostId)) {
+    return currentHostId;
+  }
+  if (preferredClientId && unique.includes(preferredClientId)) {
+    return preferredClientId;
+  }
+  unique.sort();
+  return unique[0] ?? '';
 }
 
 export const DEFAULT_ROOM_CONFIG: RoomMatchConfig = {
@@ -223,9 +251,11 @@ export class RoomStateSync {
     if (typeof room.onBroadcasterChange === 'function') {
       this.unsubs.push(
         room.onBroadcasterChange((clientId) => {
+          // Broadcaster migration (e.g. better connection) NEVER steals host from a
+          // still-connected host; only prune ghosts & elect a host if the host left!
           if (clientId === this.room.clientId) {
-            void this.updateConfig({ hostClientId: clientId });
             this.pruneDisconnectedPlayers();
+            this.ensureHostPresent();
           }
           this.emitSnapshot();
         })
@@ -237,6 +267,7 @@ export class RoomStateSync {
         room.onConnectionChange(() => {
           if (this.room.isBroadcaster) {
             this.pruneDisconnectedPlayers();
+            this.ensureHostPresent();
           }
           this.emitSnapshot();
         })
@@ -262,8 +293,52 @@ export class RoomStateSync {
       } catch {
         // Ignore if room is closing
       }
+      this.ensureHostPresent(leftClientId);
     }
     this.emitSnapshot();
+  }
+
+  /**
+   * Ensures a connected player holds `config.hostClientId`.
+   * Only reassigns host if the current `hostClientId` is empty or has disconnected;
+   * never overwrites a connected host when Lobby changes the broadcaster!
+   */
+  ensureHostPresent(departedClientId?: string): void {
+    if (!this.room.isBroadcaster) return;
+    const snap = this.getSnapshot();
+    const currentHostId = snap.config.hostClientId;
+    const presentIds = new Set<string>([this.room.clientId]);
+    if (typeof this.room.getPeers === 'function') {
+      try {
+        const peers = this.room.getPeers();
+        if (Array.isArray(peers)) {
+          for (const p of peers) {
+            if (p?.clientId) presentIds.add(p.clientId);
+          }
+        }
+      } catch {
+        // Fallback to player roster below
+      }
+    }
+    if (presentIds.size <= 1) {
+      for (const cid of Object.keys(snap.players)) {
+        presentIds.add(cid);
+      }
+    }
+    if (departedClientId) {
+      presentIds.delete(departedClientId);
+    }
+    if (currentHostId && presentIds.has(currentHostId)) {
+      return;
+    }
+    const nextHostId = resolveNextHostClientId(
+      currentHostId,
+      Array.from(presentIds),
+      this.room.clientId
+    );
+    if (nextHostId && nextHostId !== currentHostId) {
+      void this.writeConfigDirect({ hostClientId: nextHostId });
+    }
   }
 
   /**
@@ -303,6 +378,9 @@ export class RoomStateSync {
 
   async waitUntilReady(): Promise<void> {
     await this.state.ready;
+    if (this.room.isBroadcaster) {
+      this.ensureHostPresent();
+    }
     this.emitSnapshot();
   }
 
@@ -762,6 +840,10 @@ export class RoomStateSync {
       scoringMode: rawConfig?.scoringMode === 'ranked' ? 'ranked' : 'strokes',
     };
 
+    const isHost = mergedConfig.hostClientId
+      ? mergedConfig.hostClientId === this.room.clientId
+      : this.room.isBroadcaster;
+
     return {
       config: mergedConfig,
       course: rawCourse,
@@ -773,6 +855,7 @@ export class RoomStateSync {
       players,
       poses: rawPoses,
       isBroadcaster: this.room.isBroadcaster,
+      isHost,
       localClientId: this.room.clientId,
     };
   }
@@ -821,7 +904,9 @@ export class RoomStateSync {
   /**
    * Ordered tier: update room rules (Turn-Based vs. Simultaneous, Ball Collisions, etc.).
    */
-  async updateConfig(partial: Partial<RoomMatchConfig>): Promise<void> {
+  private async writeConfigDirect(
+    partial: Partial<RoomMatchConfig>
+  ): Promise<void> {
     const current = this.getSnapshot().config;
     const next: RoomMatchConfig = { ...current, ...partial };
     await this.state.ordered.at('config').set(next);
@@ -842,9 +927,51 @@ export class RoomStateSync {
   }
 
   /**
-   * Ordered tier: select a built-in or custom course for the room.
+   * Ordered tier: update room match rules (host-only).
+   */
+  async updateConfig(partial: Partial<RoomMatchConfig>): Promise<void> {
+    if (!this.getSnapshot().isHost) return;
+    await this.writeConfigDirect(partial);
+  }
+
+  /**
+   * Ordered tier: explicitly hand off room host role to another player in the room.
+   */
+  async transferHost(targetClientId: string): Promise<boolean> {
+    const snap = this.getSnapshot();
+    if (!snap.isHost) return false;
+    if (
+      !targetClientId ||
+      targetClientId === snap.config.hostClientId ||
+      !snap.players[targetClientId]
+    ) {
+      return false;
+    }
+    await this.writeConfigDirect({ hostClientId: targetClientId });
+    return true;
+  }
+
+  /**
+   * Proactively hands off host to another remaining player when the current host
+   * leaves cleanly, so host transfer is immediate rather than waiting on peer timeout.
+   */
+  async transferHostBeforeLeaving(): Promise<void> {
+    const snap = this.getSnapshot();
+    if (!snap.isHost) return;
+    const remaining = Object.keys(snap.players).filter(
+      (cid) => cid !== this.room.clientId
+    );
+    const nextHostId = resolveNextHostClientId('', remaining);
+    if (nextHostId) {
+      await this.writeConfigDirect({ hostClientId: nextHostId });
+    }
+  }
+
+  /**
+   * Ordered tier: select a built-in or custom course for the room (host-only).
    */
   async selectCourse(course: RoomSelectedCourse): Promise<void> {
+    if (!this.getSnapshot().isHost) return;
     await this.state.ordered.at('course').set(course);
   }
 

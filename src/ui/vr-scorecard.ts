@@ -279,7 +279,7 @@ export class VrScorecardPanel {
     const h = this.store.getHandlers();
     const canAdvance =
       !m.isMultiplayer ||
-      Boolean(state.activeRoom?.isBroadcaster) ||
+      Boolean(state.activeRoom?.isHost) ||
       (state.activeRoom?.players.length ?? 0) <= 1;
     const willLeaveRoom = willReturnToClubhouseLeaveRoom(state);
     const leaveOrClubhouseLabel = willLeaveRoom ? 'Leave' : 'Clubhouse';
@@ -400,7 +400,7 @@ export class VrScorecardPanel {
       m.isMultiplayer &&
       m.mode === 'turn_based' &&
       !m.isLocalTurn &&
-      state.activeRoom?.isBroadcaster
+      state.activeRoom?.isHost
     ) {
       out.push({
         id: 'skip-turn',
@@ -440,7 +440,7 @@ export class VrScorecardPanel {
       m.lastHoleCallout ?? '',
       m.isNewPersonalBest ? '1' : '0',
       m.personalBestStrokes ?? '',
-      state.activeRoom?.isBroadcaster ? '1' : '0',
+      state.activeRoom?.isHost ? '1' : '0',
       getRoomCourseSaveStatus(state),
       this.hoveredButtonId ?? '',
       rowsSig,
@@ -696,7 +696,7 @@ export class VrScorecardPanel {
     if (
       m.phase === 'hole_summary' &&
       m.isMultiplayer &&
-      !state.activeRoom?.isBroadcaster
+      !state.activeRoom?.isHost
     ) {
       ctx.fillStyle = '#94a3b8';
       ctx.font = '20px system-ui, sans-serif';

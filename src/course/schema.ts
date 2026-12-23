@@ -1,4 +1,4 @@
-import { detAtan2, detHypot } from '../core/det-math.ts';
+import { detAsin, detAtan2, detCos, detHypot, detSin } from '../core/det-math.ts';
 import type {
   SurfaceMaterialId,
   Transform3D,
@@ -439,6 +439,15 @@ export interface WallOpening {
   anchorId?: string;
 }
 
+export interface HoleViewpoint {
+  /** World-space camera position [x, y, z] */
+  position: Vec3Tuple;
+  /** Horizontal viewing angle in degrees (0° = -Z, +90° = -X, -90° = +X, 180° = +Z) */
+  yawDeg: number;
+  /** Vertical pitch angle in degrees (negative = looking downward, e.g. -35°) */
+  pitchDeg: number;
+}
+
 export interface HoleDefinition {
   id: string;
   name: string;
@@ -447,6 +456,8 @@ export interface HoleDefinition {
   tee: TeeDefinition;
   cups: CupDefinition[];
   oobMinY: number;
+  /** Optional ideal viewing camera position & angle for previews and switching holes in the Designer */
+  featuredView?: HoleViewpoint;
   pieces: ModularPieceInstance[];
   splines: SplineTrack[];
   polygons: PolygonSurface[];
@@ -467,8 +478,130 @@ export interface CourseDefinition {
   description?: string;
   theme: CourseThemeId;
   environment: EnvironmentConfig;
+  /** 0-based index of the course's featured showcase hole (defaults to 0) */
+  featuredHoleIndex?: number;
   holes: HoleDefinition[];
   updatedAt: number;
+}
+
+/**
+ * Resolves the course's featured hole index (0-based), defaulting cleanly to 0.
+ */
+export function resolveFeaturedHoleIndex(
+  course: Pick<CourseDefinition, 'holes' | 'featuredHoleIndex'>
+): number {
+  const count = course.holes.length;
+  if (count <= 0) return 0;
+  const idx = course.featuredHoleIndex;
+  if (typeof idx === 'number' && Number.isInteger(idx) && idx >= 0 && idx < count) {
+    return idx;
+  }
+  return 0;
+}
+
+/**
+ * Computes a unit forward direction vector from a `HoleViewpoint` (yawDeg, pitchDeg),
+ * matching Three.js `Euler(pitchRad, yawRad, 0, 'YXZ')` applied to `(0, 0, -1)`.
+ */
+export function viewpointForwardDir(
+  yawDeg: number,
+  pitchDeg: number
+): Vec3Tuple {
+  const yawRad = (yawDeg * Math.PI) / 180;
+  const pitchRad = (pitchDeg * Math.PI) / 180;
+  const cosP = detCos(pitchRad);
+  return [-detSin(yawRad) * cosP, detSin(pitchRad), -detCos(yawRad) * cosP];
+}
+
+/**
+ * Converts a camera position and world look-at target into a `HoleViewpoint`.
+ */
+export function viewpointFromPositionAndTarget(
+  position: Vec3Tuple,
+  target: Vec3Tuple
+): HoleViewpoint {
+  const dx = target[0] - position[0];
+  const dy = target[1] - position[1];
+  const dz = target[2] - position[2];
+  const len = detHypot(dx, dy, dz) || 1;
+  const fx = dx / len;
+  const fy = Math.max(-0.999, Math.min(0.999, dy / len));
+  const fz = dz / len;
+  const yawDeg = Number(((detAtan2(-fx, -fz) * 180) / Math.PI).toFixed(1));
+  const pitchDeg = Number(((detAsin(fy) * 180) / Math.PI).toFixed(1));
+  return {
+    position: [
+      Number(position[0].toFixed(2)),
+      Number(position[1].toFixed(2)),
+      Number(position[2].toFixed(2)),
+    ],
+    yawDeg,
+    pitchDeg,
+  };
+}
+
+/**
+ * Resolves the optimal viewing position & angle for a hole: uses `hole.featuredView`
+ * when defined, otherwise computes an elevated 3/4 framing from the compiled bounds.
+ */
+export function resolveHoleViewpoint(
+  hole: Pick<HoleDefinition, 'featuredView' | 'tee' | 'cups'>,
+  bounds?: { min: Vec3Tuple; max: Vec3Tuple }
+): HoleViewpoint {
+  if (
+    hole.featuredView &&
+    isFiniteVec3(hole.featuredView.position) &&
+    Number.isFinite(hole.featuredView.yawDeg) &&
+    Number.isFinite(hole.featuredView.pitchDeg)
+  ) {
+    return {
+      position: [
+        hole.featuredView.position[0],
+        hole.featuredView.position[1],
+        hole.featuredView.position[2],
+      ],
+      yawDeg: hole.featuredView.yawDeg,
+      pitchDeg: hole.featuredView.pitchDeg,
+    };
+  }
+
+  let cx = hole.tee.position[0];
+  let cy = hole.tee.position[1] + 0.25;
+  let cz = hole.tee.position[2];
+  let span = 10;
+
+  if (bounds) {
+    cx = (bounds.min[0] + bounds.max[0]) * 0.5;
+    cz = (bounds.min[2] + bounds.max[2]) * 0.5;
+    cy = Math.max(bounds.min[1], 0) + 0.25;
+    span = Math.max(
+      6,
+      detHypot(bounds.max[0] - bounds.min[0], bounds.max[2] - bounds.min[2])
+    );
+  } else if (hole.cups.length > 0) {
+    const cup = hole.cups[0];
+    cx = (hole.tee.position[0] + cup.position[0]) * 0.5;
+    cz = (hole.tee.position[2] + cup.position[2]) * 0.5;
+    span = Math.max(
+      6,
+      detHypot(
+        cup.position[0] - hole.tee.position[0],
+        cup.position[2] - hole.tee.position[2]
+      ) * 1.6
+    );
+  }
+
+  const dist = Math.min(22, span * 0.92 + 3.2);
+  const orbitYawRad = 0.42;
+  const orbitPitchRad = 0.62;
+  const horiz = detCos(orbitPitchRad) * dist;
+  const vert = detSin(orbitPitchRad) * dist;
+  const pos: Vec3Tuple = [
+    Number((cx + detSin(orbitYawRad) * horiz).toFixed(2)),
+    Number(Math.max(1.2, cy + vert).toFixed(2)),
+    Number((cz + detCos(orbitYawRad) * horiz).toFixed(2)),
+  ];
+  return viewpointFromPositionAndTarget(pos, [cx, cy, cz]);
 }
 
 export interface ValidationResult {
@@ -524,11 +657,35 @@ export function validateCourseDefinition(course: unknown): ValidationResult {
   if (!Array.isArray(c.holes) || c.holes.length === 0) {
     errors.push('Course must contain at least one hole');
   } else {
+    if (
+      c.featuredHoleIndex !== undefined &&
+      (!Number.isInteger(c.featuredHoleIndex) ||
+        c.featuredHoleIndex < 0 ||
+        c.featuredHoleIndex >= c.holes.length)
+    ) {
+      errors.push(
+        `featuredHoleIndex (${String(c.featuredHoleIndex)}) must be an integer between 0 and ${c.holes.length - 1}`
+      );
+    }
     c.holes.forEach((hole, index) => {
       const prefix = `Hole[${index}] (${hole?.id ?? 'unknown'})`;
       if (!hole || typeof hole !== 'object') {
         errors.push(`${prefix} must be an object`);
         return;
+      }
+      if (hole.featuredView !== undefined) {
+        const fv = hole.featuredView;
+        if (
+          !fv ||
+          typeof fv !== 'object' ||
+          !isFiniteVec3(fv.position) ||
+          typeof fv.yawDeg !== 'number' ||
+          !Number.isFinite(fv.yawDeg) ||
+          typeof fv.pitchDeg !== 'number' ||
+          !Number.isFinite(fv.pitchDeg)
+        ) {
+          errors.push(`${prefix} featuredView must specify finite position, yawDeg, and pitchDeg`);
+        }
       }
       if (typeof hole.par !== 'number' || hole.par < 1 || hole.par > 10) {
         errors.push(`${prefix} par must be between 1 and 10`);

@@ -52,10 +52,29 @@ Mirror the [voice](https://github.com/flackr/voice) project conventions:
 - **Linting & Formatting:** ESLint 9 flat config (`eslint.config.mjs`) + Prettier (`.prettierrc`: `semi: true`, `singleQuote: true`, `tabWidth: 2`, `trailingComma: 'es5'`).
 - **CI/CD:** GitHub Actions (`.github/workflows/deploy.yml`) runs `npm ci`, `npm run lint`, `npm test`, `npm run build`, adds `dist/.nojekyll`, and deploys `dist/` to GitHub Pages.
 
+## Visual Verification & CLI Course Render Tool
+
+Use the built-in headless WebGL render CLI (`scripts/render-course.mjs`, invoked via `npm run render`) to inspect geometry, water/waterfalls, materials, lighting, and course-layout changes visually before completing visual tasks:
+
+```bash
+# Render a course's featured showcase hole from its optimal/featured viewing position:
+npm run render -- coastal-breeze --out /tmp/coastal.png
+
+# Render a specific 1-based hole from a course JSON file or built-in course ID:
+npm run render -- courses/official/alpine-peaks.puttputt.json --hole 4 --out /tmp/alpine-h4.png
+
+# Render from a custom camera position and angle (or --target x,y,z):
+npm run render -- path/to/course.json --hole 1 --pos -2.8,2.2,-1.2 --yaw -52 --pitch -18 --out /tmp/angle.png
+npm run render -- path/to/course.json --hole 1 --pos -2.8,2.2,-1.2 --target 2.2,0.7,-4.8 --out /tmp/lookat.png
+```
+
+- Supported flags: `--course <path-or-id>`, `--hole <1..N>`, `--out <file.png>`, `--pos <x,y,z>`, `--yaw <deg>` (`0` = `-Z`, `+90` = `-X`), `--pitch <deg>` (negative looks down), `--target <x,y,z>`, `--width <px>`, `--height <px>`, `--time <sec>`, `--chrome <path>`.
+- Always render from multiple angles (e.g., overview + close-up front/side views) when modifying course compilation, terrain carving, waterfalls, props, or shaders, and inspect the resulting PNGs directly.
+
 ## Verification Checklist Before Completing Any Task
 
 1. Run `npm run lint` — zero errors or warnings.
 2. Run `npm test` — all tests pass.
 3. Run `npm run build` — clean production bundle in `dist/`.
-4. When implementing visual, WebXR, or input changes, document manual verification steps (Desktop browser, mobile viewport/sensors, WebXR emulator or headset).
+4. When implementing visual, WebXR, or input changes, render affected holes with `npm run render` from relevant angles to verify the visual appearance and document manual verification steps (Desktop browser, mobile viewport/sensors, WebXR emulator or headset).
 5. Update `docs/PLAN.md` checkboxes and relevant design docs if schemas or module boundaries changed.

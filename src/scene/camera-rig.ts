@@ -1,4 +1,6 @@
 import * as THREE from 'three';
+import type { HoleViewpoint } from '../course/schema.ts';
+import { viewpointForwardDir } from '../course/schema.ts';
 import type { UserSettings } from '../core/settings.ts';
 import type {
   Handedness,
@@ -527,6 +529,63 @@ export class CameraRigController {
     this.desiredDistance = Math.max(3.5, Math.min(28, distance));
     this.desiredPitch = pitch;
     this.desiredYaw = yaw;
+  }
+
+  /**
+   * Captures the active 3D camera's world position and (yawDeg, pitchDeg) viewing angle
+   * so the Designer can save it as a hole's `featuredView`.
+   */
+  captureCurrentViewpoint(): HoleViewpoint {
+    this.camera.updateMatrixWorld(true);
+    this.camera.getWorldPosition(this.scratchWorldPos);
+    this.camera.getWorldQuaternion(this.scratchWorldQuat);
+    this.scratchForward.set(0, 0, -1).applyQuaternion(this.scratchWorldQuat).normalize();
+    const yawDeg =
+      (Math.atan2(-this.scratchForward.x, -this.scratchForward.z) * 180) / Math.PI;
+    const pitchDeg =
+      (Math.asin(Math.max(-0.999, Math.min(0.999, this.scratchForward.y))) * 180) /
+      Math.PI;
+    return {
+      position: [
+        Number(this.scratchWorldPos.x.toFixed(2)),
+        Number(this.scratchWorldPos.y.toFixed(2)),
+        Number(this.scratchWorldPos.z.toFixed(2)),
+      ],
+      yawDeg: Number(yawDeg.toFixed(1)),
+      pitchDeg: Number(pitchDeg.toFixed(1)),
+    };
+  }
+
+  /**
+   * Positions the orbit camera at an exact `HoleViewpoint` (position + yawDeg/pitchDeg),
+   * deriving a natural orbit pivot along the view ray so orbiting continues seamlessly.
+   */
+  focusOrbitOnViewpoint(view: HoleViewpoint, snap = false): void {
+    this.mode = 'orbit';
+    const fwd = viewpointForwardDir(view.yawDeg, view.pitchDeg);
+    const pitchRad = (view.pitchDeg * Math.PI) / 180;
+    const yawRad = (view.yawDeg * Math.PI) / 180;
+    // Choose a natural orbit distance along the view ray (e.g. ground plane intersection if looking down)
+    let dist = 12.0;
+    if (fwd[1] < -0.08 && view.position[1] > 0.35) {
+      dist = (0.25 - view.position[1]) / fwd[1];
+    }
+    dist = Math.max(3.5, Math.min(28, dist));
+    this.desiredTarget.set(
+      view.position[0] + fwd[0] * dist,
+      view.position[1] + fwd[1] * dist,
+      view.position[2] + fwd[2] * dist
+    );
+    this.desiredDistance = dist;
+    this.desiredYaw = yawRad;
+    this.desiredPitch = Math.max(-0.6, Math.min(1.48, -pitchRad));
+    if (snap) {
+      this.target.copy(this.desiredTarget);
+      this.distance = this.desiredDistance;
+      this.yaw = this.desiredYaw;
+      this.pitch = this.desiredPitch;
+      this.syncDesktopCamera();
+    }
   }
 
   setMouseLookSensitivity(sensitivity: number): void {

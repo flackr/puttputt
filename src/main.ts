@@ -15,6 +15,7 @@ import {
   type CompiledHole,
 } from './course/compiler.ts';
 import {
+  resolveHoleViewpoint,
   validateCourseDefinition,
   type CourseDefinition,
 } from './course/schema.ts';
@@ -1742,16 +1743,19 @@ async function boot(): Promise<void> {
       });
     }
     if (focusCamera) {
-      const cx = (activeHole.bounds.min.x + activeHole.bounds.max.x) * 0.5;
-      const cz = (activeHole.bounds.min.z + activeHole.bounds.max.z) * 0.5;
-      const span = Math.max(
-        6,
-        Math.hypot(
-          activeHole.bounds.max.x - activeHole.bounds.min.x,
-          activeHole.bounds.max.z - activeHole.bounds.min.z
-        )
-      );
-      cameraRig.focusOrbitOn([cx, 0.25, cz], Math.min(22, span * 0.92 + 3.2));
+      const view = resolveHoleViewpoint(hole, {
+        min: [
+          activeHole.bounds.min.x,
+          activeHole.bounds.min.y,
+          activeHole.bounds.min.z,
+        ],
+        max: [
+          activeHole.bounds.max.x,
+          activeHole.bounds.max.y,
+          activeHole.bounds.max.z,
+        ],
+      });
+      cameraRig.focusOrbitOnViewpoint(view, true);
     }
     const quality = designerEngine.runQualityCheck(activeHole);
     designerGizmos.rebuild(
@@ -3712,6 +3716,77 @@ async function boot(): Promise<void> {
 
     designerUpdateHoleMeta(partial) {
       designerEngine.setHoleMeta(partial);
+    },
+
+    designerSetFeaturedHole(holeIndex) {
+      designerEngine.setFeaturedHole(holeIndex);
+      const idx =
+        holeIndex ?? designerEngine.getSnapshot().activeHoleIndex;
+      store.setStatusBanner({
+        kind: 'success',
+        text: `Hole ${idx + 1} set as the featured showcase hole for this course.`,
+      });
+    },
+
+    designerCaptureFeaturedView() {
+      const view = cameraRig.captureCurrentViewpoint();
+      designerEngine.setHoleFeaturedView(view);
+      store.setStatusBanner({
+        kind: 'success',
+        text: `Saved featured view (${view.position.join(', ')}, yaw ${view.yawDeg}°, pitch ${view.pitchDeg}°).`,
+      });
+    },
+
+    designerPreviewFeaturedView() {
+      const hole = designerEngine.getActiveHole();
+      const view = resolveHoleViewpoint(hole, {
+        min: [
+          activeHole.bounds.min.x,
+          activeHole.bounds.min.y,
+          activeHole.bounds.min.z,
+        ],
+        max: [
+          activeHole.bounds.max.x,
+          activeHole.bounds.max.y,
+          activeHole.bounds.max.z,
+        ],
+      });
+      cameraRig.focusOrbitOnViewpoint(view, true);
+    },
+
+    designerUpdateFeaturedView(partial) {
+      const hole = designerEngine.getActiveHole();
+      const base = resolveHoleViewpoint(hole, {
+        min: [
+          activeHole.bounds.min.x,
+          activeHole.bounds.min.y,
+          activeHole.bounds.min.z,
+        ],
+        max: [
+          activeHole.bounds.max.x,
+          activeHole.bounds.max.y,
+          activeHole.bounds.max.z,
+        ],
+      });
+      const next = {
+        position: [
+          partial.x ?? base.position[0],
+          partial.y ?? base.position[1],
+          partial.z ?? base.position[2],
+        ] as Vec3Tuple,
+        yawDeg: partial.yawDeg ?? base.yawDeg,
+        pitchDeg: partial.pitchDeg ?? base.pitchDeg,
+      };
+      designerEngine.setHoleFeaturedView(next);
+      cameraRig.focusOrbitOnViewpoint(next, true);
+    },
+
+    designerClearFeaturedView() {
+      designerEngine.setHoleFeaturedView(null);
+      store.setStatusBanner({
+        kind: 'info',
+        text: 'Cleared featured view — hole will use the auto-framed default view.',
+      });
     },
 
     designerUpdateSelected(patch) {

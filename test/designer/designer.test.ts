@@ -10,7 +10,13 @@ import {
   buildPolygonSurface,
   samplePolygonPerimeter,
 } from '../../src/course/freeform-geometry.ts';
-import { resolveSlidingGateSpec } from '../../src/course/schema.ts';
+import {
+  resolveFeaturedHoleIndex,
+  resolveHoleViewpoint,
+  resolveSlidingGateSpec,
+  validateCourseDefinition,
+  viewpointFromPositionAndTarget,
+} from '../../src/course/schema.ts';
 import { PhysicsWorld } from '../../src/physics/world.ts';
 import {
   computeCourseHash,
@@ -1734,5 +1740,71 @@ describe('Hybrid 3D Course Designer engine, snapping, craft checks & storage', (
     // Explicit unanchor works on sculpt nodes too
     expect(engine.setSelectedAnchor(null)).toBe(true);
     expect(greenSculpt.anchorId).toBeUndefined();
+  });
+
+  it('supports featured hole selection and per-hole featured viewpoints with undo/redo and hole reorder tracking', () => {
+    const engine = new CourseDesignerEngine(
+      createNewCustomCourse('Featured Views Test'),
+      createMemoryStorage()
+    );
+
+    // Defaults to hole 0 when featuredHoleIndex is unset
+    expect(resolveFeaturedHoleIndex(engine.getSnapshot().course)).toBe(0);
+
+    // Add two more holes (total 3), select hole 2 (index 1) and mark it featured
+    engine.addHole();
+    engine.addHole();
+    engine.setActiveHoleIndex(1);
+    engine.setFeaturedHole();
+    expect(engine.getSnapshot().course.featuredHoleIndex).toBe(1);
+    expect(resolveFeaturedHoleIndex(engine.getSnapshot().course)).toBe(1);
+
+    // Set featured view on Hole 2 and verify validation & resolution
+    engine.setHoleFeaturedView({
+      position: [4.25, 6.5, 9.1],
+      yawDeg: 18.5,
+      pitchDeg: -32.0,
+    });
+    const hole2 = engine.getActiveHole();
+    expect(hole2.featuredView).toEqual({
+      position: [4.25, 6.5, 9.1],
+      yawDeg: 18.5,
+      pitchDeg: -32,
+    });
+    expect(resolveHoleViewpoint(hole2)).toEqual(hole2.featuredView);
+    expect(validateCourseDefinition(engine.getSnapshot().course).valid).toBe(
+      true
+    );
+
+    // Undo clears featuredView, Redo restores it
+    engine.undo();
+    expect(engine.getActiveHole().featuredView).toBeUndefined();
+    engine.redo();
+    expect(engine.getActiveHole().featuredView?.yawDeg).toBe(18.5);
+
+    // Moving the featured hole keeps featuredHoleIndex tracking the same hole!
+    engine.moveActiveHole(1); // index 1 -> index 2
+    expect(engine.getSnapshot().activeHoleIndex).toBe(2);
+    expect(engine.getSnapshot().course.featuredHoleIndex).toBe(2);
+
+    // Deleting an earlier hole shifts featuredHoleIndex cleanly
+    engine.setActiveHoleIndex(0);
+    engine.deleteActiveHole();
+    expect(engine.getSnapshot().course.featuredHoleIndex).toBe(1);
+
+    // Clearing featuredView falls back to auto-framed viewpoint
+    engine.setActiveHoleIndex(1);
+    engine.setHoleFeaturedView(null);
+    const fallback = resolveHoleViewpoint(engine.getActiveHole(), {
+      min: [-5, -1, -5],
+      max: [5, 2, 5],
+    });
+    expect(fallback.position[1]).toBeGreaterThan(2);
+    expect(fallback.pitchDeg).toBeLessThan(0);
+
+    // Helper converts position + target cleanly into yawDeg/pitchDeg
+    const vp = viewpointFromPositionAndTarget([0, 5, 10], [0, 0, 0]);
+    expect(vp.yawDeg).toBeCloseTo(0, 1);
+    expect(vp.pitchDeg).toBeCloseTo(-26.6, 0);
   });
 });

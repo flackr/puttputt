@@ -6,11 +6,13 @@ import {
   samplePolygonPerimeter,
 } from '../course/freeform-geometry.ts';
 import {
+  resolveFeaturedHoleIndex,
   resolveSlidingGateSpec,
   validateCourseDefinition,
   type CourseDefinition,
   type CourseThemeId,
   type HoleDefinition,
+  type HoleViewpoint,
   type ObstacleKind,
   type PropKind,
   type SplineProfileKind,
@@ -698,6 +700,33 @@ export class CourseDesignerEngine {
     });
   }
 
+  setFeaturedHole(index = this.activeHoleIndex): void {
+    this.mutateCourse((course) => {
+      const clamped = Math.max(0, Math.min(course.holes.length - 1, Math.round(index)));
+      course.featuredHoleIndex = clamped;
+    });
+  }
+
+  setHoleFeaturedView(view: HoleViewpoint | null): void {
+    this.mutateCourse((_, hole) => {
+      if (!view) {
+        delete hole.featuredView;
+      } else {
+        hole.featuredView = {
+          position: [
+            Number(view.position[0].toFixed(2)),
+            Number(view.position[1].toFixed(2)),
+            Number(view.position[2].toFixed(2)),
+          ],
+          yawDeg: Number(view.yawDeg.toFixed(1)),
+          pitchDeg: Number(
+            Math.max(-89, Math.min(89, view.pitchDeg)).toFixed(1)
+          ),
+        };
+      }
+    });
+  }
+
   addHole(): void {
     if (this.course.holes.length >= 18) return;
     this.mutateCourse((course) => {
@@ -723,10 +752,22 @@ export class CourseDesignerEngine {
   deleteActiveHole(): boolean {
     if (this.course.holes.length <= 1) return false;
     this.mutateCourse((course) => {
-      course.holes.splice(this.activeHoleIndex, 1);
+      const removed = this.activeHoleIndex;
+      const prevFeat = resolveFeaturedHoleIndex(course);
+      course.holes.splice(removed, 1);
+      if (course.featuredHoleIndex !== undefined) {
+        if (prevFeat === removed) {
+          course.featuredHoleIndex = Math.max(
+            0,
+            Math.min(course.holes.length - 1, removed)
+          );
+        } else if (prevFeat > removed) {
+          course.featuredHoleIndex = prevFeat - 1;
+        }
+      }
       this.activeHoleIndex = Math.max(
         0,
-        Math.min(course.holes.length - 1, this.activeHoleIndex)
+        Math.min(course.holes.length - 1, removed)
       );
       this.selection = null;
     });
@@ -737,8 +778,17 @@ export class CourseDesignerEngine {
     const target = this.activeHoleIndex + delta;
     if (target < 0 || target >= this.course.holes.length) return false;
     this.mutateCourse((course) => {
-      const [moved] = course.holes.splice(this.activeHoleIndex, 1);
+      const from = this.activeHoleIndex;
+      const prevFeat = course.featuredHoleIndex;
+      const [moved] = course.holes.splice(from, 1);
       course.holes.splice(target, 0, moved);
+      if (prevFeat !== undefined) {
+        if (prevFeat === from) {
+          course.featuredHoleIndex = target;
+        } else if (prevFeat === target) {
+          course.featuredHoleIndex = from;
+        }
+      }
       this.activeHoleIndex = target;
     });
     return true;

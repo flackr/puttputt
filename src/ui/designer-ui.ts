@@ -1,5 +1,6 @@
 import { resolvePieceRailHeights } from '../course/modular-pieces.ts';
 import {
+  resolveFeaturedHoleIndex,
   resolvePolygonEdgeSkirtHeight,
   resolvePolygonEdgeWallHeight,
   resolveSlidingGateSpec,
@@ -1243,10 +1244,14 @@ export function renderDesignerStudioHtml(
   const course = snap.course;
   const hole = course.holes[snap.activeHoleIndex];
 
+  const featuredHoleIdx = resolveFeaturedHoleIndex(course);
+  const isFeaturedHole = snap.activeHoleIndex === featuredHoleIdx;
+  const featuredView = hole?.featuredView;
+
   const holePills = course.holes
     .map(
       (_, i) =>
-        `<button class="chip-btn ${i === snap.activeHoleIndex ? 'chip-accent' : ''}" data-des-hole="${i}">H${i + 1}</button>`
+        `<button class="chip-btn ${i === snap.activeHoleIndex ? 'chip-accent' : ''}" data-des-hole="${i}" title="${i === featuredHoleIdx ? 'Featured Course Hole' : `Hole ${i + 1}`}">H${i + 1}${i === featuredHoleIdx ? ' ★' : ''}</button>`
     )
     .join('');
 
@@ -1360,6 +1365,30 @@ export function renderDesignerStudioHtml(
           </select>
         </label>
         <div class="des-hole-ops">
+          <button class="chip-btn ${isFeaturedHole ? 'chip-accent' : ''}" data-action="des-set-featured-hole" title="Use this hole for course previews and thumbnails">
+            ${isFeaturedHole ? '★ Featured Hole' : '☆ Make Featured'}
+          </button>
+        </div>
+        <div class="des-sub-title" style="margin-top:6px;">Featured Viewpoint</div>
+        <div class="des-hole-ops">
+          <button class="chip-btn" data-action="des-capture-view" title="Save current camera position &amp; angle as this hole's ideal view">📷 Set From View</button>
+          <button class="chip-btn" data-action="des-preview-view" title="Snap camera to this hole's featured view">👁 Preview</button>
+          ${featuredView ? '<button class="chip-btn" data-action="des-clear-view" title="Revert to auto-framed default view">✕</button>' : ''}
+        </div>
+        ${
+          featuredView
+            ? `
+          <div class="des-num-grid">
+            <label class="des-num-field"><span>Cam X</span><input type="number" step="0.25" value="${Number(featuredView.position[0].toFixed(2))}" data-des-view-num="x" /></label>
+            <label class="des-num-field"><span>Cam Y</span><input type="number" step="0.25" value="${Number(featuredView.position[1].toFixed(2))}" data-des-view-num="y" /></label>
+            <label class="des-num-field"><span>Cam Z</span><input type="number" step="0.25" value="${Number(featuredView.position[2].toFixed(2))}" data-des-view-num="z" /></label>
+            <label class="des-num-field"><span>Yaw°</span><input type="number" step="5" value="${Number(featuredView.yawDeg.toFixed(1))}" data-des-view-num="yawDeg" /></label>
+            <label class="des-num-field"><span>Pitch°</span><input type="number" step="5" value="${Number(featuredView.pitchDeg.toFixed(1))}" data-des-view-num="pitchDeg" /></label>
+          </div>
+        `
+            : '<div class="muted small">Using auto-framed default view.</div>'
+        }
+        <div class="des-hole-ops">
           <button class="chip-btn" data-action="des-dup-hole">Duplicate</button>
           <button class="chip-btn" data-action="des-move-left" ${snap.activeHoleIndex === 0 ? 'disabled' : ''}>◀</button>
           <button class="chip-btn" data-action="des-move-right" ${snap.activeHoleIndex >= course.holes.length - 1 ? 'disabled' : ''}>▶</button>
@@ -1468,6 +1497,18 @@ export function attachDesignerEvents(
           return;
         case 'des-unanchor':
           handlers.designerSetAnchor?.(null);
+          return;
+        case 'des-set-featured-hole':
+          handlers.designerSetFeaturedHole?.();
+          return;
+        case 'des-capture-view':
+          handlers.designerCaptureFeaturedView?.();
+          return;
+        case 'des-preview-view':
+          handlers.designerPreviewFeaturedView?.();
+          return;
+        case 'des-clear-view':
+          handlers.designerClearFeaturedView?.();
           return;
       }
     }
@@ -1642,6 +1683,17 @@ export function attachDesignerEvents(
         sculptGreen?.checked ?? cur?.sculptAffectGreen ?? true,
         sculptIsland?.checked ?? cur?.sculptAffectIsland ?? false
       );
+      return;
+    }
+
+    if (el.dataset.desViewNum) {
+      const input = el as HTMLInputElement;
+      const val = Number(input.value);
+      if (Number.isFinite(val)) {
+        handlers.designerUpdateFeaturedView?.({
+          [el.dataset.desViewNum]: val,
+        });
+      }
       return;
     }
 

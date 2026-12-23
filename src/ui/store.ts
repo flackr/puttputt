@@ -241,6 +241,17 @@ export interface UiActionHandlers {
     par?: number;
     oobMinY?: number;
   }): void;
+  designerSetFeaturedHole(holeIndex?: number): void;
+  designerCaptureFeaturedView(): void;
+  designerPreviewFeaturedView(): void;
+  designerUpdateFeaturedView(partial: {
+    x?: number;
+    y?: number;
+    z?: number;
+    yawDeg?: number;
+    pitchDeg?: number;
+  }): void;
+  designerClearFeaturedView(): void;
   designerUpdateSelected(patch: Record<string, number | boolean | string | null>): void;
   designerSetAnchor(parentId: string | null): void;
   designerStartPickAnchor(): void;

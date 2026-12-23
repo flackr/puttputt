@@ -172,7 +172,20 @@ export interface DesignerSnapshot {
   lastEditorAlias: string | null;
 }
 
+export interface DesignerChangeRecord {
+  revision: number;
+  holeIndex: number;
+  holeId: string;
+  action: string;
+  tool: DesignerToolMode;
+  selectionBefore: DesignerSelection | null;
+  selectionAfter: DesignerSelection | null;
+  fromRemote: boolean;
+  timestampMs: number;
+}
+
 const MAX_HISTORY = 60;
+const MAX_RECENT_CHANGES = 12;
 export const MAX_LOBBY_COURSE_BYTES = 128 * 1024;
 
 /**
@@ -213,6 +226,7 @@ export class CourseDesignerEngine {
 
   private readonly undoStack: CourseDefinition[] = [];
   private readonly redoStack: CourseDefinition[] = [];
+  private readonly recentChanges: DesignerChangeRecord[] = [];
   private readonly storage?: StorageLike | null;
   private readonly listeners = new Set<
     (snap: DesignerSnapshot, courseMutated: boolean, fromRemote: boolean) => void
@@ -292,6 +306,48 @@ export class CourseDesignerEngine {
 
   getActiveHole(): HoleDefinition {
     return this.course.holes[this.activeHoleIndex];
+  }
+
+  getRecentChanges(): DesignerChangeRecord[] {
+    return this.recentChanges.map((r) => ({
+      ...r,
+      selectionBefore: r.selectionBefore ? { ...r.selectionBefore } : null,
+      selectionAfter: r.selectionAfter ? { ...r.selectionAfter } : null,
+    }));
+  }
+
+  getLastChange(): DesignerChangeRecord | null {
+    const last = this.recentChanges[this.recentChanges.length - 1];
+    if (!last) return null;
+    return {
+      ...last,
+      selectionBefore: last.selectionBefore
+        ? { ...last.selectionBefore }
+        : null,
+      selectionAfter: last.selectionAfter ? { ...last.selectionAfter } : null,
+    };
+  }
+
+  private recordChange(
+    action: string,
+    selectionBefore: DesignerSelection | null,
+    fromRemote = false
+  ): void {
+    const hole = this.course.holes[this.activeHoleIndex];
+    this.recentChanges.push({
+      revision: this.revision,
+      holeIndex: this.activeHoleIndex,
+      holeId: hole?.id ?? '',
+      action,
+      tool: this.tool,
+      selectionBefore: selectionBefore ? { ...selectionBefore } : null,
+      selectionAfter: this.selection ? { ...this.selection } : null,
+      fromRemote,
+      timestampMs: Date.now(),
+    });
+    if (this.recentChanges.length > MAX_RECENT_CHANGES) {
+      this.recentChanges.shift();
+    }
   }
 
   private emit(courseMutated: boolean, fromRemote = false): void {
@@ -596,19 +652,28 @@ export class CourseDesignerEngine {
     this.revision = Math.max(this.revision, revision);
     this.collaborativeActive = true;
     this.lastEditorAlias = editorAlias;
+    this.recordChange('remote_sync', this.selection, true);
     this.emit(true, true);
   }
 
   mutateCourse(
     mutator: (course: CourseDefinition, hole: HoleDefinition) => void,
-    recordUndo = true
+    recordUndo = true,
+    changeLabel?: string
   ): void {
     if (recordUndo) {
       this.pushUndo();
     }
+    const selBefore = this.selection ? { ...this.selection } : null;
     mutator(this.course, this.course.holes[this.activeHoleIndex]);
     this.course.updatedAt = Date.now();
     this.revision++;
+    const inferredLabel =
+      changeLabel ??
+      (recordUndo
+        ? `${this.tool}:${selBefore?.kind ?? this.selection?.kind ?? 'course'}`
+        : `drag:${selBefore?.kind ?? this.selection?.kind ?? this.tool}`);
+    this.recordChange(inferredLabel, selBefore, false);
     this.emit(true);
   }
 
@@ -622,6 +687,7 @@ export class CourseDesignerEngine {
   undo(): boolean {
     const prev = this.undoStack.pop();
     if (!prev) return false;
+    const selBefore = this.selection ? { ...this.selection } : null;
     this.redoStack.push(cloneCourse(this.course));
     this.course = prev;
     this.activeHoleIndex = Math.max(
@@ -630,6 +696,7 @@ export class CourseDesignerEngine {
     );
     this.selection = null;
     this.revision++;
+    this.recordChange('undo', selBefore, false);
     this.emit(true);
     return true;
   }
@@ -637,6 +704,7 @@ export class CourseDesignerEngine {
   redo(): boolean {
     const next = this.redoStack.pop();
     if (!next) return false;
+    const selBefore = this.selection ? { ...this.selection } : null;
     this.undoStack.push(cloneCourse(this.course));
     this.course = next;
     this.activeHoleIndex = Math.max(
@@ -645,6 +713,7 @@ export class CourseDesignerEngine {
     );
     this.selection = null;
     this.revision++;
+    this.recordChange('redo', selBefore, false);
     this.emit(true);
     return true;
   }

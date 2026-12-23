@@ -60,6 +60,7 @@ import {
 import {
   buildPondGeometry,
   buildRiverSplineGeometry,
+  buildRockWallSegments,
   carveTerrainForWaterAndSunkenShapes,
   isPondPolygon,
   resolveRiverPondConnections,
@@ -83,6 +84,16 @@ export interface CompiledCup {
   flagStick: THREE.Group;
 }
 
+export interface CompiledHoleCacheStats {
+  hitTerrainWater: boolean;
+  hitPreObstacle: boolean;
+  hitPreCup: boolean;
+  hitPostCup: boolean;
+  rebuiltEntities: number;
+  cachedEntities: number;
+  waterChanged: boolean;
+}
+
 export interface CompiledHole {
   holeId: string;
   renderGroup: THREE.Group;
@@ -99,7 +110,671 @@ export interface CompiledHole {
     position: THREE.Vector3;
     quaternion: THREE.Quaternion;
   } | null;
+  cacheStats?: CompiledHoleCacheStats;
   dispose(): void;
+}
+
+export interface CompiledHoleFingerprint {
+  holeId: string;
+  staticTriangleCount: number;
+  perMaterialCounts: Record<string, number>;
+  staticVertexChecksum: number;
+  skirtTriangleCount: number;
+  skirtVertexChecksum: number;
+  cliffEdgeTriangleCount: number;
+  waterfallsCount: number;
+  flowPathsCount: number;
+  audioSourcesCount: number;
+  cupsCount: number;
+  socketsCount: number;
+  teePosition: Vec3Tuple;
+  boundsMin: Vec3Tuple;
+  boundsMax: Vec3Tuple;
+}
+
+export interface CompiledHoleFingerprintDiff {
+  mismatchedFields: string[];
+  before: Partial<CompiledHoleFingerprint>;
+  after: Partial<CompiledHoleFingerprint>;
+}
+
+function hashRoundedTriVertices(
+  ax: number,
+  ay: number,
+  az: number,
+  bx: number,
+  by: number,
+  bz: number,
+  cx: number,
+  cy: number,
+  cz: number
+): number {
+  // Quantize to 1 mm and combine vertices symmetrically (order-independent per triangle)
+  const hPt = (x: number, y: number, z: number): number => {
+    const ix = Math.round(x * 1000) | 0;
+    const iy = Math.round(y * 1000) | 0;
+    const iz = Math.round(z * 1000) | 0;
+    let h = Math.imul(ix, 73856093) ^ Math.imul(iy, 19349663) ^ Math.imul(iz, 83492791);
+    h = Math.imul(h ^ (h >>> 16), 0x45d9f3b);
+    return (h ^ (h >>> 16)) >>> 0;
+  };
+  return (hPt(ax, ay, az) + hPt(bx, by, bz) + hPt(cx, cy, cz)) >>> 0;
+}
+
+/**
+ * Computes a deterministic, triangle-order-independent geometric fingerprint of a
+ * CompiledHole so the Course Designer Refresh action (and automated tests) can
+ * verify cached incremental compiles against full uncached rebuilds!
+ */
+export function computeCompiledHoleFingerprint(
+  compiled: CompiledHole
+): CompiledHoleFingerprint {
+  const perMaterialCounts: Record<string, number> = {};
+  let staticVertexChecksum = 0;
+  for (let i = 0; i < compiled.staticTriangles.length; i++) {
+    const t = compiled.staticTriangles[i];
+    perMaterialCounts[t.material] = (perMaterialCounts[t.material] ?? 0) + 1;
+    staticVertexChecksum =
+      (staticVertexChecksum +
+        hashRoundedTriVertices(
+          t.a[0],
+          t.a[1],
+          t.a[2],
+          t.b[0],
+          t.b[1],
+          t.b[2],
+          t.c[0],
+          t.c[1],
+          t.c[2]
+        )) >>>
+      0;
+  }
+
+  let skirtTriangleCount = 0;
+  let skirtVertexChecksum = 0;
+  let cliffEdgeTriangleCount = 0;
+  compiled.renderGroup.traverse((obj) => {
+    if (!(obj instanceof THREE.Mesh)) return;
+    const pos = obj.geometry.getAttribute('position');
+    if (!pos) return;
+    if (obj.name === 'surface:skirt') {
+      skirtTriangleCount += Math.floor(pos.count / 3);
+      for (let i = 0; i + 2 < pos.count; i += 3) {
+        skirtVertexChecksum =
+          (skirtVertexChecksum +
+            hashRoundedTriVertices(
+              pos.getX(i),
+              pos.getY(i),
+              pos.getZ(i),
+              pos.getX(i + 1),
+              pos.getY(i + 1),
+              pos.getZ(i + 1),
+              pos.getX(i + 2),
+              pos.getY(i + 2),
+              pos.getZ(i + 2)
+            )) >>>
+          0;
+      }
+    } else if (obj.name === 'surface:cliff_edge') {
+      cliffEdgeTriangleCount += Math.floor(pos.count / 3);
+    }
+  });
+
+  const round3 = (n: number): number =>
+    Number.isFinite(n) ? Math.round(n * 1000) / 1000 : 0;
+
+  return {
+    holeId: compiled.holeId,
+    staticTriangleCount: compiled.staticTriangles.length,
+    perMaterialCounts,
+    staticVertexChecksum,
+    skirtTriangleCount,
+    skirtVertexChecksum,
+    cliffEdgeTriangleCount,
+    waterfallsCount: compiled.waterfalls.length,
+    flowPathsCount: compiled.riverFlowPaths.length,
+    audioSourcesCount: compiled.waterAudioSources.length,
+    cupsCount: compiled.cups.length,
+    socketsCount: compiled.sockets.length,
+    teePosition: [
+      round3(compiled.tee.position[0]),
+      round3(compiled.tee.position[1]),
+      round3(compiled.tee.position[2]),
+    ],
+    boundsMin: [
+      round3(compiled.bounds.min.x),
+      round3(compiled.bounds.min.y),
+      round3(compiled.bounds.min.z),
+    ],
+    boundsMax: [
+      round3(compiled.bounds.max.x),
+      round3(compiled.bounds.max.y),
+      round3(compiled.bounds.max.z),
+    ],
+  };
+}
+
+export function diffCompiledHoleFingerprints(
+  before: CompiledHoleFingerprint,
+  after: CompiledHoleFingerprint
+): CompiledHoleFingerprintDiff | null {
+  const mismatchedFields: string[] = [];
+  const beforeDiff: Partial<CompiledHoleFingerprint> = {};
+  const afterDiff: Partial<CompiledHoleFingerprint> = {};
+
+  const scalarKeys: Array<keyof CompiledHoleFingerprint> = [
+    'holeId',
+    'staticTriangleCount',
+    'staticVertexChecksum',
+    'skirtTriangleCount',
+    'skirtVertexChecksum',
+    'cliffEdgeTriangleCount',
+    'waterfallsCount',
+    'flowPathsCount',
+    'audioSourcesCount',
+    'cupsCount',
+    'socketsCount',
+  ];
+  for (const key of scalarKeys) {
+    if (before[key] !== after[key]) {
+      mismatchedFields.push(key);
+      (beforeDiff as Record<string, unknown>)[key] = before[key];
+      (afterDiff as Record<string, unknown>)[key] = after[key];
+    }
+  }
+
+  const tupleKeys: Array<'teePosition' | 'boundsMin' | 'boundsMax'> = [
+    'teePosition',
+    'boundsMin',
+    'boundsMax',
+  ];
+  for (const key of tupleKeys) {
+    const a = before[key];
+    const b = after[key];
+    if (
+      Math.abs(a[0] - b[0]) > 0.002 ||
+      Math.abs(a[1] - b[1]) > 0.002 ||
+      Math.abs(a[2] - b[2]) > 0.002
+    ) {
+      mismatchedFields.push(key);
+      beforeDiff[key] = a;
+      afterDiff[key] = b;
+    }
+  }
+
+  const matKeys = new Set([
+    ...Object.keys(before.perMaterialCounts),
+    ...Object.keys(after.perMaterialCounts),
+  ]);
+  let matDiff = false;
+  for (const m of matKeys) {
+    if ((before.perMaterialCounts[m] ?? 0) !== (after.perMaterialCounts[m] ?? 0)) {
+      matDiff = true;
+      break;
+    }
+  }
+  if (matDiff) {
+    mismatchedFields.push('perMaterialCounts');
+    beforeDiff.perMaterialCounts = before.perMaterialCounts;
+    afterDiff.perMaterialCounts = after.perMaterialCounts;
+  }
+
+  if (mismatchedFields.length === 0) return null;
+  return { mismatchedFields, before: beforeDiff, after: afterDiff };
+}
+
+function cloneTriList(tris: readonly PhysicsTriangle[]): PhysicsTriangle[] {
+  const out: PhysicsTriangle[] = new Array(tris.length);
+  for (let i = 0; i < tris.length; i++) {
+    const t = tris[i];
+    out[i] = {
+      ...t,
+      a: [t.a[0], t.a[1], t.a[2]],
+      b: [t.b[0], t.b[1], t.b[2]],
+      c: [t.c[0], t.c[1], t.c[2]],
+      normal: [t.normal[0], t.normal[1], t.normal[2]],
+      ...(t.waterFlow
+        ? { waterFlow: [t.waterFlow[0], t.waterFlow[1], t.waterFlow[2]] }
+        : {}),
+      ...(t.boostDirection
+        ? {
+            boostDirection: [
+              t.boostDirection[0],
+              t.boostDirection[1],
+              t.boostDirection[2],
+            ],
+          }
+        : {}),
+    };
+  }
+  return out;
+}
+
+function cloneCurbList(curbs: readonly CurbSegment[]): CurbSegment[] {
+  const out: CurbSegment[] = new Array(curbs.length);
+  for (let i = 0; i < curbs.length; i++) {
+    const s = curbs[i];
+    out[i] = {
+      ...s,
+      p0: [s.p0[0], s.p0[1], s.p0[2]],
+      p1: [s.p1[0], s.p1[1], s.p1[2]],
+      out: [s.out[0], s.out[1]],
+    };
+  }
+  return out;
+}
+
+function createSpatialGroundSampler(
+  tris: readonly PhysicsTriangle[],
+  cellSize = 2.0
+): {
+  sampleTier: (
+    x: number,
+    z: number,
+    refY: number,
+    minDeltaY?: number,
+    maxDeltaY?: number
+  ) => number | null;
+  sampleHighestBelow: (x: number, z: number, maxY: number) => number | null;
+} {
+  const grid = new Map<string, number[]>();
+  const minXs = new Float64Array(tris.length);
+  const maxXs = new Float64Array(tris.length);
+  const minZs = new Float64Array(tris.length);
+  const maxZs = new Float64Array(tris.length);
+
+  for (let i = 0; i < tris.length; i++) {
+    const t = tris[i];
+    const minX = Math.min(t.a[0], t.b[0], t.c[0]);
+    const maxX = Math.max(t.a[0], t.b[0], t.c[0]);
+    const minZ = Math.min(t.a[2], t.b[2], t.c[2]);
+    const maxZ = Math.max(t.a[2], t.b[2], t.c[2]);
+    minXs[i] = minX;
+    maxXs[i] = maxX;
+    minZs[i] = minZ;
+    maxZs[i] = maxZ;
+
+    const gx0 = Math.floor((minX - 1e-4) / cellSize);
+    const gx1 = Math.floor((maxX + 1e-4) / cellSize);
+    const gz0 = Math.floor((minZ - 1e-4) / cellSize);
+    const gz1 = Math.floor((maxZ + 1e-4) / cellSize);
+    for (let gx = gx0; gx <= gx1; gx++) {
+      for (let gz = gz0; gz <= gz1; gz++) {
+        const key = `${gx},${gz}`;
+        let bucket = grid.get(key);
+        if (!bucket) {
+          bucket = [];
+          grid.set(key, bucket);
+        }
+        bucket.push(i);
+      }
+    }
+  }
+
+  return {
+    sampleTier(x, z, refY, minDeltaY = -2.0, maxDeltaY = 1.2) {
+      const bucket = grid.get(
+        `${Math.floor(x / cellSize)},${Math.floor(z / cellSize)}`
+      );
+      if (!bucket) return null;
+      let bestY = 0;
+      let bestDist = Infinity;
+      let found = false;
+      const minY = refY + minDeltaY;
+      const maxY = refY + maxDeltaY;
+      for (let k = 0; k < bucket.length; k++) {
+        const i = bucket[k];
+        if (
+          x < minXs[i] - 1e-4 ||
+          x > maxXs[i] + 1e-4 ||
+          z < minZs[i] - 1e-4 ||
+          z > maxZs[i] + 1e-4
+        ) {
+          continue;
+        }
+        const tri = tris[i];
+        const ax = tri.a[0];
+        const az = tri.a[2];
+        const bx = tri.b[0];
+        const bz = tri.b[2];
+        const cx = tri.c[0];
+        const cz = tri.c[2];
+        const denom = (bz - cz) * (ax - cx) + (cx - bx) * (az - cz);
+        if (Math.abs(denom) < 1e-8) continue;
+        const w1 = ((bz - cz) * (x - cx) + (cx - bx) * (z - cz)) / denom;
+        const w2 = ((cz - az) * (x - cx) + (ax - cx) * (z - cz)) / denom;
+        const w3 = 1 - w1 - w2;
+        if (w1 >= -1e-4 && w2 >= -1e-4 && w3 >= -1e-4) {
+          const y = w1 * tri.a[1] + w2 * tri.b[1] + w3 * tri.c[1];
+          if (y >= minY && y <= maxY) {
+            const d = Math.abs(y - refY);
+            if (d < bestDist) {
+              bestDist = d;
+              bestY = y;
+              found = true;
+            }
+          }
+        }
+      }
+      return found ? bestY : null;
+    },
+    sampleHighestBelow(x, z, maxY) {
+      const bucket = grid.get(
+        `${Math.floor(x / cellSize)},${Math.floor(z / cellSize)}`
+      );
+      if (!bucket) return null;
+      let bestY = -Infinity;
+      let found = false;
+      for (let k = 0; k < bucket.length; k++) {
+        const i = bucket[k];
+        if (
+          x < minXs[i] - 1e-4 ||
+          x > maxXs[i] + 1e-4 ||
+          z < minZs[i] - 1e-4 ||
+          z > maxZs[i] + 1e-4
+        ) {
+          continue;
+        }
+        const tri = tris[i];
+        const ax = tri.a[0];
+        const az = tri.a[2];
+        const bx = tri.b[0];
+        const bz = tri.b[2];
+        const cx = tri.c[0];
+        const cz = tri.c[2];
+        const denom = (bz - cz) * (ax - cx) + (cx - bx) * (az - cz);
+        if (Math.abs(denom) < 1e-8) continue;
+        const w1 = ((bz - cz) * (x - cx) + (cx - bx) * (z - cz)) / denom;
+        const w2 = ((cz - az) * (x - cx) + (ax - cx) * (z - cz)) / denom;
+        const w3 = 1 - w1 - w2;
+        if (w1 >= -1e-4 && w2 >= -1e-4 && w3 >= -1e-4) {
+          const y = w1 * tri.a[1] + w2 * tri.b[1] + w3 * tri.c[1];
+          if (y <= maxY && y > bestY) {
+            bestY = y;
+            found = true;
+          }
+        }
+      }
+      return found ? bestY : null;
+    },
+  };
+}
+
+interface CachedEntityBuild {
+  sig: string;
+  surfaceTriangles: PhysicsTriangle[];
+  skirtTriangles: PhysicsTriangle[];
+  cliffEdgeTriangles: PhysicsTriangle[];
+  curbSegments: CurbSegment[];
+  sockets: PieceSocket[];
+}
+
+interface CachedWaterTerrainLayer {
+  key: string;
+  roughSurfaceByOwner: Map<string, PhysicsTriangle[]>;
+  roughSkirtByOwner: Map<string, PhysicsTriangle[]>;
+  roughCliffEdgesByOwner: Map<string, PhysicsTriangle[]>;
+  waterSurfaceTriangles: PhysicsTriangle[];
+  waterSkirtTriangles: PhysicsTriangle[];
+  waterRockWallTriangles: PhysicsTriangle[];
+  waterVisuals: CompiledWaterVisuals;
+}
+
+interface CachedPreObstacleLayer {
+  key: string;
+  workTriangles: PhysicsTriangle[];
+  skirtTriangles: PhysicsTriangle[];
+  cliffEdgeTriangles: PhysicsTriangle[];
+  sockets: PieceSocket[];
+  waterVisuals: CompiledWaterVisuals;
+}
+
+interface CachedPreCupLayer {
+  key: string;
+  workTriangles: PhysicsTriangle[];
+  skirtTriangles: PhysicsTriangle[];
+  cliffEdgeTriangles: PhysicsTriangle[];
+  sockets: PieceSocket[];
+  waterVisuals: CompiledWaterVisuals;
+}
+
+interface CachedPostCupLayer {
+  key: string;
+  cutTriangles: PhysicsTriangle[];
+  cutSkirtTriangles: PhysicsTriangle[];
+  skirtColliderTriangles: PhysicsTriangle[];
+  cliffEdgeTriangles: PhysicsTriangle[];
+  sampledCups: Array<{
+    cup: CupDefinition;
+    pos: Vec3Tuple;
+    normal: Vec3Tuple;
+  }>;
+  pipeHoleVisuals: Array<{
+    pos: Vec3Tuple;
+    normal: Vec3Tuple;
+    radius: number;
+  }>;
+  teePos: Vec3Tuple;
+  teeVertices: Float32Array;
+  sockets: PieceSocket[];
+  waterVisuals: CompiledWaterVisuals;
+  /** Pre-built GPU BufferGeometries owned by the cache (disposed on eviction/clear) */
+  surfaceGeos: Array<{ matId: SurfaceMaterialId; geo: THREE.BufferGeometry }>;
+  skirtGeo: THREE.BufferGeometry | null;
+  cliffEdgeGeo: THREE.BufferGeometry | null;
+  foamGeo: THREE.BufferGeometry | null;
+  teeGeo: THREE.BufferGeometry;
+}
+
+/**
+ * Multi-tier incremental geometry cache for Course Designer editing.
+ * Reuses unaffected geometry across edits:
+ * - Tier 0: Per-entity base piece / spline / polygon builds
+ * - Tier 1: Carved rough terrain + ponds + rivers + waterfalls + river rock walls
+ * - Tier 2a/2b: Playable tracks/greens/curbs/overlays + static obstacles
+ * - Tier 3: Post-cup-cutout static geometry, conformed tee mesh, and built BufferGeometries
+ * - Tier 4: Per-prop collider triangles
+ */
+function hashTriArrayExact(tris: readonly PhysicsTriangle[]): string {
+  // Fast deterministic 64-bit (2 × 32-bit) checksum over every vertex & normal of a
+  // triangle bucket so unchanged Three.js BufferGeometries can be reused zero-copy!
+  let h1 = (2166136261 ^ tris.length) >>> 0;
+  let h2 = (0x9e3779b9 ^ tris.length) >>> 0;
+  for (let i = 0; i < tris.length; i++) {
+    const t = tris[i];
+    const ax = Math.round(t.a[0] * 10000) | 0;
+    const ay = Math.round(t.a[1] * 10000) | 0;
+    const az = Math.round(t.a[2] * 10000) | 0;
+    const bx = Math.round(t.b[0] * 10000) | 0;
+    const by = Math.round(t.b[1] * 10000) | 0;
+    const bz = Math.round(t.b[2] * 10000) | 0;
+    const cx = Math.round(t.c[0] * 10000) | 0;
+    const cy = Math.round(t.c[1] * 10000) | 0;
+    const cz = Math.round(t.c[2] * 10000) | 0;
+    h1 = Math.imul(h1 ^ ax, 16777619);
+    h1 = Math.imul(h1 ^ ay, 16777619);
+    h1 = Math.imul(h1 ^ az, 16777619);
+    h1 = Math.imul(h1 ^ bx, 16777619);
+    h1 = Math.imul(h1 ^ by, 16777619);
+    h1 = Math.imul(h1 ^ bz, 16777619);
+    h1 = Math.imul(h1 ^ cx, 16777619);
+    h1 = Math.imul(h1 ^ cy, 16777619);
+    h1 = Math.imul(h1 ^ cz, 16777619);
+    h2 = (h2 + Math.imul(ax ^ (bx << 1) ^ (cx << 2), 0x85ebca6b)) >>> 0;
+    h2 = (h2 ^ Math.imul(ay ^ (by << 1) ^ (cy << 2), 0xc2b2ae35)) >>> 0;
+    h2 = (h2 + Math.imul(az ^ (bz << 1) ^ (cz << 2), 0x27d4eb2f)) >>> 0;
+  }
+  return `${tris.length}:${h1 >>> 0}:${h2 >>> 0}`;
+}
+
+export class HoleCompileCache {
+  holeId: string | null = null;
+  entityBase = new Map<string, CachedEntityBuild>();
+  propColliders = new Map<string, { sig: string; triangles: PhysicsTriangle[] }>();
+  geoCache = new Map<string, { sig: string; geo: THREE.BufferGeometry }>();
+  waterTerrain: CachedWaterTerrainLayer | null = null;
+  preObstacle: CachedPreObstacleLayer | null = null;
+  preCup: CachedPreCupLayer | null = null;
+  postCup: CachedPostCupLayer | null = null;
+  lastWaterKey: string | null = null;
+
+  getOrBuildGeo(
+    slot: string,
+    sig: string,
+    build: () => THREE.BufferGeometry
+  ): THREE.BufferGeometry {
+    const existing = this.geoCache.get(slot);
+    if (existing && existing.sig === sig) {
+      return existing.geo;
+    }
+    if (existing) {
+      existing.geo.dispose();
+    }
+    const geo = build();
+    this.geoCache.set(slot, { sig, geo });
+    return geo;
+  }
+
+  pruneGeoSlots(activeSlots: ReadonlySet<string>): void {
+    for (const [slot, entry] of this.geoCache.entries()) {
+      if (!activeSlots.has(slot)) {
+        entry.geo.dispose();
+        this.geoCache.delete(slot);
+      }
+    }
+  }
+
+  disposePostCupGeos(): void {
+    this.postCup = null;
+  }
+
+  clear(): void {
+    for (const entry of this.geoCache.values()) {
+      entry.geo.dispose();
+    }
+    this.geoCache.clear();
+    this.holeId = null;
+    this.entityBase.clear();
+    this.propColliders.clear();
+    this.waterTerrain = null;
+    this.preObstacle = null;
+    this.preCup = null;
+    this.postCup = null;
+    this.lastWaterKey = null;
+  }
+
+  syncHoleId(holeId: string): void {
+    if (this.holeId !== holeId) {
+      this.clear();
+      this.holeId = holeId;
+    }
+  }
+}
+
+function isPureDynamicMovingObstacle(obs: ObstacleInstance): boolean {
+  // rotating_windmill, sliding_gate, and rotating_sweeper emit static base/pillar
+  // collider triangles in appendObstacleTriangles; only pendulum_blocker is purely dynamic!
+  return obs.kind === 'pendulum_blocker';
+}
+
+interface XZBox {
+  minX: number;
+  maxX: number;
+  minZ: number;
+  maxZ: number;
+}
+
+function estimateWaterFeatureBoxes(hole: HoleDefinition): XZBox[] {
+  const boxes: XZBox[] = [];
+  const pad = 2.0;
+  for (const poly of hole.polygons) {
+    if (!isPondPolygon(poly)) continue;
+    let minX = Infinity;
+    let maxX = -Infinity;
+    let minZ = Infinity;
+    let maxZ = -Infinity;
+    for (const v of poly.vertices) {
+      const wx = poly.position[0] + v.x;
+      const wz = poly.position[2] + v.z;
+      if (wx < minX) minX = wx;
+      if (wx > maxX) maxX = wx;
+      if (wz < minZ) minZ = wz;
+      if (wz > maxZ) maxZ = wz;
+    }
+    if (Number.isFinite(minX)) {
+      boxes.push({
+        minX: minX - pad,
+        maxX: maxX + pad,
+        minZ: minZ - pad,
+        maxZ: maxZ + pad,
+      });
+    }
+  }
+  for (const sp of hole.splines) {
+    if (sp.profile !== 'river' || sp.points.length < 2) continue;
+    // Emit tight per-segment XZ boxes along the river spline (instead of one giant
+    // diagonal bounding box covering the whole island!) so editing distant tracks/greens
+    // keeps Tier 1 water & carved terrain 100% cached!
+    const pts = sp.points;
+    const segCount = sp.closed ? pts.length : pts.length - 1;
+    for (let i = 0; i < segCount; i++) {
+      const a = pts[i];
+      const b = pts[(i + 1) % pts.length];
+      // samplePreCarveGroundY only probes up to hw + RIVER_BANK_WIDTH (0.52 m) from the centerline
+      const r = Math.max(a.width, b.width) * 0.5 + 0.65;
+      boxes.push({
+        minX: Math.min(a.position[0], b.position[0]) - r,
+        maxX: Math.max(a.position[0], b.position[0]) + r,
+        minZ: Math.min(a.position[2], b.position[2]) - r,
+        maxZ: Math.max(a.position[2], b.position[2]) + r,
+      });
+    }
+  }
+  return boxes;
+}
+
+function boxesOverlapXZ(a: XZBox, b: XZBox): boolean {
+  return !(
+    a.maxX < b.minX ||
+    a.minX > b.maxX ||
+    a.maxZ < b.minZ ||
+    a.minZ > b.maxZ
+  );
+}
+
+function triListGroundBoxXZ(tris: readonly PhysicsTriangle[]): XZBox | null {
+  let minX = Infinity;
+  let maxX = -Infinity;
+  let minZ = Infinity;
+  let maxZ = -Infinity;
+  let found = false;
+  for (let i = 0; i < tris.length; i++) {
+    const t = tris[i];
+    if (
+      t.normal[1] < 0.45 ||
+      (t.material !== 'rough' &&
+        t.material !== 'fairway' &&
+        t.material !== 'stone')
+    ) {
+      continue;
+    }
+    found = true;
+    const ax = t.a[0], bx = t.b[0], cx = t.c[0];
+    const az = t.a[2], bz = t.b[2], cz = t.c[2];
+    if (ax < minX) minX = ax;
+    if (bx < minX) minX = bx;
+    if (cx < minX) minX = cx;
+    if (ax > maxX) maxX = ax;
+    if (bx > maxX) maxX = bx;
+    if (cx > maxX) maxX = cx;
+    if (az < minZ) minZ = az;
+    if (bz < minZ) minZ = bz;
+    if (cz < minZ) minZ = cz;
+    if (az > maxZ) maxZ = az;
+    if (bz > maxZ) maxZ = bz;
+    if (cz > maxZ) maxZ = cz;
+  }
+  return found ? { minX, maxX, minZ, maxZ } : null;
 }
 
 function buildBufferGeometryFromTriangles(
@@ -235,7 +910,7 @@ function appendObstacleTriangles(
   triangles: PhysicsTriangle[]
 ): void {
   const mat: SurfaceMaterialId = obs.material ?? 'wood_bumper';
-  const yawRad = (obs.yawDeg * Math.PI) / 180;
+  const yawRad = ((obs.yawDeg ?? 0) * Math.PI) / 180;
   const cosY = detCos(yawRad);
   const sinY = detSin(yawRad);
   const [ox, oy, oz] = obs.position;
@@ -1588,19 +2263,213 @@ function cutTubePortalsFromSkirts(
 export function compileHole(
   hole: HoleDefinition,
   terrainColorHex = '#7c624c',
-  groundColorHex?: string
+  groundColorHex?: string,
+  cache?: HoleCompileCache
 ): CompiledHole {
   const materials = createMaterialLibrary(terrainColorHex, groundColorHex);
   const renderGroup = new THREE.Group();
   renderGroup.name = `hole:${hole.id}`;
 
-  const staticTriangles: PhysicsTriangle[] = [];
-  const skirtTriangles: PhysicsTriangle[] = [];
-  const sockets: PieceSocket[] = [];
-  const allCurbSegments: CurbSegment[] = [];
-  const openEnds: OpenTrackEnd[] = [];
-  const ownerTriangles = new Map<string, PhysicsTriangle[]>();
-  const ownerSkirts = new Map<string, PhysicsTriangle[]>();
+  if (cache) {
+    cache.syncHoleId(hole.id);
+  }
+
+  const cacheStats: CompiledHoleCacheStats = {
+    hitTerrainWater: false,
+    hitPreObstacle: false,
+    hitPreCup: false,
+    hitPostCup: false,
+    rebuiltEntities: 0,
+    cachedEntities: 0,
+    waterChanged: true,
+  };
+
+  const staticObstacles = hole.obstacles.filter(
+    (o) => !isPureDynamicMovingObstacle(o)
+  );
+  const preObstacleKey = cache
+    ? JSON.stringify({
+        oobMinY: hole.oobMinY,
+        pieces: hole.pieces,
+        splines: hole.splines,
+        polygons: hole.polygons,
+        bumpers: hole.bumpers ?? [],
+        wallOpenings: hole.wallOpenings ?? [],
+        elevationNodes: hole.elevationNodes ?? [],
+      })
+    : '';
+  const preCupKey = cache
+    ? `${preObstacleKey}|obs:${JSON.stringify(staticObstacles)}`
+    : '';
+  const postCupKey = cache
+    ? `${preCupKey}|cups:${JSON.stringify(hole.cups)}|tee:${JSON.stringify(hole.tee)}`
+    : '';
+
+  const holeElevNodes = hole.elevationNodes ?? [];
+
+  let sockets: PieceSocket[] = [];
+  let waterVisuals: CompiledWaterVisuals = {
+    foamTriangles: [],
+    flowingWaterTriangles: [],
+    waterfalls: [],
+    audioSources: [],
+    flowPaths: [],
+  };
+  let cutTriangles: PhysicsTriangle[] = [];
+  let cutSkirtTriangles: PhysicsTriangle[] = [];
+  let skirtColliderTriangles: PhysicsTriangle[] = [];
+  let cliffEdgeTriangles: PhysicsTriangle[] = [];
+  let sampledCups: Array<{
+    cup: CupDefinition;
+    pos: Vec3Tuple;
+    normal: Vec3Tuple;
+  }> = [];
+  let pipeHoleVisuals: Array<{
+    pos: Vec3Tuple;
+    normal: Vec3Tuple;
+    radius: number;
+  }> = [];
+  let teePos: Vec3Tuple = [...hole.tee.position];
+  let teeVertices: Float32Array | null = null;
+  let cachedPostCupRef: CachedPostCupLayer | null = null;
+
+  if (cache && cache.postCup && cache.postCup.key === postCupKey) {
+    // Tier 3 HIT: Only props, moving obstacles, or non-geometry metadata changed!
+    // Reuse both static triangles AND already-built GPU BufferGeometries zero-copy!
+    cacheStats.hitTerrainWater = true;
+    cacheStats.hitPreObstacle = true;
+    cacheStats.hitPreCup = true;
+    cacheStats.hitPostCup = true;
+    cacheStats.waterChanged = false;
+    cachedPostCupRef = cache.postCup;
+    cutTriangles = cache.postCup.cutTriangles;
+    cutSkirtTriangles = cache.postCup.cutSkirtTriangles;
+    skirtColliderTriangles = cache.postCup.skirtColliderTriangles;
+    cliffEdgeTriangles = cache.postCup.cliffEdgeTriangles;
+    sampledCups = cache.postCup.sampledCups;
+    pipeHoleVisuals = cache.postCup.pipeHoleVisuals;
+    teePos = cache.postCup.teePos;
+    teeVertices = cache.postCup.teeVertices;
+    sockets = cache.postCup.sockets;
+    waterVisuals = cache.postCup.waterVisuals;
+  } else {
+    let workTriangles: PhysicsTriangle[] = [];
+    let skirtTriangles: PhysicsTriangle[] = [];
+
+    if (cache && cache.preCup && cache.preCup.key === preCupKey) {
+      // Tier 2b HIT: Only cups or tee moved!
+      cacheStats.hitTerrainWater = true;
+      cacheStats.hitPreObstacle = true;
+      cacheStats.hitPreCup = true;
+      cacheStats.waterChanged = false;
+      workTriangles = cache.preCup.workTriangles;
+      skirtTriangles = cache.preCup.skirtTriangles;
+      cliffEdgeTriangles = cache.preCup.cliffEdgeTriangles;
+      sockets = cache.preCup.sockets;
+      waterVisuals = cache.preCup.waterVisuals;
+    } else {
+      if (cache && cache.preObstacle && cache.preObstacle.key === preObstacleKey) {
+        // Tier 2a HIT: Only static obstacles changed!
+        cacheStats.hitTerrainWater = true;
+        cacheStats.hitPreObstacle = true;
+        cacheStats.waterChanged = false;
+        workTriangles = cloneTriList(cache.preObstacle.workTriangles);
+        skirtTriangles = cache.preObstacle.skirtTriangles;
+        cliffEdgeTriangles = cache.preObstacle.cliffEdgeTriangles;
+        sockets = cache.preObstacle.sockets;
+        waterVisuals = cache.preObstacle.waterVisuals;
+      } else {
+        // Rebuild playable & (if needed) water/terrain layers using Tier 0 + Tier 1 caches!
+        const staticTriangles: PhysicsTriangle[] = [];
+        const allCurbSegments: CurbSegment[] = [];
+        const openEnds: OpenTrackEnd[] = [];
+        const ownerTriangles = new Map<string, PhysicsTriangle[]>();
+        const ownerSkirts = new Map<string, PhysicsTriangle[]>();
+        const activeEntityIds = new Set<string>();
+
+        const getOrBuildPiece = (piece: HoleDefinition['pieces'][number]) => {
+          activeEntityIds.add(piece.id);
+          if (!cache) {
+            return buildModularPiece(piece, { deferCurbs: true });
+          }
+          const sig = `piece:${JSON.stringify(piece)}`;
+          const cached = cache.entityBase.get(piece.id);
+          if (cached && cached.sig === sig) {
+            cacheStats.cachedEntities++;
+            return cached;
+          }
+          cacheStats.rebuiltEntities++;
+          const built = buildModularPiece(piece, { deferCurbs: true });
+          const entry: CachedEntityBuild = {
+            sig,
+            surfaceTriangles: built.surfaceTriangles,
+            skirtTriangles: built.skirtTriangles,
+            cliffEdgeTriangles: [],
+            curbSegments: built.curbSegments,
+            sockets: built.sockets,
+          };
+          cache.entityBase.set(piece.id, entry);
+          return entry;
+        };
+
+        const getOrBuildSpline = (spline: HoleDefinition['splines'][number]) => {
+          activeEntityIds.add(spline.id);
+          if (!cache) {
+            return buildSplineTrack(spline, { deferCurbs: true });
+          }
+          const sig = `spline:${JSON.stringify(spline)}`;
+          const cached = cache.entityBase.get(spline.id);
+          if (cached && cached.sig === sig) {
+            cacheStats.cachedEntities++;
+            return cached;
+          }
+          cacheStats.rebuiltEntities++;
+          const built = buildSplineTrack(spline, { deferCurbs: true });
+          const entry: CachedEntityBuild = {
+            sig,
+            surfaceTriangles: built.surfaceTriangles,
+            skirtTriangles: built.skirtTriangles,
+            cliffEdgeTriangles: built.cliffEdgeTriangles ?? [],
+            curbSegments: built.curbSegments,
+            sockets: [],
+          };
+          cache.entityBase.set(spline.id, entry);
+          return entry;
+        };
+
+        const getOrBuildPolygon = (
+          poly: PolygonSurface,
+          forceSubdivide: boolean
+        ) => {
+          activeEntityIds.add(poly.id);
+          if (!cache) {
+            return buildPolygonSurface(poly, {
+              deferCurbs: true,
+              forceSubdivide,
+            });
+          }
+          const sig = `poly:${forceSubdivide ? '1' : '0'}:${JSON.stringify(poly)}`;
+          const cached = cache.entityBase.get(poly.id);
+          if (cached && cached.sig === sig) {
+            cacheStats.cachedEntities++;
+            return cached;
+          }
+          cacheStats.rebuiltEntities++;
+          const built = buildPolygonSurface(poly, {
+            deferCurbs: true,
+            forceSubdivide,
+          });
+          const entry: CachedEntityBuild = {
+            sig,
+            surfaceTriangles: built.surfaceTriangles,
+            skirtTriangles: built.skirtTriangles,
+            cliffEdgeTriangles: built.cliffEdgeTriangles ?? [],
+            curbSegments: built.curbSegments,
+            sockets: [],
+          };
+          cache.entityBase.set(poly.id, entry);
+          return entry;
+        };
 
   interface BankEndpointInfo {
     ownerId: string;
@@ -1656,11 +2525,11 @@ export function compileHole(
   };
 
   for (const piece of hole.pieces) {
-    const built = buildModularPiece(piece, { deferCurbs: true });
-    ownerTriangles.set(piece.id, [...built.surfaceTriangles]);
-    ownerSkirts.set(piece.id, [...built.skirtTriangles]);
+    const built = getOrBuildPiece(piece);
+    ownerTriangles.set(piece.id, cloneTriList(built.surfaceTriangles));
+    ownerSkirts.set(piece.id, cloneTriList(built.skirtTriangles));
     sockets.push(...built.sockets);
-    for (const seg of built.curbSegments) {
+    for (const seg of cloneCurbList(built.curbSegments)) {
       seg.ownerId = piece.id;
       allCurbSegments.push(seg);
     }
@@ -1798,16 +2667,16 @@ export function compileHole(
     if (profile === 'half_pipe' || profile === 'tube') {
       shapedPipeSplineIds.add(spline.id);
     }
-    const built = buildSplineTrack(spline, { deferCurbs: true });
-    ownerTriangles.set(spline.id, [...built.surfaceTriangles]);
-    ownerSkirts.set(spline.id, [...built.skirtTriangles]);
+    const built = getOrBuildSpline(spline);
+    ownerTriangles.set(spline.id, cloneTriList(built.surfaceTriangles));
+    ownerSkirts.set(spline.id, cloneTriList(built.skirtTriangles));
     if (built.cliffEdgeTriangles && built.cliffEdgeTriangles.length > 0) {
       ownerCliffEdges.set(spline.id, {
-        triangles: [...built.cliffEdgeTriangles],
+        triangles: cloneTriList(built.cliffEdgeTriangles),
         target: 'green',
       });
     }
-    for (const seg of built.curbSegments) {
+    for (const seg of cloneCurbList(built.curbSegments)) {
       seg.ownerId = spline.id;
       allCurbSegments.push(seg);
     }
@@ -1902,41 +2771,134 @@ export function compileHole(
 
   const flushOverlays: PolygonSurface[] = [];
   const pondPolys: PolygonSurface[] = [];
-  const hasSunkenGreens = hole.polygons.some(
-    (p) =>
+  const roughPolys: PolygonSurface[] = [];
+  const sunkenGreenPolys: PolygonSurface[] = [];
+  for (const p of hole.polygons) {
+    if (isPondPolygon(p)) {
+      pondPolys.push(p);
+    } else if (p.surface === 'rough') {
+      roughPolys.push(p);
+    } else if (
       (p.surface === 'fairway' || p.surface === 'sand' || p.surface === 'ice') &&
-      !isPondPolygon(p) &&
       p.position[1] < -0.02
-  );
-  const needsTerrainCarving =
-    riverSplines.length > 0 ||
-    hasSunkenGreens ||
-    hole.polygons.some((p) => isPondPolygon(p));
-
-  for (const poly of hole.polygons) {
-    if (isPondPolygon(poly)) {
-      pondPolys.push(poly);
-      continue;
+    ) {
+      sunkenGreenPolys.push(p);
     }
+  }
+  const hasSunkenGreens = sunkenGreenPolys.length > 0;
+  const needsTerrainCarving =
+    riverSplines.length > 0 || hasSunkenGreens || pondPolys.length > 0;
+
+  // Build non-rough / non-pond / non-flush polygons first so we know their exact XZ bounds
+  // for checking whether any playable green sits near a pond/river (affecting ground sampling).
+  for (const poly of hole.polygons) {
+    if (isPondPolygon(poly)) continue;
     if (isFlushSurfaceOverlay(poly)) {
       flushOverlays.push(poly);
       continue;
     }
-    const built = buildPolygonSurface(poly, {
-      deferCurbs: true,
-      forceSubdivide: needsTerrainCarving && poly.surface === 'rough',
-    });
-    ownerTriangles.set(poly.id, [...built.surfaceTriangles]);
-    ownerSkirts.set(poly.id, [...built.skirtTriangles]);
+    if (poly.surface === 'rough') continue;
+    const built = getOrBuildPolygon(poly, false);
+    ownerTriangles.set(poly.id, cloneTriList(built.surfaceTriangles));
+    ownerSkirts.set(poly.id, cloneTriList(built.skirtTriangles));
     if (built.cliffEdgeTriangles && built.cliffEdgeTriangles.length > 0) {
       ownerCliffEdges.set(poly.id, {
-        triangles: [...built.cliffEdgeTriangles],
-        target: poly.surface === 'rough' ? 'island' : 'green',
+        triangles: cloneTriList(built.cliffEdgeTriangles),
+        target: 'green',
       });
     }
-    for (const seg of built.curbSegments) {
+    for (const seg of cloneCurbList(built.curbSegments)) {
       seg.ownerId = poly.id;
       allCurbSegments.push(seg);
+    }
+  }
+
+  // Check if Tier 1 (Carved Rough Terrain + Ponds + Rivers + Waterfalls + River Rock Walls)
+  // can be reused untouched from the cache!
+  const roughHasWalls = roughPolys.some((poly) =>
+    poly.vertices.some(
+      (v) => resolvePolygonEdgeWallHeight(poly, v) > 0.001
+    )
+  );
+  const waterBoxes = needsTerrainCarving ? estimateWaterFeatureBoxes(hole) : [];
+  const nearWaterPlayableSigs: string[] = [];
+  if (cache && needsTerrainCarving && waterBoxes.length > 0) {
+    const checkNear = (id: string, sig: string) => {
+      const tris = ownerTriangles.get(id);
+      if (!tris || tris.length === 0) return;
+      const box = triListGroundBoxXZ(tris);
+      if (!box) return;
+      for (let i = 0; i < waterBoxes.length; i++) {
+        if (boxesOverlapXZ(box, waterBoxes[i])) {
+          nearWaterPlayableSigs.push(sig);
+          return;
+        }
+      }
+    };
+    for (const piece of hole.pieces) {
+      checkNear(piece.id, JSON.stringify(piece));
+    }
+    for (const sp of hole.splines) {
+      if (sp.profile === 'river' || sp.profile === 'walkway') continue;
+      checkNear(sp.id, JSON.stringify(sp));
+    }
+    for (const poly of hole.polygons) {
+      if (poly.surface === 'rough' || isPondPolygon(poly) || isFlushSurfaceOverlay(poly)) {
+        continue;
+      }
+      checkNear(poly.id, JSON.stringify(poly));
+    }
+  }
+  const islandElevNodes = holeElevNodes.filter(
+    (n) =>
+      n.affectIsland === true || (n.affectIsland === undefined && n.deltaY < 0)
+  );
+  const waterTerrainKey =
+    cache && needsTerrainCarving && !roughHasWalls
+      ? JSON.stringify({
+          oobMinY: hole.oobMinY,
+          roughPolys,
+          pondPolys,
+          riverSplines,
+          sunkenGreenPolys,
+          islandElevNodes,
+          nearWaterPlayableSigs,
+          // When playable surfaces exist near water, green elevation nodes could shift their groundY
+          greenElevNearWater:
+            nearWaterPlayableSigs.length > 0 ? holeElevNodes : [],
+        })
+      : '';
+  const reuseWaterTerrain = Boolean(
+    cache &&
+      needsTerrainCarving &&
+      !roughHasWalls &&
+      cache.waterTerrain &&
+      cache.waterTerrain.key === waterTerrainKey
+  );
+  cacheStats.hitTerrainWater = reuseWaterTerrain;
+  cacheStats.waterChanged =
+    !reuseWaterTerrain || cache?.lastWaterKey !== waterTerrainKey;
+
+  if (!reuseWaterTerrain) {
+    for (const poly of roughPolys) {
+      const built = getOrBuildPolygon(poly, needsTerrainCarving);
+      ownerTriangles.set(poly.id, cloneTriList(built.surfaceTriangles));
+      ownerSkirts.set(poly.id, cloneTriList(built.skirtTriangles));
+      if (built.cliffEdgeTriangles && built.cliffEdgeTriangles.length > 0) {
+        ownerCliffEdges.set(poly.id, {
+          triangles: cloneTriList(built.cliffEdgeTriangles),
+          target: 'island',
+        });
+      }
+      for (const seg of cloneCurbList(built.curbSegments)) {
+        seg.ownerId = poly.id;
+        allCurbSegments.push(seg);
+      }
+    }
+  } else {
+    for (const poly of roughPolys) {
+      activeEntityIds.add(poly.id);
+      cacheStats.cachedEntities++;
     }
   }
 
@@ -2243,115 +3205,75 @@ export function compileHole(
   }
 
   // 4c. Compile Ponds (open water & frozen ice), Rivers, Waterfalls & Sunken-Green Terrain Carving
-  const waterVisuals: CompiledWaterVisuals = {
-    foamTriangles: [],
-    flowingWaterTriangles: [],
-    waterfalls: [],
-    audioSources: [],
-    flowPaths: [],
-  };
-  const waterRockCurbs: CurbSegment[] = [];
+  const waterRockWallTriangles: PhysicsTriangle[] = [];
 
   if (needsTerrainCarving) {
-    const pondPerimeters = new Map<string, Array<{ x: number; z: number }>>();
-    const pondBaseTris = new Map<string, Array<[number, number, number]>>();
-    for (const pond of pondPolys) {
-      const sampled = samplePolygonPerimeter(pond);
-      if (sampled.length < 3) continue;
-      const [ox, , oz] = pond.position;
-      const worldPts = sampled.map((v) => ({ x: ox + v.x, z: oz + v.z }));
-      pondPerimeters.set(pond.id, worldPts);
-      pondBaseTris.set(pond.id, triangulatePolygonXZ(sampled));
-    }
-
-    const riverFramesById = new Map<string, RiverSampleFrame[]>();
-    for (const riv of riverSplines) {
-      riverFramesById.set(riv.id, sampleRiverSplineFrames(riv));
-    }
-
-    const { openingsByPondId, connectedEndsByRiverId } =
-      resolveRiverPondConnections(
-        riverSplines,
-        riverFramesById,
-        pondPolys,
-        pondPerimeters
-      );
-
-    // Sample uncarved sculpted ground Y so elevated ponds/rivers build accurate containment berms
-    const preCarveGroundTris: PhysicsTriangle[] = [];
-    for (const tris of ownerTriangles.values()) {
-      for (let i = 0; i < tris.length; i++) {
-        const t = tris[i];
-        if (
-          t.normal[1] >= 0.45 &&
-          (t.material === 'rough' ||
-            t.material === 'fairway' ||
-            t.material === 'stone')
-        ) {
-          preCarveGroundTris.push(t);
-        }
+    if (reuseWaterTerrain && cache?.waterTerrain) {
+      // Tier 1 HIT: Inject cached carved rough islands, ponds, rivers, waterfall gorges,
+      // river rock walls, and waterVisuals in O(1) without re-carving a single triangle!
+      const wt = cache.waterTerrain;
+      for (const [ownerId, tris] of wt.roughSurfaceByOwner.entries()) {
+        ownerTriangles.set(ownerId, tris);
       }
-    }
-    const samplePreCarveGroundY = (
-      x: number,
-      z: number,
-      refY: number,
-      minDeltaY = -2.0,
-      maxDeltaY = 1.2
-    ): number | null => {
-      let bestY = 0;
-      let bestDist = Infinity;
-      let found = false;
-      const minY = refY + minDeltaY;
-      const maxY = refY + maxDeltaY;
-      for (let i = 0; i < preCarveGroundTris.length; i++) {
-        const tri = preCarveGroundTris[i];
-        const minX = Math.min(tri.a[0], tri.b[0], tri.c[0]);
-        if (x < minX - 1e-4) continue;
-        const maxX = Math.max(tri.a[0], tri.b[0], tri.c[0]);
-        if (x > maxX + 1e-4) continue;
-        const minZ = Math.min(tri.a[2], tri.b[2], tri.c[2]);
-        if (z < minZ - 1e-4) continue;
-        const maxZ = Math.max(tri.a[2], tri.b[2], tri.c[2]);
-        if (z > maxZ + 1e-4) continue;
-        const ax = tri.a[0];
-        const az = tri.a[2];
-        const bx = tri.b[0];
-        const bz = tri.b[2];
-        const cx = tri.c[0];
-        const cz = tri.c[2];
-        const denom = (bz - cz) * (ax - cx) + (cx - bx) * (az - cz);
-        if (Math.abs(denom) < 1e-8) continue;
-        const w1 = ((bz - cz) * (x - cx) + (cx - bx) * (z - cz)) / denom;
-        const w2 = ((cz - az) * (x - cx) + (ax - cx) * (z - cz)) / denom;
-        const w3 = 1 - w1 - w2;
-        if (w1 >= -1e-4 && w2 >= -1e-4 && w3 >= -1e-4) {
-          const y = w1 * tri.a[1] + w2 * tri.b[1] + w3 * tri.c[1];
-          if (y >= minY && y <= maxY) {
-            const d = Math.abs(y - refY);
-            if (d < bestDist) {
-              bestDist = d;
-              bestY = y;
-              found = true;
-            }
+      for (const [ownerId, tris] of wt.roughSkirtByOwner.entries()) {
+        ownerSkirts.set(ownerId, tris);
+      }
+      for (const [ownerId, tris] of wt.roughCliffEdgesByOwner.entries()) {
+        ownerCliffEdges.set(ownerId, { triangles: tris, target: 'island' });
+      }
+      staticTriangles.push(...wt.waterSurfaceTriangles);
+      skirtTriangles.push(...wt.waterSkirtTriangles);
+      waterRockWallTriangles.push(...wt.waterRockWallTriangles);
+      waterVisuals = wt.waterVisuals;
+    } else {
+      const waterRockCurbs: CurbSegment[] = [];
+      const pondPerimeters = new Map<string, Array<{ x: number; z: number }>>();
+      const pondBaseTris = new Map<string, Array<[number, number, number]>>();
+      for (const pond of pondPolys) {
+        const sampled = samplePolygonPerimeter(pond);
+        if (sampled.length < 3) continue;
+        const [ox, , oz] = pond.position;
+        const worldPts = sampled.map((v) => ({ x: ox + v.x, z: oz + v.z }));
+        pondPerimeters.set(pond.id, worldPts);
+        pondBaseTris.set(pond.id, triangulatePolygonXZ(sampled));
+      }
+
+      const riverFramesById = new Map<string, RiverSampleFrame[]>();
+      for (const riv of riverSplines) {
+        riverFramesById.set(riv.id, sampleRiverSplineFrames(riv));
+      }
+
+      const { openingsByPondId, connectedEndsByRiverId } =
+        resolveRiverPondConnections(
+          riverSplines,
+          riverFramesById,
+          pondPolys,
+          pondPerimeters
+        );
+
+      // Sample uncarved sculpted ground Y using a 2D spatial grid (~500x faster than linear scan!)
+      const preCarveGroundTris: PhysicsTriangle[] = [];
+      for (const tris of ownerTriangles.values()) {
+        for (let i = 0; i < tris.length; i++) {
+          const t = tris[i];
+          if (
+            t.normal[1] >= 0.45 &&
+            (t.material === 'rough' ||
+              t.material === 'fairway' ||
+              t.material === 'stone')
+          ) {
+            preCarveGroundTris.push(t);
           }
         }
       }
-      return found ? bestY : null;
-    };
+      const preCarveSampler = createSpatialGroundSampler(preCarveGroundTris, 2.0);
+      const samplePreCarveGroundY = preCarveSampler.sampleTier;
 
-    const sunkenGreenPerimeters: Array<{
-      pts: Array<{ x: number; z: number }>;
-      y: number;
-    }> = [];
-    for (const poly of hole.polygons) {
-      if (
-        (poly.surface === 'fairway' ||
-          poly.surface === 'sand' ||
-          poly.surface === 'ice') &&
-        !isPondPolygon(poly) &&
-        poly.position[1] < -0.02
-      ) {
+      const sunkenGreenPerimeters: Array<{
+        pts: Array<{ x: number; z: number }>;
+        y: number;
+      }> = [];
+      for (const poly of sunkenGreenPolys) {
         const sampled = samplePolygonPerimeter(poly);
         if (sampled.length >= 3) {
           const [ox, oy, oz] = poly.position;
@@ -2361,65 +3283,106 @@ export function compileHole(
           });
         }
       }
-    }
 
-    // Carve rough island & cliff-mesa terrain, side walls, and rim strips cleanly for ponds, rivers, waterfalls & sunken greens!
-    carveTerrainForWaterAndSunkenShapes(
-      ownerTriangles,
-      hole,
-      pondPerimeters,
-      riverFramesById,
-      sunkenGreenPerimeters,
-      ownerSkirts,
-      ownerCliffEdges
-    );
-
-    const fallbackFloorY = (hole.oobMinY ?? -4.5) - 0.5;
-    for (const pond of pondPolys) {
-      const worldPts = pondPerimeters.get(pond.id);
-      const baseTris = pondBaseTris.get(pond.id);
-      if (!worldPts || !baseTris) continue;
-      const surfTris: PhysicsTriangle[] = [];
-      const skTris: PhysicsTriangle[] = [];
-      buildPondGeometry(
-        pond,
-        worldPts,
-        baseTris,
-        openingsByPondId.get(pond.id) ?? [],
-        samplePreCarveGroundY,
-        fallbackFloorY,
-        surfTris,
-        skTris,
-        waterRockCurbs
+      // Carve rough island & cliff-mesa terrain, side walls, and rim strips cleanly for ponds, rivers, waterfalls & sunken greens!
+      carveTerrainForWaterAndSunkenShapes(
+        ownerTriangles,
+        hole,
+        pondPerimeters,
+        riverFramesById,
+        sunkenGreenPerimeters,
+        ownerSkirts,
+        ownerCliffEdges
       );
-      ownerTriangles.set(pond.id, surfTris);
-      ownerSkirts.set(pond.id, skTris);
-    }
 
-    for (const riv of riverSplines) {
-      const frames = riverFramesById.get(riv.id);
-      if (!frames || frames.length < 2) continue;
-      const conn = connectedEndsByRiverId.get(riv.id) ?? {
-        start: false,
-        end: false,
-      };
-      const surfTris: PhysicsTriangle[] = [];
-      const skTris: PhysicsTriangle[] = [];
-      buildRiverSplineGeometry(
-        riv,
-        frames,
-        conn.start,
-        conn.end,
-        samplePreCarveGroundY,
-        fallbackFloorY,
-        surfTris,
-        skTris,
-        waterRockCurbs,
-        waterVisuals
-      );
-      ownerTriangles.set(riv.id, surfTris);
-      ownerSkirts.set(riv.id, skTris);
+      const fallbackFloorY = (hole.oobMinY ?? -4.5) - 0.5;
+      const waterSurfaceTriangles: PhysicsTriangle[] = [];
+      const waterSkirtTriangles: PhysicsTriangle[] = [];
+
+      for (const pond of pondPolys) {
+        const worldPts = pondPerimeters.get(pond.id);
+        const baseTris = pondBaseTris.get(pond.id);
+        if (!worldPts || !baseTris) continue;
+        const surfTris: PhysicsTriangle[] = [];
+        const skTris: PhysicsTriangle[] = [];
+        buildPondGeometry(
+          pond,
+          worldPts,
+          baseTris,
+          openingsByPondId.get(pond.id) ?? [],
+          samplePreCarveGroundY,
+          fallbackFloorY,
+          surfTris,
+          skTris,
+          waterRockCurbs
+        );
+        waterSurfaceTriangles.push(...surfTris);
+        waterSkirtTriangles.push(...skTris);
+      }
+
+      for (const riv of riverSplines) {
+        const frames = riverFramesById.get(riv.id);
+        if (!frames || frames.length < 2) continue;
+        const conn = connectedEndsByRiverId.get(riv.id) ?? {
+          start: false,
+          end: false,
+        };
+        const surfTris: PhysicsTriangle[] = [];
+        const skTris: PhysicsTriangle[] = [];
+        buildRiverSplineGeometry(
+          riv,
+          frames,
+          conn.start,
+          conn.end,
+          samplePreCarveGroundY,
+          fallbackFloorY,
+          surfTris,
+          skTris,
+          waterRockCurbs,
+          waterVisuals
+        );
+        waterSurfaceTriangles.push(...surfTris);
+        waterSkirtTriangles.push(...skTris);
+      }
+
+      // Build pond/river rock-wall boulders right inside Layer A so they cache cleanly
+      // alongside the carved terrain & waterfall gorges!
+      if (waterRockCurbs.length > 0) {
+        buildRockWallSegments(waterRockWallTriangles, waterRockCurbs);
+      }
+
+      staticTriangles.push(...waterSurfaceTriangles);
+      skirtTriangles.push(...waterSkirtTriangles);
+
+      if (cache && !roughHasWalls && waterTerrainKey) {
+        const roughSurfaceByOwner = new Map<string, PhysicsTriangle[]>();
+        const roughSkirtByOwner = new Map<string, PhysicsTriangle[]>();
+        const roughCliffEdgesByOwner = new Map<string, PhysicsTriangle[]>();
+        for (const poly of roughPolys) {
+          const s = ownerTriangles.get(poly.id);
+          if (s) roughSurfaceByOwner.set(poly.id, s);
+          const sk = ownerSkirts.get(poly.id);
+          if (sk) roughSkirtByOwner.set(poly.id, sk);
+          const ce = ownerCliffEdges.get(poly.id);
+          if (ce) roughCliffEdgesByOwner.set(poly.id, ce.triangles);
+        }
+        cache.waterTerrain = {
+          key: waterTerrainKey,
+          roughSurfaceByOwner,
+          roughSkirtByOwner,
+          roughCliffEdgesByOwner,
+          waterSurfaceTriangles,
+          waterSkirtTriangles,
+          waterRockWallTriangles: [...waterRockWallTriangles],
+          waterVisuals,
+        };
+        cache.lastWaterKey = waterTerrainKey;
+      }
     }
+  } else if (cache) {
+    cache.waterTerrain = null;
+    cacheStats.waterChanged = cache.lastWaterKey !== '';
+    cache.lastWaterKey = '';
   }
 
   for (const tris of ownerTriangles.values()) {
@@ -2430,24 +3393,24 @@ export function compileHole(
   }
 
   // Apply explicit two-point perimeter wall openings (from Course Designer Remove Wall tool)
-  const finalCurbs = [
-    ...(hole.wallOpenings && hole.wallOpenings.length > 0
+  const finalCurbs =
+    hole.wallOpenings && hole.wallOpenings.length > 0
       ? applyWallOpenings(mergedCurbs, hole.wallOpenings)
-      : mergedCurbs),
-    ...waterRockCurbs,
-  ];
+      : mergedCurbs;
 
   // Stitch & miter ALL touching curbs across pieces, splines, and polygons into
   // continuous watertight rails with zero corner notches or doorway overlaps!
   buildStitchedCurbs(staticTriangles, finalCurbs);
+  if (waterRockWallTriangles.length > 0) {
+    staticTriangles.push(...waterRockWallTriangles);
+  }
 
   // Compile & auto-join standalone line-segment and curved-spline bumper walls!
   if (hole.bumpers && hole.bumpers.length > 0) {
     buildAutoJoinedBumpers(staticTriangles, hole.bumpers);
   }
 
-  let workTriangles = staticTriangles;
-  const holeElevNodes = hole.elevationNodes ?? [];
+  workTriangles = staticTriangles;
 
   // 5. Subdivide & imprint flush surface overlays (sand, ice, boost) directly into
   //    the sculpted fairway mesh at exact 0.000 mm height (zero clipping, zero z-fighting!)
@@ -2562,7 +3525,6 @@ export function compileHole(
   // 5b. Compile terrain-aware pedestrian Walkway splines (automatic ground paths & landings,
   //     stairs on steep grades, side railings, decorative ground borders, and ground-seated supports!)
   if (walkwaySplines.length > 0) {
-    // Cache upward-facing terrain/course triangles for fast ground-clearance sampling
     const groundTris = workTriangles.filter(
       (t) =>
         t.normal[1] >= 0.45 &&
@@ -2572,45 +3534,8 @@ export function compileHole(
           t.material === 'ice' ||
           t.material === 'stone')
     );
-    const sampleGroundY = (
-      x: number,
-      z: number,
-      maxY: number
-    ): number | null => {
-      let bestY = -Infinity;
-      let found = false;
-      for (let i = 0; i < groundTris.length; i++) {
-        const tri = groundTris[i];
-        const minX = Math.min(tri.a[0], tri.b[0], tri.c[0]);
-        if (x < minX - 1e-4) continue;
-        const maxX = Math.max(tri.a[0], tri.b[0], tri.c[0]);
-        if (x > maxX + 1e-4) continue;
-        const minZ = Math.min(tri.a[2], tri.b[2], tri.c[2]);
-        if (z < minZ - 1e-4) continue;
-        const maxZ = Math.max(tri.a[2], tri.b[2], tri.c[2]);
-        if (z > maxZ + 1e-4) continue;
-
-        const ax = tri.a[0];
-        const az = tri.a[2];
-        const bx = tri.b[0];
-        const bz = tri.b[2];
-        const cx = tri.c[0];
-        const cz = tri.c[2];
-        const denom = (bz - cz) * (ax - cx) + (cx - bx) * (az - cz);
-        if (Math.abs(denom) < 1e-8) continue;
-        const w1 = ((bz - cz) * (x - cx) + (cx - bx) * (z - cz)) / denom;
-        const w2 = ((cz - az) * (x - cx) + (ax - cx) * (z - cz)) / denom;
-        const w3 = 1 - w1 - w2;
-        if (w1 >= -1e-4 && w2 >= -1e-4 && w3 >= -1e-4) {
-          const y = w1 * tri.a[1] + w2 * tri.b[1] + w3 * tri.c[1];
-          if (y <= maxY && y > bestY) {
-            bestY = y;
-            found = true;
-          }
-        }
-      }
-      return found ? bestY : null;
-    };
+    const walkwaySampler = createSpatialGroundSampler(groundTris, 2.0);
+    const sampleGroundY = walkwaySampler.sampleHighestBelow;
 
     const fallbackFloorY = (hole.oobMinY ?? -4.5) - 0.5;
     for (const wsp of walkwaySplines) {
@@ -2624,7 +3549,30 @@ export function compileHole(
     }
   }
 
-  for (const obs of hole.obstacles) {
+  cliffEdgeTriangles = [];
+  for (const entry of ownerCliffEdges.values()) {
+    cliffEdgeTriangles.push(...entry.triangles);
+  }
+
+  if (cache) {
+    // Prune deleted entities from Tier 0 cache so memory stays bounded during editing
+    for (const id of cache.entityBase.keys()) {
+      if (!activeEntityIds.has(id)) {
+        cache.entityBase.delete(id);
+      }
+    }
+    cache.preObstacle = {
+      key: preObstacleKey,
+      workTriangles: cloneTriList(workTriangles),
+      skirtTriangles,
+      cliffEdgeTriangles,
+      sockets,
+      waterVisuals,
+    };
+  }
+      } // end Tier 2a miss
+
+  for (const obs of staticObstacles) {
     if (obs.kind === 'boost_pad') {
       const yawRad = ((obs.yawDeg ?? 0) * Math.PI) / 180;
       const cosY = detCos(yawRad);
@@ -2679,9 +3627,21 @@ export function compileHole(
     appendObstacleTriangles(obs, workTriangles);
   }
 
+  if (cache) {
+    cache.preCup = {
+      key: preCupKey,
+      workTriangles,
+      skirtTriangles,
+      cliffEdgeTriangles,
+      sockets,
+      waterVisuals,
+    };
+  }
+    } // end Tier 2b miss
+
   // First sample each cup's exact flush surface position & normal, then cut
   // real cylindrical 3D holes right out of the playable triangles!
-  const sampledCups = hole.cups.map((cup) => {
+  sampledCups = hole.cups.map((cup) => {
     const sampled = sampleSurfaceAtXZ(
       cup.position[0],
       cup.position[2],
@@ -2697,7 +3657,7 @@ export function compileHole(
     return { cup, pos, normal };
   });
 
-  let cutTriangles = workTriangles;
+  cutTriangles = workTriangles;
   for (const sc of sampledCups) {
     cutTriangles = cutCupHoleFromTriangles(
       cutTriangles,
@@ -2710,11 +3670,7 @@ export function compileHole(
   }
 
   // Cut real circular floor holes into playable greens for in-green Pipe Hole tubes (`entryHole: true`)
-  const pipeHoleVisuals: Array<{
-    pos: Vec3Tuple;
-    normal: Vec3Tuple;
-    radius: number;
-  }> = [];
+  pipeHoleVisuals = [];
   for (const spline of hole.splines) {
     if (
       spline.profile === 'tube' &&
@@ -2746,27 +3702,192 @@ export function compileHole(
     }
   }
 
-  // Batch static course triangles by surface material (keeps VR draw calls low!)
-  const buckets = new Map<SurfaceMaterialId, PhysicsTriangle[]>();
-  for (const tri of cutTriangles) {
-    let list = buckets.get(tri.material);
-    if (!list) {
-      list = [];
-      buckets.set(tri.material, list);
-    }
-    list.push(tri);
+  cutSkirtTriangles = cutTubePortalsFromSkirts(skirtTriangles, hole.splines);
+  skirtColliderTriangles = cutSkirtTriangles.map((t) => ({
+    ...t,
+    material: 'stone',
+  }));
+
+  // Sample flush surface-conformed tee mat vertices once and cache them in Tier 3!
+  const sampledTee = sampleSurfaceAtXZ(
+    hole.tee.position[0],
+    hole.tee.position[2],
+    hole.tee.position[1],
+    workTriangles
+  );
+  teePos = [
+    hole.tee.position[0],
+    sampledTee ? sampledTee.y : hole.tee.position[1],
+    hole.tee.position[2],
+  ];
+  const tempTeeGeo = new THREE.PlaneGeometry(0.9, 0.45, 4, 2);
+  tempTeeGeo.rotateX(-Math.PI / 2);
+  const teeYawRad = (hole.tee.yawDeg * Math.PI) / 180;
+  const cosTeeYaw = detCos(teeYawRad);
+  const sinTeeYaw = detSin(teeYawRad);
+  const tempTeePosAttr = tempTeeGeo.attributes.position as THREE.BufferAttribute;
+  const teeLift = 0.0045;
+  teeVertices = new Float32Array(tempTeePosAttr.count * 3);
+  for (let i = 0; i < tempTeePosAttr.count; i++) {
+    const lx = tempTeePosAttr.getX(i);
+    const lz = tempTeePosAttr.getZ(i);
+    const wx = teePos[0] + lx * cosTeeYaw + lz * sinTeeYaw;
+    const wz = teePos[2] - lx * sinTeeYaw + lz * cosTeeYaw;
+    const sample = sampleSurfaceAtXZ(wx, wz, teePos[1], workTriangles);
+    const wy = (sample ? sample.y : teePos[1]) + teeLift;
+    teeVertices[i * 3] = wx;
+    teeVertices[i * 3 + 1] = wy;
+    teeVertices[i * 3 + 2] = wz;
   }
+  tempTeeGeo.dispose();
+  } // end Tier 3 miss
 
   const geometriesToDispose: THREE.BufferGeometry[] = [];
+  const trackOwnedGeo = (geo: THREE.BufferGeometry) => {
+    // Only dispose geometries owned by THIS CompiledHole instance; cache-owned
+    // geometries are disposed when evicted or when HoleCompileCache.clear() runs!
+    if (!cache) {
+      geometriesToDispose.push(geo);
+    }
+  };
 
-  for (const [matId, tris] of buckets.entries()) {
-    const uvScale = matId === 'fairway' ? 1 : matId === 'boost' ? 2 : 0;
-    const geo = buildBufferGeometryFromTriangles(
-      tris,
-      matId === 'fairway',
-      uvScale
-    );
-    geometriesToDispose.push(geo);
+  let surfaceGeos: Array<{ matId: SurfaceMaterialId; geo: THREE.BufferGeometry }>;
+  let skirtGeo: THREE.BufferGeometry | null;
+  let cliffEdgeGeo: THREE.BufferGeometry | null;
+  let foamGeo: THREE.BufferGeometry | null;
+  let teeGeo: THREE.BufferGeometry;
+
+  if (cachedPostCupRef) {
+    surfaceGeos = cachedPostCupRef.surfaceGeos;
+    skirtGeo = cachedPostCupRef.skirtGeo;
+    cliffEdgeGeo = cachedPostCupRef.cliffEdgeGeo;
+    foamGeo = cachedPostCupRef.foamGeo;
+    teeGeo = cachedPostCupRef.teeGeo;
+  } else {
+    // Batch static course triangles by surface material (keeps VR draw calls low!)
+    const buckets = new Map<SurfaceMaterialId, PhysicsTriangle[]>();
+    for (const tri of cutTriangles) {
+      let list = buckets.get(tri.material);
+      if (!list) {
+        list = [];
+        buckets.set(tri.material, list);
+      }
+      list.push(tri);
+    }
+
+    const activeGeoSlots = new Set<string>();
+    surfaceGeos = [];
+    for (const [matId, tris] of buckets.entries()) {
+      const uvScale = matId === 'fairway' ? 1 : matId === 'boost' ? 2 : 0;
+      const slot = `surface:${matId}`;
+      activeGeoSlots.add(slot);
+      const geo = cache
+        ? cache.getOrBuildGeo(slot, hashTriArrayExact(tris), () =>
+            buildBufferGeometryFromTriangles(tris, matId === 'fairway', uvScale)
+          )
+        : buildBufferGeometryFromTriangles(tris, matId === 'fairway', uvScale);
+      trackOwnedGeo(geo);
+      surfaceGeos.push({ matId, geo });
+    }
+
+    if (cutSkirtTriangles.length > 0) {
+      activeGeoSlots.add('surface:skirt');
+      skirtGeo = cache
+        ? cache.getOrBuildGeo(
+            'surface:skirt',
+            hashTriArrayExact(cutSkirtTriangles),
+            () => buildBufferGeometryFromTriangles(cutSkirtTriangles)
+          )
+        : buildBufferGeometryFromTriangles(cutSkirtTriangles);
+      trackOwnedGeo(skirtGeo);
+    } else {
+      skirtGeo = null;
+    }
+
+    if (cliffEdgeTriangles.length > 0) {
+      activeGeoSlots.add('surface:cliff_edge');
+      cliffEdgeGeo = cache
+        ? cache.getOrBuildGeo(
+            'surface:cliff_edge',
+            hashTriArrayExact(cliffEdgeTriangles),
+            () => buildBufferGeometryFromTriangles(cliffEdgeTriangles)
+          )
+        : buildBufferGeometryFromTriangles(cliffEdgeTriangles);
+      trackOwnedGeo(cliffEdgeGeo);
+    } else {
+      cliffEdgeGeo = null;
+    }
+
+    if (waterVisuals.foamTriangles.length > 0) {
+      activeGeoSlots.add('surface:waterfall_foam');
+      foamGeo = cache
+        ? cache.getOrBuildGeo(
+            'surface:waterfall_foam',
+            hashTriArrayExact(waterVisuals.foamTriangles),
+            () => buildBufferGeometryFromTriangles(waterVisuals.foamTriangles)
+          )
+        : buildBufferGeometryFromTriangles(waterVisuals.foamTriangles);
+      trackOwnedGeo(foamGeo);
+    } else {
+      foamGeo = null;
+    }
+
+    const buildTeeGeo = () => {
+      const g = new THREE.PlaneGeometry(0.9, 0.45, 4, 2);
+      g.rotateX(-Math.PI / 2);
+      const teePosAttr = g.attributes.position as THREE.BufferAttribute;
+      if (teeVertices && teeVertices.length === teePosAttr.count * 3) {
+        for (let i = 0; i < teePosAttr.count; i++) {
+          teePosAttr.setXYZ(
+            i,
+            teeVertices[i * 3],
+            teeVertices[i * 3 + 1],
+            teeVertices[i * 3 + 2]
+          );
+        }
+      }
+      teePosAttr.needsUpdate = true;
+      g.computeVertexNormals();
+      return g;
+    };
+    activeGeoSlots.add('tee-mat');
+    let teeSig = 'empty';
+    if (teeVertices && teeVertices.length > 0) {
+      let th = 2166136261 >>> 0;
+      for (let i = 0; i < teeVertices.length; i++) {
+        th = Math.imul(th ^ (Math.round(teeVertices[i] * 10000) | 0), 16777619);
+      }
+      teeSig = `${teeVertices.length}:${th >>> 0}`;
+    }
+    teeGeo = cache
+      ? cache.getOrBuildGeo('tee-mat', teeSig, buildTeeGeo)
+      : buildTeeGeo();
+    trackOwnedGeo(teeGeo);
+
+    if (cache) {
+      cache.pruneGeoSlots(activeGeoSlots);
+      cache.postCup = {
+        key: postCupKey,
+        cutTriangles,
+        cutSkirtTriangles,
+        skirtColliderTriangles,
+        cliffEdgeTriangles,
+        sampledCups,
+        pipeHoleVisuals,
+        teePos,
+        teeVertices: teeVertices ?? new Float32Array(0),
+        sockets,
+        waterVisuals,
+        surfaceGeos,
+        skirtGeo,
+        cliffEdgeGeo,
+        foamGeo,
+        teeGeo,
+      };
+    }
+  }
+
+  for (const { matId, geo } of surfaceGeos) {
     const mesh = new THREE.Mesh(geo, materials.surfaces[matId]);
     mesh.receiveShadow = true;
     mesh.castShadow =
@@ -2777,13 +3898,7 @@ export function compileHole(
     renderGroup.add(mesh);
   }
 
-  const cutSkirtTriangles = cutTubePortalsFromSkirts(
-    skirtTriangles,
-    hole.splines
-  );
-  if (cutSkirtTriangles.length > 0) {
-    const skirtGeo = buildBufferGeometryFromTriangles(cutSkirtTriangles);
-    geometriesToDispose.push(skirtGeo);
+  if (skirtGeo) {
     const skirtMesh = new THREE.Mesh(skirtGeo, materials.skirt);
     skirtMesh.receiveShadow = true;
     skirtMesh.castShadow = true;
@@ -2791,25 +3906,14 @@ export function compileHole(
     renderGroup.add(skirtMesh);
   }
 
-  // Batched darker cliff-edge rim outline (1 draw call, pure visual mesh) so
-  // cliff edges stand out cleanly when looking down across multi-tier cliffs!
-  const cliffEdgeTriangles: PhysicsTriangle[] = [];
-  for (const entry of ownerCliffEdges.values()) {
-    cliffEdgeTriangles.push(...entry.triangles);
-  }
-  if (cliffEdgeTriangles.length > 0) {
-    const cliffEdgeGeo = buildBufferGeometryFromTriangles(cliffEdgeTriangles);
-    geometriesToDispose.push(cliffEdgeGeo);
+  if (cliffEdgeGeo) {
     const cliffEdgeMesh = new THREE.Mesh(cliffEdgeGeo, materials.cliffEdge);
     cliffEdgeMesh.receiveShadow = true;
     cliffEdgeMesh.name = 'surface:cliff_edge';
     renderGroup.add(cliffEdgeMesh);
   }
 
-  // Batched non-collidable waterfall white-water foam streaks (1 draw call!)
-  if (waterVisuals.foamTriangles.length > 0) {
-    const foamGeo = buildBufferGeometryFromTriangles(waterVisuals.foamTriangles);
-    geometriesToDispose.push(foamGeo);
+  if (foamGeo) {
     const foamMat = applyCameraOcclusionFade(
       new THREE.MeshLambertMaterial({
         color: 0xf0f9ff,
@@ -2824,38 +3928,6 @@ export function compileHole(
     renderGroup.add(foamMesh);
   }
 
-  // Flush surface-conformed tee mat visual marker (subdivided & conformed to the
-  // exact curved/banked green surface + 4.5 mm lift so it never dips into slopes!)
-  const sampledTee = sampleSurfaceAtXZ(
-    hole.tee.position[0],
-    hole.tee.position[2],
-    hole.tee.position[1],
-    workTriangles
-  );
-  const teePos: Vec3Tuple = [
-    hole.tee.position[0],
-    sampledTee ? sampledTee.y : hole.tee.position[1],
-    hole.tee.position[2],
-  ];
-  const teeGeo = new THREE.PlaneGeometry(0.9, 0.45, 4, 2);
-  teeGeo.rotateX(-Math.PI / 2);
-  const teeYawRad = (hole.tee.yawDeg * Math.PI) / 180;
-  const cosTeeYaw = detCos(teeYawRad);
-  const sinTeeYaw = detSin(teeYawRad);
-  const teePosAttr = teeGeo.attributes.position as THREE.BufferAttribute;
-  const teeLift = 0.0045;
-  for (let i = 0; i < teePosAttr.count; i++) {
-    const lx = teePosAttr.getX(i);
-    const lz = teePosAttr.getZ(i);
-    const wx = teePos[0] + lx * cosTeeYaw + lz * sinTeeYaw;
-    const wz = teePos[2] - lx * sinTeeYaw + lz * cosTeeYaw;
-    const sample = sampleSurfaceAtXZ(wx, wz, teePos[1], workTriangles);
-    const wy = (sample ? sample.y : teePos[1]) + teeLift;
-    teePosAttr.setXYZ(i, wx, wy, wz);
-  }
-  teePosAttr.needsUpdate = true;
-  teeGeo.computeVertexNormals();
-  geometriesToDispose.push(teeGeo);
   const teeMesh = new THREE.Mesh(teeGeo, materials.teeMat);
   teeMesh.receiveShadow = true;
   teeMesh.name = 'tee-mat';
@@ -2903,14 +3975,34 @@ export function compileHole(
     quaternion: THREE.Quaternion;
   } | null = null;
   const propColliderTriangles: PhysicsTriangle[] = [];
+  const activePropIds = new Set<string>();
 
   for (const prop of hole.props) {
+    activePropIds.add(prop.id);
     const obj = buildPropObject(prop);
     renderGroup.add(obj);
 
     const colliderMat = getPropColliderMaterial(prop.kind);
     if (colliderMat) {
-      extractObjectColliderTriangles(obj, colliderMat, propColliderTriangles);
+      if (cache) {
+        const propSig = JSON.stringify(prop);
+        const cachedProp = cache.propColliders.get(prop.id);
+        if (cachedProp && cachedProp.sig === propSig) {
+          cacheStats.cachedEntities++;
+          propColliderTriangles.push(...cachedProp.triangles);
+        } else {
+          cacheStats.rebuiltEntities++;
+          const extracted: PhysicsTriangle[] = [];
+          extractObjectColliderTriangles(obj, colliderMat, extracted);
+          cache.propColliders.set(prop.id, {
+            sig: propSig,
+            triangles: extracted,
+          });
+          propColliderTriangles.push(...extracted);
+        }
+      } else {
+        extractObjectColliderTriangles(obj, colliderMat, propColliderTriangles);
+      }
     }
 
     if (prop.kind === 'signboard' && !boardMountTransform) {
@@ -2931,12 +4023,13 @@ export function compileHole(
     }
   }
 
-  const skirtColliderTriangles: PhysicsTriangle[] = cutSkirtTriangles.map(
-    (t) => ({
-      ...t,
-      material: 'stone',
-    })
-  );
+  if (cache) {
+    for (const id of cache.propColliders.keys()) {
+      if (!activePropIds.has(id)) {
+        cache.propColliders.delete(id);
+      }
+    }
+  }
 
   const allColliderTriangles = [
     ...cutTriangles,
@@ -2966,6 +4059,7 @@ export function compileHole(
     waterAudioSources: waterVisuals.audioSources,
     riverFlowPaths: waterVisuals.flowPaths,
     boardMountTransform,
+    ...(cache ? { cacheStats } : {}),
     dispose(): void {
       for (const geo of geometriesToDispose) {
         geo.dispose();

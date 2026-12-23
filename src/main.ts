@@ -11,6 +11,9 @@ import {
 import { createClubhouseCourse } from './course/builtin/clubhouse.ts';
 import {
   compileHole,
+  computeCompiledHoleFingerprint,
+  diffCompiledHoleFingerprints,
+  HoleCompileCache,
   samplePlayableSurfaceHeight,
   type CompiledHole,
 } from './course/compiler.ts';
@@ -229,8 +232,12 @@ async function boot(): Promise<void> {
   const designerEngine = new CourseDesignerEngine();
   const designerGizmos = new DesignerGizmos();
   sceneRenderer.scene.add(designerGizmos.group);
+  const designerCompileCache = new HoleCompileCache();
   let designerPublishTimer: number | null = null;
   let designerDragActive = false;
+  let designerPhysicsDirty = false;
+  let lastMountedEnvKey = '';
+  let lastDesignerGeometryKey = '';
   let designerDragPlaneY = 0;
   let designerDragAction: GizmoActionKind = 'move_xz';
   let designerDragAnchor: Vec3Tuple = [0, 0, 0];
@@ -1578,50 +1585,16 @@ async function boot(): Promise<void> {
   configurePuttSimForActiveHole(clubhouseCourse.holes[0], clubhouseCourse);
   attachPhysicsEvents();
 
-  /**
-   * Unmounts the current 3D hole, compiles and mounts the target hole (Clubhouse or
-   * any built-in/custom course hole), rebuilds PhysicsWorld + WalkableCollider, and
-   * snaps the ball to the tee.
-   */
-  const mountHole = (
+  const rebuildActiveHolePhysicsAndWalkable = (
     course: CourseDefinition,
-    holeIndex: number,
+    holeDef: CourseDefinition['holes'][number],
     isClubhouse: boolean,
-    options: { preserveCamera?: boolean; customHoleIndexTag?: number } = {}
+    customHoleIndexTag?: number
   ): void => {
-    const holeDef = course.holes[Math.max(0, Math.min(course.holes.length - 1, holeIndex))];
-
-    sceneRenderer.scene.remove(activeHole.renderGroup);
-    activeHole.dispose();
-    remoteBalls.clear();
-
-    activeCourse = course;
-    activeHoleIndex =
-      options.customHoleIndexTag !== undefined
-        ? options.customHoleIndexTag
-        : isClubhouse
-          ? -1
-          : holeIndex;
-    activeHole = compileHole(
-      holeDef,
-      course.environment.terrainColor,
-      course.environment.groundColor
-    );
-    sceneRenderer.scene.add(activeHole.renderGroup);
-    waterEffects.setWaterfalls(activeHole.waterfalls);
-    waterEffects.setFlowPaths(activeHole.riverFlowPaths);
-    soundscape.setTheme(course.theme, course.environment);
-    soundscape.setWaterSources(activeHole.waterAudioSources);
-    sceneRenderer.applyEnvironment(course.environment, activeHole.bounds);
-
-    if (vrBoardRef) {
-      vrBoardRef.mesh.visible = isClubhouse;
-    }
-
     const ballCollisions = Boolean(
       latestRoomSnapshot?.config.ballCollisions &&
         !isClubhouse &&
-        options.customHoleIndexTag === undefined
+        customHoleIndexTag === undefined
     );
     const useTeeClearZone = Boolean(
       ballCollisions && latestRoomSnapshot?.config.mode === 'simultaneous'
@@ -1629,7 +1602,7 @@ async function boot(): Promise<void> {
     const keepOobBallsOffCourse = Boolean(
       latestRoomSnapshot?.config.mode === 'turn_based' &&
         !isClubhouse &&
-        options.customHoleIndexTag === undefined
+        customHoleIndexTag === undefined
     );
     localShotWentOob = false;
     physics = new PhysicsWorld({
@@ -1647,6 +1620,87 @@ async function boot(): Promise<void> {
     });
     physics.setDynamicTriangles(activeHole.movingObstacles.dynamicTriangles);
     localBall = physics.spawnBall(LOCAL_BALL_ID, activeHole.tee.position);
+    configurePuttSimForActiveHole(holeDef, course);
+    cameraRig.setWalkableCollider(
+      new WalkableCollider(activeHole.staticTriangles)
+    );
+    attachPhysicsEvents();
+    designerPhysicsDirty = false;
+  };
+
+  const flushDeferredDesignerPhysics = (): void => {
+    if (!designerPhysicsDirty) return;
+    const snap = designerEngine.getSnapshot();
+    const hole = designerEngine.getActiveHole();
+    rebuildActiveHolePhysicsAndWalkable(
+      snap.course,
+      hole,
+      false,
+      -100 - snap.activeHoleIndex
+    );
+  };
+
+  /**
+   * Unmounts the current 3D hole, compiles and mounts the target hole (Clubhouse or
+   * any built-in/custom course hole), rebuilds PhysicsWorld + WalkableCollider, and
+   * snaps the ball to the tee.
+   */
+  const mountHole = (
+    course: CourseDefinition,
+    holeIndex: number,
+    isClubhouse: boolean,
+    options: {
+      preserveCamera?: boolean;
+      customHoleIndexTag?: number;
+      compileCache?: HoleCompileCache;
+      deferPhysics?: boolean;
+    } = {}
+  ): void => {
+    const holeDef = course.holes[Math.max(0, Math.min(course.holes.length - 1, holeIndex))];
+
+    if (!options.compileCache) {
+      designerCompileCache.clear();
+      lastDesignerGeometryKey = '';
+    }
+
+    sceneRenderer.scene.remove(activeHole.renderGroup);
+    activeHole.dispose();
+    remoteBalls.clear();
+
+    activeCourse = course;
+    activeHoleIndex =
+      options.customHoleIndexTag !== undefined
+        ? options.customHoleIndexTag
+        : isClubhouse
+          ? -1
+          : holeIndex;
+    activeHole = compileHole(
+      holeDef,
+      course.environment.terrainColor,
+      course.environment.groundColor,
+      options.compileCache
+    );
+    sceneRenderer.scene.add(activeHole.renderGroup);
+
+    const waterChanged =
+      !activeHole.cacheStats || activeHole.cacheStats.waterChanged;
+    if (waterChanged) {
+      waterEffects.setWaterfalls(activeHole.waterfalls);
+      waterEffects.setFlowPaths(activeHole.riverFlowPaths);
+      soundscape.setWaterSources(activeHole.waterAudioSources);
+    }
+
+    const envKey = `${course.theme}:${JSON.stringify(course.environment)}`;
+    if (envKey !== lastMountedEnvKey) {
+      soundscape.setTheme(course.theme, course.environment);
+      lastMountedEnvKey = envKey;
+    }
+    sceneRenderer.applyEnvironment(course.environment, activeHole.bounds);
+
+    if (vrBoardRef) {
+      vrBoardRef.mesh.visible = isClubhouse;
+    }
+
     lastSyncedCommittedStrokeId = null;
     lastLocalStrokeId = undefined;
     pendingLocalCommit = null;
@@ -1658,11 +1712,18 @@ async function boot(): Promise<void> {
     lastSnapshotHoleStartedAtMs = 0;
     lastKnownHostClientId = null;
     auditedDesyncKeys.clear();
-    configurePuttSimForActiveHole(holeDef, course);
 
-    cameraRig.setWalkableCollider(
-      new WalkableCollider(activeHole.staticTriangles)
-    );
+    if (options.deferPhysics) {
+      designerPhysicsDirty = true;
+      physics.setDynamicTriangles(activeHole.movingObstacles.dynamicTriangles);
+    } else {
+      rebuildActiveHolePhysicsAndWalkable(
+        course,
+        holeDef,
+        isClubhouse,
+        options.customHoleIndexTag
+      );
+    }
     ballVisual.clearTrail();
     resetCameraOcclusion();
     alignAimToNearestCup();
@@ -1691,7 +1752,6 @@ async function boot(): Promise<void> {
         );
       }
     }
-    attachPhysicsEvents();
 
     store.updatePutting({
       strokes: 0,
@@ -1732,15 +1792,38 @@ async function boot(): Promise<void> {
 
   const syncDesignerHoleView = (
     recompile: boolean,
-    focusCamera = false
+    focusCamera = false,
+    forceFullRefresh = false
   ): void => {
     const snap = designerEngine.getSnapshot();
     const hole = designerEngine.getActiveHole();
     if (recompile) {
-      mountHole(snap.course, snap.activeHoleIndex, false, {
-        preserveCamera: true,
-        customHoleIndexTag: -100 - snap.activeHoleIndex,
+      const geomKey = JSON.stringify({
+        holeId: hole.id,
+        oobMinY: hole.oobMinY,
+        tee: hole.tee,
+        cups: hole.cups,
+        pieces: hole.pieces,
+        splines: hole.splines,
+        polygons: hole.polygons,
+        obstacles: hole.obstacles,
+        props: hole.props,
+        bumpers: hole.bumpers ?? [],
+        wallOpenings: hole.wallOpenings ?? [],
+        elevationNodes: hole.elevationNodes ?? [],
+        theme: snap.course.theme,
+        env: snap.course.environment,
       });
+      if (forceFullRefresh || geomKey !== lastDesignerGeometryKey) {
+        mountHole(snap.course, snap.activeHoleIndex, false, {
+          preserveCamera: true,
+          customHoleIndexTag: -100 - snap.activeHoleIndex,
+          compileCache: designerCompileCache,
+          deferPhysics:
+            designerDragActive && !snap.playtesting && !forceFullRefresh,
+        });
+        lastDesignerGeometryKey = geomKey;
+      }
     }
     if (focusCamera) {
       const view = resolveHoleViewpoint(hole, {
@@ -1757,7 +1840,6 @@ async function boot(): Promise<void> {
       });
       cameraRig.focusOrbitOnViewpoint(view, true);
     }
-    const quality = designerEngine.runQualityCheck(activeHole);
     designerGizmos.rebuild(
       hole,
       snap.selection,
@@ -1766,7 +1848,12 @@ async function boot(): Promise<void> {
       snap.pendingWallPointA,
       snap.polygonInsertAnchor
     );
-    store.updateDesigner({ snapshot: snap, quality });
+    if (designerDragActive && !forceFullRefresh) {
+      store.updateDesigner({ snapshot: snap });
+    } else {
+      const quality = designerEngine.runQualityCheck(activeHole);
+      store.updateDesigner({ snapshot: snap, quality });
+    }
   };
 
   let lastDesignerHoleIndex = -1;
@@ -2315,6 +2402,9 @@ async function boot(): Promise<void> {
   window.addEventListener('pointerup', (e) => {
     if (designerDragActive) {
       designerDragActive = false;
+      flushDeferredDesignerPhysics();
+      const quality = designerEngine.runQualityCheck(activeHole);
+      store.updateDesigner({ quality });
       publishDesignerDraftSoon(true);
     }
     if (boardPointerDownPos && e.button === 0) {
@@ -3602,6 +3692,46 @@ async function boot(): Promise<void> {
       designerEngine.redo();
     },
 
+    designerRefreshGeometry() {
+      if (store.getState().mode !== 'designer') return;
+      const beforeFp = computeCompiledHoleFingerprint(activeHole);
+      designerCompileCache.clear();
+      lastDesignerGeometryKey = '';
+      syncDesignerHoleView(true, false, true);
+      const afterFp = computeCompiledHoleFingerprint(activeHole);
+      const diff = diffCompiledHoleFingerprints(beforeFp, afterFp);
+      if (diff) {
+        const snap = designerEngine.getSnapshot();
+        const hole = designerEngine.getActiveHole();
+        const payload = {
+          courseId: snap.course.id,
+          courseName: snap.course.name,
+          holeIndex: snap.activeHoleIndex,
+          holeId: hole.id,
+          holeName: hole.name,
+          revision: snap.revision,
+          diff,
+          mostRecentChange: designerEngine.getLastChange(),
+          recentChanges: designerEngine.getRecentChanges(),
+          hole,
+          environment: snap.course.environment,
+        };
+        console.warn(
+          `[PuttPutt][DesignerCacheMismatch] Pre-refresh cached geometry differed from full uncached rebuild (${diff.mismatchedFields.join(', ')}). Repro payload:`,
+          JSON.stringify(payload)
+        );
+        store.setStatusBanner({
+          kind: 'error',
+          text: `Refreshed geometry — cache mismatch (${diff.mismatchedFields.join(', ')}) logged to console.`,
+        });
+      } else {
+        store.setStatusBanner({
+          kind: 'info',
+          text: 'Hole geometry refreshed (cache matched full rebuild).',
+        });
+      }
+    },
+
     designerSetTool(tool) {
       designerEngine.setPlaytesting(false);
       store.updatePutting({ active: false, placingBall: false });
@@ -3821,6 +3951,7 @@ async function boot(): Promise<void> {
       const next = !designerEngine.getSnapshot().playtesting;
       designerEngine.setPlaytesting(next);
       if (next) {
+        flushDeferredDesignerPhysics();
         cameraRig.setDesignerOrbitMode(false);
         physics.resetBall(LOCAL_BALL_ID, activeHole.tee.position, true);
         ballVisual.clearTrail();
@@ -3844,6 +3975,7 @@ async function boot(): Promise<void> {
     },
 
     designerDropBallTool() {
+      flushDeferredDesignerPhysics();
       designerEngine.setPlaytesting(false);
       store.updatePutting({ active: false, placingBall: false });
       syncPuttingDrivers(false);

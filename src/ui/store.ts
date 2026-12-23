@@ -201,6 +201,7 @@ export interface UiActionHandlers {
   designerJoinCollab(): void;
   designerUndo(): void;
   designerRedo(): void;
+  designerRefreshGeometry(): void;
   designerSetTool(tool: DesignerToolMode): void;
   designerSetPiecePreset(preset: PiecePresetId): void;
   designerSetSplineProfile(

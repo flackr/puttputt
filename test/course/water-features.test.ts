@@ -1,4 +1,9 @@
-import { compileHole } from '../../src/course/compiler.ts';
+import {
+  compileHole,
+  computeCompiledHoleFingerprint,
+  diffCompiledHoleFingerprints,
+  HoleCompileCache,
+} from '../../src/course/compiler.ts';
 import type { HoleDefinition } from '../../src/course/schema.ts';
 import { CourseDesignerEngine } from '../../src/designer/editor-state.ts';
 import { PhysicsWorld, type PhysicsEvent } from '../../src/physics/world.ts';
@@ -817,5 +822,192 @@ describe('Ponds, Frozen Ponds, Rivers, Waterfalls & Rock Walls', () => {
     expect(backFacetNormals.size).toBeGreaterThanOrEqual(4);
 
     compiled.dispose();
+  });
+
+  it('reuses unaffected water/terrain & geometry layers in HoleCompileCache with exact fingerprint parity and tracks recent designer changes', () => {
+    const baseHole = makeBaseHole({
+      polygons: [
+        {
+          id: 'lower-island',
+          position: [-1.5, -0.06, 1],
+          surface: 'rough',
+          thickness: 2.75,
+          vertices: [
+            { x: -6.5, z: 6.2 },
+            { x: -7.2, z: 0 },
+            { x: -6.5, z: -6.2 },
+            { x: 0, z: -7 },
+            { x: 6.5, z: -6.2 },
+            { x: 7.2, z: 0 },
+            { x: 6.5, z: 6.2 },
+            { x: 0, z: 7 },
+          ],
+        },
+        {
+          id: 'upper-cliff',
+          position: [7.25, 1.6, -4.25],
+          surface: 'rough',
+          thickness: 2.75,
+          vertices: [
+            { x: -4.5, z: 4 },
+            { x: 4.5, z: 4 },
+            { x: 5, z: 0 },
+            { x: 4.5, z: -4 },
+            { x: -4.5, z: -4 },
+            { x: -5, z: 0 },
+          ],
+        },
+      ],
+      pieces: [
+        {
+          id: 'p-start',
+          kind: 'straight',
+          position: [-2, 0, 3.5],
+          yawDeg: 0,
+          length: 3.0,
+          width: 1.6,
+          surface: 'fairway',
+          bumperLeft: true,
+          bumperRight: true,
+          bumperBack: true,
+          bumperFront: true,
+        },
+      ],
+      splines: [
+        {
+          id: 'riv-wf',
+          profile: 'river',
+          surface: 'water',
+          bumperMaterial: 'stone',
+          samplesPerSegment: 10,
+          recessionDepth: 0.45,
+          flowSpeed: 1,
+          bankStyle: 'rock_wall',
+          points: [
+            { position: [-4.5, -0.2, -2.5], width: 1.4 },
+            { position: [1.2, -0.15, -4.7], width: 1.35 },
+            { position: [3.0, 1.4, -5.25], width: 1.35 },
+            { position: [7.5, 1.38, -6.5], width: 1.35 },
+          ],
+        },
+      ],
+      props: [
+        {
+          id: 'palm-1',
+          kind: 'palm_tree',
+          position: [-4.5, -0.06, 4.0],
+          yawDeg: 20,
+          scale: 1,
+        },
+      ],
+    });
+
+    const cache = new HoleCompileCache();
+    const initial = compileHole(baseHole, '#7c624c', '#2d8a4e', cache);
+    const initialFp = computeCompiledHoleFingerprint(initial);
+    expect(initial.cacheStats?.hitTerrainWater).toBe(false);
+    initial.dispose();
+
+    const verifyEdit = (
+      mutate: (h: HoleDefinition) => void,
+      expectedHits: Partial<{
+        hitTerrainWater: boolean;
+        hitPreObstacle: boolean;
+        hitPreCup: boolean;
+        hitPostCup: boolean;
+      }>
+    ) => {
+      const next = JSON.parse(JSON.stringify(baseHole)) as HoleDefinition;
+      mutate(next);
+      const cached = compileHole(next, '#7c624c', '#2d8a4e', cache);
+      const cachedFp = computeCompiledHoleFingerprint(cached);
+      const stats = cached.cacheStats!;
+      cached.dispose();
+
+      const fresh = compileHole(next, '#7c624c', '#2d8a4e');
+      const freshFp = computeCompiledHoleFingerprint(fresh);
+      fresh.dispose();
+
+      expect(diffCompiledHoleFingerprints(cachedFp, freshFp)).toBeNull();
+      for (const [k, v] of Object.entries(expectedHits)) {
+        expect(stats[k as keyof typeof stats]).toBe(v);
+      }
+      // Restore baseHole in cache so subsequent assertions test single-step edits cleanly
+      compileHole(baseHole, '#7c624c', '#2d8a4e', cache).dispose();
+    };
+
+    // Moving a prop reuses all 3 static geometry tiers!
+    verifyEdit((h) => { h.props[0].position[0] += 0.6; }, {
+      hitTerrainWater: true,
+      hitPreObstacle: true,
+      hitPreCup: true,
+      hitPostCup: true,
+    });
+
+    // Adding a purely dynamic obstacle (pendulum) reuses all 3 static geometry tiers!
+    verifyEdit(
+      (h) => {
+        h.obstacles.push({
+          id: 'obs-p',
+          kind: 'pendulum_blocker',
+          position: [-2, 0.1, 2.5],
+          yawDeg: 0,
+          speed: 1.2,
+        });
+      },
+      { hitTerrainWater: true, hitPreObstacle: true, hitPreCup: true, hitPostCup: true }
+    );
+
+    // Adding a windmill / sliding gate (which emits static pillar colliders) reuses terrain/water + pre-obstacle!
+    verifyEdit(
+      (h) => {
+        h.obstacles.push({
+          id: 'obs-w',
+          kind: 'rotating_windmill',
+          position: [-2, 0.1, 2.5],
+          yawDeg: 0,
+          speed: 1.2,
+        });
+      },
+      { hitTerrainWater: true, hitPreObstacle: true, hitPreCup: false }
+    );
+
+    // Moving a cup reuses terrain/water + pre-obstacle + pre-cup!
+    verifyEdit((h) => { h.cups[0].position[0] += 0.35; }, {
+      hitTerrainWater: true,
+      hitPreObstacle: true,
+      hitPreCup: true,
+      hitPostCup: false,
+    });
+
+    // Editing a track piece away from the river reuses the expensive carved terrain & waterfall layer!
+    verifyEdit((h) => { h.pieces[0].position[2] += 0.4; }, {
+      hitTerrainWater: true,
+      hitPreObstacle: false,
+    });
+
+    // Editing the river/waterfall recomputes Layer A and still matches a fresh uncached compile!
+    verifyEdit((h) => { h.splines[0].points[2].position[1] += 0.12; }, {
+      hitTerrainWater: false,
+    });
+
+    // Fingerprint diff detects real differences between distinct hole states
+    const modifiedHole = JSON.parse(JSON.stringify(baseHole)) as HoleDefinition;
+    modifiedHole.pieces[0].length = 4.5;
+    const modCompiled = compileHole(modifiedHole, '#7c624c', '#2d8a4e');
+    const modFp = computeCompiledHoleFingerprint(modCompiled);
+    modCompiled.dispose();
+    const realDiff = diffCompiledHoleFingerprints(initialFp, modFp);
+    expect(realDiff).not.toBeNull();
+    expect(realDiff!.mismatchedFields.length).toBeGreaterThan(0);
+
+    // CourseDesignerEngine records recent mutation history for Refresh mismatch diagnostics
+    const engine = new CourseDesignerEngine();
+    engine.placePropAt([1.5, 0, 1.5]);
+    const lastChange = engine.getLastChange();
+    expect(lastChange).not.toBeNull();
+    expect(engine.getRecentChanges().length).toBeGreaterThanOrEqual(1);
+
+    cache.clear();
   });
 });

@@ -1275,6 +1275,7 @@ export function renderDesignerStudioHtml(
       <div class="top-actions">
         <button class="chip-btn" data-action="des-undo" ${snap.canUndo ? '' : 'disabled'} title="Undo (Ctrl+Z)">↶</button>
         <button class="chip-btn" data-action="des-redo" ${snap.canRedo ? '' : 'disabled'} title="Redo (Ctrl+Y)">↷</button>
+        <button class="chip-btn" data-action="des-refresh" title="Refresh hole geometry (full uncached rebuild)">🔄</button>
         <button class="chip-btn ${snap.playtesting ? 'chip-live' : 'chip-accent'}" data-action="des-playtest">
           ${snap.playtesting ? '✎ Edit' : '▶ Playtest'}
         </button>
@@ -1452,6 +1453,9 @@ export function attachDesignerEvents(
           return;
         case 'des-redo':
           handlers.designerRedo?.();
+          return;
+        case 'des-refresh':
+          handlers.designerRefreshGeometry?.();
           return;
         case 'des-playtest':
           handlers.designerTogglePlaytest?.();

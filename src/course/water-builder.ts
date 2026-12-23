@@ -167,42 +167,38 @@ export function appendStylizedBoulder(
   yawRad: number,
   material: SurfaceMaterialId = 'stone'
 ): void {
-  const sides = 6;
+  // Lean 5-sided stylized low-poly faceted boulder (20 tris: 5 base-shoulder quads,
+  // 5 apex cap tris, 5 walkableBase tris) — crisp flat-shaded rock silhouette with
+  // ~45% fewer triangles for VR 90 fps & fast physics/collision indexing!
+  const sides = 5;
   const cosY = detCos(yawRad);
   const sinY = detSin(yawRad);
   const baseRing: Vec3Tuple[] = [];
-  const midRing: Vec3Tuple[] = [];
-  const topRing: Vec3Tuple[] = [];
+  const shoulderRing: Vec3Tuple[] = [];
 
   for (let i = 0; i < sides; i++) {
     const ang = (i / sides) * Math.PI * 2;
-    const hVar = 0.86 + 0.26 * detHash(centerX + i * 1.7, baseY, centerZ - i * 1.3);
+    const hVar = 0.85 + 0.28 * detHash(centerX + i * 1.7, baseY, centerZ - i * 1.3);
     const lx = detCos(ang) * radiusX * hVar;
     const lz = detSin(ang) * radiusZ * hVar;
     const wx = lx * cosY - lz * sinY;
     const wz = lx * sinY + lz * cosY;
 
-    const midScale = 1.08;
-    const topScale = 0.62;
-    const topJitterY =
-      height * (0.88 + 0.22 * detHash(centerZ + i * 2.1, baseY, centerX + i));
+    const shoulderScale = 0.96;
+    const shoulderY =
+      height * (0.64 + 0.2 * detHash(centerZ + i * 2.1, baseY, centerX + i));
 
-    baseRing.push([centerX + wx * 0.92, baseY - 0.015, centerZ + wz * 0.92]);
-    midRing.push([
-      centerX + wx * midScale,
-      baseY + height * 0.45,
-      centerZ + wz * midScale,
-    ]);
-    topRing.push([
-      centerX + wx * topScale,
-      baseY + topJitterY,
-      centerZ + wz * topScale,
+    baseRing.push([centerX + wx * 0.94, baseY - 0.015, centerZ + wz * 0.94]);
+    shoulderRing.push([
+      centerX + wx * shoulderScale,
+      baseY + shoulderY,
+      centerZ + wz * shoulderScale,
     ]);
   }
 
   const apex: Vec3Tuple = [
     centerX,
-    baseY + height * (1.04 + 0.1 * detHash(centerX, baseY, centerZ)),
+    baseY + height * (1.02 + 0.1 * detHash(centerX, baseY, centerZ)),
     centerZ,
   ];
   const baseCenter: Vec3Tuple = [centerX, baseY, centerZ];
@@ -212,22 +208,13 @@ export function appendStylizedBoulder(
     pushQuad(
       out,
       baseRing[i],
-      midRing[i],
-      midRing[next],
+      shoulderRing[i],
+      shoulderRing[next],
       baseRing[next],
       material,
       { nonWalkable: true }
     );
-    pushQuad(
-      out,
-      midRing[i],
-      topRing[i],
-      topRing[next],
-      midRing[next],
-      material,
-      { nonWalkable: true }
-    );
-    pushTri(out, topRing[i], apex, topRing[next], material, {
+    pushTri(out, shoulderRing[i], apex, shoulderRing[next], material, {
       nonWalkable: true,
     });
     pushTri(out, baseCenter, baseRing[i], baseRing[next], material, {
@@ -238,45 +225,97 @@ export function appendStylizedBoulder(
 
 /**
  * Builds continuous, gap-free stylized rock-wall borders along curb segments
- * tagged with `borderStyle: 'rock_wall'`. Wall height scales the physical size
- * of the boulders directly (taller walls -> larger boulders).
+ * tagged with `borderStyle: 'rock_wall'`. Chains contiguous spline/polygon curb
+ * segments with continuous arc-length spacing so finely sampled river banks
+ * never over-pack redundant overlapping boulders!
  */
 export function buildRockWallSegments(
   outTriangles: PhysicsTriangle[],
   segments: readonly CurbSegment[]
 ): void {
-  for (let s = 0; s < segments.length; s++) {
-    const seg = segments[s];
-    if (seg.virtualOpen || seg.height <= 0.001) continue;
-    const dx = seg.p1[0] - seg.p0[0];
-    const dy = seg.p1[1] - seg.p0[1];
-    const dz = seg.p1[2] - seg.p0[2];
-    const len = detHypot(dx, dz);
-    if (len < 1e-4) continue;
+  // Group contiguous segments into chains so arc-length stepping flows smoothly
+  // across 0.2 m river sub-segments without forcing duplicate rocks per sub-segment!
+  let i = 0;
+  while (i < segments.length) {
+    const first = segments[i];
+    if (first.virtualOpen || first.height <= 0.001) {
+      i++;
+      continue;
+    }
 
-    const h = Math.max(0.06, seg.height);
-    const rockRadAlong = Math.max(0.07, h * 0.72);
-    const rockRadAcross = Math.max(0.065, h * 0.62);
-    const step = Math.max(0.08, rockRadAlong * 1.25);
-    const count = Math.max(1, Math.ceil(len / step));
+    const chain: CurbSegment[] = [first];
+    i++;
+    while (i < segments.length) {
+      const prev = chain[chain.length - 1];
+      const curr = segments[i];
+      if (curr.virtualOpen || curr.height <= 0.001) break;
+      const sameMeta =
+        curr.ownerId === prev.ownerId &&
+        curr.material === prev.material &&
+        Math.abs(curr.height - prev.height) < 0.015;
+      const gap = detHypot(
+        curr.p0[0] - prev.p1[0],
+        curr.p0[1] - prev.p1[1],
+        curr.p0[2] - prev.p1[2]
+      );
+      if (sameMeta && gap < 0.06) {
+        chain.push(curr);
+        i++;
+      } else {
+        break;
+      }
+    }
+
+    const h = Math.max(0.06, first.height);
+    const rockRadAlong = Math.max(0.075, h * 0.74);
+    const rockRadAcross = Math.max(0.068, h * 0.64);
+    const step = Math.max(0.11, rockRadAlong * 1.48);
     const mat: SurfaceMaterialId =
-      seg.material === 'wood_bumper' ? 'stone' : seg.material;
-    const baseYaw = detAtan2(dx, dz);
+      first.material === 'wood_bumper' ? 'stone' : first.material;
 
-    for (let i = 0; i < count; i++) {
-      const u = (i + 0.5) / count;
+    let totalLen = 0;
+    const segLens: number[] = new Array(chain.length);
+    for (let k = 0; k < chain.length; k++) {
+      const seg = chain[k];
+      const l = detHypot(seg.p1[0] - seg.p0[0], seg.p1[2] - seg.p0[2]);
+      segLens[k] = l;
+      totalLen += l;
+    }
+    if (totalLen < 1e-4) continue;
+
+    const count = Math.max(1, Math.round(totalLen / step));
+    const exactStep = totalLen / count;
+    let segIdx = 0;
+    let segStartDist = 0;
+
+    for (let b = 0; b < count; b++) {
+      const targetDist = (b + 0.5) * exactStep;
+      while (
+        segIdx < chain.length - 1 &&
+        segStartDist + segLens[segIdx] < targetDist
+      ) {
+        segStartDist += segLens[segIdx];
+        segIdx++;
+      }
+      const seg = chain[segIdx];
+      const sLen = segLens[segIdx];
+      const u = sLen > 1e-5 ? Math.max(0, Math.min(1, (targetDist - segStartDist) / sLen)) : 0.5;
+      const dx = seg.p1[0] - seg.p0[0];
+      const dy = seg.p1[1] - seg.p0[1];
+      const dz = seg.p1[2] - seg.p0[2];
       const px = seg.p0[0] + dx * u;
       const py = seg.p0[1] + dy * u;
       const pz = seg.p0[2] + dz * u;
 
       const hashA = detHash(px * 3.1, py, pz * 3.1);
       const hashB = detHash(pz * 5.7, px * 2.3, py);
-      const scaleH = 0.88 + hashA * 0.24;
-      const scaleR = 0.92 + hashB * 0.18;
-      const outShift = rockRadAcross * 0.58;
+      const scaleH = 0.86 + hashA * 0.28;
+      const scaleR = 0.92 + hashB * 0.2;
+      const outShift = rockRadAcross * 0.56;
       const cx = px + seg.out[0] * outShift;
       const cz = pz + seg.out[1] * outShift;
-      const yaw = baseYaw + (hashA - 0.5) * 0.9;
+      const baseYaw = detAtan2(dx, dz);
+      const yaw = baseYaw + (hashA - 0.5) * 0.95;
 
       appendStylizedBoulder(
         outTriangles,
@@ -285,7 +324,7 @@ export function buildRockWallSegments(
         cz,
         rockRadAcross * scaleR,
         h * scaleH,
-        rockRadAlong * scaleR * 1.06,
+        rockRadAlong * scaleR * 1.12,
         yaw,
         mat
       );
@@ -644,6 +683,87 @@ function buildConvexTriCutCell2D(
   };
 }
 
+/**
+ * Emits a single 4-plane convex quad cut cell with the two LONG SIDE-BANK PLANES
+ * (`l0 -> l1` and `r1 -> r0`) ordered FIRST so big island triangles split cleanly
+ * along the river banks rather than being shredded into cross-section strips!
+ * Falls back to 2 triangles only if the quad is non-convex on an extreme hairpin kink.
+ */
+function pushConvexQuadCutCell2D(
+  out: ConvexCutCell2D[],
+  l0: [number, number],
+  r0: [number, number],
+  r1: [number, number],
+  l1: [number, number],
+  minY: number,
+  maxY: number
+): void {
+  const verts: Array<[number, number]> = [l0, r0, r1, l1];
+  let sign = 0;
+  let convex = true;
+  for (let i = 0; i < 4; i++) {
+    const a = verts[i];
+    const b = verts[(i + 1) % 4];
+    const c = verts[(i + 2) % 4];
+    const cross =
+      (b[0] - a[0]) * (c[1] - b[1]) - (b[1] - a[1]) * (c[0] - b[0]);
+    if (Math.abs(cross) < 1e-6) {
+      convex = false;
+      break;
+    }
+    const s = cross > 0 ? 1 : -1;
+    if (sign === 0) sign = s;
+    else if (s !== sign) {
+      convex = false;
+      break;
+    }
+  }
+
+  if (!convex) {
+    const c1 = buildConvexTriCutCell2D(l0, r0, r1, minY, maxY);
+    const c2 = buildConvexTriCutCell2D(l0, r1, l1, minY, maxY);
+    if (c1) out.push(c1);
+    if (c2) out.push(c2);
+    return;
+  }
+
+  const cx = (l0[0] + r0[0] + r1[0] + l1[0]) * 0.25;
+  const cz = (l0[1] + r0[1] + r1[1] + l1[1]) * 0.25;
+  // Side banks FIRST (l1->l0 and r0->r1), then cross-section caps (l0->r0 and r1->l1)!
+  const edgePairs: Array<[[number, number], [number, number]]> = [
+    [l1, l0],
+    [r0, r1],
+    [l0, r0],
+    [r1, l1],
+  ];
+  const planes: CutHalfPlane2D[] = [];
+  for (let i = 0; i < 4; i++) {
+    const a = edgePairs[i][0];
+    const b = edgePairs[i][1];
+    const dx = b[0] - a[0];
+    const dz = b[1] - a[1];
+    const len = detHypot(dx, dz);
+    if (len < 1e-6) return;
+    let nx = -dz / len;
+    let nz = dx / len;
+    if ((cx - a[0]) * nx + (cz - a[1]) * nz > 0) {
+      nx = -nx;
+      nz = -nz;
+    }
+    planes.push({ px: a[0], pz: a[1], nx, nz });
+  }
+
+  out.push({
+    planes,
+    minX: Math.min(l0[0], r0[0], r1[0], l1[0]),
+    maxX: Math.max(l0[0], r0[0], r1[0], l1[0]),
+    minZ: Math.min(l0[1], r0[1], r1[1], l1[1]),
+    maxZ: Math.max(l0[1], r0[1], r1[1], l1[1]),
+    minY,
+    maxY,
+  });
+}
+
 function splitVertsByHalfPlaneXZ(
   poly: Vec3Tuple[],
   pl: CutHalfPlane2D
@@ -652,27 +772,29 @@ function splitVertsByHalfPlaneXZ(
   const inside: Vec3Tuple[] = [];
   const n = poly.length;
   if (n < 3) return { outside, inside };
-  const dists = poly.map((v) => (v[0] - pl.px) * pl.nx + (v[2] - pl.pz) * pl.nz);
+  let prev = poly[n - 1];
+  let dPrev = (prev[0] - pl.px) * pl.nx + (prev[2] - pl.pz) * pl.nz;
+  let prevOut = dPrev >= -1e-6;
   for (let i = 0; i < n; i++) {
-    const a = poly[i];
-    const b = poly[(i + 1) % n];
-    const da = dists[i];
-    const db = dists[(i + 1) % n];
-    const aOut = da >= -1e-6;
-    const bOut = db >= -1e-6;
-    if (aOut) outside.push(a);
-    else inside.push(a);
-    if (aOut !== bOut) {
-      const denom = da - db;
-      const t = Math.abs(denom) > 1e-12 ? da / denom : 0.5;
+    const curr = poly[i];
+    const dCurr = (curr[0] - pl.px) * pl.nx + (curr[2] - pl.pz) * pl.nz;
+    const currOut = dCurr >= -1e-6;
+    if (prevOut !== currOut) {
+      const denom = dPrev - dCurr;
+      const t = Math.abs(denom) > 1e-12 ? dPrev / denom : 0.5;
       const inter: Vec3Tuple = [
-        a[0] + (b[0] - a[0]) * t,
-        a[1] + (b[1] - a[1]) * t,
-        a[2] + (b[2] - a[2]) * t,
+        prev[0] + (curr[0] - prev[0]) * t,
+        prev[1] + (curr[1] - prev[1]) * t,
+        prev[2] + (curr[2] - prev[2]) * t,
       ];
       outside.push(inter);
       inside.push(inter);
     }
+    if (currOut) outside.push(curr);
+    else inside.push(curr);
+    prev = curr;
+    dPrev = dCurr;
+    prevOut = currOut;
   }
   return { outside, inside };
 }
@@ -730,7 +852,7 @@ function appendConvexPolyAsTris(
       abz * acx - abx * acz,
       abx * acy - aby * acx
     );
-    if (area2 > 1e-7) {
+    if (area2 > 1e-6) {
       out.push({
         ...template,
         a: v0,
@@ -744,8 +866,8 @@ function appendConvexPolyAsTris(
 
 /**
  * Exact 3D prism subtraction (2D convex XZ polygon × [minY, maxY]) from a triangle list,
- * preserving exact 3D vertex heights & winding along cut seams so angled river banks
- * and cliff gorges mate at 0.000 mm without clipping unrelated elevation tiers!
+ * accelerated by a 2D spatial hash over cut cells and triangle-outer processing so
+ * untouched triangles skip in O(1) and cut triangles only touch their overlapping cells!
  */
 function subtractCutCellsFromTriangles(
   triangles: readonly PhysicsTriangle[],
@@ -753,107 +875,210 @@ function subtractCutCellsFromTriangles(
 ): PhysicsTriangle[] {
   if (cells.length === 0 || triangles.length === 0) return [...triangles];
 
-  let current: PhysicsTriangle[] = [...triangles];
+  // Build global AABB + 2D spatial hash over cut cells (cell size = 2.0 m)
+  const GRID_SIZE = 2.0;
+  let allMinX = Infinity;
+  let allMaxX = -Infinity;
+  let allMinZ = Infinity;
+  let allMaxZ = -Infinity;
+  let allMinY = Infinity;
+  let allMaxY = -Infinity;
+  const grid = new Map<string, number[]>();
+
   for (let cIdx = 0; cIdx < cells.length; cIdx++) {
     const cell = cells[cIdx];
-    const next: PhysicsTriangle[] = [];
-    for (let tIdx = 0; tIdx < current.length; tIdx++) {
-      const tri = current[tIdx];
-      const tMinX = Math.min(tri.a[0], tri.b[0], tri.c[0]);
-      const tMaxX = Math.max(tri.a[0], tri.b[0], tri.c[0]);
-      const tMinZ = Math.min(tri.a[2], tri.b[2], tri.c[2]);
-      const tMaxZ = Math.max(tri.a[2], tri.b[2], tri.c[2]);
-      if (
-        tMaxX < cell.minX - 1e-4 ||
-        tMinX > cell.maxX + 1e-4 ||
-        tMaxZ < cell.minZ - 1e-4 ||
-        tMinZ > cell.maxZ + 1e-4
-      ) {
-        next.push(tri);
-        continue;
-      }
-      const tMinY = Math.min(tri.a[1], tri.b[1], tri.c[1]);
-      const tMaxY = Math.max(tri.a[1], tri.b[1], tri.c[1]);
-      if (tMaxY < cell.minY + 1e-5 || tMinY > cell.maxY - 1e-5) {
-        next.push(tri);
-        continue;
-      }
+    if (cell.minX < allMinX) allMinX = cell.minX;
+    if (cell.maxX > allMaxX) allMaxX = cell.maxX;
+    if (cell.minZ < allMinZ) allMinZ = cell.minZ;
+    if (cell.maxZ > allMaxZ) allMaxZ = cell.maxZ;
+    if (cell.minY < allMinY) allMinY = cell.minY;
+    if (cell.maxY > allMaxY) allMaxY = cell.maxY;
 
-      // First test whether this triangle actually overlaps the 2D XZ cell before doing
-      // any vertical Y-splits (keeps untouched cliff walls completely unsplit!).
-      let xzOverlapCheck: Vec3Tuple[] = [tri.a, tri.b, tri.c];
-      let fullyOutsideXZ = false;
-      for (let pIdx = 0; pIdx < cell.planes.length; pIdx++) {
-        const { inside } = splitVertsByHalfPlaneXZ(
-          xzOverlapCheck,
-          cell.planes[pIdx]
-        );
-        if (inside.length < 3) {
-          fullyOutsideXZ = true;
-          break;
+    const gx0 = Math.floor(cell.minX / GRID_SIZE);
+    const gx1 = Math.floor(cell.maxX / GRID_SIZE);
+    const gz0 = Math.floor(cell.minZ / GRID_SIZE);
+    const gz1 = Math.floor(cell.maxZ / GRID_SIZE);
+    for (let gx = gx0; gx <= gx1; gx++) {
+      for (let gz = gz0; gz <= gz1; gz++) {
+        const key = `${gx},${gz}`;
+        let bucket = grid.get(key);
+        if (!bucket) {
+          bucket = [];
+          grid.set(key, bucket);
         }
-        xzOverlapCheck = inside;
+        bucket.push(cIdx);
       }
-      if (fullyOutsideXZ) {
-        next.push(tri);
-        continue;
-      }
+    }
+  }
 
-      // Isolate the exact vertical band [cell.minY, cell.maxY] so tall cliff skirts
-      // keep 100% of their geometry above cell.maxY and below cell.minY!
-      let bandPolys: Vec3Tuple[][] = [[tri.a, tri.b, tri.c]];
-      const preservedYPolys: Vec3Tuple[][] = [];
+  const result: PhysicsTriangle[] = [];
+  const seenStamp = new Int32Array(cells.length);
+  let stamp = 0;
+  const candidateCellIds: number[] = [];
 
-      if (tMinY < cell.minY - 1e-4) {
-        const split = splitVertsByYPlane(bandPolys[0], cell.minY);
-        if (split.below.length >= 3) preservedYPolys.push(split.below);
-        bandPolys = split.above.length >= 3 ? [split.above] : [];
-      }
-      if (bandPolys.length > 0 && tMaxY > cell.maxY + 1e-4) {
-        const split = splitVertsByYPlane(bandPolys[0], cell.maxY);
-        if (split.above.length >= 3) preservedYPolys.push(split.above);
-        bandPolys = split.below.length >= 3 ? [split.below] : [];
-      }
+  for (let tIdx = 0; tIdx < triangles.length; tIdx++) {
+    const rootTri = triangles[tIdx];
+    const rMinX = Math.min(rootTri.a[0], rootTri.b[0], rootTri.c[0]);
+    const rMaxX = Math.max(rootTri.a[0], rootTri.b[0], rootTri.c[0]);
+    const rMinZ = Math.min(rootTri.a[2], rootTri.b[2], rootTri.c[2]);
+    const rMaxZ = Math.max(rootTri.a[2], rootTri.b[2], rootTri.c[2]);
+    const rMinY = Math.min(rootTri.a[1], rootTri.b[1], rootTri.c[1]);
+    const rMaxY = Math.max(rootTri.a[1], rootTri.b[1], rootTri.c[1]);
 
-      if (bandPolys.length === 0) {
-        next.push(tri);
-        continue;
-      }
+    if (
+      rMaxX < allMinX - 1e-4 ||
+      rMinX > allMaxX + 1e-4 ||
+      rMaxZ < allMinZ - 1e-4 ||
+      rMinZ > allMaxZ + 1e-4 ||
+      rMaxY < allMinY + 1e-5 ||
+      rMinY > allMaxY - 1e-5
+    ) {
+      result.push(rootTri);
+      continue;
+    }
 
-      let rem: Vec3Tuple[] = bandPolys[0];
-      const outsidePieces: Vec3Tuple[][] = [];
-      let fullyOutside = false;
-
-      for (let pIdx = 0; pIdx < cell.planes.length; pIdx++) {
-        const { outside, inside } = splitVertsByHalfPlaneXZ(
-          rem,
-          cell.planes[pIdx]
-        );
-        if (inside.length < 3) {
-          fullyOutside = true;
-          break;
-        }
-        if (outside.length >= 3) {
-          outsidePieces.push(outside);
-        }
-        rem = inside;
-      }
-
-      if (fullyOutside) {
-        next.push(tri);
-      } else {
-        for (let k = 0; k < preservedYPolys.length; k++) {
-          appendConvexPolyAsTris(next, tri, preservedYPolys[k]);
-        }
-        for (let k = 0; k < outsidePieces.length; k++) {
-          appendConvexPolyAsTris(next, tri, outsidePieces[k]);
+    // Gather ONLY the cut cells whose 3D AABB overlaps this root triangle!
+    stamp++;
+    candidateCellIds.length = 0;
+    const gx0 = Math.floor(rMinX / GRID_SIZE);
+    const gx1 = Math.floor(rMaxX / GRID_SIZE);
+    const gz0 = Math.floor(rMinZ / GRID_SIZE);
+    const gz1 = Math.floor(rMaxZ / GRID_SIZE);
+    for (let gx = gx0; gx <= gx1; gx++) {
+      for (let gz = gz0; gz <= gz1; gz++) {
+        const bucket = grid.get(`${gx},${gz}`);
+        if (!bucket) continue;
+        for (let b = 0; b < bucket.length; b++) {
+          const cid = bucket[b];
+          if (seenStamp[cid] === stamp) continue;
+          seenStamp[cid] = stamp;
+          const cell = cells[cid];
+          if (
+            rMaxX < cell.minX - 1e-4 ||
+            rMinX > cell.maxX + 1e-4 ||
+            rMaxZ < cell.minZ - 1e-4 ||
+            rMinZ > cell.maxZ + 1e-4 ||
+            rMaxY < cell.minY + 1e-5 ||
+            rMinY > cell.maxY - 1e-5
+          ) {
+            continue;
+          }
+          candidateCellIds.push(cid);
         }
       }
     }
-    current = next;
+
+    if (candidateCellIds.length === 0) {
+      result.push(rootTri);
+      continue;
+    }
+    // Keep deterministic cell order
+    candidateCellIds.sort((a, b) => a - b);
+
+    let pieces: PhysicsTriangle[] = [rootTri];
+    for (let k = 0; k < candidateCellIds.length && pieces.length > 0; k++) {
+      const cell = cells[candidateCellIds[k]];
+      const nextPieces: PhysicsTriangle[] = [];
+      for (let p = 0; p < pieces.length; p++) {
+        const tri = pieces[p];
+        const tMinX = Math.min(tri.a[0], tri.b[0], tri.c[0]);
+        const tMaxX = Math.max(tri.a[0], tri.b[0], tri.c[0]);
+        const tMinZ = Math.min(tri.a[2], tri.b[2], tri.c[2]);
+        const tMaxZ = Math.max(tri.a[2], tri.b[2], tri.c[2]);
+        if (
+          tMaxX < cell.minX - 1e-4 ||
+          tMinX > cell.maxX + 1e-4 ||
+          tMaxZ < cell.minZ - 1e-4 ||
+          tMinZ > cell.maxZ + 1e-4
+        ) {
+          nextPieces.push(tri);
+          continue;
+        }
+        const tMinY = Math.min(tri.a[1], tri.b[1], tri.c[1]);
+        const tMaxY = Math.max(tri.a[1], tri.b[1], tri.c[1]);
+        if (tMaxY < cell.minY + 1e-5 || tMinY > cell.maxY - 1e-5) {
+          nextPieces.push(tri);
+          continue;
+        }
+
+        // Fast 2D XZ overlap test before any vertical Y-splits
+        let xzOverlapCheck: Vec3Tuple[] = [tri.a, tri.b, tri.c];
+        let fullyOutsideXZ = false;
+        for (let pIdx = 0; pIdx < cell.planes.length; pIdx++) {
+          const { inside } = splitVertsByHalfPlaneXZ(
+            xzOverlapCheck,
+            cell.planes[pIdx]
+          );
+          if (inside.length < 3) {
+            fullyOutsideXZ = true;
+            break;
+          }
+          xzOverlapCheck = inside;
+        }
+        if (fullyOutsideXZ) {
+          nextPieces.push(tri);
+          continue;
+        }
+
+        // Isolate exact vertical band [cell.minY, cell.maxY]
+        let bandPoly: Vec3Tuple[] | null = [tri.a, tri.b, tri.c];
+        const preservedYPolys: Vec3Tuple[][] = [];
+
+        if (tMinY < cell.minY - 1e-4) {
+          const split = splitVertsByYPlane(bandPoly, cell.minY);
+          if (split.below.length >= 3) preservedYPolys.push(split.below);
+          bandPoly = split.above.length >= 3 ? split.above : null;
+        }
+        if (bandPoly && tMaxY > cell.maxY + 1e-4) {
+          const split = splitVertsByYPlane(bandPoly, cell.maxY);
+          if (split.above.length >= 3) preservedYPolys.push(split.above);
+          bandPoly = split.below.length >= 3 ? split.below : null;
+        }
+
+        if (!bandPoly) {
+          nextPieces.push(tri);
+          continue;
+        }
+
+        let rem: Vec3Tuple[] = bandPoly;
+        const outsidePieces: Vec3Tuple[][] = [];
+        let fullyOutside = false;
+
+        for (let pIdx = 0; pIdx < cell.planes.length; pIdx++) {
+          const { outside, inside } = splitVertsByHalfPlaneXZ(
+            rem,
+            cell.planes[pIdx]
+          );
+          if (inside.length < 3) {
+            fullyOutside = true;
+            break;
+          }
+          if (outside.length >= 3) {
+            outsidePieces.push(outside);
+          }
+          rem = inside;
+        }
+
+        if (fullyOutside) {
+          nextPieces.push(tri);
+        } else {
+          for (let q = 0; q < preservedYPolys.length; q++) {
+            appendConvexPolyAsTris(nextPieces, tri, preservedYPolys[q]);
+          }
+          for (let q = 0; q < outsidePieces.length; q++) {
+            appendConvexPolyAsTris(nextPieces, tri, outsidePieces[q]);
+          }
+        }
+      }
+      pieces = nextPieces;
+    }
+
+    for (let p = 0; p < pieces.length; p++) {
+      result.push(pieces[p]);
+    }
   }
 
-  return current;
+  return result;
 }
 
 export interface PondOpeningSpec {
@@ -985,10 +1210,7 @@ export function carveTerrainForWaterAndSunkenShapes(
       const minY = Math.min(a.pos[1], b.pos[1]) - depth - 0.25;
       const maxY = Math.max(a.pos[1], b.pos[1]) + 0.95;
 
-      const c1 = buildConvexTriCutCell2D(l0, r0, r1, minY, maxY);
-      const c2 = buildConvexTriCutCell2D(l0, r1, l1, minY, maxY);
-      if (c1) riverTopCutCells.push(c1);
-      if (c2) riverTopCutCells.push(c2);
+      pushConvexQuadCutCell2D(riverTopCutCells, l0, r0, r1, l1, minY, maxY);
 
       // 2. Exact 3D-prism cliff-skirt cut:
       //    (a) Full-depth water-channel cut strictly within `±(hw + 0.05)` for the segment's
@@ -1015,10 +1237,15 @@ export function carveTerrainForWaterAndSunkenShapes(
       const segHighY = Math.max(a.pos[1], b.pos[1]);
       const skMinY = segLowY - depth - 0.08;
       const skMaxY = segHighY + 0.24;
-      const s1 = buildConvexTriCutCell2D(sl0, sr0, sr1, skMinY, skMaxY);
-      const s2 = buildConvexTriCutCell2D(sl0, sr1, sl1, skMinY, skMaxY);
-      if (s1) riverSkirtCutCells.push(s1);
-      if (s2) riverSkirtCutCells.push(s2);
+      pushConvexQuadCutCell2D(
+        riverSkirtCutCells,
+        sl0,
+        sr0,
+        sr1,
+        sl1,
+        skMinY,
+        skMaxY
+      );
 
       // (b) Above-water bank-lip notch: trims any thin brown cliff rim fin poking above
       //     the angled upper/lower riverbank or waterfall crest WITHOUT touching a single
@@ -1032,10 +1259,15 @@ export function carveTerrainForWaterAndSunkenShapes(
       if (!isWaterfall || isCrestTransition) {
         const notchMinY = segLowY + 0.01;
         const notchMaxY = segHighY + 0.72;
-        const n1 = buildConvexTriCutCell2D(l0, r0, r1, notchMinY, notchMaxY);
-        const n2 = buildConvexTriCutCell2D(l0, r1, l1, notchMinY, notchMaxY);
-        if (n1) riverSkirtCutCells.push(n1);
-        if (n2) riverSkirtCutCells.push(n2);
+        pushConvexQuadCutCell2D(
+          riverSkirtCutCells,
+          l0,
+          r0,
+          r1,
+          l1,
+          notchMinY,
+          notchMaxY
+        );
       }
 
       if (isWaterfall) {
@@ -1060,22 +1292,15 @@ export function carveTerrainForWaterAndSunkenShapes(
           fr0[0] + flowX * ext,
           fr0[1] + flowZ * ext,
         ];
-        const f1 = buildConvexTriCutCell2D(
+        pushConvexQuadCutCell2D(
+          riverSkirtCutCells,
           fl0,
           fr0,
-          fr1,
-          segLowY - depth - 0.08,
-          segHighY + 0.22
-        );
-        const f2 = buildConvexTriCutCell2D(
-          fl0,
           fr1,
           fl1,
           segLowY - depth - 0.08,
           segHighY + 0.22
         );
-        if (f1) riverSkirtCutCells.push(f1);
-        if (f2) riverSkirtCutCells.push(f2);
       }
 
       // 3. Slightly wider rim cut for dark cliff-edge outlines
@@ -1097,10 +1322,15 @@ export function carveTerrainForWaterAndSunkenShapes(
         b.pos[0] + b.right[0] * rw1,
         b.pos[2] + b.right[1] * rw1,
       ];
-      const rc1 = buildConvexTriCutCell2D(rl0, rr0, rr1, minY - 0.2, maxY + 0.2);
-      const rc2 = buildConvexTriCutCell2D(rl0, rr1, rl1, minY - 0.2, maxY + 0.2);
-      if (rc1) riverRimCutCells.push(rc1);
-      if (rc2) riverRimCutCells.push(rc2);
+      pushConvexQuadCutCell2D(
+        riverRimCutCells,
+        rl0,
+        rr0,
+        rr1,
+        rl1,
+        minY - 0.2,
+        maxY + 0.2
+      );
     }
   }
 

@@ -1145,4 +1145,51 @@ describe('Deterministic 240 Hz mini-golf physics & cup cutouts', () => {
     expect(hard.intensity).toBeGreaterThan(soft.intensity);
     expect(hard.durationMs).toBeGreaterThan(soft.durationMs);
   });
+
+  it('ignores collisions for balls placed on or OOB-reset to the tee until they clear the tee intersection radius', () => {
+    const tris = makeFlatGreen(2); // fairway [-1, 1] x [-1, 1]
+    const teePos: [number, number, number] = [0, 0, 0.5];
+    const world = new PhysicsWorld({
+      triangles: tris,
+      cups: [],
+      oobMinY: -1.5,
+      ballCollisions: true,
+      teeClearZonePosition: teePos,
+    });
+
+    // 1. Alice sits on the tee (teeGhost = true); Bob rolls straight across the tee -> NO collision!
+    const alice = world.spawnBall('alice', teePos);
+    const bob = world.spawnBall('bob', [-0.6, 0, 0.5]);
+    expect(alice.teeGhost).toBe(true);
+    expect(bob.teeGhost).toBe(false);
+
+    world.applyBallImpulse('bob', [2.0, 0, 0], true);
+    stepSeconds(world, 0.7);
+    expect(alice.atRest).toBe(true);
+    expect(alice.position[0]).toBeCloseTo(0, 5);
+    expect(bob.position[0]).toBeGreaterThan(0.2);
+
+    // 2. Alice launches off the tee and clears 2*BALL_RADIUS + eps -> teeGhost turns OFF!
+    world.applyBallImpulse('alice', [0, 0, -4.5], true); // flies off the -Z edge into OOB!
+    let sawAliceClearedTee = false;
+    for (let i = 0; i < 600; i++) {
+      world.step(FIXED_PHYSICS_DT);
+      if (!alice.teeGhost) sawAliceClearedTee = true;
+      if (alice.strokes >= 2 && alice.atRest) break;
+    }
+    expect(sawAliceClearedTee).toBe(true);
+
+    // 3. Alice went OOB and reset back to the tee (strokes = 2) -> teeGhost is TRUE AGAIN!
+    expect(alice.strokes).toBe(2);
+    expect(alice.position[2]).toBeCloseTo(0.5, 4);
+    expect(alice.teeGhost).toBe(true);
+
+    // Bob rolls across the tee again while Alice is reset on the tee -> STILL ignored!
+    world.setBallRestingState('bob', [-0.6, BALL_RADIUS + 0.001, 0.5], false, 2);
+    world.applyBallImpulse('bob', [2.2, 0, 0], true);
+    stepSeconds(world, 0.7);
+    expect(alice.atRest).toBe(true);
+    expect(alice.position[0]).toBeCloseTo(0, 5);
+    expect(bob.position[0]).toBeGreaterThan(0.2);
+  });
 });

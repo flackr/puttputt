@@ -662,7 +662,7 @@ describe('Lobby client, room state sync & 3D spatial voice', () => {
     sync.dispose();
   });
 
-  it('enforces ballCollisions=false whenever mode is simultaneous', async () => {
+  it('supports ballCollisions in both turn_based and simultaneous modes', async () => {
     const { room } = createMockRoom();
     const sync = new RoomStateSync(room);
     await sync.waitUntilReady();
@@ -671,14 +671,16 @@ describe('Lobby client, room state sync & 3D spatial voice', () => {
     await sync.updateConfig({ mode: 'turn_based', ballCollisions: true });
     expect(sync.getSnapshot().config.ballCollisions).toBe(true);
 
-    // Switching to Simultaneous forces ballCollisions off!
+    // Switching to Simultaneous preserves ballCollisions
     await sync.updateConfig({ mode: 'simultaneous' });
     expect(sync.getSnapshot().config.mode).toBe('simultaneous');
-    expect(sync.getSnapshot().config.ballCollisions).toBe(false);
+    expect(sync.getSnapshot().config.ballCollisions).toBe(true);
 
-    // Explicitly passing ballCollisions=true while in Simultaneous is still forced false
-    await sync.updateConfig({ mode: 'simultaneous', ballCollisions: true });
+    // Explicitly toggling ballCollisions off & back on in Simultaneous works
+    await sync.updateConfig({ mode: 'simultaneous', ballCollisions: false });
     expect(sync.getSnapshot().config.ballCollisions).toBe(false);
+    await sync.updateConfig({ mode: 'simultaneous', ballCollisions: true });
+    expect(sync.getSnapshot().config.ballCollisions).toBe(true);
 
     sync.dispose();
   });

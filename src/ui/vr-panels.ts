@@ -631,24 +631,14 @@ export class ClubhouseVrBoard {
         },
         {
           id: 'btn-room-coll',
-          label:
-            room.config.mode !== 'turn_based'
-              ? 'Bump: Off'
-              : room.config.ballCollisions
-                ? 'Bump: On'
-                : 'Bump: Off',
-          sublabel:
-            room.config.mode !== 'turn_based'
-              ? 'Turn-Based only'
-              : 'Ball collisions',
+          label: room.config.ballCollisions ? 'Bump: On' : 'Bump: Off',
+          sublabel: 'Ball collisions',
           x: 1050,
           y: 390,
           w: 188,
           h: 84,
-          accent: room.config.mode === 'turn_based' ? '#f59e0b' : '#475569',
-          disabled: room.config.mode !== 'turn_based',
+          accent: room.config.ballCollisions ? '#f59e0b' : '#475569',
           onClick: () => {
-            if (room.config.mode !== 'turn_based') return;
             void handlers.updateRoomConfig?.({
               ballCollisions: !room.config.ballCollisions,
             });

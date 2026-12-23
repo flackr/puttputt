@@ -761,11 +761,6 @@ export class RoomStateSync {
       ...rawConfig,
       scoringMode: rawConfig?.scoringMode === 'ranked' ? 'ranked' : 'strokes',
     };
-    // Simultaneous mode cannot support ball-to-ball collisions because each
-    // concurrent putt simulates independently against its exact hit timestamp.
-    if (mergedConfig.mode !== 'turn_based') {
-      mergedConfig.ballCollisions = false;
-    }
 
     return {
       config: mergedConfig,
@@ -825,14 +820,10 @@ export class RoomStateSync {
 
   /**
    * Ordered tier: update room rules (Turn-Based vs. Simultaneous, Ball Collisions, etc.).
-   * Enforces `ballCollisions = false` in Simultaneous mode.
    */
   async updateConfig(partial: Partial<RoomMatchConfig>): Promise<void> {
     const current = this.getSnapshot().config;
     const next: RoomMatchConfig = { ...current, ...partial };
-    if (next.mode !== 'turn_based') {
-      next.ballCollisions = false;
-    }
     await this.state.ordered.at('config').set(next);
     if (this.room.description) {
       const snap = this.getSnapshot();

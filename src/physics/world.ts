@@ -41,6 +41,8 @@ export interface PhysicsCupTarget {
 
 export interface BallState {
   id: string;
+  /** Optional canonical multiplayer owner ID (for identical 3-way collision ordering across peers) */
+  ownerId?: string;
   position: Vec3Tuple;
   velocity: Vec3Tuple;
   lastSafePosition: Vec3Tuple;
@@ -56,6 +58,8 @@ export interface BallState {
   inCup: boolean;
   /** False when a Turn-Based player hasn't placed their ball on the tee yet */
   inPlay: boolean;
+  /** True while placed on the tee until the ball clears the tee bounding sphere (2*R + eps) */
+  teeGhost: boolean;
   /** True after a Turn-Based OOB so the ball stays off the course until the player's next turn */
   oobOffCourse: boolean;
   sunkCupId: string | null;
@@ -95,6 +99,39 @@ export type PhysicsEvent =
   | { type: 'rest'; ballId: string; position: Vec3Tuple }
   | { type: 'ball_hit'; pair: BallCollisionPairEvent };
 
+export interface BallSnapshot {
+  id: string;
+  ownerId?: string;
+  position: Vec3Tuple;
+  velocity: Vec3Tuple;
+  lastSafePosition: Vec3Tuple;
+  atRest: boolean;
+  sunk: boolean;
+  inCup: boolean;
+  inPlay: boolean;
+  teeGhost: boolean;
+  oobOffCourse: boolean;
+  sunkCupId: string | null;
+  grounded: boolean;
+  groundNormal: Vec3Tuple;
+  groundMaterial: SurfaceMaterialId;
+  groundOffCourse: boolean;
+  sleepTimer: number;
+  slowSettleTimer: number;
+  cupSettleTimer: number;
+  stuckAnchorPos: Vec3Tuple;
+  stuckTimer: number;
+  boostTimeUsed: number;
+  strikeCooldown: number;
+  rimSoundCooldown: number;
+  strokes: number;
+}
+
+export interface PhysicsWorldSnapshot {
+  balls: BallSnapshot[];
+  ignoredCollisionPairs: string[];
+}
+
 export interface PhysicsWorldConfig {
   triangles: readonly PhysicsTriangle[];
   /** Optional pre-built read-only BVH to share across isolated remote simulations with zero rebuild cost */
@@ -103,6 +140,8 @@ export interface PhysicsWorldConfig {
   oobMinY: number;
   waterLevel?: number;
   ballCollisions?: boolean;
+  /** Optional tee surface position (Simultaneous + Collisions): balls placed/reset on the tee ignore ball collisions until they clear `2 * BALL_RADIUS + eps` from the tee */
+  teeClearZonePosition?: Vec3Tuple | null;
   /** When true (Turn-Based course holes), knocked-out balls stay off the course until their next turn */
   keepOobBallsOffCourse?: boolean;
   /** When true (default), coming to rest off playable green surfaces resets ball onto the green. */
@@ -132,7 +171,10 @@ export class PhysicsWorld {
   private readonly waterLevel: number | undefined;
   private readonly resetWhenStoppedOffGreen: boolean;
   ballCollisions: boolean;
+  private teeBallCenter: Vec3Tuple | null = null;
   keepOobBallsOffCourse: boolean;
+  /** Suppresses emitting physics events during silent rollback re-simulation */
+  suppressEvents = false;
 
   private readonly balls = new Map<string, BallState>();
   private readonly candidateIndices: number[] = [];
@@ -158,8 +200,42 @@ export class PhysicsWorld {
     this.oobMinY = config.oobMinY;
     this.waterLevel = config.waterLevel;
     this.ballCollisions = Boolean(config.ballCollisions);
+    this.setTeeClearZone(config.teeClearZonePosition ?? null);
     this.keepOobBallsOffCourse = Boolean(config.keepOobBallsOffCourse);
     this.resetWhenStoppedOffGreen = config.resetWhenStoppedOffGreen ?? true;
+  }
+
+  /**
+   * Configures the tee clearance zone (surface position). When non-null, any ball
+   * spawned, placed, or OOB-reset intersecting a ball on the tee position stays
+   * non-collidable with other balls (`teeGhost = true`) until it moves clear of
+   * `2 * BALL_RADIUS + BALL_SEPARATION_EPS` from the tee center.
+   */
+  setTeeClearZone(teeSurfacePos: Vec3Tuple | null): void {
+    if (!teeSurfacePos) {
+      this.teeBallCenter = null;
+      for (const b of this.balls.values()) {
+        b.teeGhost = false;
+      }
+      return;
+    }
+    this.teeBallCenter = [
+      teeSurfacePos[0],
+      teeSurfacePos[1] + BALL_RADIUS + 0.001,
+      teeSurfacePos[2],
+    ];
+    for (const b of this.balls.values()) {
+      b.teeGhost = this.isIntersectingTee(b.position);
+    }
+  }
+
+  private isIntersectingTee(pos: Vec3Tuple): boolean {
+    if (!this.teeBallCenter) return false;
+    const dx = pos[0] - this.teeBallCenter[0];
+    const dy = pos[1] - this.teeBallCenter[1];
+    const dz = pos[2] - this.teeBallCenter[2];
+    const clearDist = BALL_RADIUS * 2 + BALL_SEPARATION_EPS;
+    return dx * dx + dy * dy + dz * dz < clearDist * clearDist;
   }
 
   getBVH(): TriangleBVH {
@@ -174,8 +250,116 @@ export class PhysicsWorld {
   }
 
   private emit(ev: PhysicsEvent): void {
+    if (this.suppressEvents) return;
     for (const listener of this.eventListeners) {
       listener(ev);
+    }
+  }
+
+  captureSnapshot(): PhysicsWorldSnapshot {
+    const balls: BallSnapshot[] = [];
+    for (const b of this.balls.values()) {
+      balls.push({
+        id: b.id,
+        ownerId: b.ownerId,
+        position: [b.position[0], b.position[1], b.position[2]],
+        velocity: [b.velocity[0], b.velocity[1], b.velocity[2]],
+        lastSafePosition: [
+          b.lastSafePosition[0],
+          b.lastSafePosition[1],
+          b.lastSafePosition[2],
+        ],
+        atRest: b.atRest,
+        sunk: b.sunk,
+        inCup: b.inCup,
+        inPlay: b.inPlay,
+        teeGhost: b.teeGhost,
+        oobOffCourse: b.oobOffCourse,
+        sunkCupId: b.sunkCupId,
+        grounded: b.grounded,
+        groundNormal: [
+          b.groundNormal[0],
+          b.groundNormal[1],
+          b.groundNormal[2],
+        ],
+        groundMaterial: b.groundMaterial,
+        groundOffCourse: Boolean(b.groundOffCourse),
+        sleepTimer: b.sleepTimer,
+        slowSettleTimer: b.slowSettleTimer,
+        cupSettleTimer: b.cupSettleTimer,
+        stuckAnchorPos: [
+          b.stuckAnchorPos[0],
+          b.stuckAnchorPos[1],
+          b.stuckAnchorPos[2],
+        ],
+        stuckTimer: b.stuckTimer,
+        boostTimeUsed: b.boostTimeUsed,
+        strikeCooldown: b.strikeCooldown,
+        rimSoundCooldown: b.rimSoundCooldown,
+        strokes: b.strokes,
+      });
+    }
+    return {
+      balls,
+      ignoredCollisionPairs: Array.from(this.ignoredCollisionPairs),
+    };
+  }
+
+  restoreSnapshot(snap: PhysicsWorldSnapshot): void {
+    const keepIds = new Set<string>();
+    for (const sb of snap.balls) {
+      keepIds.add(sb.id);
+      let b = this.balls.get(sb.id);
+      if (!b) {
+        b = this.spawnBall(sb.id, [
+          sb.position[0],
+          sb.position[1] - BALL_RADIUS - 0.001,
+          sb.position[2],
+        ]);
+      }
+      b.ownerId = sb.ownerId;
+      b.position[0] = sb.position[0];
+      b.position[1] = sb.position[1];
+      b.position[2] = sb.position[2];
+      b.velocity[0] = sb.velocity[0];
+      b.velocity[1] = sb.velocity[1];
+      b.velocity[2] = sb.velocity[2];
+      b.lastSafePosition[0] = sb.lastSafePosition[0];
+      b.lastSafePosition[1] = sb.lastSafePosition[1];
+      b.lastSafePosition[2] = sb.lastSafePosition[2];
+      b.atRest = sb.atRest;
+      b.sunk = sb.sunk;
+      b.inCup = sb.inCup;
+      b.inPlay = sb.inPlay;
+      b.teeGhost = sb.teeGhost;
+      b.oobOffCourse = sb.oobOffCourse;
+      b.sunkCupId = sb.sunkCupId;
+      b.grounded = sb.grounded;
+      b.groundNormal[0] = sb.groundNormal[0];
+      b.groundNormal[1] = sb.groundNormal[1];
+      b.groundNormal[2] = sb.groundNormal[2];
+      b.groundMaterial = sb.groundMaterial;
+      b.groundOffCourse = sb.groundOffCourse;
+      b.sleepTimer = sb.sleepTimer;
+      b.slowSettleTimer = sb.slowSettleTimer;
+      b.cupSettleTimer = sb.cupSettleTimer;
+      b.stuckAnchorPos[0] = sb.stuckAnchorPos[0];
+      b.stuckAnchorPos[1] = sb.stuckAnchorPos[1];
+      b.stuckAnchorPos[2] = sb.stuckAnchorPos[2];
+      b.stuckTimer = sb.stuckTimer;
+      b.boostTimeUsed = sb.boostTimeUsed;
+      b.strikeCooldown = sb.strikeCooldown;
+      b.rimSoundCooldown = sb.rimSoundCooldown;
+      b.strokes = sb.strokes;
+    }
+    for (const existingId of Array.from(this.balls.keys())) {
+      if (!keepIds.has(existingId)) {
+        this.balls.delete(existingId);
+      }
+    }
+    this.ignoredCollisionPairs.clear();
+    for (const pair of snap.ignoredCollisionPairs) {
+      this.ignoredCollisionPairs.add(pair);
     }
   }
 
@@ -195,6 +379,7 @@ export class PhysicsWorld {
       sunk: false,
       inCup: false,
       inPlay: true,
+      teeGhost: this.isIntersectingTee(startPos),
       oobOffCourse: false,
       sunkCupId: null,
       grounded: true,
@@ -235,6 +420,7 @@ export class PhysicsWorld {
     ball.sunk = false;
     ball.inCup = false;
     ball.inPlay = true;
+    ball.teeGhost = this.isIntersectingTee(ball.position);
     ball.oobOffCourse = false;
     ball.sunkCupId = null;
     ball.grounded = true;
@@ -275,6 +461,7 @@ export class PhysicsWorld {
     ball.sunk = false;
     ball.inCup = false;
     ball.inPlay = true;
+    ball.teeGhost = this.isIntersectingTee(ball.position);
     ball.oobOffCourse = false;
     ball.sunkCupId = null;
     ball.grounded = false;
@@ -328,6 +515,7 @@ export class PhysicsWorld {
     ball.sunk = false;
     ball.inCup = false;
     ball.inPlay = true;
+    ball.teeGhost = this.isIntersectingTee(ball.position);
     ball.oobOffCourse = false;
     ball.sunkCupId = null;
     ball.grounded = false;
@@ -401,6 +589,7 @@ export class PhysicsWorld {
     ball.sunk = sunk;
     ball.inCup = sunk;
     ball.inPlay = true;
+    ball.teeGhost = !sunk && this.isIntersectingTee(ball.position);
     ball.oobOffCourse = false;
     ball.sunkCupId = null;
     ball.grounded = true;
@@ -510,6 +699,7 @@ export class PhysicsWorld {
     ball.sunk = sunk;
     ball.inCup = sunk;
     ball.inPlay = true;
+    ball.teeGhost = !sunk && this.isIntersectingTee(ball.position);
     ball.oobOffCourse = false;
     return ball;
   }
@@ -624,13 +814,28 @@ export class PhysicsWorld {
       this.scratchCollisionEvents.length = 0;
       this.scratchBallList.length = 0;
       for (const ball of this.balls.values()) {
+        if (ball.teeGhost) {
+          if (!this.isIntersectingTee(ball.position)) {
+            ball.teeGhost = false;
+            this.markOverlappingPairsForBall(ball);
+          } else {
+            continue;
+          }
+        }
         this.scratchBallList.push(ball);
       }
-      resolveBallCollisions(
-        this.scratchBallList,
-        this.scratchCollisionEvents,
-        this.ignoredCollisionPairs
-      );
+      if (this.scratchBallList.length > 1) {
+        this.scratchBallList.sort((a, b) => {
+          const ka = a.ownerId ?? a.id;
+          const kb = b.ownerId ?? b.id;
+          return ka < kb ? -1 : ka > kb ? 1 : 0;
+        });
+        resolveBallCollisions(
+          this.scratchBallList,
+          this.scratchCollisionEvents,
+          this.ignoredCollisionPairs
+        );
+      }
       for (const pair of this.scratchCollisionEvents) {
         this.emit({ type: 'ball_hit', pair });
       }
@@ -708,12 +913,15 @@ export class PhysicsWorld {
     ball.stuckTimer = 0;
     ball.boostTimeUsed = 0;
     ball.strokes++;
+    ball.teeGhost = this.isIntersectingTee(ball.position);
     if (this.keepOobBallsOffCourse && reason !== 'manual') {
       ball.oobOffCourse = true;
       ball.inPlay = false;
     } else {
       ball.oobOffCourse = false;
-      this.markOverlappingPairsForBall(ball);
+      if (!ball.teeGhost) {
+        this.markOverlappingPairsForBall(ball);
+      }
     }
     this.emit({ type: 'oob', ballId: ball.id, reason });
   }

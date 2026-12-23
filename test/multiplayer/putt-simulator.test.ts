@@ -487,8 +487,8 @@ describe('Deterministic local multiplayer putt simulation (Turn-Based rollback &
       updateVisualObstacles: (sec) => visualObstacles.update(sec),
       onRemotePhysicsEvent: (ev, cid) => remoteSounds.push({ ev, cid }),
     });
-    // Even if ballCollisions=true is passed, Simultaneous mode enforces false
-    sim.setMatchConfig('simultaneous', true, 'alice');
+    // Isolated simultaneous mode (ballCollisions=false) simulates each peer independently
+    sim.setMatchConfig('simultaneous', false, 'alice');
 
     // Compute exact hit timestamps so Bob's ball arrives at z=0 when gate is BLOCKING (t ≈ PI/2 * 2 = 3.14s -> sin(2*t)=0),
     // while Charlie's ball arrives at z=0 when gate is WIDE OPEN (t ≈ 3.927s -> sin(2*t)=+1)!
@@ -729,5 +729,356 @@ describe('Deterministic local multiplayer putt simulation (Turn-Based rollback &
     const audit1 = sim.getCompletedAudit('bob-0-1');
     expect(audit1).toBeDefined();
     expect(audit1!.finalBalls['bob'].position).toEqual(expectedPos);
+  });
+
+  it('supports Simultaneous + Ball Collisions by fast-forwarding arriving shots to unified live time and waking bumped balls', () => {
+    const tris = makeFlatGreenWithBackWall();
+
+    // Alice's ball is already resting on the fairway at (0, y, 0.2) after 1 stroke;
+    // Bob putts from (0, y, 2.0) straight toward Alice at t = 2.0 s.
+    const aliceWorld = new PhysicsWorld({
+      triangles: tris,
+      cups: [],
+      oobMinY: -4,
+      ballCollisions: true,
+      teeClearZonePosition: [0, 0, 3.0],
+    });
+    const aliceLocal = aliceWorld.spawnBall('local-player', [0, 0, 0.2]);
+    aliceLocal.strokes = 1;
+    aliceLocal.ownerId = 'alice';
+    const bobOnAlice = aliceWorld.spawnBall('bob', [0, 0, 2.0]);
+    bobOnAlice.strokes = 1;
+    bobOnAlice.ownerId = 'bob';
+
+    const aliceLoop = new FixedStepLoop(FIXED_PHYSICS_DT, 24, 0.1);
+    const aliceSim = new MultiplayerPuttSimulator();
+    let localDisturbed = false;
+    aliceSim.configureHole({
+      mainPhysics: aliceWorld,
+      localBallId: 'local-player',
+      holeIndex: 0,
+      cups: [],
+      oobMinY: -4,
+      obstacleSampler: null,
+      updateVisualObstacles: () => {},
+      onRemotePhysicsEvent: () => {},
+      onUnifiedLocalBallDisturbed: (ch) => {
+        if (ch.startedMoving) localDisturbed = true;
+      },
+    });
+    aliceSim.setMatchConfig('simultaneous', true, 'alice');
+    expect(aliceSim.isUnifiedSimCollisionsActive()).toBe(true);
+
+    // Advance unified clock to t = 2.10 s (Bob's shot at t = 2.00 s arrives 100 ms late!)
+    let liveSec = 2.0;
+    aliceSim.step(1 / 60, liveSec, aliceLoop);
+    liveSec = 2.1;
+    aliceSim.step(1 / 60, liveSec, aliceLoop);
+
+    const bobEv: PuttEvent = {
+      strokeId: 'bob-sim-1',
+      seq: 1,
+      clientId: 'bob',
+      holeIndex: 0,
+      kind: 'putt',
+      hitTimeMs: 12000,
+      obstacleTimeSec: 2.0,
+      position: [0, BALL_RADIUS + 0.001, 2.0],
+      velocity: [0, 0, -3.2],
+      lastSafePosition: [0, BALL_RADIUS + 0.001, 2.0],
+      impactSpeed: 3.2,
+      sweetSpot: 1,
+      strokeCount: 2,
+    };
+
+    aliceSim.ingestPuttEvents({ bob: bobEv }, 12100, liveSec, aliceLoop);
+
+    // Bob's ball immediately jumped forward ~0.31 m (100 ms at ~3.2 m/s) to match live time!
+    const bobSnapImmediate = aliceSim.getSimulatedBalls().get('bob')!;
+    expect(bobSnapImmediate.moving).toBe(true);
+    expect(bobSnapImmediate.position[2]).toBeLessThan(1.75);
+
+    // Step live until collision wakes Alice's ball, verify Alice must wait until it stops!
+    let sawAliceMoving = false;
+    for (let f = 0; f < 360; f++) {
+      liveSec += 1 / 60;
+      aliceSim.step(1 / 60, liveSec, aliceLoop);
+      if (!aliceLocal.atRest) {
+        sawAliceMoving = true;
+      }
+    }
+
+    expect(sawAliceMoving || localDisturbed).toBe(true);
+    // Alice's ball was pushed forward (z < -1.0) and came to rest cleanly without incrementing Alice's strokes!
+    expect(aliceLocal.atRest).toBe(true);
+    expect(aliceLocal.strokes).toBe(1);
+    expect(aliceLocal.position[2]).toBeLessThan(-1.0);
+  });
+
+  it('converges bit-identically on both peers when two Simultaneous + Collisions shots overlap within network latency (rollback & replay)', () => {
+    const tris = makeFlatGreenWithBackWall();
+
+    // Setup Alice and Bob worlds with identical initial resting balls on a crossing collision course:
+    // Alice at (-1.0, y, 0.0) shooting +X, Bob at (0.0, y, 1.0) shooting -Z!
+    const makePeer = (localId: string, remoteId: string, localStart: [number, number, number], remoteStart: [number, number, number]) => {
+      const world = new PhysicsWorld({
+        triangles: tris,
+        cups: [],
+        oobMinY: -4,
+        ballCollisions: true,
+        ignoreUntouchedTeeBalls: true,
+      });
+      const lb = world.spawnBall('local-player', localStart);
+      lb.strokes = 1;
+      lb.ownerId = localId;
+      const rb = world.spawnBall(remoteId, remoteStart);
+      rb.strokes = 1;
+      rb.ownerId = remoteId;
+      const loop = new FixedStepLoop(FIXED_PHYSICS_DT, 24, 0.1);
+      const sim = new MultiplayerPuttSimulator();
+      sim.configureHole({
+        mainPhysics: world,
+        localBallId: 'local-player',
+        holeIndex: 0,
+        cups: [],
+        oobMinY: -4,
+        obstacleSampler: null,
+        updateVisualObstacles: () => {},
+        onRemotePhysicsEvent: () => {},
+      });
+      sim.setMatchConfig('simultaneous', true, localId);
+      return { world, lb, rb, loop, sim };
+    };
+
+    const alice = makePeer('alice', 'bob', [-1.0, 0, 0.0], [0.0, 0, 1.13]);
+    const bob = makePeer('bob', 'alice', [0.0, 0, 1.13], [-1.0, 0, 0.0]);
+
+    // Initialize both unified clocks at t = 5.0 s
+    let t = 5.0;
+    alice.sim.step(1 / 60, t, alice.loop);
+    bob.sim.step(1 / 60, t, bob.loop);
+
+    // Tick 1200 (t = 5.000 s): Bob shoots first locally
+    const bobHitTick = bob.sim.getUnifiedSimTick(t);
+    bob.sim.saveUnifiedPreStrikeCheckpoint(t);
+    const bobEv: PuttEvent = {
+      strokeId: 'bob-cross-1',
+      seq: 1,
+      clientId: 'bob',
+      holeIndex: 0,
+      kind: 'putt',
+      hitTimeMs: 15000,
+      obstacleTimeSec: bobHitTick * FIXED_PHYSICS_DT,
+      position: [0.0, BALL_RADIUS + 0.001, 1.13],
+      velocity: [0.0, 0, -2.6],
+      lastSafePosition: [0.0, BALL_RADIUS + 0.001, 1.13],
+      impactSpeed: 2.6,
+      sweetSpot: 1,
+      strokeCount: 2,
+    };
+    bob.world.launchBallFromEvent('local-player', {
+      position: bobEv.position,
+      velocity: bobEv.velocity,
+      lastSafePosition: bobEv.lastSafePosition,
+      strokeCount: 2,
+    });
+    bob.sim.notifyLocalShotStarted(bobEv.obstacleTimeSec, bob.loop, bobEv.strokeId, bobEv);
+
+    // Advance 3 frames (~50 ms): Bob's event hasn't reached Alice yet!
+    for (let f = 0; f < 3; f++) {
+      t += 1 / 60;
+      alice.sim.step(1 / 60, t, alice.loop);
+      bob.sim.step(1 / 60, t, bob.loop);
+    }
+
+    // At t ≈ 5.050 s: Alice shoots locally BEFORE receiving Bob's earlier shot!
+    const aliceHitTick = alice.sim.getUnifiedSimTick(t);
+    alice.sim.saveUnifiedPreStrikeCheckpoint(t);
+    const aliceEv: PuttEvent = {
+      strokeId: 'alice-cross-1',
+      seq: 1,
+      clientId: 'alice',
+      holeIndex: 0,
+      kind: 'putt',
+      hitTimeMs: 15050,
+      obstacleTimeSec: aliceHitTick * FIXED_PHYSICS_DT,
+      position: [-1.0, BALL_RADIUS + 0.001, 0.0],
+      velocity: [2.6, 0, 0.0],
+      lastSafePosition: [-1.0, BALL_RADIUS + 0.001, 0.0],
+      impactSpeed: 2.6,
+      sweetSpot: 1,
+      strokeCount: 2,
+    };
+    alice.world.launchBallFromEvent('local-player', {
+      position: aliceEv.position,
+      velocity: aliceEv.velocity,
+      lastSafePosition: aliceEv.lastSafePosition,
+      strokeCount: 2,
+    });
+    alice.sim.notifyLocalShotStarted(aliceEv.obstacleTimeSec, alice.loop, aliceEv.strokeId, aliceEv);
+
+    // Advance another 3 frames (~50 ms): BOTH peers now receive each other's PuttEvent late!
+    for (let f = 0; f < 3; f++) {
+      t += 1 / 60;
+      alice.sim.step(1 / 60, t, alice.loop);
+      bob.sim.step(1 / 60, t, bob.loop);
+    }
+
+    alice.sim.ingestPuttEvents({ bob: bobEv }, 15100, t, alice.loop);
+    bob.sim.ingestPuttEvents({ alice: aliceEv }, 15100, t, bob.loop);
+
+    // Step both worlds until both balls settle
+    for (let f = 0; f < 360; f++) {
+      t += 1 / 60;
+      alice.sim.step(1 / 60, t, alice.loop);
+      bob.sim.step(1 / 60, t, bob.loop);
+    }
+
+    const alicePosOnAlice = alice.world.getBall('local-player')!.position;
+    const bobPosOnAlice = alice.world.getBall('bob')!.position;
+    const bobPosOnBob = bob.world.getBall('local-player')!.position;
+    const alicePosOnBob = bob.world.getBall('alice')!.position;
+
+    // Both peers MUST converge to BIT-FOR-BIT IDENTICAL final resting positions!
+    expect(alicePosOnAlice).toEqual(alicePosOnBob);
+    expect(bobPosOnAlice).toEqual(bobPosOnBob);
+    // And confirm the balls actually collided (deflecting off their original straight axes!)
+    expect(Math.abs(alicePosOnAlice[2])).toBeGreaterThan(0.05);
+    expect(Math.abs(bobPosOnBob[0])).toBeGreaterThan(0.05);
+  });
+
+  it('cancels a local putt on rollback if another player’s ball hit it first before the putt tick', () => {
+    const tris = makeFlatGreenWithBackWall();
+
+    // Alice's ball is resting at (0, y, 0.0); Bob's ball is 0.14 m behind at (0, y, 0.14).
+    // At t = 5.000 s, Bob shoots straight into Alice at 4.0 m/s -> hits Alice ~25 ms later!
+    // At t = 5.050 s (BEFORE Bob's PuttEvent arrives on Alice at 5.083 s), Alice putts sideways (+X).
+    // When Bob's earlier shot arrives and rolls back, Alice discovers her ball was ALREADY moving at
+    // t = 5.050 s -> Alice's putt is CANCELLED (stroke refunded, ball rolls purely along -Z from Bob's hit)!
+    const makePeer = (localId: string, remoteId: string, localPos: [number, number, number], remotePos: [number, number, number]) => {
+      const world = new PhysicsWorld({
+        triangles: tris,
+        cups: [],
+        oobMinY: -4,
+        ballCollisions: true,
+        teeClearZonePosition: [0, 0, 3.0],
+      });
+      const lb = world.spawnBall('local-player', localPos);
+      lb.strokes = 1;
+      lb.ownerId = localId;
+      const rb = world.spawnBall(remoteId, remotePos);
+      rb.strokes = 1;
+      rb.ownerId = remoteId;
+      const loop = new FixedStepLoop(FIXED_PHYSICS_DT, 24, 0.1);
+      const sim = new MultiplayerPuttSimulator();
+      let cancelledCount = 0;
+      sim.configureHole({
+        mainPhysics: world,
+        localBallId: 'local-player',
+        holeIndex: 0,
+        cups: [],
+        oobMinY: -4,
+        obstacleSampler: null,
+        updateVisualObstacles: () => {},
+        onRemotePhysicsEvent: () => {},
+        onUnifiedLocalBallDisturbed: (ch) => {
+          if (ch.cancelledLocalShot) cancelledCount++;
+        },
+      });
+      sim.setMatchConfig('simultaneous', true, localId);
+      return { world, lb, rb, loop, sim, getCancelledCount: () => cancelledCount };
+    };
+
+    const alice = makePeer('alice', 'bob', [0, 0, 0.0], [0, 0, 0.14]);
+    const bob = makePeer('bob', 'alice', [0, 0, 0.14], [0, 0, 0.0]);
+
+    let t = 5.0;
+    alice.sim.step(1 / 60, t, alice.loop);
+    bob.sim.step(1 / 60, t, bob.loop);
+
+    // Bob shoots at t = 5.000 s straight toward Alice (-Z)
+    const bobHitTick = bob.sim.getUnifiedSimTick(t);
+    bob.sim.saveUnifiedPreStrikeCheckpoint(t);
+    const bobEv: PuttEvent = {
+      strokeId: 'bob-hit-first',
+      seq: 1,
+      clientId: 'bob',
+      holeIndex: 0,
+      kind: 'putt',
+      hitTimeMs: 15000,
+      obstacleTimeSec: bobHitTick * FIXED_PHYSICS_DT,
+      position: [0, BALL_RADIUS + 0.001, 0.14],
+      velocity: [0, 0, -4.0],
+      lastSafePosition: [0, BALL_RADIUS + 0.001, 0.14],
+      impactSpeed: 4.0,
+      sweetSpot: 1,
+      strokeCount: 2,
+    };
+    bob.world.launchBallFromEvent('local-player', {
+      position: bobEv.position,
+      velocity: bobEv.velocity,
+      lastSafePosition: bobEv.lastSafePosition,
+      strokeCount: 2,
+    });
+    bob.sim.notifyLocalShotStarted(bobEv.obstacleTimeSec, bob.loop, bobEv.strokeId, bobEv);
+
+    // Advance 3 frames (~50 ms): on Bob's world, Bob ALREADY collided with Alice (~25 ms in)!
+    for (let f = 0; f < 3; f++) {
+      t += 1 / 60;
+      alice.sim.step(1 / 60, t, alice.loop);
+      bob.sim.step(1 / 60, t, bob.loop);
+    }
+
+    // Alice (unaware of Bob's hit yet!) putts sideways (+X) at t ≈ 5.050 s
+    const aliceHitTick = alice.sim.getUnifiedSimTick(t);
+    alice.sim.saveUnifiedPreStrikeCheckpoint(t);
+    const aliceEv: PuttEvent = {
+      strokeId: 'alice-too-late',
+      seq: 1,
+      clientId: 'alice',
+      holeIndex: 0,
+      kind: 'putt',
+      hitTimeMs: 15050,
+      obstacleTimeSec: aliceHitTick * FIXED_PHYSICS_DT,
+      position: [0, BALL_RADIUS + 0.001, 0.0],
+      velocity: [3.0, 0, 0],
+      lastSafePosition: [0, BALL_RADIUS + 0.001, 0.0],
+      impactSpeed: 3.0,
+      sweetSpot: 1,
+      strokeCount: 2,
+    };
+    alice.world.launchBallFromEvent('local-player', {
+      position: aliceEv.position,
+      velocity: aliceEv.velocity,
+      lastSafePosition: aliceEv.lastSafePosition,
+      strokeCount: 2,
+    });
+    alice.sim.notifyLocalShotStarted(aliceEv.obstacleTimeSec, alice.loop, aliceEv.strokeId, aliceEv);
+
+    // Advance 2 frames (~33 ms), then both receive each other's PuttEvent
+    for (let f = 0; f < 2; f++) {
+      t += 1 / 60;
+      alice.sim.step(1 / 60, t, alice.loop);
+      bob.sim.step(1 / 60, t, bob.loop);
+    }
+    alice.sim.ingestPuttEvents({ bob: bobEv }, 15083, t, alice.loop);
+    bob.sim.ingestPuttEvents({ alice: aliceEv }, 15083, t, bob.loop);
+
+    // Alice's local putt was cancelled and stroke count refunded back to 1!
+    expect(alice.getCancelledCount()).toBe(1);
+    expect(alice.lb.strokes).toBe(1);
+
+    // Run both worlds to rest
+    for (let f = 0; f < 360; f++) {
+      t += 1 / 60;
+      alice.sim.step(1 / 60, t, alice.loop);
+      bob.sim.step(1 / 60, t, bob.loop);
+    }
+
+    // Both peers agree bit-for-bit, AND Alice's ball had ZERO sideways (+X) motion (putt never happened!)
+    expect(alice.lb.position).toEqual(bob.world.getBall('alice')!.position);
+    expect(bob.lb.position).toEqual(alice.world.getBall('bob')!.position);
+    expect(Math.abs(alice.lb.position[0])).toBeLessThan(1e-6);
+    expect(alice.lb.position[2]).toBeLessThan(-1.0);
   });
 });

@@ -929,9 +929,9 @@ export class DomUiController {
             <option value="strokes" ${this.roomScoringDraft === 'strokes' ? 'selected' : ''}>Scoring: Stroke Play (Putts)</option>
             <option value="ranked" ${this.roomScoringDraft === 'ranked' ? 'selected' : ''}>Scoring: Ranked (Hole Rank: 1, 1, 3…)</option>
           </select>
-          <label class="checkbox-row ${this.roomModeDraft !== 'turn_based' ? 'muted' : ''}" title="Ball-to-ball collisions are only available in Turn-Based mode">
-            <input id="create-room-collisions" type="checkbox" ${this.roomModeDraft === 'turn_based' && this.roomCollisionsDraft ? 'checked' : ''} ${this.roomModeDraft !== 'turn_based' ? 'disabled' : ''} />
-            <span>Enable ball-to-ball collisions ${this.roomModeDraft !== 'turn_based' ? '(Turn-Based only)' : ''}</span>
+          <label class="checkbox-row" title="Allow live golf balls to collide with each other in both Simultaneous and Turn-Based modes">
+            <input id="create-room-collisions" type="checkbox" ${this.roomCollisionsDraft ? 'checked' : ''} />
+            <span>Enable ball-to-ball collisions</span>
           </label>
           <button class="primary-btn" data-action="create-room">Create & Enter Room</button>
         </div>
@@ -1061,9 +1061,9 @@ export class DomUiController {
             <option value="ranked" ${room.config.scoringMode === 'ranked' ? 'selected' : ''}>Ranked Scoring</option>
           </select>
         </div>
-        <label class="checkbox-row ${room.config.mode !== 'turn_based' ? 'muted' : ''}" title="Ball-to-ball collisions are only available in Turn-Based mode">
-          <input id="active-room-collisions" type="checkbox" ${room.config.mode === 'turn_based' && room.config.ballCollisions ? 'checked' : ''} ${room.config.mode !== 'turn_based' ? 'disabled' : ''} />
-          <span>Ball Collisions${room.config.mode !== 'turn_based' ? ' (Turn-Based only)' : ''}</span>
+        <label class="checkbox-row" title="Allow live golf balls to collide with each other in both Simultaneous and Turn-Based modes">
+          <input id="active-room-collisions" type="checkbox" ${room.config.ballCollisions ? 'checked' : ''} />
+          <span>Ball Collisions</span>
         </label>
 
         <div class="divider"></div>
@@ -1384,10 +1384,7 @@ export class DomUiController {
             (visSelect?.value as RoomVisibility) || this.roomVisibilityDraft,
           mode: resolvedMode,
           scoringMode: resolvedScoring,
-          ballCollisions:
-            resolvedMode === 'turn_based'
-              ? (collCheck?.checked ?? this.roomCollisionsDraft)
-              : false,
+          ballCollisions: collCheck?.checked ?? this.roomCollisionsDraft,
         });
         return;
       }
@@ -1562,7 +1559,6 @@ export class DomUiController {
         const nextMode = (el as HTMLSelectElement).value as GameRoundMode;
         void handlers.updateRoomConfig?.({
           mode: nextMode,
-          ...(nextMode !== 'turn_based' ? { ballCollisions: false } : {}),
         });
         return;
       }

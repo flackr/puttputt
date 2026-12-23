@@ -1,3 +1,4 @@
+import { detHypot3 } from '../core/det-math.ts';
 import { FixedStepLoop } from '../core/loop.ts';
 import type { GameRoundMode, Vec3Tuple } from '../core/types.ts';
 import { FIXED_PHYSICS_DT } from '../physics/constants.ts';
@@ -6,6 +7,7 @@ import {
   PhysicsWorld,
   type PhysicsCupTarget,
   type PhysicsEvent,
+  type PhysicsWorldSnapshot,
 } from '../physics/world.ts';
 import type { PuttEvent } from './state-sync.ts';
 
@@ -131,6 +133,13 @@ export interface PuttSimulatorHoleConfig {
     audit: CompletedStrokeAudit | null
   ) => void;
   onRemoteSimComplete?: (audit: CompletedStrokeAudit) => void;
+  /** Fired in Simultaneous + Collisions when a fast-forwarded/rolled-back remote shot disturbs the local ball */
+  onUnifiedLocalBallDisturbed?: (change: {
+    startedMoving: boolean;
+    sunk: boolean;
+    oobPenalized: boolean;
+    cancelledLocalShot: boolean;
+  }) => void;
 }
 
 const CATCH_UP_RATE = 2.4; // Smoothly catches rolled-back Turn-Based clock up to live time
@@ -138,6 +147,20 @@ const MAX_PLAYBACK_SEC = 30.0;
 const STALE_EVENT_AGE_MS = 10_000;
 const SIMULTANEOUS_LAG_SKIP_THRESHOLD_SEC = 1.5;
 const SIMULTANEOUS_MAX_FASTFORWARD_SUBSTEPS = 1200;
+const UNIFIED_CHECKPOINT_INTERVAL_TICKS = 12; // 50 ms at 240 Hz
+const UNIFIED_MAX_CHECKPOINTS = 64; // 3.2 s of rollback history
+const UNIFIED_MAX_ROLLBACK_TICKS = 720; // 3.0 s max catch-up window
+const UNIFIED_MAX_FUTURE_SKEW_TICKS = 120; // 0.5 s future tick queue cap
+
+interface UnifiedCheckpoint {
+  tick: number;
+  snapshot: PhysicsWorldSnapshot;
+}
+
+interface UnifiedEventEntry {
+  hitTick: number;
+  event: PuttEvent;
+}
 
 /**
  * Headless-testable deterministic multiplayer putt simulator.
@@ -174,6 +197,12 @@ export class MultiplayerPuttSimulator {
     audit: CompletedStrokeAudit | null
   ) => void;
   private onRemoteSimComplete?: (audit: CompletedStrokeAudit) => void;
+  private onUnifiedLocalBallDisturbed?: (change: {
+    startedMoving: boolean;
+    sunk: boolean;
+    oobPenalized: boolean;
+    cancelledLocalShot: boolean;
+  }) => void;
 
   private mode: GameRoundMode = 'simultaneous';
   private ballCollisions = false;
@@ -181,6 +210,14 @@ export class MultiplayerPuttSimulator {
 
   private clockMode: ObstacleClockMode = 'live';
   private visualObstacleSec = 0;
+
+  // Unified-clock Simultaneous + Ball Collisions state (single shared 240 Hz tick timeline)
+  private unifiedInitialized = false;
+  private unifiedSimTick = 0;
+  private readonly unifiedCheckpoints: UnifiedCheckpoint[] = [];
+  private readonly unifiedEventLog: UnifiedEventEntry[] = [];
+  private readonly unifiedPendingFutureEvents: UnifiedEventEntry[] = [];
+  private readonly unifiedRemoteStrokeIds = new Map<string, string>();
 
   // Local shot tracking (for Turn-Based + Collisions so the shooter renders bumped remote balls live!)
   private localShotStrokeId = '';
@@ -221,7 +258,12 @@ export class MultiplayerPuttSimulator {
     this.onRemotePhysicsEvent = config.onRemotePhysicsEvent;
     this.onTurnPlaybackComplete = config.onTurnPlaybackComplete;
     this.onRemoteSimComplete = config.onRemoteSimComplete;
+    this.onUnifiedLocalBallDisturbed = config.onUnifiedLocalBallDisturbed;
     this.clockMode = 'live';
+    const localBall = this.mainPhysics.getBall(this.localBallId);
+    if (localBall && this.localClientId) {
+      localBall.ownerId = this.localClientId;
+    }
   }
 
   setMatchConfig(
@@ -229,14 +271,57 @@ export class MultiplayerPuttSimulator {
     ballCollisions: boolean,
     localClientId: string
   ): void {
+    const wasUnified = this.isUnifiedSimCollisionsActive();
     this.mode = mode;
-    // Enforce invariant: Simultaneous mode never allows ball-to-ball collisions
-    this.ballCollisions = mode === 'turn_based' ? Boolean(ballCollisions) : false;
+    this.ballCollisions = Boolean(ballCollisions);
     this.localClientId = localClientId;
+    const localBall = this.mainPhysics?.getBall(this.localBallId);
+    if (localBall && localClientId) {
+      localBall.ownerId = localClientId;
+    }
+    if (wasUnified !== this.isUnifiedSimCollisionsActive()) {
+      this.unifiedInitialized = false;
+      this.unifiedCheckpoints.length = 0;
+      this.unifiedEventLog.length = 0;
+      this.unifiedPendingFutureEvents.length = 0;
+      this.unifiedRemoteStrokeIds.clear();
+    }
   }
 
   private isTurnBasedActive(): boolean {
     return this.mode === 'turn_based' && this.holeIndex >= 0;
+  }
+
+  isUnifiedSimCollisionsActive(): boolean {
+    return (
+      this.mode === 'simultaneous' &&
+      this.ballCollisions &&
+      this.holeIndex >= 0
+    );
+  }
+
+  getUnifiedSimTick(liveObstacleSec: number): number {
+    if (this.unifiedInitialized) {
+      return this.unifiedSimTick;
+    }
+    return Math.max(0, Math.round(liveObstacleSec / FIXED_PHYSICS_DT));
+  }
+
+  /**
+   * Saves a checkpoint right before a local putter strike in Unified Simultaneous +
+   * Collisions mode so a slightly-earlier remote shot arriving mid-swing can roll
+   * back to pre-strike state and deterministically replay both shots in tick order!
+   */
+  saveUnifiedPreStrikeCheckpoint(liveObstacleSec: number): void {
+    if (!this.isUnifiedSimCollisionsActive()) return;
+    if (!this.unifiedInitialized) {
+      this.unifiedSimTick = Math.max(
+        0,
+        Math.floor(liveObstacleSec / FIXED_PHYSICS_DT)
+      );
+      this.unifiedInitialized = true;
+    }
+    this.saveUnifiedCheckpoint(this.unifiedSimTick);
   }
 
   getClockMode(): ObstacleClockMode {
@@ -304,8 +389,24 @@ export class MultiplayerPuttSimulator {
   notifyLocalShotStarted(
     obstacleTimeSec: number,
     mainFixedLoop: FixedStepLoop,
-    strokeId = ''
+    strokeId = '',
+    localEvent?: PuttEvent
   ): void {
+    if (this.isUnifiedSimCollisionsActive()) {
+      const hitTick = Math.max(0, Math.round(obstacleTimeSec / FIXED_PHYSICS_DT));
+      if (!this.unifiedInitialized) {
+        this.unifiedSimTick = hitTick;
+        this.unifiedInitialized = true;
+      }
+      if (localEvent) {
+        this.recordUnifiedEvent(hitTick, localEvent);
+      }
+      this.visualObstacleSec = this.unifiedSimTick * FIXED_PHYSICS_DT;
+      this.clockMode = 'live';
+      this.updateVisualObstacles(this.visualObstacleSec);
+      return;
+    }
+
     this.visualObstacleSec = Math.max(0, obstacleTimeSec);
     this.clockMode = 'local_shot';
     this.localShotStrokeId = strokeId;
@@ -387,6 +488,8 @@ export class MultiplayerPuttSimulator {
 
       if (this.isTurnBasedActive()) {
         this.startTurnBasedPlayback(ev, mainFixedLoop);
+      } else if (this.isUnifiedSimCollisionsActive()) {
+        this.startUnifiedSimultaneousPlayback(ev, liveObstacleSec);
       } else {
         this.startSimultaneousPlayback(ev, liveObstacleSec);
       }
@@ -779,15 +882,378 @@ export class MultiplayerPuttSimulator {
     }
   }
 
+  private saveUnifiedCheckpoint(tick: number): void {
+    const snap = this.mainPhysics.captureSnapshot();
+    // Replace existing checkpoint at the same tick, or keep sorted ascending
+    const existingIdx = this.unifiedCheckpoints.findIndex((c) => c.tick === tick);
+    if (existingIdx >= 0) {
+      this.unifiedCheckpoints[existingIdx].snapshot = snap;
+      return;
+    }
+    this.unifiedCheckpoints.push({ tick, snapshot: snap });
+    if (
+      this.unifiedCheckpoints.length > 1 &&
+      this.unifiedCheckpoints[this.unifiedCheckpoints.length - 2].tick > tick
+    ) {
+      this.unifiedCheckpoints.sort((a, b) => a.tick - b.tick);
+    }
+    while (this.unifiedCheckpoints.length > UNIFIED_MAX_CHECKPOINTS) {
+      this.unifiedCheckpoints.shift();
+    }
+  }
+
+  private recordUnifiedEvent(hitTick: number, event: PuttEvent): void {
+    if (
+      this.unifiedEventLog.some(
+        (entry) => entry.event.strokeId === event.strokeId
+      )
+    ) {
+      return;
+    }
+    this.unifiedEventLog.push({ hitTick, event });
+    this.unifiedEventLog.sort((a, b) => {
+      if (a.hitTick !== b.hitTick) return a.hitTick - b.hitTick;
+      return a.event.clientId.localeCompare(b.event.clientId);
+    });
+    const minKeepTick = this.unifiedSimTick - 1440; // keep last 6 seconds
+    while (
+      this.unifiedEventLog.length > 0 &&
+      this.unifiedEventLog[0].hitTick < minKeepTick
+    ) {
+      this.unifiedEventLog.shift();
+    }
+  }
+
   /**
-   * Advances both the main physics world (local shots OR Turn-Based rollback
-   * playback) and any concurrent Simultaneous remote ball simulations!
+   * Applies a `PuttEvent` on the unified Simultaneous + Collisions timeline.
+   * Returns `false` if the putt is cancelled because the ball was already knocked
+   * into motion, sunk, or moved away from its pre-shot spot before `ev.hitTick`!
+   */
+  private applyUnifiedEventToMainPhysics(
+    ev: PuttEvent,
+    emitPuttSound: boolean
+  ): boolean {
+    const ballId =
+      ev.clientId === this.localClientId ? this.localBallId : ev.clientId;
+    if (ev.clientId !== this.localClientId) {
+      this.unifiedRemoteStrokeIds.set(ev.clientId, ev.strokeId);
+    }
+
+    if (ev.kind === 'reset') {
+      const b = this.mainPhysics.setBallRestingState(
+        ballId,
+        ev.position,
+        false,
+        ev.strokeCount
+      );
+      b.ownerId = ev.clientId;
+      if (emitPuttSound && ev.clientId !== this.localClientId) {
+        this.onRemotePhysicsEvent(
+          { type: 'oob', ballId: ev.clientId, reason: 'manual' },
+          ev.clientId
+        );
+      }
+      return true;
+    }
+
+    const existing = this.mainPhysics.getBall(ballId);
+    if (existing) {
+      // If another player's ball hit this ball BEFORE this putt happened (so the
+      // ball is already moving, sunk, or knocked away from where the player swung),
+      // the putt does not happen!
+      if (!existing.atRest || existing.sunk) {
+        return false;
+      }
+      const driftFromSwingSpot = detHypot3(
+        existing.position[0] - ev.position[0],
+        existing.position[1] - ev.position[1],
+        existing.position[2] - ev.position[2]
+      );
+      if (driftFromSwingSpot > 0.015) {
+        return false;
+      }
+    }
+
+    const b = this.mainPhysics.launchBallFromEvent(ballId, {
+      position: ev.position,
+      velocity: ev.velocity,
+      lastSafePosition: ev.lastSafePosition,
+      strokeCount: ev.strokeCount,
+      emitPuttEvent: undefined,
+    });
+    b.ownerId = ev.clientId;
+    this.mainPhysics.markOverlappingPairsIgnored();
+
+    if (emitPuttSound && ev.clientId !== this.localClientId) {
+      this.onRemotePhysicsEvent(
+        {
+          type: 'putt',
+          ballId: ev.clientId,
+          speed: ev.impactSpeed || 0.25,
+          sweetSpot: ev.sweetSpot,
+        },
+        ev.clientId
+      );
+    }
+    return true;
+  }
+
+  private syncAllUnifiedRemoteSnapshots(): void {
+    for (const b of this.mainPhysics.getAllBalls()) {
+      if (b.id === this.localBallId) continue;
+      const strokeId = this.unifiedRemoteStrokeIds.get(b.id) ?? '';
+      const moving = !b.atRest && !b.sunk;
+      this.upsertSnapshot(
+        b.id,
+        strokeId,
+        b.position,
+        moving ? b.velocity : [0, 0, 0],
+        moving,
+        b.sunk,
+        b.oobOffCourse
+      );
+    }
+  }
+
+  /**
+   * Simultaneous + Ball Collisions entry point:
+   * - Advances arriving remote shots from their exact quantized `hitTick` to the
+   *   current unified `unifiedSimTick` so all balls run on the same live clock!
+   * - If other balls were already in motion during `[hitTick, unifiedSimTick]`,
+   *   rolls back to the nearest saved checkpoint `<= hitTick` and deterministically
+   *   replays all events in `(hitTick, clientId)` order to `unifiedSimTick`.
+   */
+  private startUnifiedSimultaneousPlayback(
+    ev: PuttEvent,
+    liveObstacleSec: number
+  ): void {
+    if (!this.unifiedInitialized) {
+      this.unifiedSimTick = Math.max(
+        0,
+        Math.floor(liveObstacleSec / FIXED_PHYSICS_DT)
+      );
+      this.unifiedInitialized = true;
+    }
+
+    if (ev.kind === 'reset') {
+      this.applyUnifiedEventToMainPhysics(ev, true);
+      this.syncAllUnifiedRemoteSnapshots();
+      return;
+    }
+
+    let evTick = Math.max(0, Math.round(ev.obstacleTimeSec / FIXED_PHYSICS_DT));
+
+    // Tiny clock skew where sender's room clock is slightly ahead of ours:
+    // queue to fire on the exact integer tick `evTick`!
+    if (evTick > this.unifiedSimTick) {
+      if (evTick - this.unifiedSimTick <= UNIFIED_MAX_FUTURE_SKEW_TICKS) {
+        this.recordUnifiedEvent(evTick, ev);
+        this.unifiedPendingFutureEvents.push({ hitTick: evTick, event: ev });
+        this.unifiedPendingFutureEvents.sort((a, b) => {
+          if (a.hitTick !== b.hitTick) return a.hitTick - b.hitTick;
+          return a.event.clientId.localeCompare(b.event.clientId);
+        });
+        return;
+      }
+      evTick = this.unifiedSimTick;
+    }
+
+    if (this.unifiedSimTick - evTick > UNIFIED_MAX_ROLLBACK_TICKS) {
+      evTick = this.unifiedSimTick - UNIFIED_MAX_ROLLBACK_TICKS;
+    }
+
+    const hadConcurrentActivity =
+      this.mainPhysics.hasMovingBalls() ||
+      this.unifiedEventLog.some(
+        (entry) =>
+          entry.hitTick >= evTick && entry.event.strokeId !== ev.strokeId
+      );
+
+    this.recordUnifiedEvent(evTick, ev);
+
+    const localBallBefore = this.mainPhysics.getBall(this.localBallId);
+    const localWasAtRest = localBallBefore ? localBallBefore.atRest : true;
+    const localWasSunk = localBallBefore ? localBallBefore.sunk : false;
+    const localPrevStrokes = localBallBefore ? localBallBefore.strokes : 0;
+
+    // Emit the newly arrived remote shot's putt audio cue once
+    this.onRemotePhysicsEvent(
+      {
+        type: 'putt',
+        ballId: ev.clientId,
+        speed: ev.impactSpeed || 0.25,
+        sweetSpot: ev.sweetSpot,
+      },
+      ev.clientId
+    );
+
+    // Find latest saved checkpoint at or before `evTick`
+    let rollbackCkpt: UnifiedCheckpoint | null = null;
+    if (hadConcurrentActivity) {
+      for (let i = this.unifiedCheckpoints.length - 1; i >= 0; i--) {
+        if (this.unifiedCheckpoints[i].tick <= evTick) {
+          rollbackCkpt = this.unifiedCheckpoints[i];
+          break;
+        }
+      }
+    }
+
+    let cancelledLocalShot = false;
+    const prevSuppress = this.mainPhysics.suppressEvents;
+    this.mainPhysics.suppressEvents = true;
+    try {
+      if (rollbackCkpt) {
+        this.mainPhysics.restoreSnapshot(rollbackCkpt.snapshot);
+        // Drop invalidated checkpoints newer than rollbackCkpt.tick
+        while (
+          this.unifiedCheckpoints.length > 0 &&
+          this.unifiedCheckpoints[this.unifiedCheckpoints.length - 1].tick >
+            rollbackCkpt.tick
+        ) {
+          this.unifiedCheckpoints.pop();
+        }
+
+        for (let t = rollbackCkpt.tick; t < this.unifiedSimTick; t++) {
+          if (
+            t > rollbackCkpt.tick &&
+            t % UNIFIED_CHECKPOINT_INTERVAL_TICKS === 0
+          ) {
+            this.saveUnifiedCheckpoint(t);
+          }
+          for (let i = 0; i < this.unifiedEventLog.length; i++) {
+            const entry = this.unifiedEventLog[i];
+            if (entry.hitTick === t) {
+              const applied = this.applyUnifiedEventToMainPhysics(
+                entry.event,
+                false
+              );
+              if (!applied && entry.event.clientId === this.localClientId) {
+                cancelledLocalShot = true;
+              }
+            }
+          }
+          this.updateVisualObstacles(t * FIXED_PHYSICS_DT);
+          this.mainPhysics.step(FIXED_PHYSICS_DT);
+        }
+
+        // Inject any events scheduled right on the current tick
+        for (let i = 0; i < this.unifiedEventLog.length; i++) {
+          const entry = this.unifiedEventLog[i];
+          if (entry.hitTick === this.unifiedSimTick) {
+            const applied = this.applyUnifiedEventToMainPhysics(
+              entry.event,
+              false
+            );
+            if (!applied && entry.event.clientId === this.localClientId) {
+              cancelledLocalShot = true;
+            }
+          }
+        }
+      } else {
+        // Fast-forward path: no other balls moved during `[evTick, unifiedSimTick]`.
+        // Save a checkpoint at `evTick` first so a subsequent slightly-later shot can still roll back!
+        this.saveUnifiedCheckpoint(evTick);
+        this.applyUnifiedEventToMainPhysics(ev, false);
+        for (let t = evTick; t < this.unifiedSimTick; t++) {
+          if (t > evTick && t % UNIFIED_CHECKPOINT_INTERVAL_TICKS === 0) {
+            this.saveUnifiedCheckpoint(t);
+          }
+          this.updateVisualObstacles(t * FIXED_PHYSICS_DT);
+          this.mainPhysics.step(FIXED_PHYSICS_DT);
+        }
+      }
+    } finally {
+      this.mainPhysics.suppressEvents = prevSuppress;
+    }
+
+    this.visualObstacleSec = this.unifiedSimTick * FIXED_PHYSICS_DT;
+    this.updateVisualObstacles(this.visualObstacleSec);
+    this.syncAllUnifiedRemoteSnapshots();
+
+    const localBallAfter = this.mainPhysics.getBall(this.localBallId);
+    if (localBallAfter) {
+      const startedMoving = localWasAtRest && !localBallAfter.atRest;
+      const sunkNow = !localWasSunk && localBallAfter.sunk;
+      const oobPenalized =
+        !cancelledLocalShot && localBallAfter.strokes > localPrevStrokes;
+      if (startedMoving || sunkNow || oobPenalized || cancelledLocalShot) {
+        this.onUnifiedLocalBallDisturbed?.({
+          startedMoving,
+          sunk: sunkNow,
+          oobPenalized,
+          cancelledLocalShot,
+        });
+      }
+    }
+  }
+
+  /**
+   * Advances both the main physics world (local shots, Turn-Based rollback
+   * playback, OR Unified-Clock Simultaneous + Collisions) and any concurrent
+   * non-collision Simultaneous remote ball simulations!
    */
   step(
     dt: number,
     liveObstacleSec: number,
     mainFixedLoop: FixedStepLoop
   ): void {
+    // 0. Unified-Clock Simultaneous + Ball Collisions mode:
+    //    All live balls (local + remote) share a single 240 Hz integer tick timeline!
+    if (this.isUnifiedSimCollisionsActive()) {
+      const targetTick = Math.max(
+        0,
+        Math.floor(liveObstacleSec / FIXED_PHYSICS_DT)
+      );
+      if (!this.unifiedInitialized) {
+        this.unifiedSimTick = targetTick;
+        this.unifiedInitialized = true;
+        this.saveUnifiedCheckpoint(this.unifiedSimTick);
+      }
+
+      const deltaTicks = targetTick - this.unifiedSimTick;
+      if (deltaTicks > 0) {
+        const hasPendingFuture = this.unifiedPendingFutureEvents.length > 0;
+        if (!this.mainPhysics.hasMovingBalls() && !hasPendingFuture) {
+          // Idle: jump cleanly to live tick without wasting substeps
+          this.unifiedSimTick = targetTick;
+          const lastCkpt =
+            this.unifiedCheckpoints[this.unifiedCheckpoints.length - 1];
+          if (
+            !lastCkpt ||
+            this.unifiedSimTick - lastCkpt.tick >=
+              UNIFIED_CHECKPOINT_INTERVAL_TICKS
+          ) {
+            this.saveUnifiedCheckpoint(this.unifiedSimTick);
+          }
+        } else {
+          // Run up to 24 ticks per frame (or fast-forward larger tab-background gaps up to 240 ticks)
+          const stepBudget = deltaTicks > 48 ? Math.min(deltaTicks, 240) : Math.min(deltaTicks, 24);
+          for (let i = 0; i < stepBudget; i++) {
+            const t = this.unifiedSimTick;
+            if (t % UNIFIED_CHECKPOINT_INTERVAL_TICKS === 0) {
+              this.saveUnifiedCheckpoint(t);
+            }
+            while (
+              this.unifiedPendingFutureEvents.length > 0 &&
+              this.unifiedPendingFutureEvents[0].hitTick <= t
+            ) {
+              const due = this.unifiedPendingFutureEvents.shift()!;
+              this.applyUnifiedEventToMainPhysics(due.event, true);
+            }
+            this.updateVisualObstacles(t * FIXED_PHYSICS_DT);
+            this.mainPhysics.step(FIXED_PHYSICS_DT);
+            this.unifiedSimTick++;
+          }
+        }
+      }
+
+      this.visualObstacleSec = this.unifiedSimTick * FIXED_PHYSICS_DT;
+      this.clockMode = 'live';
+      this.updateVisualObstacles(this.visualObstacleSec);
+      this.syncAllUnifiedRemoteSnapshots();
+      return;
+    }
+
     // 1. Step main PhysicsWorld + visual moving-obstacle clock
     if (this.clockMode === 'remote_playback') {
       mainFixedLoop.advance(dt, (subDt) => {
@@ -951,6 +1417,7 @@ export class MultiplayerPuttSimulator {
       this.finishTurnBasedPlayback();
     }
     this.snapshots.delete(clientId);
+    this.unifiedRemoteStrokeIds.delete(clientId);
   }
 
   clearSimulations(): void {
@@ -961,6 +1428,12 @@ export class MultiplayerPuttSimulator {
     this.simActiveEvents.clear();
     this.completedAudits.clear();
     this.snapshots.clear();
+    this.unifiedInitialized = false;
+    this.unifiedSimTick = 0;
+    this.unifiedCheckpoints.length = 0;
+    this.unifiedEventLog.length = 0;
+    this.unifiedPendingFutureEvents.length = 0;
+    this.unifiedRemoteStrokeIds.clear();
     this.turnPlaybackShooterId = null;
     this.turnPlaybackStrokeId = null;
     this.turnPlaybackEvent = null;

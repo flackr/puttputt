@@ -2,6 +2,8 @@ import * as THREE from 'three';
 import { BALL_COLOR_PRESETS } from '../core/settings.ts';
 import type { AppStore, AppUiState, CourseCatalogItem } from './store.ts';
 
+type BoardTabId = 'solo' | 'multiplayer' | 'room' | 'settings';
+
 interface BoardButton {
   id: string;
   label: string;
@@ -12,11 +14,14 @@ interface BoardButton {
   h: number;
   accent?: string;
   primary?: boolean;
+  isTab?: boolean;
+  isKey?: boolean;
   swatchColor?: string;
   selected?: boolean;
   disabled?: boolean;
   thumbnailUrl?: string;
   isCoursePreview?: boolean;
+  badgeText?: string;
   onClick: () => void;
 }
 
@@ -47,6 +52,54 @@ function drawRoundRectPath(
   ctx.closePath();
 }
 
+function truncateText(
+  ctx: CanvasRenderingContext2D,
+  text: string,
+  maxWidth: number
+): string {
+  if (ctx.measureText(text).width <= maxWidth) return text;
+  let end = text.length;
+  while (end > 1 && ctx.measureText(`${text.slice(0, end)}…`).width > maxWidth) {
+    end--;
+  }
+  return `${text.slice(0, Math.max(1, end))}…`;
+}
+
+function drawWrappedText(
+  ctx: CanvasRenderingContext2D,
+  text: string,
+  x: number,
+  y: number,
+  maxWidth: number,
+  lineHeight: number,
+  maxLines: number
+): void {
+  const words = text.trim().split(/\s+/);
+  let line = '';
+  let lineIdx = 0;
+  for (let i = 0; i < words.length; i++) {
+    const word = words[i];
+    const candidate = line ? `${line} ${word}` : word;
+    if (ctx.measureText(candidate).width <= maxWidth) {
+      line = candidate;
+    } else {
+      if (lineIdx >= maxLines - 1) {
+        const rest = line ? `${line} ${word}` : word;
+        ctx.fillText(truncateText(ctx, rest, maxWidth), x, y + lineIdx * lineHeight);
+        return;
+      }
+      if (line) {
+        ctx.fillText(line, x, y + lineIdx * lineHeight);
+        lineIdx++;
+      }
+      line = word;
+    }
+  }
+  if (line && lineIdx < maxLines) {
+    ctx.fillText(truncateText(ctx, line, maxWidth), x, y + lineIdx * lineHeight);
+  }
+}
+
 function formatCourseCategory(category: CourseCatalogItem['category']): string {
   switch (category) {
     case 'official':
@@ -65,9 +118,9 @@ function getPlayableCourses(state: AppUiState): CourseCatalogItem[] {
 
 /**
  * World-space 3D interactive Clubhouse Board mounted on the signboard in the
- * 3D Clubhouse. Binds directly to the shared `AppStore` so WebXR VR players
- * have full control parity with PC players (Solo/Room Course Picker, Start Round,
- * Room Rules, Open Room Join, Spatial Voice, Handedness, Locomotion & Exit VR).
+ * 3D Clubhouse. Binds directly to the shared `AppStore` and adapts cleanly
+ * between Solo Play, Multiplayer Lobby, Active Multiplayer Room, and Settings
+ * views so there is zero redundant content on screen.
  */
 export class ClubhouseVrBoard {
   readonly mesh: THREE.Mesh;
@@ -86,6 +139,10 @@ export class ClubhouseVrBoard {
   private buttons: BoardButton[] = [];
   private hoveredButtonId: string | null = null;
   private wasInXr = false;
+  private wasInRoom = false;
+  private boardTab: BoardTabId = 'solo';
+  private enteringRoomCode = false;
+  private roomCodeDraft = '';
   private lastDrawSignature = '';
   private readonly imageCache = new Map<
     string,
@@ -129,8 +186,61 @@ export class ClubhouseVrBoard {
     this.mesh.name = 'vr-clubhouse-board';
 
     this.unsubscribe = this.store.subscribe((state) => {
+      this.syncTabForRoomState(state);
       this.redraw(state);
     });
+  }
+
+  private syncTabForRoomState(state: AppUiState): void {
+    const inRoom = Boolean(state.activeRoom);
+    if (inRoom && !this.wasInRoom) {
+      this.boardTab = 'room';
+      this.enteringRoomCode = false;
+      this.roomCodeDraft = '';
+    } else if (!inRoom && this.wasInRoom) {
+      if (this.boardTab === 'room') {
+        this.boardTab = state.authUser ? 'multiplayer' : 'solo';
+      }
+    } else if (inRoom && (this.boardTab === 'solo' || this.boardTab === 'multiplayer')) {
+      this.boardTab = 'room';
+      this.enteringRoomCode = false;
+    } else if (!inRoom && this.boardTab === 'room') {
+      this.boardTab = 'solo';
+    }
+    this.wasInRoom = inRoom;
+  }
+
+  private setBoardTab(tab: BoardTabId): void {
+    if (this.boardTab === tab && !this.enteringRoomCode) return;
+    this.boardTab = tab;
+    this.enteringRoomCode = false;
+    this.hoveredButtonId = null;
+    this.redraw(this.store.getState());
+  }
+
+  private setEnteringRoomCode(active: boolean): void {
+    if (this.enteringRoomCode === active) return;
+    this.enteringRoomCode = active;
+    this.hoveredButtonId = null;
+    this.redraw(this.store.getState());
+  }
+
+  private appendRoomCodeChar(ch: string): void {
+    if (this.roomCodeDraft.length >= 16) return;
+    this.roomCodeDraft += ch;
+    this.redraw(this.store.getState());
+  }
+
+  private backspaceRoomCode(): void {
+    if (this.roomCodeDraft.length === 0) return;
+    this.roomCodeDraft = this.roomCodeDraft.slice(0, -1);
+    this.redraw(this.store.getState());
+  }
+
+  private clearRoomCode(): void {
+    if (this.roomCodeDraft.length === 0) return;
+    this.roomCodeDraft = '';
+    this.redraw(this.store.getState());
   }
 
   /**
@@ -158,7 +268,7 @@ export class ClubhouseVrBoard {
       controller.addEventListener('selectstart', () => {
         if (!this.mesh.visible) return;
         const hit = this.raycastController(controller);
-        if (hit) {
+        if (hit && !hit.disabled) {
           hit.onClick();
         }
       });
@@ -276,194 +386,196 @@ export class ClubhouseVrBoard {
     const handlers = this.store.getHandlers();
     const list: BoardButton[] = [];
     const courses = getPlayableCourses(state);
-    const soloIdx = Math.max(
-      0,
-      courses.findIndex((c) => c.id === state.selectedSoloCourseId)
-    );
-    const soloCourse = courses[soloIdx] ?? state.courses[0];
+    const inRoom = Boolean(state.activeRoom);
 
-    // Top Header Controls: VR-specific controls in XR, or Enter VR shortcut on flat screen
-    if (state.inXr) {
+    // --- HEADER NAVIGATION TABS & XR BUTTON ---
+    const hasXrBtn = state.inXr || state.xrSupported;
+    const rightEdge = hasXrBtn ? 1054 : 1238;
+
+    if (inRoom) {
+      const tabW = 176;
+      const gap = 12;
+      const startX = rightEdge - (tabW * 2 + gap);
       list.push(
         {
-          id: 'btn-grip-putt',
-          label: state.settings.gripToPutt ? 'Grip Putt: ON' : 'Grip Putt: OFF',
-          x: 760,
+          id: 'tab-room',
+          label: 'Room',
+          x: startX,
           y: 34,
-          w: 250,
-          h: 64,
-          accent: state.settings.gripToPutt ? '#22c55e' : '#06b6d4',
-          onClick: () =>
-            handlers.updateSettings?.({
-              gripToPutt: !state.settings.gripToPutt,
-            }),
+          w: tabW,
+          h: 58,
+          isTab: true,
+          selected: this.boardTab === 'room',
+          accent: '#22c55e',
+          onClick: () => this.setBoardTab('room'),
         },
         {
-          id: 'btn-exit-vr',
-          label: 'Exit VR',
-          x: 1028,
+          id: 'tab-settings',
+          label: 'Settings',
+          x: startX + tabW + gap,
           y: 34,
-          w: 210,
-          h: 64,
-          accent: '#ef4444',
-          onClick: () => void handlers.toggleXr?.(),
+          w: tabW,
+          h: 58,
+          isTab: true,
+          selected: this.boardTab === 'settings',
+          accent: '#38bdf8',
+          onClick: () => this.setBoardTab('settings'),
         }
       );
+    } else {
+      const tabs: Array<{ id: BoardTabId; label: string; w: number; accent: string }> = [
+        { id: 'solo', label: 'Solo', w: 140, accent: '#22c55e' },
+        { id: 'multiplayer', label: 'Multiplayer', w: 196, accent: '#6366f1' },
+        { id: 'settings', label: 'Settings', w: 158, accent: '#38bdf8' },
+      ];
+      const gap = 10;
+      const totalW = tabs.reduce((s, t) => s + t.w, 0) + gap * (tabs.length - 1);
+      let cursorX = rightEdge - totalW;
+      for (const t of tabs) {
+        list.push({
+          id: `tab-${t.id}`,
+          label: t.label,
+          x: cursorX,
+          y: 34,
+          w: t.w,
+          h: 58,
+          isTab: true,
+          selected: this.boardTab === t.id,
+          accent: t.accent,
+          onClick: () => this.setBoardTab(t.id),
+        });
+        cursorX += t.w + gap;
+      }
+    }
+
+    if (state.inXr) {
+      list.push({
+        id: 'btn-exit-vr',
+        label: 'Exit VR',
+        x: 1070,
+        y: 34,
+        w: 168,
+        h: 58,
+        accent: '#ef4444',
+        onClick: () => void handlers.toggleXr?.(),
+      });
     } else if (state.xrSupported) {
       list.push({
         id: 'btn-enter-vr',
         label: 'Enter VR',
-        x: 1028,
+        x: 1070,
         y: 34,
-        w: 210,
-        h: 64,
+        w: 168,
+        h: 58,
         accent: '#06b6d4',
         onClick: () => void handlers.toggleXr?.(),
       });
     }
 
-    // --- LEFT COLUMN: Solo Play, Course Selector & VR Comfort ---
-    list.push(
-      {
-        id: 'btn-solo-prev',
-        label: '◀',
-        x: 42,
-        y: 174,
-        w: 62,
-        h: 172,
-        accent: '#38bdf8',
-        onClick: () => {
-          const prev = courses[(soloIdx - 1 + courses.length) % courses.length];
-          if (prev) this.store.setSelectedSoloCourse(prev.id);
-        },
-      },
-      {
-        id: 'btn-solo-course-info',
-        label: soloCourse.name,
-        sublabel: `${soloCourse.holeCount} hole${soloCourse.holeCount === 1 ? '' : 's'} • ${formatCourseCategory(soloCourse.category)}`,
-        x: 112,
-        y: 174,
-        w: 428,
-        h: 172,
-        accent: '#22c55e',
-        thumbnailUrl: soloCourse.thumbnailUrl,
-        isCoursePreview: true,
-        onClick: () => handlers.startSoloCourse?.(soloCourse.id),
-      },
-      {
-        id: 'btn-solo-next',
-        label: '▶',
-        x: 548,
-        y: 174,
-        w: 62,
-        h: 172,
-        accent: '#38bdf8',
-        onClick: () => {
-          const next = courses[(soloIdx + 1) % courses.length];
-          if (next) this.store.setSelectedSoloCourse(next.id);
-        },
-      },
-      {
-        id: 'btn-solo-start',
-        label: `▶ Start Solo: ${soloCourse.name}`,
-        sublabel: 'Play full course offline or solo',
-        x: 42,
-        y: 358,
-        w: 568,
-        h: 66,
-        accent: '#22c55e',
-        primary: true,
-        onClick: () => handlers.startSoloCourse?.(soloCourse.id),
-      },
-      {
-        id: 'btn-locomotion',
-        label:
-          state.settings.locomotionMode === 'smooth_walk'
-            ? 'Move: Smooth Walk'
-            : 'Move: Teleport Arc',
-        sublabel: 'Left thumbstick',
-        x: 42,
-        y: 436,
-        w: 276,
-        h: 68,
-        accent: '#a855f7',
-        onClick: () =>
-          handlers.updateSettings?.({
-            locomotionMode:
-              state.settings.locomotionMode === 'smooth_walk'
-                ? 'teleport'
-                : 'smooth_walk',
-          }),
-      },
-      {
-        id: 'btn-turn',
-        label:
-          state.settings.turnMode === 'snap'
-            ? 'Turn: Snap'
-            : state.settings.turnMode === 'smooth'
-              ? 'Turn: Smooth'
-              : 'Turn: Off (Strafe)',
-        sublabel:
-          state.settings.turnMode === 'off'
-            ? 'Sideways strafe'
-            : 'Thumbstick turning',
-        x: 334,
-        y: 436,
-        w: 276,
-        h: 68,
-        accent: '#f59e0b',
-        onClick: () =>
-          handlers.updateSettings?.({
-            turnMode:
-              state.settings.turnMode === 'snap'
-                ? 'smooth'
-                : state.settings.turnMode === 'smooth'
-                  ? 'off'
-                  : 'snap',
-          }),
-      },
-      {
-        id: 'btn-reset-tee',
-        label: 'Reset Practice Ball',
-        sublabel: 'Return to tee',
-        x: 42,
-        y: 516,
-        w: 276,
-        h: 68,
-        accent: '#38bdf8',
-        onClick: () => handlers.resetBallToTee?.(),
-      },
-      {
-        id: 'btn-designer',
-        label: 'Course Designer',
-        sublabel: 'Build courses (2D)',
-        x: 334,
-        y: 516,
-        w: 276,
-        h: 68,
-        accent: '#f59e0b',
-        onClick: () => handlers.enterCourseDesigner?.(),
-      }
-    );
+    // --- ACTIVE VIEW CONTENT ---
+    if (this.boardTab === 'solo' && !inRoom) {
+      const soloIdx = Math.max(
+        0,
+        courses.findIndex((c) => c.id === state.selectedSoloCourseId)
+      );
+      const soloCourse = courses[soloIdx] ?? state.courses[0];
 
-    // Ball Color Picker Strip (left column bottom)
-    const activeBallColor = state.settings.ballColor.toLowerCase();
-    BALL_COLOR_PRESETS.forEach((preset, idx) => {
-      list.push({
-        id: `btn-ball-color-${idx}`,
-        label: '',
-        x: 196 + idx * 52,
-        y: 600,
-        w: 42,
-        h: 42,
-        swatchColor: preset.hex,
-        selected: preset.hex.toLowerCase() === activeBallColor,
-        onClick: () => handlers.updateSettings?.({ ballColor: preset.hex }),
+      // Left hero: huge 16:10 course screenshot carousel + Start Solo
+      list.push(
+        {
+          id: 'btn-solo-prev',
+          label: '◀',
+          x: 44,
+          y: 154,
+          w: 64,
+          h: 350,
+          accent: '#38bdf8',
+          disabled: courses.length <= 1,
+          onClick: () => {
+            const prev = courses[(soloIdx - 1 + courses.length) % courses.length];
+            if (prev) this.store.setSelectedSoloCourse(prev.id);
+          },
+        },
+        {
+          id: 'btn-solo-course-info',
+          label: soloCourse.name,
+          sublabel: `${soloCourse.holeCount} hole${soloCourse.holeCount === 1 ? '' : 's'} • ${formatCourseCategory(soloCourse.category)}`,
+          badgeText: formatCourseCategory(soloCourse.category),
+          x: 118,
+          y: 154,
+          w: 560,
+          h: 350,
+          accent: '#22c55e',
+          thumbnailUrl: soloCourse.thumbnailUrl,
+          isCoursePreview: true,
+          onClick: () => handlers.startSoloCourse?.(soloCourse.id),
+        },
+        {
+          id: 'btn-solo-next',
+          label: '▶',
+          x: 688,
+          y: 154,
+          w: 64,
+          h: 350,
+          accent: '#38bdf8',
+          disabled: courses.length <= 1,
+          onClick: () => {
+            const next = courses[(soloIdx + 1) % courses.length];
+            if (next) this.store.setSelectedSoloCourse(next.id);
+          },
+        },
+        {
+          id: 'btn-solo-start',
+          label: `▶ Start Solo: ${soloCourse.name}`,
+          sublabel: 'Play full course offline or solo',
+          x: 44,
+          y: 522,
+          w: 708,
+          h: 96,
+          accent: '#22c55e',
+          primary: true,
+          onClick: () => handlers.startSoloCourse?.(soloCourse.id),
+        },
+        // Right side: quick clubhouse actions + ball color
+        {
+          id: 'btn-reset-tee',
+          label: 'Reset Practice Ball',
+          sublabel: 'Return ball to Clubhouse tee',
+          x: 786,
+          y: 320,
+          w: 452,
+          h: 86,
+          accent: '#38bdf8',
+          onClick: () => handlers.resetBallToTee?.(),
+        },
+        {
+          id: 'btn-designer',
+          label: 'Course Designer',
+          sublabel: 'Build custom courses (best in 2D)',
+          x: 786,
+          y: 418,
+          w: 452,
+          h: 86,
+          accent: '#f59e0b',
+          onClick: () => handlers.enterCourseDesigner?.(),
+        }
+      );
+
+      const activeBallColor = state.settings.ballColor.toLowerCase();
+      BALL_COLOR_PRESETS.forEach((preset, idx) => {
+        list.push({
+          id: `btn-ball-color-${idx}`,
+          label: '',
+          x: 802 + idx * 53,
+          y: 560,
+          w: 44,
+          h: 44,
+          swatchColor: preset.hex,
+          selected: preset.hex.toLowerCase() === activeBallColor,
+          onClick: () => handlers.updateSettings?.({ ballColor: preset.hex }),
+        });
       });
-    });
-
-    // --- RIGHT COLUMN: Multiplayer Lobby, Rooms, Rules, Voice & Start Round ---
-    if (!state.activeRoom) {
+    } else if (this.boardTab === 'multiplayer' && !inRoom) {
       if (!state.authUser) {
         list.push({
           id: 'btn-signin',
@@ -473,30 +585,116 @@ export class ClubhouseVrBoard {
               ? 'Exit VR to Sign In'
               : 'Sign In to Lobby',
           sublabel: !state.lobbyAvailable
-            ? 'Check connection & reload'
+            ? 'Check your internet connection and reload'
             : state.inXr
               ? 'Exits VR so you can sign in via browser popup'
-              : 'Multiplayer rooms & 3D spatial voice',
-          x: 650,
-          y: 266,
-          w: 588,
-          h: 112,
+              : 'Create & join rooms, share custom courses, and use 3D spatial voice',
+          x: 240,
+          y: 356,
+          w: 800,
+          h: 118,
           accent: '#6366f1',
           primary: state.lobbyAvailable,
+          disabled: !state.lobbyAvailable,
           onClick: () => {
             if (!state.lobbyAvailable) return;
             void handlers.signIn?.();
           },
         });
+      } else if (this.enteringRoomCode) {
+        const hasCode = this.roomCodeDraft.trim().length > 0;
+        list.push(
+          {
+            id: 'btn-code-back',
+            label: '← Back',
+            x: 44,
+            y: 148,
+            w: 152,
+            h: 80,
+            isKey: true,
+            accent: '#38bdf8',
+            onClick: () => this.setEnteringRoomCode(false),
+          },
+          {
+            id: 'btn-code-bksp',
+            label: '⌫',
+            x: 848,
+            y: 148,
+            w: 108,
+            h: 80,
+            isKey: true,
+            accent: '#f59e0b',
+            disabled: !hasCode,
+            onClick: () => this.backspaceRoomCode(),
+          },
+          {
+            id: 'btn-code-clear',
+            label: 'Clear',
+            x: 968,
+            y: 148,
+            w: 118,
+            h: 80,
+            isKey: true,
+            accent: '#ef4444',
+            disabled: !hasCode,
+            onClick: () => this.clearRoomCode(),
+          },
+          {
+            id: 'btn-code-join',
+            label: 'Join',
+            x: 1098,
+            y: 148,
+            w: 140,
+            h: 80,
+            isKey: true,
+            primary: hasCode,
+            accent: hasCode ? '#22c55e' : '#475569',
+            disabled: !hasCode,
+            onClick: () => {
+              const code = this.roomCodeDraft.trim().toUpperCase();
+              if (code) void handlers.joinRoom?.({ code });
+            },
+          }
+        );
+
+        const rows = [
+          '1234567890',
+          'QWERTYUIOP',
+          'ASDFGHJKL',
+          'ZXCVBNM',
+        ];
+        const keyW = 110;
+        const keyH = 82;
+        const gapX = 10;
+        const gapY = 12;
+        rows.forEach((chars, rowIdx) => {
+          const rowW = chars.length * keyW + (chars.length - 1) * gapX;
+          const startX = Math.round((CANVAS_W - rowW) * 0.5);
+          const y = 248 + rowIdx * (keyH + gapY);
+          for (let i = 0; i < chars.length; i++) {
+            const ch = chars[i];
+            list.push({
+              id: `btn-key-${ch}`,
+              label: ch,
+              x: startX + i * (keyW + gapX),
+              y,
+              w: keyW,
+              h: keyH,
+              isKey: true,
+              accent: '#38bdf8',
+              onClick: () => this.appendRoomCodeChar(ch),
+            });
+          }
+        });
       } else {
         list.push(
           {
             id: 'btn-create-room',
-            label: '+ Create Public Room',
+            label: '+ Public Room',
             sublabel: `Host as ${state.authUser.alias}`,
-            x: 650,
-            y: 190,
-            w: 394,
+            x: 44,
+            y: 150,
+            w: 320,
             h: 88,
             accent: '#6366f1',
             primary: true,
@@ -509,35 +707,65 @@ export class ClubhouseVrBoard {
               }),
           },
           {
+            id: 'btn-create-private-room',
+            label: '🔒 Private Room',
+            sublabel: 'Invite-only code',
+            x: 378,
+            y: 150,
+            w: 300,
+            h: 88,
+            accent: '#a855f7',
+            onClick: () =>
+              void handlers.createRoom?.({
+                name: `${state.authUser?.alias ?? 'Player'}'s Green`,
+                visibility: 'private',
+                mode: 'simultaneous',
+                ballCollisions: false,
+              }),
+          },
+          {
+            id: 'btn-open-code-keypad',
+            label: '# Join by Code',
+            sublabel: 'Enter room code',
+            x: 692,
+            y: 150,
+            w: 296,
+            h: 88,
+            accent: '#10b981',
+            onClick: () => this.setEnteringRoomCode(true),
+          },
+          {
             id: 'btn-refresh-rooms',
             label: state.roomsLoading ? 'Loading…' : '↻ Refresh',
-            sublabel: 'Open rooms',
-            x: 1058,
-            y: 190,
-            w: 180,
+            sublabel: 'Open lobbies',
+            x: 1002,
+            y: 150,
+            w: 236,
             h: 88,
             accent: '#38bdf8',
             onClick: () => void handlers.refreshRooms?.(),
           }
         );
 
-        // Up to 3 joinable open rooms right from VR!
-        const visibleRooms = state.rooms.slice(0, 3);
+        // Up to 6 open rooms in a spacious 2×3 grid
+        const visibleRooms = state.rooms.slice(0, 6);
         visibleRooms.forEach((rm, idx) => {
+          const col = idx % 2;
+          const row = Math.floor(idx / 2);
           list.push({
             id: `btn-join-${rm.id}`,
             label: `Join: ${rm.name}`,
             sublabel: `${rm.description || rm.visibility} • Code: ${rm.code ?? '—'}`,
-            x: 650,
-            y: 300 + idx * 100,
-            w: 588,
-            h: 86,
+            x: 44 + col * 608,
+            y: 298 + row * 112,
+            w: 586,
+            h: 96,
             accent: '#10b981',
             onClick: () => void handlers.joinRoom?.({ roomId: rm.id }),
           });
         });
       }
-    } else {
+    } else if (this.boardTab === 'room' && state.activeRoom) {
       const room = state.activeRoom;
       const canHost = room.isHost;
       const roomCourseId = room.course?.courseId ?? courses[0]?.id;
@@ -553,15 +781,17 @@ export class ClubhouseVrBoard {
         ? formatCourseCategory(matchedRoomCourse.category)
         : 'Shared';
 
+      // Left hero: huge 16:10 room course screenshot carousel + Start Round
       list.push(
         {
           id: 'btn-room-course-prev',
           label: '◀',
-          x: 650,
-          y: 174,
-          w: 62,
-          h: 172,
+          x: 44,
+          y: 154,
+          w: 64,
+          h: 350,
           accent: canHost ? '#38bdf8' : '#475569',
+          disabled: !canHost || courses.length <= 1,
           onClick: () => {
             if (!canHost) return;
             const prev = courses[(rIdx - 1 + courses.length) % courses.length];
@@ -571,14 +801,16 @@ export class ClubhouseVrBoard {
         {
           id: 'btn-room-course-name',
           label: roomCourseName,
-          sublabel: `${roomHoleCount} hole${roomHoleCount === 1 ? '' : 's'} • ${roomCategoryLabel}${canHost ? '' : ' (Host)'}`,
-          x: 720,
-          y: 174,
-          w: 448,
-          h: 172,
+          sublabel: `${roomHoleCount} hole${roomHoleCount === 1 ? '' : 's'} • ${roomCategoryLabel}${canHost ? '' : ' • Host selects'}`,
+          badgeText: roomCategoryLabel,
+          x: 118,
+          y: 154,
+          w: 560,
+          h: 350,
           accent: canHost ? '#38bdf8' : '#475569',
           thumbnailUrl: matchedRoomCourse?.thumbnailUrl,
           isCoursePreview: true,
+          disabled: !canHost,
           onClick: () => {
             if (!canHost) return;
             const next = courses[(rIdx + 1) % courses.length];
@@ -588,11 +820,12 @@ export class ClubhouseVrBoard {
         {
           id: 'btn-room-course-next',
           label: '▶',
-          x: 1176,
-          y: 174,
-          w: 62,
-          h: 172,
+          x: 688,
+          y: 154,
+          w: 64,
+          h: 350,
           accent: canHost ? '#38bdf8' : '#475569',
+          disabled: !canHost || courses.length <= 1,
           onClick: () => {
             if (!canHost) return;
             const next = courses[(rIdx + 1) % courses.length];
@@ -602,31 +835,34 @@ export class ClubhouseVrBoard {
         {
           id: 'btn-start-room',
           label: canHost
-            ? `▶ Start Round (${roomCourseName})`
+            ? `▶ Start Round: ${roomCourseName}`
             : `⏳ Waiting for Host (${roomCourseName})`,
           sublabel: canHost
-            ? `Launch match for ${room.players.length} player(s)`
-            : 'Only the room host can start',
-          x: 650,
-          y: 358,
-          w: 588,
-          h: 66,
+            ? `Launch match for all ${room.players.length} player(s)`
+            : 'Only the room host can start the round',
+          x: 44,
+          y: 522,
+          w: 708,
+          h: 96,
           accent: canHost ? '#22c55e' : '#475569',
           primary: canHost,
+          disabled: !canHost,
           onClick: () => {
             if (canHost) void handlers.startRoomMatch?.();
           },
         },
+        // Right panel: Room rules, voice, and leave
         {
           id: 'btn-room-mode',
           label:
             room.config.mode === 'turn_based' ? 'Turn-Based' : 'Simultaneous',
-          sublabel: canHost ? 'Round mode' : 'Host only',
-          x: 650,
-          y: 436,
-          w: 188,
-          h: 68,
+          sublabel: canHost ? 'Mode' : 'Host',
+          x: 786,
+          y: 304,
+          w: 144,
+          h: 94,
           accent: canHost ? '#6366f1' : '#475569',
+          disabled: !canHost,
           onClick: () => {
             if (!canHost) return;
             void handlers.updateRoomConfig?.({
@@ -640,22 +876,19 @@ export class ClubhouseVrBoard {
         {
           id: 'btn-room-scoring',
           label:
-            room.config.scoringMode === 'ranked'
-              ? 'Score: Ranked'
-              : 'Score: Strokes',
+            room.config.scoringMode === 'ranked' ? 'Ranked' : 'Strokes',
           sublabel:
-            room.config.scoringMode === 'ranked'
-              ? 'Rank (1, 1, 3…)'
-              : 'Total putts',
-          x: 850,
-          y: 436,
-          w: 188,
-          h: 68,
+            room.config.scoringMode === 'ranked' ? '1, 1, 3…' : 'Putts',
+          x: 940,
+          y: 304,
+          w: 144,
+          h: 94,
           accent: canHost
             ? room.config.scoringMode === 'ranked'
               ? '#eab308'
               : '#38bdf8'
             : '#475569',
+          disabled: !canHost,
           onClick: () => {
             if (!canHost) return;
             void handlers.updateRoomConfig?.({
@@ -667,12 +900,13 @@ export class ClubhouseVrBoard {
         {
           id: 'btn-room-coll',
           label: room.config.ballCollisions ? 'Bump: On' : 'Bump: Off',
-          sublabel: canHost ? 'Ball collisions' : 'Host only',
-          x: 1050,
-          y: 436,
-          w: 188,
-          h: 68,
+          sublabel: canHost ? 'Collisions' : 'Host',
+          x: 1094,
+          y: 304,
+          w: 144,
+          h: 94,
           accent: canHost && room.config.ballCollisions ? '#f59e0b' : '#475569',
+          disabled: !canHost,
           onClick: () => {
             if (!canHost) return;
             void handlers.updateRoomConfig?.({
@@ -694,10 +928,10 @@ export class ClubhouseVrBoard {
             : state.inXr
               ? 'First time? Exit VR if mic prompt hidden'
               : 'Talk & listen with room players',
-          x: 650,
-          y: 516,
-          w: 382,
-          h: 68,
+          x: 786,
+          y: 414,
+          w: 452,
+          h: 92,
           accent: state.voice.connected ? '#10b981' : '#0ea5e9',
           onClick: () => {
             if (state.voice.connected) {
@@ -708,17 +942,157 @@ export class ClubhouseVrBoard {
           },
         },
         {
+          id: 'btn-reset-tee',
+          label: 'Reset Ball',
+          sublabel: 'Clubhouse tee',
+          x: 786,
+          y: 522,
+          w: 218,
+          h: 96,
+          accent: '#38bdf8',
+          onClick: () => handlers.resetBallToTee?.(),
+        },
+        {
           id: 'btn-leave-room',
           label: 'Leave Room',
           sublabel: `Code: ${room.code ?? '—'}`,
-          x: 1046,
-          y: 516,
-          w: 192,
-          h: 68,
+          x: 1020,
+          y: 522,
+          w: 218,
+          h: 96,
           accent: '#ef4444',
           onClick: () => void handlers.leaveRoom?.(),
         }
       );
+    } else {
+      // Settings view (VR comfort, controls, audio, ball color & clubhouse tools)
+      list.push(
+        {
+          id: 'btn-locomotion',
+          label:
+            state.settings.locomotionMode === 'smooth_walk'
+              ? 'Move: Smooth Walk'
+              : 'Move: Teleport Arc',
+          sublabel: 'Left thumbstick VR locomotion',
+          x: 44,
+          y: 164,
+          w: 584,
+          h: 108,
+          accent: '#a855f7',
+          onClick: () =>
+            handlers.updateSettings?.({
+              locomotionMode:
+                state.settings.locomotionMode === 'smooth_walk'
+                  ? 'teleport'
+                  : 'smooth_walk',
+            }),
+        },
+        {
+          id: 'btn-turn',
+          label:
+            state.settings.turnMode === 'snap'
+              ? 'Turn: Snap'
+              : state.settings.turnMode === 'smooth'
+                ? 'Turn: Smooth'
+                : 'Turn: Off (Strafe)',
+          sublabel:
+            state.settings.turnMode === 'off'
+              ? 'Stick sides walk sideways'
+              : 'Right thumbstick turning mode',
+          x: 652,
+          y: 164,
+          w: 586,
+          h: 108,
+          accent: '#f59e0b',
+          onClick: () =>
+            handlers.updateSettings?.({
+              turnMode:
+                state.settings.turnMode === 'snap'
+                  ? 'smooth'
+                  : state.settings.turnMode === 'smooth'
+                    ? 'off'
+                    : 'snap',
+            }),
+        },
+        {
+          id: 'btn-grip-putt',
+          label: state.settings.gripToPutt
+            ? 'VR Grip to Putt: ON'
+            : 'VR Grip to Putt: OFF',
+          sublabel: state.settings.gripToPutt
+            ? 'Hold grip button while swinging to hit the ball'
+            : 'Putter head always collides with the ball',
+          x: 44,
+          y: 290,
+          w: 584,
+          h: 108,
+          accent: state.settings.gripToPutt ? '#22c55e' : '#06b6d4',
+          onClick: () =>
+            handlers.updateSettings?.({
+              gripToPutt: !state.settings.gripToPutt,
+            }),
+        },
+        {
+          id: 'btn-spatial-voice-mode',
+          label:
+            state.settings.spatialVoiceMode === 'spatial'
+              ? 'Voice Audio: 3D Spatial'
+              : 'Voice Audio: Global',
+          sublabel:
+            state.settings.spatialVoiceMode === 'spatial'
+              ? 'Voices attenuate and pan by 3D player position'
+              : 'Hear all players equally regardless of distance',
+          x: 652,
+          y: 290,
+          w: 586,
+          h: 108,
+          accent: '#0ea5e9',
+          onClick: () =>
+            handlers.updateSettings?.({
+              spatialVoiceMode:
+                state.settings.spatialVoiceMode === 'spatial'
+                  ? 'global'
+                  : 'spatial',
+            }),
+        },
+        {
+          id: 'btn-reset-tee',
+          label: 'Reset Practice Ball',
+          sublabel: 'Return ball to Clubhouse tee',
+          x: 44,
+          y: 534,
+          w: 584,
+          h: 84,
+          accent: '#38bdf8',
+          onClick: () => handlers.resetBallToTee?.(),
+        },
+        {
+          id: 'btn-designer',
+          label: 'Course Designer',
+          sublabel: 'Build & edit custom courses (best in 2D)',
+          x: 652,
+          y: 534,
+          w: 586,
+          h: 84,
+          accent: '#f59e0b',
+          onClick: () => handlers.enterCourseDesigner?.(),
+        }
+      );
+
+      const activeBallColor = state.settings.ballColor.toLowerCase();
+      BALL_COLOR_PRESETS.forEach((preset, idx) => {
+        list.push({
+          id: `btn-ball-color-${idx}`,
+          label: '',
+          x: 246 + idx * 72,
+          y: 444,
+          w: 56,
+          h: 56,
+          swatchColor: preset.hex,
+          selected: preset.hex.toLowerCase() === activeBallColor,
+          onClick: () => handlers.updateSettings?.({ ballColor: preset.hex }),
+        });
+      });
     }
 
     return list;
@@ -731,8 +1105,10 @@ export class ClubhouseVrBoard {
       return cached.status === 'loaded' ? cached.img : null;
     }
     const img = new Image();
-    const entry: { img: HTMLImageElement; status: 'loading' | 'loaded' | 'error' } =
-      { img, status: 'loading' };
+    const entry: {
+      img: HTMLImageElement;
+      status: 'loading' | 'loaded' | 'error';
+    } = { img, status: 'loading' };
     this.imageCache.set(url, entry);
     img.onload = () => {
       entry.status = 'loaded';
@@ -755,6 +1131,9 @@ export class ClubhouseVrBoard {
       state.courses.find((c) => c.id === r?.course?.courseId)?.thumbnailUrl ??
       '';
     return [
+      this.boardTab,
+      this.enteringRoomCode ? '1' : '0',
+      this.roomCodeDraft,
       state.inXr ? '1' : '0',
       state.xrSupported ? '1' : '0',
       state.lobbyAvailable ? '1' : '0',
@@ -771,8 +1150,11 @@ export class ClubhouseVrBoard {
       state.settings.ballColor,
       r?.name ?? '',
       r?.code ?? '',
-      r?.players.length ?? 0,
+      r?.isHost ? '1' : '0',
+      r?.players.map((p) => `${p.clientId}:${p.alias}:${p.ballColor}`).join(',') ?? '',
+      r?.config.hostClientId ?? '',
       r?.course?.courseId ?? '',
+      r?.course?.courseName ?? '',
       roomThumb.slice(0, 64),
       roomThumb.length,
       r?.config.mode ?? '',
@@ -784,6 +1166,8 @@ export class ClubhouseVrBoard {
       state.settings.spatialVoiceMode,
       state.voice.participants.length,
       state.voice.lastError ?? '',
+      state.statusBanner?.kind ?? '',
+      state.statusBanner?.text ?? '',
       this.hoveredButtonId ?? '',
       this.imageLoadVersion,
     ].join('|');
@@ -798,6 +1182,7 @@ export class ClubhouseVrBoard {
 
     const ctx = this.ctx;
     this.buttons = this.buildButtons(state);
+    const courses = getPlayableCourses(state);
 
     // Rich dark clubhouse slate backdrop
     const grad = ctx.createLinearGradient(0, 0, 0, CANVAS_H);
@@ -811,80 +1196,216 @@ export class ClubhouseVrBoard {
     ctx.lineWidth = 4;
     ctx.strokeRect(12, 12, CANVAS_W - 24, CANVAS_H - 24);
 
-    // Header
+    // Header Title & Subtitle
     ctx.fillStyle = '#f8fafc';
-    ctx.font = 'bold 46px system-ui, -apple-system, sans-serif';
+    ctx.font = 'bold 42px system-ui, -apple-system, sans-serif';
     ctx.textAlign = 'left';
     ctx.textBaseline = 'top';
-    ctx.fillText('PUTTPUTT CLUBHOUSE', 42, 30);
+    ctx.fillText('PUTTPUTT CLUBHOUSE', 42, 26);
 
     ctx.fillStyle = '#94d3b8';
-    ctx.font = '23px system-ui, -apple-system, sans-serif';
-    const selectPrompt = state.inXr
-      ? 'Point & pull trigger to select'
-      : 'Click any button to select';
+    ctx.font = '21px system-ui, -apple-system, sans-serif';
     const subtitle = state.activeRoom
-      ? `Room: ${state.activeRoom.name}  •  Code: ${state.activeRoom.code ?? '—'}  •  ${state.activeRoom.players.length} Player(s)`
+      ? `Room: ${state.activeRoom.name} • Code: ${state.activeRoom.code ?? '—'} • ${state.activeRoom.players.length} Player(s)`
       : state.authUser
-        ? `Signed in as ${state.authUser.alias}  •  ${selectPrompt}`
-        : `3D Multiplayer Mini-Golf • ${selectPrompt}`;
-    ctx.fillText(subtitle, 44, 88);
+        ? `Signed in as ${state.authUser.alias} • ${state.inXr ? 'Point & pull trigger' : 'Click any button'}`
+        : `Solo & Multiplayer Mini-Golf • ${state.inXr ? 'Point & pull trigger' : 'Click any button'}`;
+    ctx.fillText(truncateText(ctx, subtitle, 540), 44, 78);
 
     // Divider
     ctx.fillStyle = 'rgba(255, 255, 255, 0.14)';
-    ctx.fillRect(42, 128, CANVAS_W - 84, 2);
+    ctx.fillRect(42, 118, CANVAS_W - 84, 2);
 
-    // Column Section Titles
-    ctx.fillStyle = '#7dd3fc';
-    ctx.font = 'bold 22px system-ui, sans-serif';
-    ctx.fillText(
-      state.inXr ? 'SOLO PLAY & VR SETTINGS' : 'SOLO PLAY & SETTINGS',
-      44,
-      148
-    );
-    ctx.fillText(
-      state.activeRoom ? 'MULTIPLAYER ROOM & VOICE' : 'MULTIPLAYER LOBBY',
-      652,
-      148
-    );
+    // --- VIEW-SPECIFIC STATIC CARDS & LABELS ---
+    if (this.boardTab === 'solo' && !state.activeRoom) {
+      const soloIdx = Math.max(
+        0,
+        courses.findIndex((c) => c.id === state.selectedSoloCourseId)
+      );
+      const soloCourse = courses[soloIdx] ?? state.courses[0];
 
-    // Guidance card when not signed in
-    if (!state.activeRoom && !state.authUser) {
-      ctx.fillStyle = 'rgba(99, 102, 241, 0.16)';
-      drawRoundRectPath(ctx, 650, 190, 588, 62, 12);
+      // Right-side course info panel
+      ctx.fillStyle = 'rgba(255, 255, 255, 0.05)';
+      drawRoundRectPath(ctx, 786, 154, 452, 150, 14);
       ctx.fill();
-      ctx.fillStyle = '#e0e7ff';
-      ctx.font = '20px system-ui, sans-serif';
+      ctx.strokeStyle = 'rgba(255, 255, 255, 0.14)';
+      ctx.lineWidth = 2;
+      ctx.stroke();
+
+      ctx.fillStyle = '#7dd3fc';
+      ctx.font = 'bold 18px system-ui, sans-serif';
+      ctx.textAlign = 'left';
+      ctx.textBaseline = 'top';
       ctx.fillText(
-        'Browser sign-in & first-time mic permission require 2D view.',
-        668,
-        210
+        `COURSE DETAILS • ${soloIdx + 1} / ${courses.length}`,
+        806,
+        170
       );
+
+      ctx.fillStyle = '#e2e8f0';
+      ctx.font = '20px system-ui, -apple-system, sans-serif';
+      drawWrappedText(
+        ctx,
+        soloCourse.description || 'Play all holes in Solo mode.',
+        806,
+        202,
+        412,
+        26,
+        3
+      );
+
+      // Ball color panel frame
+      ctx.fillStyle = 'rgba(255, 255, 255, 0.05)';
+      drawRoundRectPath(ctx, 786, 522, 452, 96, 14);
+      ctx.fill();
+      ctx.strokeStyle = 'rgba(255, 255, 255, 0.14)';
+      ctx.lineWidth = 2;
+      ctx.stroke();
+
+      ctx.fillStyle = '#94d3b8';
+      ctx.font = 'bold 17px system-ui, sans-serif';
+      ctx.fillText('BALL COLOR', 804, 534);
+    } else if (this.boardTab === 'multiplayer' && !state.activeRoom) {
+      if (!state.authUser) {
+        ctx.fillStyle = 'rgba(99, 102, 241, 0.14)';
+        drawRoundRectPath(ctx, 200, 174, 880, 156, 16);
+        ctx.fill();
+        ctx.strokeStyle = 'rgba(129, 140, 248, 0.35)';
+        ctx.lineWidth = 2;
+        ctx.stroke();
+
+        ctx.fillStyle = '#f8fafc';
+        ctx.font = 'bold 30px system-ui, sans-serif';
+        ctx.textAlign = 'center';
+        ctx.textBaseline = 'top';
+        ctx.fillText(
+          state.lobbyAvailable ? 'MULTIPLAYER LOBBY' : 'MULTIPLAYER OFFLINE',
+          CANVAS_W * 0.5,
+          200
+        );
+
+        ctx.fillStyle = '#cbd5e1';
+        ctx.font = '22px system-ui, sans-serif';
+        ctx.fillText(
+          state.lobbyAvailable
+            ? 'Sign in via Lobby to host or join rooms with friends and spatial voice.'
+            : 'Lobby SDK is unavailable offline. Switch to Solo to play offline anytime.',
+          CANVAS_W * 0.5,
+          248
+        );
+        if (state.inXr && state.lobbyAvailable) {
+          ctx.fillStyle = '#fde68a';
+          ctx.font = '19px system-ui, sans-serif';
+          ctx.fillText(
+            'Browser sign-in & first-time mic permission require exiting VR briefly.',
+            CANVAS_W * 0.5,
+            286
+          );
+        }
+      } else if (this.enteringRoomCode) {
+        // High-contrast room code display box
+        ctx.fillStyle = 'rgba(2, 12, 10, 0.78)';
+        drawRoundRectPath(ctx, 210, 148, 624, 80, 14);
+        ctx.fill();
+        ctx.strokeStyle =
+          this.roomCodeDraft.length > 0
+            ? '#22c55e'
+            : 'rgba(148, 163, 184, 0.45)';
+        ctx.lineWidth = 3;
+        ctx.stroke();
+
+        ctx.textAlign = 'center';
+        ctx.textBaseline = 'middle';
+        if (this.roomCodeDraft.length > 0) {
+          ctx.fillStyle = '#f8fafc';
+          ctx.font = 'bold 42px ui-monospace, SFMono-Regular, Menlo, monospace';
+          const spaced = this.roomCodeDraft.split('').join(' ');
+          ctx.fillText(truncateText(ctx, `${spaced} _`, 596), 210 + 312, 188);
+        } else {
+          ctx.fillStyle = '#94a3b8';
+          ctx.font = '26px system-ui, -apple-system, sans-serif';
+          ctx.fillText('Enter Room Code…', 210 + 312, 188);
+        }
+      } else {
+        ctx.fillStyle = '#7dd3fc';
+        ctx.font = 'bold 21px system-ui, sans-serif';
+        ctx.textAlign = 'left';
+        ctx.textBaseline = 'top';
+        ctx.fillText(`OPEN ROOMS (${state.rooms.length})`, 46, 262);
+
+        if (state.rooms.length === 0) {
+          ctx.fillStyle = 'rgba(255, 255, 255, 0.05)';
+          drawRoundRectPath(ctx, 44, 304, 1194, 140, 14);
+          ctx.fill();
+          ctx.fillStyle = '#94a3b8';
+          ctx.font = '24px system-ui, sans-serif';
+          ctx.textAlign = 'center';
+          ctx.textBaseline = 'middle';
+          ctx.fillText(
+            state.roomsLoading
+              ? 'Checking open Lobby rooms…'
+              : 'No open rooms right now — create a public room above or tap Refresh!',
+            CANVAS_W * 0.5,
+            374
+          );
+        }
+      }
+    } else if (this.boardTab === 'room' && state.activeRoom) {
+      const room = state.activeRoom;
+      // Right-top Room Players & Code card
+      ctx.fillStyle = 'rgba(255, 255, 255, 0.05)';
+      drawRoundRectPath(ctx, 786, 154, 452, 134, 14);
+      ctx.fill();
+      ctx.strokeStyle = 'rgba(255, 255, 255, 0.14)';
+      ctx.lineWidth = 2;
+      ctx.stroke();
+
+      ctx.fillStyle = '#7dd3fc';
+      ctx.font = 'bold 18px system-ui, sans-serif';
+      ctx.textAlign = 'left';
+      ctx.textBaseline = 'top';
+      ctx.fillText(
+        `PLAYERS (${room.players.length}) • CODE: ${room.code ?? '—'}`,
+        806,
+        168
+      );
+
+      const shownPlayers = room.players.slice(0, 6);
+      shownPlayers.forEach((p, idx) => {
+        const col = idx % 2;
+        const row = Math.floor(idx / 2);
+        const px = 808 + col * 212;
+        const py = 204 + row * 28;
+        ctx.beginPath();
+        ctx.arc(px + 7, py + 9, 7, 0, Math.PI * 2);
+        ctx.fillStyle = p.ballColor || '#ffffff';
+        ctx.fill();
+        ctx.fillStyle = '#e2e8f0';
+        ctx.font = '18px system-ui, sans-serif';
+        const isHost = p.clientId === room.config.hostClientId;
+        const label = `${isHost ? '👑 ' : ''}${p.alias}${p.clientId === room.localClientId ? ' (You)' : ''}`;
+        ctx.fillText(truncateText(ctx, label, 186), px + 22, py);
+      });
+    } else {
+      // Settings view Ball Color container
+      ctx.fillStyle = 'rgba(255, 255, 255, 0.05)';
+      drawRoundRectPath(ctx, 44, 420, 1194, 98, 14);
+      ctx.fill();
+      ctx.strokeStyle = 'rgba(255, 255, 255, 0.14)';
+      ctx.lineWidth = 2;
+      ctx.stroke();
+
+      ctx.fillStyle = '#94d3b8';
+      ctx.font = 'bold 22px system-ui, sans-serif';
+      ctx.textAlign = 'left';
+      ctx.textBaseline = 'middle';
+      ctx.fillText('BALL COLOR:', 70, 472);
     }
 
-    // Empty room hint
-    if (!state.activeRoom && state.authUser && state.rooms.length === 0) {
-      ctx.fillStyle = '#94a3b8';
-      ctx.font = '22px system-ui, sans-serif';
-      ctx.fillText(
-        state.roomsLoading
-          ? 'Checking open Lobby rooms…'
-          : 'No open rooms right now — create one above or tap Refresh!',
-        654,
-        312
-      );
-    }
-
-    // Ball Color strip label
-    ctx.fillStyle = '#94d3b8';
-    ctx.font = 'bold 20px system-ui, sans-serif';
-    ctx.textAlign = 'left';
-    ctx.textBaseline = 'middle';
-    ctx.fillText('BALL COLOR:', 44, 621);
-
-    // Draw all interactive buttons
+    // --- DRAW ALL INTERACTIVE BUTTONS ---
     for (const btn of this.buttons) {
       const hovered = !btn.disabled && this.hoveredButtonId === btn.id;
+
       if (btn.swatchColor) {
         const cx = btn.x + btn.w * 0.5;
         const cy = btn.y + btn.h * 0.5;
@@ -903,7 +1424,7 @@ export class ClubhouseVrBoard {
       if (btn.isCoursePreview) {
         const img = this.getCourseImage(btn.thumbnailUrl);
         ctx.save();
-        drawRoundRectPath(ctx, btn.x, btn.y, btn.w, btn.h, 14);
+        drawRoundRectPath(ctx, btn.x, btn.y, btn.w, btn.h, 16);
         ctx.clip();
 
         if (img && img.naturalWidth > 0 && img.naturalHeight > 0) {
@@ -933,48 +1454,124 @@ export class ClubhouseVrBoard {
           ctx.fillStyle = fallbackGrad;
           ctx.fillRect(btn.x, btn.y, btn.w, btn.h);
           ctx.fillStyle = 'rgba(255, 255, 255, 0.35)';
-          ctx.font = 'bold 46px system-ui, sans-serif';
+          ctx.font = 'bold 64px system-ui, sans-serif';
           ctx.textAlign = 'center';
           ctx.textBaseline = 'middle';
-          ctx.fillText('⛳', btn.x + btn.w * 0.5, btn.y + btn.h * 0.42);
+          ctx.fillText('⛳', btn.x + btn.w * 0.5, btn.y + btn.h * 0.44);
         }
 
         // Bottom dark scrim for high-contrast VR readability
         const scrim = ctx.createLinearGradient(
           0,
-          btn.y + btn.h * 0.38,
+          btn.y + btn.h * 0.52,
           0,
           btn.y + btn.h
         );
         scrim.addColorStop(0, 'rgba(6, 20, 16, 0.0)');
-        scrim.addColorStop(1, 'rgba(6, 20, 16, 0.90)');
+        scrim.addColorStop(1, 'rgba(6, 20, 16, 0.92)');
         ctx.fillStyle = scrim;
         ctx.fillRect(btn.x, btn.y, btn.w, btn.h);
 
         if (hovered) {
-          ctx.fillStyle = 'rgba(255, 255, 255, 0.14)';
+          ctx.fillStyle = 'rgba(255, 255, 255, 0.12)';
           ctx.fillRect(btn.x, btn.y, btn.w, btn.h);
+        }
+
+        if (btn.badgeText) {
+          ctx.font = 'bold 17px system-ui, sans-serif';
+          const bw = ctx.measureText(btn.badgeText).width + 22;
+          ctx.fillStyle = 'rgba(6, 20, 16, 0.82)';
+          drawRoundRectPath(ctx, btn.x + 16, btn.y + 16, bw, 32, 999);
+          ctx.fill();
+          ctx.strokeStyle = 'rgba(255, 255, 255, 0.25)';
+          ctx.lineWidth = 1.5;
+          ctx.stroke();
+          ctx.fillStyle = '#bae6fd';
+          ctx.textAlign = 'left';
+          ctx.textBaseline = 'middle';
+          ctx.fillText(btn.badgeText, btn.x + 27, btn.y + 32);
         }
 
         ctx.textAlign = 'left';
         ctx.textBaseline = 'bottom';
         ctx.fillStyle = '#f8fafc';
-        ctx.font = 'bold 26px system-ui, -apple-system, sans-serif';
-        ctx.fillText(btn.label, btn.x + 16, btn.y + btn.h - 32);
+        ctx.font = 'bold 32px system-ui, -apple-system, sans-serif';
+        ctx.fillText(
+          truncateText(ctx, btn.label, btn.w - 36),
+          btn.x + 18,
+          btn.y + btn.h - 42
+        );
 
         if (btn.sublabel) {
           ctx.fillStyle = '#cbd5e1';
-          ctx.font = '18px system-ui, -apple-system, sans-serif';
-          ctx.fillText(btn.sublabel, btn.x + 16, btn.y + btn.h - 10);
+          ctx.font = '20px system-ui, -apple-system, sans-serif';
+          ctx.fillText(
+            truncateText(ctx, btn.sublabel, btn.w - 36),
+            btn.x + 18,
+            btn.y + btn.h - 14
+          );
         }
         ctx.restore();
 
-        drawRoundRectPath(ctx, btn.x, btn.y, btn.w, btn.h, 14);
+        drawRoundRectPath(ctx, btn.x, btn.y, btn.w, btn.h, 16);
         ctx.strokeStyle = hovered
           ? '#ffffff'
           : (btn.accent ?? 'rgba(255, 255, 255, 0.28)');
+        ctx.lineWidth = hovered ? 4 : 3;
+        ctx.stroke();
+        continue;
+      }
+
+      if (btn.isTab) {
+        ctx.fillStyle = btn.selected
+          ? 'rgba(34, 197, 94, 0.24)'
+          : hovered
+            ? 'rgba(255, 255, 255, 0.18)'
+            : 'rgba(255, 255, 255, 0.07)';
+        drawRoundRectPath(ctx, btn.x, btn.y, btn.w, btn.h, 12);
+        ctx.fill();
+        ctx.strokeStyle = btn.selected
+          ? (btn.accent ?? '#22c55e')
+          : hovered
+            ? '#ffffff'
+            : 'rgba(255, 255, 255, 0.22)';
+        ctx.lineWidth = btn.selected ? 3.5 : 2;
+        ctx.stroke();
+
+        ctx.fillStyle = btn.selected ? '#ffffff' : '#cbd5e1';
+        ctx.font = 'bold 24px system-ui, -apple-system, sans-serif';
+        ctx.textAlign = 'center';
+        ctx.textBaseline = 'middle';
+        ctx.fillText(btn.label, btn.x + btn.w * 0.5, btn.y + btn.h * 0.5);
+        continue;
+      }
+
+      if (btn.isKey) {
+        ctx.fillStyle = btn.disabled
+          ? 'rgba(15, 23, 42, 0.35)'
+          : hovered
+            ? 'rgba(255, 255, 255, 0.24)'
+            : btn.primary
+              ? 'rgba(34, 197, 94, 0.28)'
+              : 'rgba(255, 255, 255, 0.10)';
+        drawRoundRectPath(ctx, btn.x, btn.y, btn.w, btn.h, 14);
+        ctx.fill();
+        ctx.strokeStyle = hovered
+          ? '#ffffff'
+          : btn.disabled
+            ? 'rgba(148, 163, 184, 0.22)'
+            : (btn.accent ?? 'rgba(255, 255, 255, 0.28)');
         ctx.lineWidth = hovered ? 4 : 2.5;
         ctx.stroke();
+
+        ctx.fillStyle = btn.disabled ? '#64748b' : '#f8fafc';
+        ctx.font =
+          btn.label.length <= 2
+            ? 'bold 34px system-ui, -apple-system, sans-serif'
+            : 'bold 26px system-ui, -apple-system, sans-serif';
+        ctx.textAlign = 'center';
+        ctx.textBaseline = 'middle';
+        ctx.fillText(btn.label, btn.x + btn.w * 0.5, btn.y + btn.h * 0.5);
         continue;
       }
 
@@ -983,7 +1580,7 @@ export class ClubhouseVrBoard {
         : hovered
           ? 'rgba(255, 255, 255, 0.22)'
           : btn.primary
-            ? 'rgba(34, 197, 94, 0.22)'
+            ? 'rgba(34, 197, 94, 0.24)'
             : 'rgba(255, 255, 255, 0.08)';
       drawRoundRectPath(ctx, btn.x, btn.y, btn.w, btn.h, 14);
       ctx.fill();
@@ -996,36 +1593,143 @@ export class ClubhouseVrBoard {
 
       const isIconOnly = btn.w <= 80;
       if (isIconOnly) {
-        ctx.fillStyle = '#f8fafc';
-        ctx.font = 'bold 30px system-ui, sans-serif';
+        if (btn.isKey) {
+        ctx.fillStyle = btn.disabled
+          ? 'rgba(15, 23, 42, 0.35)'
+          : hovered
+            ? 'rgba(255, 255, 255, 0.24)'
+            : btn.primary
+              ? 'rgba(34, 197, 94, 0.28)'
+              : 'rgba(255, 255, 255, 0.10)';
+        drawRoundRectPath(ctx, btn.x, btn.y, btn.w, btn.h, 14);
+        ctx.fill();
+        ctx.strokeStyle = hovered
+          ? '#ffffff'
+          : btn.disabled
+            ? 'rgba(148, 163, 184, 0.22)'
+            : (btn.accent ?? 'rgba(255, 255, 255, 0.28)');
+        ctx.lineWidth = hovered ? 4 : 2.5;
+        ctx.stroke();
+
+        ctx.fillStyle = btn.disabled ? '#64748b' : '#f8fafc';
+        ctx.font =
+          btn.label.length <= 2
+            ? 'bold 34px system-ui, -apple-system, sans-serif'
+            : 'bold 26px system-ui, -apple-system, sans-serif';
         ctx.textAlign = 'center';
         ctx.textBaseline = 'middle';
         ctx.fillText(btn.label, btn.x + btn.w * 0.5, btn.y + btn.h * 0.5);
+        continue;
+      }
+
+      ctx.fillStyle = btn.disabled ? '#64748b' : '#f8fafc';
+        ctx.font = 'bold 34px system-ui, sans-serif';
+        ctx.textAlign = 'center';
+        ctx.textBaseline = 'middle';
+        ctx.fillText(btn.label, btn.x + btn.w * 0.5, btn.y + btn.h * 0.5);
+      } else if (btn.w <= 165) {
+        // Compact centered rule tiles (Mode / Scoring / Collisions)
+        ctx.textAlign = 'center';
+        ctx.textBaseline = btn.sublabel ? 'top' : 'middle';
+        if (btn.isKey) {
+        ctx.fillStyle = btn.disabled
+          ? 'rgba(15, 23, 42, 0.35)'
+          : hovered
+            ? 'rgba(255, 255, 255, 0.24)'
+            : btn.primary
+              ? 'rgba(34, 197, 94, 0.28)'
+              : 'rgba(255, 255, 255, 0.10)';
+        drawRoundRectPath(ctx, btn.x, btn.y, btn.w, btn.h, 14);
+        ctx.fill();
+        ctx.strokeStyle = hovered
+          ? '#ffffff'
+          : btn.disabled
+            ? 'rgba(148, 163, 184, 0.22)'
+            : (btn.accent ?? 'rgba(255, 255, 255, 0.28)');
+        ctx.lineWidth = hovered ? 4 : 2.5;
+        ctx.stroke();
+
+        ctx.fillStyle = btn.disabled ? '#64748b' : '#f8fafc';
+        ctx.font =
+          btn.label.length <= 2
+            ? 'bold 34px system-ui, -apple-system, sans-serif'
+            : 'bold 26px system-ui, -apple-system, sans-serif';
+        ctx.textAlign = 'center';
+        ctx.textBaseline = 'middle';
+        ctx.fillText(btn.label, btn.x + btn.w * 0.5, btn.y + btn.h * 0.5);
+        continue;
+      }
+
+      ctx.fillStyle = btn.disabled ? '#94a3b8' : '#f8fafc';
+        ctx.font = 'bold 21px system-ui, -apple-system, sans-serif';
+        ctx.fillText(
+          truncateText(ctx, btn.label, btn.w - 16),
+          btn.x + btn.w * 0.5,
+          btn.sublabel ? btn.y + 18 : btn.y + btn.h * 0.5
+        );
+        if (btn.sublabel) {
+          ctx.fillStyle = '#cbd5e1';
+          ctx.font = '17px system-ui, -apple-system, sans-serif';
+          ctx.fillText(
+            truncateText(ctx, btn.sublabel, btn.w - 16),
+            btn.x + btn.w * 0.5,
+            btn.y + 52
+          );
+        }
       } else {
         // Left accent stripe
         ctx.fillStyle = btn.accent ?? '#38bdf8';
-        drawRoundRectPath(ctx, btn.x + 10, btn.y + 10, 8, btn.h - 20, 4);
+        drawRoundRectPath(ctx, btn.x + 12, btn.y + 14, 8, btn.h - 28, 4);
         ctx.fill();
 
-        const compact = btn.h <= 72;
+        const maxTextW = btn.w - 48;
         ctx.textAlign = 'left';
         ctx.textBaseline = btn.sublabel ? 'top' : 'middle';
-        ctx.fillStyle = '#f8fafc';
-        ctx.font = compact
-          ? 'bold 22px system-ui, -apple-system, sans-serif'
-          : 'bold 25px system-ui, -apple-system, sans-serif';
+        if (btn.isKey) {
+        ctx.fillStyle = btn.disabled
+          ? 'rgba(15, 23, 42, 0.35)'
+          : hovered
+            ? 'rgba(255, 255, 255, 0.24)'
+            : btn.primary
+              ? 'rgba(34, 197, 94, 0.28)'
+              : 'rgba(255, 255, 255, 0.10)';
+        drawRoundRectPath(ctx, btn.x, btn.y, btn.w, btn.h, 14);
+        ctx.fill();
+        ctx.strokeStyle = hovered
+          ? '#ffffff'
+          : btn.disabled
+            ? 'rgba(148, 163, 184, 0.22)'
+            : (btn.accent ?? 'rgba(255, 255, 255, 0.28)');
+        ctx.lineWidth = hovered ? 4 : 2.5;
+        ctx.stroke();
+
+        ctx.fillStyle = btn.disabled ? '#64748b' : '#f8fafc';
+        ctx.font =
+          btn.label.length <= 2
+            ? 'bold 34px system-ui, -apple-system, sans-serif'
+            : 'bold 26px system-ui, -apple-system, sans-serif';
+        ctx.textAlign = 'center';
+        ctx.textBaseline = 'middle';
+        ctx.fillText(btn.label, btn.x + btn.w * 0.5, btn.y + btn.h * 0.5);
+        continue;
+      }
+
+      ctx.fillStyle = btn.disabled ? '#94a3b8' : '#f8fafc';
+        ctx.font = 'bold 26px system-ui, -apple-system, sans-serif';
         ctx.fillText(
-          btn.label,
-          btn.x + 28,
-          btn.sublabel ? btn.y + (compact ? 11 : 14) : btn.y + btn.h * 0.5
+          truncateText(ctx, btn.label, maxTextW),
+          btn.x + 32,
+          btn.sublabel ? btn.y + 16 : btn.y + btn.h * 0.5
         );
 
         if (btn.sublabel) {
           ctx.fillStyle = '#cbd5e1';
-          ctx.font = compact
-            ? '17px system-ui, -apple-system, sans-serif'
-            : '19px system-ui, -apple-system, sans-serif';
-          ctx.fillText(btn.sublabel, btn.x + 28, btn.y + (compact ? 40 : 48));
+          ctx.font = '19px system-ui, -apple-system, sans-serif';
+          ctx.fillText(
+            truncateText(ctx, btn.sublabel, maxTextW),
+            btn.x + 32,
+            btn.y + 50
+          );
         }
       }
     }
@@ -1033,14 +1737,20 @@ export class ClubhouseVrBoard {
     // Bottom status / permission hint strip
     ctx.textAlign = 'left';
     ctx.textBaseline = 'middle';
+    const hasBannerErr = state.statusBanner?.kind === 'error';
     const note =
-      state.voice.lastError || state.voice.receiveOnly
-        ? '⚠ Mic permission blocked in VR — click Exit VR to allow microphone in browser, then re-enter VR.'
-        : 'Tip: Look at your off-hand wrist (or press B/Y) anytime for Wrist Menu • Switch Putter Hand • Exit VR.';
-    ctx.fillStyle =
-      state.voice.lastError || state.voice.receiveOnly ? '#fde68a' : '#94d3b8';
+      hasBannerErr && state.statusBanner
+        ? `⚠ ${state.statusBanner.text}`
+        : state.voice.lastError || state.voice.receiveOnly
+          ? '⚠ Mic permission blocked in VR — click Exit VR to allow microphone in browser, then re-enter VR.'
+          : 'Tip: Look at your off-hand wrist (or press B/Y) anytime for Wrist Menu • Switch Putter Hand • Exit VR.';
+    ctx.fillStyle = hasBannerErr
+      ? '#fca5a5'
+      : state.voice.lastError || state.voice.receiveOnly
+        ? '#fde68a'
+        : '#94d3b8';
     ctx.font = '20px system-ui, sans-serif';
-    ctx.fillText(note, 44, 678);
+    ctx.fillText(truncateText(ctx, note, CANVAS_W - 88), 44, 672);
 
     this.texture.needsUpdate = true;
   }

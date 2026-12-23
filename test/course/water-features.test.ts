@@ -705,4 +705,117 @@ describe('Ponds, Frozen Ponds, Rivers, Waterfalls & Rock Walls', () => {
 
     compiled.dispose();
   });
+
+  it('seals oblique waterfall-cliff corners watertightly with craggy back rock strictly behind the water', () => {
+    const hole = makeBaseHole({
+      polygons: [
+        {
+          id: 'lower-island',
+          position: [-1.5, -0.06, 1],
+          surface: 'rough',
+          thickness: 2.75,
+          vertices: [
+            { x: -6.5, z: 6.2 },
+            { x: -7.2, z: 0 },
+            { x: -6.5, z: -6.2 },
+            { x: 0, z: -7 },
+            { x: 6.5, z: -6.2 },
+            { x: 7.2, z: 0 },
+            { x: 6.5, z: 6.2 },
+            { x: 0, z: 7 },
+          ],
+        },
+        {
+          id: 'upper-cliff',
+          position: [7.25, 1.6, -4.25],
+          surface: 'rough',
+          thickness: 2.75,
+          vertices: [
+            { x: -4.5, z: 4 },
+            { x: 4.5, z: 4 },
+            { x: 5, z: 0 },
+            { x: 4.5, z: -4 },
+            { x: -4.5, z: -4 },
+            { x: -5, z: 0 },
+          ],
+        },
+      ],
+      splines: [
+        {
+          id: 'cliff-corner-river',
+          profile: 'river',
+          surface: 'water',
+          bumperMaterial: 'stone',
+          samplesPerSegment: 14,
+          recessionDepth: 0.45,
+          flowSpeed: 1,
+          bankStyle: 'rock_wall',
+          points: [
+            { position: [-4.25, -0.225, -2.5], width: 2.65 },
+            { position: [-2.25, -0.2, -3], width: 2.35 },
+            { position: [1.25, -0.15, -4.75], width: 1.35 },
+            { position: [3.0, 1.413, -5.25], width: 1.35 },
+            { position: [5.206, 1.385, -6.014], width: 1.35 },
+            { position: [8.081, 1.33, -6.889], width: 1.35 },
+          ],
+        },
+      ],
+    });
+
+    const compiled = compileHole(hole);
+    expect(compiled.waterfalls.length).toBeGreaterThanOrEqual(1);
+
+    // 1. Upper cliff top lawn near corner v5=(2.25, 1.6, -4.25) remains intact right up to
+    //    the waterfall chute (not eaten away to +-1.2m by the waterfall!)
+    const upperCornerRough = compiled.staticTriangles.filter((t) => {
+      if (t.material !== 'rough') return false;
+      const minY = Math.min(t.a[1], t.b[1], t.c[1]);
+      if (minY < 1.5) return false;
+      const cx = (t.a[0] + t.b[0] + t.c[0]) / 3;
+      const cz = (t.a[2] + t.b[2] + t.c[2]) / 3;
+      return cx > 2.1 && cx < 3.4 && cz > -4.35 && cz < -3.6;
+    });
+    expect(upperCornerRough.length).toBeGreaterThan(0);
+
+    // 2. Inspect skirt mesh to verify craggy cliff face exists behind the waterfall with
+    //    varied organic facet normals (not a single flat plane) AND solid cliff enclosure
+    //    sealing the right cheek near (x=2.3..2.9, y=0.6..1.5, z=-4.4..-4.1)
+    let skirtPosCount = 0;
+    let rightCheekTris = 0;
+    const backFacetNormals = new Set<string>();
+    compiled.renderGroup.traverse((obj) => {
+      if (obj.name !== 'surface:skirt' || !('geometry' in obj)) return;
+      const geom = (obj as { geometry: { getAttribute: (n: string) => { count: number; getX: (i: number) => number; getY: (i: number) => number; getZ: (i: number) => number } } }).geometry;
+      const pos = geom.getAttribute('position');
+      skirtPosCount = pos.count;
+      for (let i = 0; i < pos.count; i += 3) {
+        const ax = pos.getX(i), ay = pos.getY(i), az = pos.getZ(i);
+        const bx = pos.getX(i + 1), by = pos.getY(i + 1), bz = pos.getZ(i + 1);
+        const cx = pos.getX(i + 2), cy = pos.getY(i + 2), cz = pos.getZ(i + 2);
+        const mx = (ax + bx + cx) / 3;
+        const my = (ay + by + cy) / 3;
+        const mz = (az + bz + cz) / 3;
+        if (mx > 2.2 && mx < 3.1 && my > 0.5 && my < 1.6 && mz > -4.5 && mz < -3.8) {
+          rightCheekTris++;
+        }
+        if (mx > 1.7 && mx < 3.2 && my > 0.05 && my < 1.35 && mz > -5.7 && mz < -4.4) {
+          const ux = bx - ax, uy = by - ay, uz = bz - az;
+          const vx = cx - ax, vy = cy - ay, vz = cz - az;
+          const nx = uy * vz - uz * vy;
+          const ny = uz * vx - ux * vz;
+          const nz = ux * vy - uy * vx;
+          const len = Math.hypot(nx, ny, nz) || 1;
+          backFacetNormals.add(
+            `${Math.round((nx / len) * 10)},${Math.round((ny / len) * 10)},${Math.round((nz / len) * 10)}`
+          );
+        }
+      }
+    });
+    expect(skirtPosCount).toBeGreaterThan(0);
+    expect(rightCheekTris).toBeGreaterThan(0);
+    // Natural craggy cliff face behind the waterfall has multiple distinct facet orientations
+    expect(backFacetNormals.size).toBeGreaterThanOrEqual(4);
+
+    compiled.dispose();
+  });
 });

@@ -677,9 +677,75 @@ function splitVertsByHalfPlaneXZ(
   return { outside, inside };
 }
 
+function splitVertsByYPlane(
+  poly: Vec3Tuple[],
+  planeY: number
+): { above: Vec3Tuple[]; below: Vec3Tuple[] } {
+  const above: Vec3Tuple[] = [];
+  const below: Vec3Tuple[] = [];
+  const n = poly.length;
+  if (n < 3) return { above, below };
+  for (let i = 0; i < n; i++) {
+    const a = poly[i];
+    const b = poly[(i + 1) % n];
+    const da = a[1] - planeY;
+    const db = b[1] - planeY;
+    const aAbove = da >= -1e-6;
+    const bAbove = db >= -1e-6;
+    if (aAbove) above.push(a);
+    else below.push(a);
+    if (aAbove !== bAbove) {
+      const denom = da - db;
+      const t = Math.abs(denom) > 1e-12 ? da / denom : 0.5;
+      const inter: Vec3Tuple = [
+        a[0] + (b[0] - a[0]) * t,
+        planeY,
+        a[2] + (b[2] - a[2]) * t,
+      ];
+      above.push(inter);
+      below.push(inter);
+    }
+  }
+  return { above, below };
+}
+
+function appendConvexPolyAsTris(
+  out: PhysicsTriangle[],
+  template: PhysicsTriangle,
+  poly: Vec3Tuple[]
+): void {
+  if (poly.length < 3) return;
+  const v0 = poly[0];
+  for (let j = 1; j < poly.length - 1; j++) {
+    const v1 = poly[j];
+    const v2 = poly[j + 1];
+    const abx = v1[0] - v0[0];
+    const aby = v1[1] - v0[1];
+    const abz = v1[2] - v0[2];
+    const acx = v2[0] - v0[0];
+    const acy = v2[1] - v0[1];
+    const acz = v2[2] - v0[2];
+    const area2 = detHypot(
+      aby * acz - abz * acy,
+      abz * acx - abx * acz,
+      abx * acy - aby * acx
+    );
+    if (area2 > 1e-7) {
+      out.push({
+        ...template,
+        a: v0,
+        b: v1,
+        c: v2,
+        normal: computeTriNormal(v0, v1, v2),
+      });
+    }
+  }
+}
+
 /**
- * Exact 2D XZ subtraction of convex cells from a triangle list (preserving exact
- * 3D vertex heights & winding along cut seams so angled river banks mate at 0.000 mm!).
+ * Exact 3D prism subtraction (2D convex XZ polygon × [minY, maxY]) from a triangle list,
+ * preserving exact 3D vertex heights & winding along cut seams so angled river banks
+ * and cliff gorges mate at 0.000 mm without clipping unrelated elevation tiers!
  */
 function subtractCutCellsFromTriangles(
   triangles: readonly PhysicsTriangle[],
@@ -706,13 +772,55 @@ function subtractCutCellsFromTriangles(
         next.push(tri);
         continue;
       }
-      const avgY = (tri.a[1] + tri.b[1] + tri.c[1]) / 3;
-      if (avgY < cell.minY || avgY > cell.maxY) {
+      const tMinY = Math.min(tri.a[1], tri.b[1], tri.c[1]);
+      const tMaxY = Math.max(tri.a[1], tri.b[1], tri.c[1]);
+      if (tMaxY < cell.minY + 1e-5 || tMinY > cell.maxY - 1e-5) {
         next.push(tri);
         continue;
       }
 
-      let rem: Vec3Tuple[] = [tri.a, tri.b, tri.c];
+      // First test whether this triangle actually overlaps the 2D XZ cell before doing
+      // any vertical Y-splits (keeps untouched cliff walls completely unsplit!).
+      let xzOverlapCheck: Vec3Tuple[] = [tri.a, tri.b, tri.c];
+      let fullyOutsideXZ = false;
+      for (let pIdx = 0; pIdx < cell.planes.length; pIdx++) {
+        const { inside } = splitVertsByHalfPlaneXZ(
+          xzOverlapCheck,
+          cell.planes[pIdx]
+        );
+        if (inside.length < 3) {
+          fullyOutsideXZ = true;
+          break;
+        }
+        xzOverlapCheck = inside;
+      }
+      if (fullyOutsideXZ) {
+        next.push(tri);
+        continue;
+      }
+
+      // Isolate the exact vertical band [cell.minY, cell.maxY] so tall cliff skirts
+      // keep 100% of their geometry above cell.maxY and below cell.minY!
+      let bandPolys: Vec3Tuple[][] = [[tri.a, tri.b, tri.c]];
+      const preservedYPolys: Vec3Tuple[][] = [];
+
+      if (tMinY < cell.minY - 1e-4) {
+        const split = splitVertsByYPlane(bandPolys[0], cell.minY);
+        if (split.below.length >= 3) preservedYPolys.push(split.below);
+        bandPolys = split.above.length >= 3 ? [split.above] : [];
+      }
+      if (bandPolys.length > 0 && tMaxY > cell.maxY + 1e-4) {
+        const split = splitVertsByYPlane(bandPolys[0], cell.maxY);
+        if (split.above.length >= 3) preservedYPolys.push(split.above);
+        bandPolys = split.below.length >= 3 ? [split.below] : [];
+      }
+
+      if (bandPolys.length === 0) {
+        next.push(tri);
+        continue;
+      }
+
+      let rem: Vec3Tuple[] = bandPolys[0];
       const outsidePieces: Vec3Tuple[][] = [];
       let fullyOutside = false;
 
@@ -734,33 +842,11 @@ function subtractCutCellsFromTriangles(
       if (fullyOutside) {
         next.push(tri);
       } else {
+        for (let k = 0; k < preservedYPolys.length; k++) {
+          appendConvexPolyAsTris(next, tri, preservedYPolys[k]);
+        }
         for (let k = 0; k < outsidePieces.length; k++) {
-          const poly = outsidePieces[k];
-          const v0 = poly[0];
-          for (let j = 1; j < poly.length - 1; j++) {
-            const v1 = poly[j];
-            const v2 = poly[j + 1];
-            const abx = v1[0] - v0[0];
-            const aby = v1[1] - v0[1];
-            const abz = v1[2] - v0[2];
-            const acx = v2[0] - v0[0];
-            const acy = v2[1] - v0[1];
-            const acz = v2[2] - v0[2];
-            const area2 = detHypot(
-              aby * acz - abz * acy,
-              abz * acx - abx * acz,
-              abx * acy - aby * acx
-            );
-            if (area2 > 1e-7) {
-              next.push({
-                ...tri,
-                a: v0,
-                b: v1,
-                c: v2,
-                normal: computeTriNormal(v0, v1, v2),
-              });
-            }
-          }
+          appendConvexPolyAsTris(next, tri, outsidePieces[k]);
         }
       }
     }
@@ -768,81 +854,6 @@ function subtractCutCellsFromTriangles(
   }
 
   return current;
-}
-
-function subdivideTriForCarving(
-  tri: PhysicsTriangle,
-  maxEdgeLen: number,
-  depth: number,
-  out: PhysicsTriangle[]
-): void {
-  const lab = detHypot(
-    tri.b[0] - tri.a[0],
-    tri.b[1] - tri.a[1],
-    tri.b[2] - tri.a[2]
-  );
-  const lbc = detHypot(
-    tri.c[0] - tri.b[0],
-    tri.c[1] - tri.b[1],
-    tri.c[2] - tri.b[2]
-  );
-  const lca = detHypot(
-    tri.a[0] - tri.c[0],
-    tri.a[1] - tri.c[1],
-    tri.a[2] - tri.c[2]
-  );
-  if (depth <= 0 || Math.max(lab, lbc, lca) <= maxEdgeLen) {
-    out.push(tri);
-    return;
-  }
-  const mid = (p: Vec3Tuple, q: Vec3Tuple): Vec3Tuple => [
-    (p[0] + q[0]) * 0.5,
-    (p[1] + q[1]) * 0.5,
-    (p[2] + q[2]) * 0.5,
-  ];
-  if (lab >= lbc && lab >= lca) {
-    const m = mid(tri.a, tri.b);
-    subdivideTriForCarving(
-      { ...tri, b: m, normal: computeTriNormal(tri.a, m, tri.c) },
-      maxEdgeLen,
-      depth - 1,
-      out
-    );
-    subdivideTriForCarving(
-      { ...tri, a: m, normal: computeTriNormal(m, tri.b, tri.c) },
-      maxEdgeLen,
-      depth - 1,
-      out
-    );
-  } else if (lbc >= lca) {
-    const m = mid(tri.b, tri.c);
-    subdivideTriForCarving(
-      { ...tri, c: m, normal: computeTriNormal(tri.a, tri.b, m) },
-      maxEdgeLen,
-      depth - 1,
-      out
-    );
-    subdivideTriForCarving(
-      { ...tri, b: m, normal: computeTriNormal(tri.a, m, tri.c) },
-      maxEdgeLen,
-      depth - 1,
-      out
-    );
-  } else {
-    const m = mid(tri.c, tri.a);
-    subdivideTriForCarving(
-      { ...tri, a: m, normal: computeTriNormal(m, tri.b, tri.c) },
-      maxEdgeLen,
-      depth - 1,
-      out
-    );
-    subdivideTriForCarving(
-      { ...tri, c: m, normal: computeTriNormal(tri.a, tri.b, m) },
-      maxEdgeLen,
-      depth - 1,
-      out
-    );
-  }
 }
 
 export interface PondOpeningSpec {
@@ -909,37 +920,10 @@ export function carveTerrainForWaterAndSunkenShapes(
     });
   }
 
-  // Exact convex corridor cells for slicing rough island top surfaces & cliff edges cleanly
+  // Exact convex corridor cells for slicing rough island top surfaces, cliff skirts & cliff rims cleanly
   const riverTopCutCells: ConvexCutCell2D[] = [];
+  const riverSkirtCutCells: ConvexCutCell2D[] = [];
   const riverRimCutCells: ConvexCutCell2D[] = [];
-
-  interface RiverSkirtSeg {
-    ax: number;
-    ay: number;
-    az: number;
-    bx: number;
-    by: number;
-    bz: number;
-    wA: number;
-    wB: number;
-    isWaterfall: boolean;
-    flowX: number;
-    flowZ: number;
-    highX: number;
-    highY: number;
-    highZ: number;
-    lowY: number;
-    segRun: number;
-  }
-
-  const riverSpecs: Array<{
-    segs: RiverSkirtSeg[];
-    depth: number;
-    minX: number;
-    maxX: number;
-    minZ: number;
-    maxZ: number;
-  }> = [];
 
   for (const sp of hole.splines) {
     if (sp.profile !== 'river') continue;
@@ -952,20 +936,16 @@ export function carveTerrainForWaterAndSunkenShapes(
       isIce,
       Math.max(0, sp.flowSpeed ?? 1.0)
     );
-    const segs: RiverSkirtSeg[] = [];
-    let minX = Infinity;
-    let maxX = -Infinity;
-    let minZ = Infinity;
-    let maxZ = -Infinity;
 
-    for (let i = 0; i < frames.length; i++) {
-      const f = frames[i];
-      const pad = f.width * 0.5 + RIVER_BANK_WIDTH + 2.4;
-      if (f.pos[0] - pad < minX) minX = f.pos[0] - pad;
-      if (f.pos[0] + pad > maxX) maxX = f.pos[0] + pad;
-      if (f.pos[2] - pad < minZ) minZ = f.pos[2] - pad;
-      if (f.pos[2] + pad > maxZ) maxZ = f.pos[2] + pad;
-    }
+    // Strictly interior waterfall vertices (both adjacent segments are waterfalls) keep
+    // a tight chute cut `hw + 0.14` so upper cliff corners beside the waterfall stay intact
+    // while matching `buildWatertightWaterfallGorge`'s outer cliff rim at 0.000 mm!
+    const topCutHalfW = (idx: number): number => {
+      const hw = frames[idx].width * 0.5;
+      const prevWf = idx > 0 && flowProfile[idx - 1].isWaterfall;
+      const nextWf = idx < frames.length - 1 && flowProfile[idx].isWaterfall;
+      return prevWf && nextWf ? hw + 0.14 : hw + RIVER_BANK_WIDTH;
+    };
 
     for (let i = 0; i < frames.length - 1; i++) {
       const a = frames[i];
@@ -980,13 +960,11 @@ export function carveTerrainForWaterAndSunkenShapes(
       const hLen = segRun > 1e-5 ? segRun : 1;
       const flowX = (dx / hLen) * flowSign;
       const flowZ = (dz / hLen) * flowSign;
-      const high = dy <= 0 ? a.pos : b.pos;
-      const low = dy <= 0 ? b.pos : a.pos;
 
-      // Exact river corridor quad split into 2 guaranteed-convex triangles matching
-      // `±(hw + RIVER_BANK_WIDTH)` so angled grass banks mate with 0.000 mm seams!
-      const ow0 = a.width * 0.5 + RIVER_BANK_WIDTH;
-      const ow1 = b.width * 0.5 + RIVER_BANK_WIDTH;
+      // 1. Exact river corridor quad matching flat banks `±(hw + RIVER_BANK_WIDTH)` and
+      //    tapering tightly to `±(hw + 0.14)` through the waterfall chute!
+      const ow0 = topCutHalfW(i);
+      const ow1 = topCutHalfW(i + 1);
       const l0: [number, number] = [
         a.pos[0] - a.right[0] * ow0,
         a.pos[2] - a.right[1] * ow0,
@@ -1012,9 +990,97 @@ export function carveTerrainForWaterAndSunkenShapes(
       if (c1) riverTopCutCells.push(c1);
       if (c2) riverTopCutCells.push(c2);
 
-      // Slightly wider rim cut for dark cliff-edge outlines
-      const rw0 = ow0 + 0.1;
-      const rw1 = ow1 + 0.1;
+      // 2. Exact 3D-prism cliff-skirt cut:
+      //    (a) Full-depth water-channel cut strictly within `±(hw + 0.05)` for the segment's
+      //        own local elevation range `[segMinY - depth, segMaxY + 0.24]`!
+      const sw0 = a.width * 0.5 + 0.05;
+      const sw1 = b.width * 0.5 + 0.05;
+      const sl0: [number, number] = [
+        a.pos[0] - a.right[0] * sw0,
+        a.pos[2] - a.right[1] * sw0,
+      ];
+      const sr0: [number, number] = [
+        a.pos[0] + a.right[0] * sw0,
+        a.pos[2] + a.right[1] * sw0,
+      ];
+      const sl1: [number, number] = [
+        b.pos[0] - b.right[0] * sw1,
+        b.pos[2] - b.right[1] * sw1,
+      ];
+      const sr1: [number, number] = [
+        b.pos[0] + b.right[0] * sw1,
+        b.pos[2] + b.right[1] * sw1,
+      ];
+      const segLowY = Math.min(a.pos[1], b.pos[1]);
+      const segHighY = Math.max(a.pos[1], b.pos[1]);
+      const skMinY = segLowY - depth - 0.08;
+      const skMaxY = segHighY + 0.24;
+      const s1 = buildConvexTriCutCell2D(sl0, sr0, sr1, skMinY, skMaxY);
+      const s2 = buildConvexTriCutCell2D(sl0, sr1, sl1, skMinY, skMaxY);
+      if (s1) riverSkirtCutCells.push(s1);
+      if (s2) riverSkirtCutCells.push(s2);
+
+      // (b) Above-water bank-lip notch: trims any thin brown cliff rim fin poking above
+      //     the angled upper/lower riverbank or waterfall crest WITHOUT touching a single
+      //     triangle of solid cliff wall below `segLowY`!
+      const isCrestTransition =
+        isWaterfall &&
+        ((i > 0 && !flowProfile[i - 1].isWaterfall && a.pos[1] > b.pos[1]) ||
+          (i < frames.length - 2 &&
+            !flowProfile[i + 1].isWaterfall &&
+            b.pos[1] > a.pos[1]));
+      if (!isWaterfall || isCrestTransition) {
+        const notchMinY = segLowY + 0.01;
+        const notchMaxY = segHighY + 0.72;
+        const n1 = buildConvexTriCutCell2D(l0, r0, r1, notchMinY, notchMaxY);
+        const n2 = buildConvexTriCutCell2D(l0, r1, l1, notchMinY, notchMaxY);
+        if (n1) riverSkirtCutCells.push(n1);
+        if (n2) riverSkirtCutCells.push(n2);
+      }
+
+      if (isWaterfall) {
+        // (c) Tight per-segment forward flare clearance strictly within `±(hw + 0.05)` and
+        //     strictly at THIS segment's local height `[segLowY - depth, segHighY + 0.22]`!
+        const lowFrame = dy <= 0 ? b : a;
+        const lowW = lowFrame.width * 0.5 + 0.05;
+        const ext = 0.85;
+        const fl0: [number, number] = [
+          lowFrame.pos[0] - lowFrame.right[0] * lowW,
+          lowFrame.pos[2] - lowFrame.right[1] * lowW,
+        ];
+        const fr0: [number, number] = [
+          lowFrame.pos[0] + lowFrame.right[0] * lowW,
+          lowFrame.pos[2] + lowFrame.right[1] * lowW,
+        ];
+        const fl1: [number, number] = [
+          fl0[0] + flowX * ext,
+          fl0[1] + flowZ * ext,
+        ];
+        const fr1: [number, number] = [
+          fr0[0] + flowX * ext,
+          fr0[1] + flowZ * ext,
+        ];
+        const f1 = buildConvexTriCutCell2D(
+          fl0,
+          fr0,
+          fr1,
+          segLowY - depth - 0.08,
+          segHighY + 0.22
+        );
+        const f2 = buildConvexTriCutCell2D(
+          fl0,
+          fr1,
+          fl1,
+          segLowY - depth - 0.08,
+          segHighY + 0.22
+        );
+        if (f1) riverSkirtCutCells.push(f1);
+        if (f2) riverSkirtCutCells.push(f2);
+      }
+
+      // 3. Slightly wider rim cut for dark cliff-edge outlines
+      const rw0 = ow0 + 0.08;
+      const rw1 = ow1 + 0.08;
       const rl0: [number, number] = [
         a.pos[0] - a.right[0] * rw0,
         a.pos[2] - a.right[1] * rw0,
@@ -1035,33 +1101,12 @@ export function carveTerrainForWaterAndSunkenShapes(
       const rc2 = buildConvexTriCutCell2D(rl0, rr1, rl1, minY - 0.2, maxY + 0.2);
       if (rc1) riverRimCutCells.push(rc1);
       if (rc2) riverRimCutCells.push(rc2);
-
-      segs.push({
-        ax: a.pos[0],
-        ay: a.pos[1],
-        az: a.pos[2],
-        bx: b.pos[0],
-        by: b.pos[1],
-        bz: b.pos[2],
-        wA: a.width,
-        wB: b.width,
-        isWaterfall,
-        flowX,
-        flowZ,
-        highX: high[0],
-        highY: high[1],
-        highZ: high[2],
-        lowY: low[1],
-        segRun,
-      });
     }
-
-    riverSpecs.push({ segs, depth, minX, maxX, minZ, maxZ });
   }
 
   if (
     pondSpecs.length === 0 &&
-    riverSpecs.length === 0 &&
+    riverTopCutCells.length === 0 &&
     sunkenGreenPerimeters.length === 0
   ) {
     return;
@@ -1104,80 +1149,6 @@ export function carveTerrainForWaterAndSunkenShapes(
     return [x, y, z];
   };
 
-  const shouldCutCliffSkirt = (
-    cx: number,
-    cy: number,
-    cz: number
-  ): boolean => {
-    for (const riv of riverSpecs) {
-      if (cx < riv.minX || cx > riv.maxX || cz < riv.minZ || cz > riv.maxZ) {
-        continue;
-      }
-      for (let i = 0; i < riv.segs.length; i++) {
-        const seg = riv.segs[i];
-        if (seg.isWaterfall) {
-          const rx = cx - seg.highX;
-          const rz = cz - seg.highZ;
-          const along = rx * seg.flowX + rz * seg.flowZ;
-          const lat = Math.abs(-rx * seg.flowZ + rz * seg.flowX);
-          // Match exact waterfall width so the island's brown cliff walls stay snug
-          // right up against the waterfall's angled side gorge cheeks (zero side cavities!)
-          const hw = Math.max(seg.wA, seg.wB) * 0.5 + 0.14;
-          const maxForward = seg.segRun + 2.2;
-          if (
-            lat <= hw &&
-            along >= -0.25 &&
-            along <= maxForward &&
-            cy >= seg.lowY - riv.depth - 0.12 &&
-            cy <= seg.highY + 0.55
-          ) {
-            return true;
-          }
-        } else {
-          const { dist, t, rawT } = distToSegmentXZ(
-            cx,
-            cz,
-            seg.ax,
-            seg.az,
-            seg.bx,
-            seg.bz
-          );
-          const hw = (seg.wA + (seg.wB - seg.wA) * t) * 0.5 + RIVER_BANK_WIDTH * 0.55;
-          const wy = seg.ay + (seg.by - seg.ay) * t;
-          const bedY = wy - riv.depth;
-          if (
-            rawT >= -0.15 &&
-            rawT <= 1.15 &&
-            dist <= hw &&
-            cy >= bedY - 0.1 &&
-            cy <= wy + 0.85
-          ) {
-            return true;
-          }
-        }
-      }
-    }
-    return false;
-  };
-
-  const triOverlapsAnyRiver = (tri: PhysicsTriangle): boolean => {
-    const tMinX = Math.min(tri.a[0], tri.b[0], tri.c[0]);
-    const tMaxX = Math.max(tri.a[0], tri.b[0], tri.c[0]);
-    const tMinZ = Math.min(tri.a[2], tri.b[2], tri.c[2]);
-    const tMaxZ = Math.max(tri.a[2], tri.b[2], tri.c[2]);
-    for (const riv of riverSpecs) {
-      if (
-        tMaxX >= riv.minX &&
-        tMinX <= riv.maxX &&
-        tMaxZ >= riv.minZ &&
-        tMinZ <= riv.maxZ
-      ) {
-        return true;
-      }
-    }
-    return false;
-  };
-
   for (const poly of hole.polygons) {
     if (poly.surface !== 'rough') continue;
     let tris = ownerTriangles.get(poly.id);
@@ -1198,30 +1169,15 @@ export function carveTerrainForWaterAndSunkenShapes(
       }
     }
 
-    // Cut island / cliff-mesa side walls across rivers & waterfalls
-    if (ownerSkirts && riverSpecs.length > 0) {
+    // EXACT corridor subtraction on island / cliff-mesa side walls across rivers & waterfalls!
+    // Keeps adjacent cliff walls 100% intact right up to the waterfall edges with zero jagged holes!
+    if (ownerSkirts && riverSkirtCutCells.length > 0) {
       const skirts = ownerSkirts.get(poly.id);
       if (skirts && skirts.length > 0) {
-        const nextSkirts: PhysicsTriangle[] = [];
-        for (let i = 0; i < skirts.length; i++) {
-          const tri = skirts[i];
-          if (!triOverlapsAnyRiver(tri)) {
-            nextSkirts.push(tri);
-            continue;
-          }
-          const sub: PhysicsTriangle[] = [];
-          subdivideTriForCarving(tri, 0.36, 4, sub);
-          for (let k = 0; k < sub.length; k++) {
-            const st = sub[k];
-            const cx = (st.a[0] + st.b[0] + st.c[0]) / 3;
-            const cy = (st.a[1] + st.b[1] + st.c[1]) / 3;
-            const cz = (st.a[2] + st.b[2] + st.c[2]) / 3;
-            if (!shouldCutCliffSkirt(cx, cy, cz)) {
-              nextSkirts.push(st);
-            }
-          }
-        }
-        ownerSkirts.set(poly.id, nextSkirts);
+        ownerSkirts.set(
+          poly.id,
+          subtractCutCellsFromTriangles(skirts, riverSkirtCutCells)
+        );
       }
     }
 
@@ -1649,145 +1605,12 @@ export function buildRiverSplineGeometry(
         );
       }
 
-      // Recessed dark brown cliff rock behind the waterfall curtain + smooth angled
-      // side cliff-rock gorge walls connecting strictly to the LEFT & RIGHT cliff faces
-      // (zero static blocky foam rectangles, zero vertical green turf strips, zero front land,
-      //  and deep side-box backing so side views never see into a hollow cliff interior!)
-      const wfNorm = computeTriNormal(s0.lWater, s0.rWater, s1.rWater);
-      const backDepth = Math.min(0.45, Math.max(0.28, depth * 0.85));
-      const deepBack = backDepth + 0.95;
-      const sideFlange = RIVER_BANK_WIDTH + 0.35;
-
-      const bl0: Vec3Tuple = [
-        s0.lWater[0] - wfNorm[0] * backDepth,
-        s0.lWater[1] - 0.04,
-        s0.lWater[2] - wfNorm[2] * backDepth,
-      ];
-      const br0: Vec3Tuple = [
-        s0.rWater[0] - wfNorm[0] * backDepth,
-        s0.rWater[1] - 0.04,
-        s0.rWater[2] - wfNorm[2] * backDepth,
-      ];
-      const bl1: Vec3Tuple = [
-        s1.lWater[0] - wfNorm[0] * backDepth,
-        s1.lWater[1] - 0.04,
-        s1.lWater[2] - wfNorm[2] * backDepth,
-      ];
-      const br1: Vec3Tuple = [
-        s1.rWater[0] - wfNorm[0] * backDepth,
-        s1.rWater[1] - 0.04,
-        s1.rWater[2] - wfNorm[2] * backDepth,
-      ];
-
-      // Solid recessed rock cliff face directly behind the falling water curtain
-      pushQuad(outSkirtTriangles, bl0, br0, br1, bl1, 'oob', {
-        offCourse: true,
-      });
-
-      // Smoothly clamp waterfall side cheek Y to water elevation (never jumping abruptly
-      // between upper-mesa & lower-island tiers mid-waterfall!)
-      const clampCheekY = (waterY: number, gY: number | null): number => {
-        if (gY !== null && Math.abs(gY - waterY) <= 0.42) {
-          return gY;
-        }
-        return waterY + 0.05;
-      };
-
-      const lY0 = clampCheekY(s0.lWater[1], s0.lGroundY);
-      const lY1 = clampCheekY(s1.lWater[1], s1.lGroundY);
-      const rY0 = clampCheekY(s0.rWater[1], s0.rGroundY);
-      const rY1 = clampCheekY(s1.rWater[1], s1.rGroundY);
-
-      const lOuter0: Vec3Tuple = [
-        s0.lWater[0] - f0.right[0] * sideFlange - wfNorm[0] * 0.1,
-        lY0,
-        s0.lWater[2] - f0.right[1] * sideFlange - wfNorm[2] * 0.1,
-      ];
-      const lOuter1: Vec3Tuple = [
-        s1.lWater[0] - f1.right[0] * sideFlange - wfNorm[0] * 0.1,
-        lY1,
-        s1.lWater[2] - f1.right[1] * sideFlange - wfNorm[2] * 0.1,
-      ];
-      const rOuter0: Vec3Tuple = [
-        s0.rWater[0] + f0.right[0] * sideFlange - wfNorm[0] * 0.1,
-        rY0,
-        s0.rWater[2] + f0.right[1] * sideFlange - wfNorm[2] * 0.1,
-      ];
-      const rOuter1: Vec3Tuple = [
-        s1.rWater[0] + f1.right[0] * sideFlange - wfNorm[0] * 0.1,
-        rY1,
-        s1.rWater[2] + f1.right[1] * sideFlange - wfNorm[2] * 0.1,
-      ];
-
-      // Deep back-tucked rock anchors extending well inside the cliff body on left & right
-      // so viewing the waterfall from any side angle is 100% solid rock (zero hollow gaps!)
-      const lDeep0: Vec3Tuple = [
-        s0.lWater[0] - f0.right[0] * sideFlange - wfNorm[0] * deepBack,
-        lY0,
-        s0.lWater[2] - f0.right[1] * sideFlange - wfNorm[2] * deepBack,
-      ];
-      const lDeep1: Vec3Tuple = [
-        s1.lWater[0] - f1.right[0] * sideFlange - wfNorm[0] * deepBack,
-        lY1,
-        s1.lWater[2] - f1.right[1] * sideFlange - wfNorm[2] * deepBack,
-      ];
-      const rDeep0: Vec3Tuple = [
-        s0.rWater[0] + f0.right[0] * sideFlange - wfNorm[0] * deepBack,
-        rY0,
-        s0.rWater[2] + f0.right[1] * sideFlange - wfNorm[2] * deepBack,
-      ];
-      const rDeep1: Vec3Tuple = [
-        s1.rWater[0] + f1.right[0] * sideFlange - wfNorm[0] * deepBack,
-        rY1,
-        s1.rWater[2] + f1.right[1] * sideFlange - wfNorm[2] * deepBack,
-      ];
-
-      // Inner gorge cheeks framing the falling water cleanly on left & right
-      pushQuad(outSkirtTriangles, lOuter0, bl0, bl1, lOuter1, 'oob', {
-        offCourse: true,
-      });
-      pushQuad(outSkirtTriangles, br0, rOuter0, rOuter1, br1, 'oob', {
-        offCourse: true,
-      });
-      // Solid side-return rock walls connecting cheeks deep back into the island cliff body,
-      // plus vertical cliff-face enclosure down to the lower ground/waterfall base so side
-      // views under an overhanging waterfall lip never peek into a hollow cliff cavity!
-      pushQuad(outSkirtTriangles, lDeep0, lOuter0, lOuter1, lDeep1, 'oob', {
-        offCourse: true,
-      });
-      pushQuad(outSkirtTriangles, rOuter0, rDeep0, rDeep1, rOuter1, 'oob', {
-        offCourse: true,
-      });
-      const cliffFootY = Math.min(s0.lWater[1], s1.lWater[1]) - depth - 0.95;
-      pushQuad(
-        outSkirtTriangles,
-        lOuter0,
-        lOuter1,
-        [lOuter1[0], cliffFootY, lOuter1[2]],
-        [lOuter0[0], cliffFootY, lOuter0[2]],
-        'oob',
-        { offCourse: true }
-      );
-      pushQuad(
-        outSkirtTriangles,
-        rOuter1,
-        rOuter0,
-        [rOuter0[0], cliffFootY, rOuter0[2]],
-        [rOuter1[0], cliffFootY, rOuter1[2]],
-        'oob',
-        { offCourse: true }
-      );
-      pushQuad(
-        outSkirtTriangles,
-        bl0,
-        br0,
-        [br0[0], cliffFootY, br0[2]],
-        [bl0[0], cliffFootY, bl0[2]],
-        'oob',
-        { offCourse: true }
-      );
+      // Track waterfall bounds for mist & positional audio; the actual watertight
+      // craggy cliff rock gorge behind & flanking the waterfall is built in a single
+      // shared-vertex pass right after this loop so adjacent rows NEVER separate into slits!
     } else {
       flushWaterfall();
+
       if (isFlowing && fp.flowSpeed > 0.35) {
         distSinceAudio += segRun;
         if (distSinceAudio >= 3.2) {
@@ -1988,6 +1811,497 @@ export function buildRiverSplineGeometry(
   }
 
   flushWaterfall();
+
+  // Build watertight, shared-vertex, craggy sculpted cliff-rock gorges for EVERY contiguous
+  // waterfall span! Every adjacent row & column shares exact vertices (ZERO Venetian-blind slits!),
+  // matches the exact top-surface cut polyline at 0.000 mm, hugs upper cliff rims cleanly with
+  // zero gaps into hollow cliff interiors, and guarantees zero rock ever clips in front of water!
+  const buildWatertightWaterfallGorge = (wfStartSeg: number, wfEndSeg: number) => {
+    const startIdx = wfStartSeg;
+    const endIdx = wfEndSeg + 1;
+    const rawSpan = endIdx - startIdx + 1;
+    if (rawSpan < 2) return;
+
+    // Follow all waterfall curve frames closely (up to 10 rows, ALWAYS keeping startIdx,
+    // startIdx+1, endIdx-1, endIdx!) so concave transitions at the waterfall base NEVER
+    // form straight chords that bow forward in front of the falling water sheet!
+    const rowSet = new Set<number>();
+    rowSet.add(startIdx);
+    rowSet.add(endIdx);
+    if (rawSpan >= 3) {
+      rowSet.add(startIdx + 1);
+      rowSet.add(endIdx - 1);
+    }
+    const targetRows = Math.min(rawSpan, Math.max(6, Math.min(10, rawSpan)));
+    for (let k = 0; k < targetRows; k++) {
+      rowSet.add(
+        startIdx + Math.round((k / (targetRows - 1)) * (endIdx - startIdx))
+      );
+    }
+    const rowIndices = Array.from(rowSet).sort((a, b) => a - b);
+    const rowCount = rowIndices.length;
+    if (rowCount < 2) return;
+
+    const fStart = frames[startIdx];
+    const fEnd = frames[endIdx];
+    const descending = fEnd.pos[1] <= fStart.pos[1];
+    const rawFx = descending
+      ? fEnd.pos[0] - fStart.pos[0]
+      : fStart.pos[0] - fEnd.pos[0];
+    const rawFz = descending
+      ? fEnd.pos[2] - fStart.pos[2]
+      : fStart.pos[2] - fEnd.pos[2];
+    const fLen = detHypot(rawFx, rawFz) || 1;
+    const wfFlowX = rawFx / fLen;
+    const wfFlowZ = rawFz / fLen;
+
+    const minWaterY = Math.min(fStart.pos[1], fEnd.pos[1]);
+    const cliffFootY = Math.min(minWaterY - depth - 0.9, fallbackFloorY + 0.1);
+    const baseRecess = Math.min(0.54, Math.max(0.36, depth * 0.92));
+
+    // Smooth continuous per-row outward water-surface normal
+    const rowNorms: Vec3Tuple[] = new Array(rowCount);
+    for (let r = 0; r < rowCount; r++) {
+      const idx = rowIndices[r];
+      const pPrev = frames[Math.max(0, idx - 1)].pos;
+      const pNext = frames[Math.min(m - 1, idx + 1)].pos;
+      const tx = pNext[0] - pPrev[0];
+      const ty = pNext[1] - pPrev[1];
+      const tz = pNext[2] - pPrev[2];
+      const rx = frames[idx].right[0];
+      const rz = frames[idx].right[1];
+      let nx = -rz * ty;
+      let ny = rz * tx - rx * tz;
+      let nz = rx * ty;
+      const nLen = detHypot(nx, ny, nz) || 1;
+      nx /= nLen;
+      ny /= nLen;
+      nz /= nLen;
+      if (nx * wfFlowX + nz * wfFlowZ < -0.1 && ny < 0.2) {
+        nx = -nx;
+        ny = -ny;
+        nz = -nz;
+      } else if (ny < 0) {
+        nx = -nx;
+        ny = -ny;
+        nz = -nz;
+      }
+      rowNorms[r] = [nx, ny, nz];
+    }
+
+    // 6-column shared-vertex craggy cliff-face mesh:
+    // col 0 / 5: Exact cliff rim matching the top-surface cut polyline `±(hw + 0.14)`
+    //            (rising to intact upper-cliff lawn height wherever upper land exists!)
+    // col 1 / 4: Craggy wet rock cheeks strictly behind the left/right edges of falling water
+    // col 2 / 3: Irregular, stratified natural cliff rock face strictly behind the water
+    const cols = 6;
+    const grid: Vec3Tuple[][] = new Array(rowCount);
+    const leftWing: Vec3Tuple[] = new Array(rowCount);
+    const rightWing: Vec3Tuple[] = new Array(rowCount);
+    const leftDeep: Vec3Tuple[] = new Array(rowCount);
+    const rightDeep: Vec3Tuple[] = new Array(rowCount);
+    const leftSkirtFoot: Vec3Tuple[] = new Array(rowCount);
+    const rightSkirtFoot: Vec3Tuple[] = new Array(rowCount);
+    const leftHasHigh: boolean[] = new Array(rowCount);
+    const rightHasHigh: boolean[] = new Array(rowCount);
+
+    const highIdx = descending ? startIdx : endIdx;
+    const lowIdx = descending ? endIdx : startIdx;
+    const sHigh = samples[highIdx];
+    const sLow = samples[lowIdx];
+    const lHighY = sHigh.lGroundY ?? sHigh.lWater[1] + 0.08;
+    const rHighY = sHigh.rGroundY ?? sHigh.rWater[1] + 0.08;
+    const lLowY = sLow.lGroundY ?? sLow.lWater[1] + 0.04;
+    const rLowY = sLow.rGroundY ?? sLow.rWater[1] + 0.04;
+
+    const enforceBehindWater = (
+      pt: Vec3Tuple,
+      idx: number,
+      nrm: Vec3Tuple,
+      minClearance: number
+    ): Vec3Tuple => {
+      let px = pt[0];
+      let py = pt[1];
+      let pz = pt[2];
+      // Check against the current frame AND its immediate neighbors so concave waterfall
+      // curves NEVER allow a rock vertex or chord to poke through the water curtain!
+      const checkStart = Math.max(startIdx, idx - 1);
+      const checkEnd = Math.min(endIdx, idx + 1);
+      for (let k = checkStart; k <= checkEnd; k++) {
+        const wf = frames[k];
+        const signedDist =
+          (px - wf.pos[0]) * nrm[0] +
+          (py - wf.pos[1]) * nrm[1] +
+          (pz - wf.pos[2]) * nrm[2];
+        if (signedDist > -minClearance) {
+          const push = signedDist + minClearance;
+          px -= nrm[0] * push;
+          py -= nrm[1] * push;
+          pz -= nrm[2] * push;
+        }
+      }
+      return [px, py, pz];
+    };
+
+    for (let r = 0; r < rowCount; r++) {
+      const idx = rowIndices[r];
+      const f = frames[idx];
+      const s = samples[idx];
+      const nrm = rowNorms[r];
+      const hw = f.width * 0.5;
+      const isEndpoint = r === 0 || r === rowCount - 1;
+
+      const hSpan = Math.max(0.1, Math.abs(fStart.pos[1] - fEnd.pos[1]));
+      const topY = Math.max(fStart.pos[1], fEnd.pos[1]);
+      const vDown = Math.max(0, Math.min(1, (topY - f.pos[1]) / hSpan));
+
+      const row: Vec3Tuple[] = new Array(cols);
+
+      if (isEndpoint) {
+        // EXACT 0.000 mm vertex weld to adjacent flat river segment's banks & riverbed!
+        const lLipY = s.lGroundY !== null ? s.lOuterY : s.lWater[1] + 0.02;
+        const rLipY = s.rGroundY !== null ? s.rOuterY : s.rWater[1] + 0.02;
+        const lMid: Vec3Tuple = [
+          s.lWater[0] + (s.lOuterXZ[0] - s.lWater[0]) * 0.26,
+          s.lWater[1] - 0.015 + (lLipY - (s.lWater[1] - 0.015)) * 0.26,
+          s.lWater[2] + (s.lOuterXZ[1] - s.lWater[2]) * 0.26,
+        ];
+        const rMid: Vec3Tuple = [
+          s.rWater[0] + (s.rOuterXZ[0] - s.rWater[0]) * 0.26,
+          s.rWater[1] - 0.015 + (rLipY - (s.rWater[1] - 0.015)) * 0.26,
+          s.rWater[2] + (s.rOuterXZ[1] - s.rWater[2]) * 0.26,
+        ];
+        row[0] = [s.lOuterXZ[0], lLipY, s.lOuterXZ[1]];
+        row[1] = [
+          s.lWater[0] * 0.6 + lMid[0] * 0.4,
+          s.lWater[1] - 0.05,
+          s.lWater[2] * 0.6 + lMid[2] * 0.4,
+        ];
+        row[2] = [
+          s.lBed[0] + (s.rBed[0] - s.lBed[0]) * 0.24,
+          s.lBed[1],
+          s.lBed[2] + (s.rBed[2] - s.lBed[2]) * 0.24,
+        ];
+        row[3] = [
+          s.lBed[0] + (s.rBed[0] - s.lBed[0]) * 0.76,
+          s.rBed[1],
+          s.lBed[2] + (s.rBed[2] - s.lBed[2]) * 0.76,
+        ];
+        row[4] = [
+          s.rWater[0] * 0.6 + rMid[0] * 0.4,
+          s.rWater[1] - 0.05,
+          s.rWater[2] * 0.6 + rMid[2] * 0.4,
+        ];
+        row[5] = [s.rOuterXZ[0], rLipY, s.rOuterXZ[1]];
+        leftHasHigh[r] = idx === highIdx && s.lGroundY !== null;
+        rightHasHigh[r] = idx === highIdx && s.rGroundY !== null;
+      } else {
+        const uCoords = [-1.0, -0.5, -0.17, 0.17, 0.5, 1.0];
+        const rimW = hw + 0.14;
+
+        for (let c = 0; c < cols; c++) {
+          const isOuter = c === 0 || c === 5;
+          const isEdge = c === 1 || c === 4;
+          // Coarse organic spatial noise so adjacent rows form bold natural rock strata
+          // instead of uniform striped ladder bands!
+          const strataBlockY = Math.round(f.pos[1] * 2.4) * 0.42;
+          const seedA = detHash(
+            f.pos[0] * 1.3 + c * 4.7,
+            strataBlockY * 2.9 + c * 1.1,
+            f.pos[2] * 1.4 - c * 3.1
+          );
+          const seedB = detHash(
+            f.pos[2] * 2.3 - c * 2.9,
+            f.pos[1] * 1.8 + c * 1.7,
+            f.pos[0] * 2.1
+          );
+          const seedC = detHash(
+            c * 7.3 + Math.floor(r * 0.5) * 5.1,
+            f.pos[1] * 2.2,
+            f.pos[0] + f.pos[2]
+          );
+
+          if (isOuter) {
+            const sign = c === 0 ? -1 : 1;
+            const highY = sign < 0 ? lHighY : rHighY;
+            const lowY = sign < 0 ? lLowY : rLowY;
+            const rimX = f.pos[0] + f.right[0] * sign * rimW;
+            const rimZ = f.pos[2] + f.right[1] * sign * rimW;
+
+            // Check if the upper island/cliff top STILL exists right beside this row!
+            // If yes, lock the waterfall's cliff rim straight up to that intact upper cliff
+            // edge -> ZERO see-through gap into the hollow cliff interior!
+            const probeX = f.pos[0] + f.right[0] * sign * (rimW + 0.18);
+            const probeZ = f.pos[2] + f.right[1] * sign * (rimW + 0.18);
+            const gHigh =
+              sampleGroundY(rimX, rimZ, highY, -0.45, 0.45) ??
+              sampleGroundY(probeX, probeZ, highY, -0.45, 0.45);
+            if (sign < 0) leftHasHigh[r] = gHigh !== null;
+            else rightHasHigh[r] = gHigh !== null;
+
+            let targetY: number;
+            if (gHigh !== null) {
+              targetY = gHigh - 0.004;
+            } else {
+              const smoothV = vDown * vDown * (3 - 2 * vDown);
+              targetY =
+                highY +
+                (lowY - highY) * smoothV +
+                (seedC - 0.5) * 0.16;
+              targetY = Math.max(f.pos[1] - 0.08, Math.min(highY - 0.02, targetY));
+            }
+            row[c] = [rimX, targetY, rimZ];
+          } else if (isEdge) {
+            const sign = c === 1 ? -1 : 1;
+            // Craggy wet rock cheek hugging the falling water edge (strictly behind water!)
+            const edgeRecess = 0.24 + seedA * 0.22;
+            const edgeLat = hw + 0.05 + seedB * 0.08;
+            const rawEdge: Vec3Tuple = [
+              f.pos[0] + f.right[0] * sign * edgeLat - nrm[0] * edgeRecess,
+              f.pos[1] - nrm[1] * edgeRecess + (seedC - 0.5) * 0.08,
+              f.pos[2] + f.right[1] * sign * edgeLat - nrm[2] * edgeRecess,
+            ];
+            row[c] = enforceBehindWater(rawEdge, idx, nrm, 0.2);
+          } else {
+            // Bold, irregular, natural craggy cliff rock face behind the falling water!
+            const ledgeWave = Math.abs(
+              detSin(f.pos[1] * 3.1 + c * 2.4 + f.pos[0] * 0.9)
+            );
+            const overhang = detSin(f.pos[1] * 5.2 - c * 1.9 + seedB * 2.0);
+            const cragDepth =
+              baseRecess * (0.68 + 0.65 * seedA + 0.48 * ledgeWave) +
+              Math.max(0, overhang) * 0.14;
+            const lat = uCoords[c] * f.width + (seedB - 0.5) * 0.34;
+            const vertJitter = (seedC - 0.5) * 0.14;
+            const rawRock: Vec3Tuple = [
+              f.pos[0] + f.right[0] * lat - nrm[0] * cragDepth,
+              f.pos[1] - nrm[1] * cragDepth + vertJitter,
+              f.pos[2] + f.right[1] * lat - nrm[2] * cragDepth,
+            ];
+            row[c] = enforceBehindWater(rawRock, idx, nrm, 0.24);
+          }
+        }
+      }
+
+      grid[r] = row;
+
+      // Watertight outer cliff wings extending laterally into the adjacent intact cliff walls
+      // (tucked 4 cm under intact upper grass so ZERO Z-fighting and ZERO gaps, and tapering
+      // cleanly back into the cliff profile near the waterfall base so no boxy shelf juts out!)
+      const lWingDrop = leftHasHigh[r] ? 0.04 : 0.12;
+      const rWingDrop = rightHasHigh[r] ? 0.04 : 0.12;
+      const lWingW = leftHasHigh[r] ? 0.82 : 0.24 + (1 - vDown) * 0.34;
+      const rWingW = rightHasHigh[r] ? 0.82 : 0.24 + (1 - vDown) * 0.34;
+      const wingBack = leftHasHigh[r] || rightHasHigh[r] ? 0.25 : 0.42;
+      leftWing[r] = [
+        row[0][0] - f.right[0] * lWingW - wfFlowX * wingBack,
+        row[0][1] - lWingDrop,
+        row[0][2] - f.right[1] * lWingW - wfFlowZ * wingBack,
+      ];
+      rightWing[r] = [
+        row[5][0] + f.right[0] * rWingW - wfFlowX * wingBack,
+        row[5][1] - rWingDrop,
+        row[5][2] + f.right[1] * rWingW - wfFlowZ * wingBack,
+      ];
+
+      // Deep cliff-return walls tucked 1.8 m back inside the cliff body on left & right
+      const backDist = 1.8;
+      leftDeep[r] = [
+        leftWing[r][0] - wfFlowX * backDist,
+        leftWing[r][1],
+        leftWing[r][2] - wfFlowZ * backDist,
+      ];
+      rightDeep[r] = [
+        rightWing[r][0] - wfFlowX * backDist,
+        rightWing[r][1],
+        rightWing[r][2] - wfFlowZ * backDist,
+      ];
+
+      // Flared cliff foot grounding both gorge flanks solidly into the island base
+      leftSkirtFoot[r] = [
+        leftWing[r][0] - f.right[0] * 0.28 - wfFlowX * 0.28,
+        cliffFootY,
+        leftWing[r][2] - f.right[1] * 0.28 - wfFlowZ * 0.28,
+      ];
+      rightSkirtFoot[r] = [
+        rightWing[r][0] + f.right[0] * 0.28 - wfFlowX * 0.28,
+        cliffFootY,
+        rightWing[r][2] + f.right[1] * 0.28 - wfFlowZ * 0.28,
+      ];
+    }
+
+    // Emit watertight shared-vertex craggy cliff rock face & gorge walls
+    for (let r = 0; r < rowCount - 1; r++) {
+      const rowA = grid[r];
+      const rowB = grid[r + 1];
+      for (let c = 0; c < cols - 1; c++) {
+        const p00 = rowA[c];
+        const p10 = rowA[c + 1];
+        const p11 = rowB[c + 1];
+        const p01 = rowB[c];
+        // Irregular diagonal split pattern so flat-shaded rock triangles look like natural cliff facets
+        const diagFlip =
+          detHash(p00[0] + c * 3.1, p00[1] + r * 5.7, p00[2]) > 0.5;
+        if (diagFlip) {
+          pushTri(outSkirtTriangles, p00, p10, p11, 'oob', { offCourse: true });
+          pushTri(outSkirtTriangles, p00, p11, p01, 'oob', { offCourse: true });
+        } else {
+          pushTri(outSkirtTriangles, p00, p10, p01, 'oob', { offCourse: true });
+          pushTri(outSkirtTriangles, p10, p11, p01, 'oob', { offCourse: true });
+        }
+      }
+
+      // Watertight lateral cliff wings tying the rim (col 0 / col 5) solidly into adjacent cliffs
+      pushQuad(
+        outSkirtTriangles,
+        leftWing[r],
+        rowA[0],
+        rowB[0],
+        leftWing[r + 1],
+        'oob',
+        { offCourse: true }
+      );
+      pushQuad(
+        outSkirtTriangles,
+        rowA[5],
+        rightWing[r],
+        rightWing[r + 1],
+        rowB[5],
+        'oob',
+        { offCourse: true }
+      );
+
+      // Continuous watertight side-return cliff enclosures tucked deep into left & right cliffs
+      pushQuad(
+        outSkirtTriangles,
+        leftDeep[r],
+        leftWing[r],
+        leftWing[r + 1],
+        leftDeep[r + 1],
+        'oob',
+        { offCourse: true }
+      );
+      pushQuad(
+        outSkirtTriangles,
+        rightWing[r],
+        rightDeep[r],
+        rightDeep[r + 1],
+        rightWing[r + 1],
+        'oob',
+        { offCourse: true }
+      );
+
+      // Continuous watertight vertical cliff flanks anchoring the gorge down to the island base
+      pushQuad(
+        outSkirtTriangles,
+        leftWing[r],
+        leftWing[r + 1],
+        leftSkirtFoot[r + 1],
+        leftSkirtFoot[r],
+        'oob',
+        { offCourse: true }
+      );
+      pushQuad(
+        outSkirtTriangles,
+        rightWing[r + 1],
+        rightWing[r],
+        rightSkirtFoot[r],
+        rightSkirtFoot[r + 1],
+        'oob',
+        { offCourse: true }
+      );
+
+      // Deep vertical back-wing enclosures so oblique views past the cliff corner never see hollow space!
+      pushQuad(
+        outSkirtTriangles,
+        leftDeep[r],
+        leftDeep[r + 1],
+        [leftDeep[r + 1][0], cliffFootY, leftDeep[r + 1][2]],
+        [leftDeep[r][0], cliffFootY, leftDeep[r][2]],
+        'oob',
+        { offCourse: true }
+      );
+      pushQuad(
+        outSkirtTriangles,
+        rightDeep[r + 1],
+        rightDeep[r],
+        [rightDeep[r][0], cliffFootY, rightDeep[r][2]],
+        [rightDeep[r + 1][0], cliffFootY, rightDeep[r + 1][2]],
+        'oob',
+        { offCourse: true }
+      );
+    }
+
+    // Seal bottom base & crest curtain across ALL columns (including sloped bank wings c=0 & c=4!)
+    // down into cliffFootY so zero gaps exist beneath upper/lower riverbanks or waterfall base!
+    const lastRow = grid[rowCount - 1];
+    const firstRow = grid[0];
+    const sealEdgeRow = (row: Vec3Tuple[], lW: Vec3Tuple, rW: Vec3Tuple) => {
+      for (let c = 0; c < cols - 1; c++) {
+        pushQuad(
+          outSkirtTriangles,
+          row[c],
+          row[c + 1],
+          [row[c + 1][0], cliffFootY, row[c + 1][2]],
+          [row[c][0], cliffFootY, row[c][2]],
+          'oob',
+          { offCourse: true }
+        );
+      }
+      pushQuad(
+        outSkirtTriangles,
+        lW,
+        row[0],
+        [row[0][0], cliffFootY, row[0][2]],
+        [lW[0], cliffFootY, lW[2]],
+        'oob',
+        { offCourse: true }
+      );
+      pushQuad(
+        outSkirtTriangles,
+        row[5],
+        rW,
+        [rW[0], cliffFootY, rW[2]],
+        [row[5][0], cliffFootY, row[5][2]],
+        'oob',
+        { offCourse: true }
+      );
+    };
+    sealEdgeRow(firstRow, leftWing[0], rightWing[0]);
+    sealEdgeRow(lastRow, leftWing[rowCount - 1], rightWing[rowCount - 1]);
+
+    if (bankStyle === 'rock_wall') {
+      const highF = frames[highIdx];
+      const highRow = grid[descending ? 0 : rowCount - 1];
+      for (const side of [-1, 1] as const) {
+        const anchor = side < 0 ? highRow[1] : highRow[4];
+        appendStylizedBoulder(
+          outSurfaceTriangles,
+          anchor[0] + highF.right[0] * side * 0.18,
+          anchor[1] - 0.04,
+          anchor[2] + highF.right[1] * side * 0.18,
+          rockH * 0.95,
+          rockH * 1.15,
+          rockH * 0.85,
+          detAtan2(wfFlowX, wfFlowZ) + side * 0.4,
+          'stone'
+        );
+      }
+    }
+  };
+
+  let wfRunStart = -1;
+  for (let i = 0; i < m - 1; i++) {
+    if (flowProfile[i].isWaterfall) {
+      if (wfRunStart < 0) wfRunStart = i;
+    } else if (wfRunStart >= 0) {
+      buildWatertightWaterfallGorge(wfRunStart, i - 1);
+      wfRunStart = -1;
+    }
+  }
+  if (wfRunStart >= 0) {
+    buildWatertightWaterfallGorge(wfRunStart, m - 2);
+  }
 
   // Build ordered downstream flow polyline for animated translucent white flow lines!
   const anyFlowing = flowProfile.some((fp) => fp.flowSign !== 0 && fp.flowSpeed > 0.08);

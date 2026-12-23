@@ -1010,4 +1010,143 @@ describe('Ponds, Frozen Ponds, Rivers, Waterfalls & Rock Walls', () => {
 
     cache.clear();
   });
+
+  it('seals overhanging cliff-top waterfall junctions with upward-facing top rock caps and zero upside-down wing faces', () => {
+    const hole = makeBaseHole({
+      polygons: [
+        {
+          id: 'lower-island',
+          position: [-1.5, -0.06, 1],
+          surface: 'rough',
+          thickness: 2.75,
+          vertices: [
+            { x: -6.5, z: 6.2 },
+            { x: -7.2, z: 0 },
+            { x: -6.5, z: -6.2 },
+            { x: 0, z: -7 },
+            { x: 6.5, z: -6.2 },
+            { x: 7.2, z: 0 },
+            { x: 6.5, z: 6.2 },
+            { x: 0, z: 7 },
+          ],
+        },
+        {
+          id: 'upper-cliff',
+          position: [7.25, 1.6, -4.25],
+          surface: 'rough',
+          thickness: 2.75,
+          vertices: [
+            { x: -4.5, z: 4 },
+            { x: 4.5, z: 4 },
+            { x: 5, z: 0 },
+            { x: 4.5, z: -4 },
+            { x: -4.5, z: -4 },
+            { x: -5, z: 0 },
+          ],
+        },
+      ],
+      splines: [
+        {
+          id: 'overhanging-terrain-river',
+          profile: 'river',
+          surface: 'water',
+          bumperMaterial: 'stone',
+          samplesPerSegment: 14,
+          recessionDepth: 0.45,
+          flowSpeed: 1,
+          bankStyle: 'terrain',
+          points: [
+            { position: [-4.25, -0.225, -2.5], width: 1.35 },
+            { position: [-2.25, -0.2, -3.0], width: 1.35 },
+            { position: [0.75, -0.15, -4.25], width: 1.35 },
+            { position: [2.0, 1.413, -4.75], width: 1.35 },
+            { position: [5.206, 1.385, -6.014], width: 1.35 },
+            { position: [8.081, 1.33, -6.889], width: 1.35 },
+          ],
+        },
+      ],
+    });
+
+    const compiled = compileHole(hole);
+    expect(compiled.waterfalls.length).toBeGreaterThanOrEqual(1);
+
+    // 1. Overhanging cliff-edge riverbanks MUST use cliff-rock skirt geometry, NEVER
+    //    slate-blue 'oob' surface triangles!
+    const oobSurfaceTris = compiled.staticTriangles.filter(
+      (t) => t.material === 'oob'
+    );
+    expect(oobSurfaceTris.length).toBe(0);
+
+    // 2. Inspect skirt mesh at the waterfall crest & overhanging upper cliff bank:
+    //    - Upward-facing top capping faces (ny > 0.4) seal the top of the rock wall to the cliff
+    //    - Zero upside-down (ny < -0.5) wing/shoulder triangles exist at the upper crest
+    let crestTopCapTris = 0;
+    let upsideDownCrestWingTris = 0;
+    compiled.renderGroup.traverse((obj) => {
+      if (obj.name !== 'surface:skirt' || !('geometry' in obj)) return;
+      const geom = (
+        obj as {
+          geometry: {
+            getAttribute: (n: string) => {
+              count: number;
+              getX: (i: number) => number;
+              getY: (i: number) => number;
+              getZ: (i: number) => number;
+            };
+          };
+        }
+      ).geometry;
+      const pos = geom.getAttribute('position');
+      for (let i = 0; i < pos.count; i += 3) {
+        const ax = pos.getX(i),
+          ay = pos.getY(i),
+          az = pos.getZ(i);
+        const bx = pos.getX(i + 1),
+          by = pos.getY(i + 1),
+          bz = pos.getZ(i + 1);
+        const cx = pos.getX(i + 2),
+          cy = pos.getY(i + 2),
+          cz = pos.getZ(i + 2);
+        const mx = (ax + bx + cx) / 3;
+        const my = (ay + by + cy) / 3;
+        const mz = (az + bz + cz) / 3;
+        if (mx < 1.3 || mx > 3.6 || mz < -7.2 || mz > -3.0 || my < 1.2) {
+          continue;
+        }
+        const ux = bx - ax,
+          uy = by - ay,
+          uz = bz - az;
+        const vx = cx - ax,
+          vy = cy - ay,
+          vz = cz - az;
+        const nx = uy * vz - uz * vy;
+        const ny = uz * vx - ux * vz;
+        const nz = ux * vy - uy * vx;
+        const len = Math.hypot(nx, ny, nz) || 1;
+        const normY = ny / len;
+        if (normY > 0.4) {
+          crestTopCapTris++;
+        } else if (normY < -0.5) {
+          upsideDownCrestWingTris++;
+        }
+      }
+    });
+    expect(crestTopCapTris).toBeGreaterThanOrEqual(4);
+    expect(upsideDownCrestWingTris).toBe(0);
+
+    // 3. No floating green rough grass vertex extends outside the upper island's western
+    //    cliff edge (e.g., at z < -5.8 where the cliff edge is x >= 2.45, no grass lip at y > 1.52!)
+    const floatingGrassVerts = compiled.staticTriangles.filter((t) => {
+      if (t.material !== 'rough') return false;
+      const verts = [t.a, t.b, t.c];
+      return verts.some(
+        (v) =>
+          v[1] > 1.52 &&
+          ((v[2] < -5.8 && v[0] < 2.44) || (v[2] >= -5.8 && v[0] < 2.24))
+      );
+    });
+    expect(floatingGrassVerts.length).toBe(0);
+
+    compiled.dispose();
+  });
 });

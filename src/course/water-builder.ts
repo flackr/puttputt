@@ -1867,6 +1867,25 @@ export function buildRiverSplineGeometry(
       // 4. Seamless angled riverbank builder:
       //    - Underwater sloped earth bank: Bed -> Waterline edge
       //    - Above-water angled grass/rock bank: Waterline edge -> Exact clipped lawn outer edge!
+      //    - Cliff-crossing half-transitions: binary-search exact cliff edge so inland lawn welds
+      //      at 0.000 mm while the overhanging side transitions cleanly into solid cliff rock!
+      const emitSideQuad = (
+        target: PhysicsTriangle[],
+        sideSign: -1 | 1,
+        in0: Vec3Tuple,
+        out0: Vec3Tuple,
+        out1: Vec3Tuple,
+        in1: Vec3Tuple,
+        mat: SurfaceMaterialId,
+        opts?: { smoothSeam?: boolean; offCourse?: boolean }
+      ) => {
+        if (sideSign === -1) {
+          pushQuad(target, out0, in0, in1, out1, mat, opts);
+        } else {
+          pushQuad(target, in0, out0, out1, in1, mat, opts);
+        }
+      };
+
       const buildSmoothSideBank = (sideSign: -1 | 1) => {
         const w0 = sideSign === -1 ? s0.lWater : s0.rWater;
         const w1 = sideSign === -1 ? s1.lWater : s1.rWater;
@@ -1899,7 +1918,10 @@ export function buildRiverSplineGeometry(
           });
         }
 
-        const hasGround = g0 !== null || g1 !== null;
+        const hasGround0 = g0 !== null;
+        const hasGround1 = g1 !== null;
+        const hasGround = hasGround0 || hasGround1;
+        const bothGrounded = hasGround0 && hasGround1;
         const elevated =
           !hasGround ||
           (g0 !== null && w0[1] > g0 + 0.04) ||
@@ -1908,20 +1930,11 @@ export function buildRiverSplineGeometry(
         const bankMat: SurfaceMaterialId =
           bankStyle === 'rock_wall' ? 'stone' : 'rough';
 
-        if (!elevated) {
+        if (bothGrounded && !elevated) {
           // Cut into island lawn: smooth angled grass/earth bank rising cleanly from
           // the waterline edge right up to the EXACT clipped lawn boundary (ZERO gaps!)
-          const lip0: Vec3Tuple = [
-            outXZ0[0],
-            g0 !== null ? outY0 : outY1,
-            outXZ0[1],
-          ];
-          const lip1: Vec3Tuple = [
-            outXZ1[0],
-            g1 !== null ? outY1 : outY0,
-            outXZ1[1],
-          ];
-          // Lower wet-earth strip (bottom ~28% of bank slope right at waterline)
+          const lip0: Vec3Tuple = [outXZ0[0], outY0, outXZ0[1]];
+          const lip1: Vec3Tuple = [outXZ1[0], outY1, outXZ1[1]];
           const wetFrac = 0.26;
           const mid0: Vec3Tuple = [
             shore0[0] + (lip0[0] - shore0[0]) * wetFrac,
@@ -1934,25 +1947,26 @@ export function buildRiverSplineGeometry(
             shore1[2] + (lip1[2] - shore1[2]) * wetFrac,
           ];
 
-          if (sideSign === -1) {
-            pushQuad(outSkirtTriangles, mid0, shore0, shore1, mid1, 'oob', {
-              smoothSeam: true,
-              offCourse: true,
-            });
-            pushQuad(outSurfaceTriangles, lip0, mid0, mid1, lip1, bankMat, {
-              smoothSeam: true,
-              offCourse: true,
-            });
-          } else {
-            pushQuad(outSkirtTriangles, shore0, mid0, mid1, shore1, 'oob', {
-              smoothSeam: true,
-              offCourse: true,
-            });
-            pushQuad(outSurfaceTriangles, mid0, lip0, lip1, mid1, bankMat, {
-              smoothSeam: true,
-              offCourse: true,
-            });
-          }
+          emitSideQuad(
+            outSkirtTriangles,
+            sideSign,
+            shore0,
+            mid0,
+            mid1,
+            shore1,
+            'oob',
+            { smoothSeam: true, offCourse: true }
+          );
+          emitSideQuad(
+            outSurfaceTriangles,
+            sideSign,
+            mid0,
+            lip0,
+            lip1,
+            mid1,
+            bankMat,
+            { smoothSeam: true, offCourse: true }
+          );
 
           if (bankStyle === 'rock_wall') {
             outRockCurbs.push({
@@ -1966,10 +1980,312 @@ export function buildRiverSplineGeometry(
               ownerId: spline.id,
             });
           }
-        } else if (hasGround || bankStyle !== 'none') {
-          // Elevated above surrounding ground (or bridging over open cliff air):
-          // smooth raised containment crest sloping cleanly back down to outer ground edge!
-          const rimH = hasGround ? 0.11 : 0.06;
+        } else if (hasGround && !bothGrounded && !elevated) {
+          // Exact cliff-edge transition segment: one end is cut into an island lawn while the
+          // other extends past the cliff edge! Binary-search the exact cliff crossing `tEdge`
+          // so the inland half welds at 0.000 mm to intact grass and the overhanging half
+          // transitions cleanly into solid cliff rock with ZERO floating grass or vertical gaps!
+          let lo = 0;
+          let hi = 1;
+          let gEdge = g0 ?? g1 ?? w0[1];
+          for (let iter = 0; iter < 10; iter++) {
+            const tm = (lo + hi) * 0.5;
+            const mx = outXZ0[0] + (outXZ1[0] - outXZ0[0]) * tm;
+            const mz = outXZ0[1] + (outXZ1[1] - outXZ0[1]) * tm;
+            const my = w0[1] + (w1[1] - w0[1]) * tm;
+            const gm = sampleGroundY(mx, mz, my, -depth - 0.35, 0.95);
+            if (gm !== null) {
+              gEdge = gm;
+              if (hasGround0) lo = tm;
+              else hi = tm;
+            } else {
+              if (hasGround0) hi = tm;
+              else lo = tm;
+            }
+          }
+          const tEdge = (lo + hi) * 0.5;
+          const lerp3 = (a: Vec3Tuple, b: Vec3Tuple, t: number): Vec3Tuple => [
+            a[0] + (b[0] - a[0]) * t,
+            a[1] + (b[1] - a[1]) * t,
+            a[2] + (b[2] - a[2]) * t,
+          ];
+          const wE = lerp3(w0, w1, tEdge);
+          const shoreE = lerp3(shore0, shore1, tEdge);
+          const outXZE: [number, number] = [
+            outXZ0[0] + (outXZ1[0] - outXZ0[0]) * tEdge,
+            outXZ0[1] + (outXZ1[1] - outXZ0[1]) * tEdge,
+          ];
+          const oxE = ox0 + (ox1 - ox0) * tEdge;
+          const ozE = oz0 + (oz1 - oz0) * tEdge;
+          const lipE: Vec3Tuple = [outXZE[0], gEdge, outXZE[1]];
+          const wetFrac = 0.26;
+          const midE: Vec3Tuple = [
+            shoreE[0] + (lipE[0] - shoreE[0]) * wetFrac,
+            shoreE[1] + (lipE[1] - shoreE[1]) * wetFrac,
+            shoreE[2] + (lipE[2] - shoreE[2]) * wetFrac,
+          ];
+          const footYE = Math.min(wE[1] - depth - 0.35, fallbackFloorY);
+          const footE: Vec3Tuple = [
+            outXZE[0] + oxE * 0.22,
+            footYE,
+            outXZE[1] + ozE * 0.22,
+          ];
+
+          if (hasGround0) {
+            // Segment 0 -> E is inland; E -> 1 overhangs the cliff
+            const lip0: Vec3Tuple = [outXZ0[0], outY0, outXZ0[1]];
+            const mid0: Vec3Tuple = [
+              shore0[0] + (lip0[0] - shore0[0]) * wetFrac,
+              shore0[1] + (lip0[1] - shore0[1]) * wetFrac,
+              shore0[2] + (lip0[2] - shore0[2]) * wetFrac,
+            ];
+            if (tEdge > 1e-3) {
+              emitSideQuad(
+                outSkirtTriangles,
+                sideSign,
+                shore0,
+                mid0,
+                midE,
+                shoreE,
+                'oob',
+                { smoothSeam: true, offCourse: true }
+              );
+              emitSideQuad(
+                outSurfaceTriangles,
+                sideSign,
+                mid0,
+                lip0,
+                lipE,
+                midE,
+                bankMat,
+                { smoothSeam: true, offCourse: true }
+              );
+            }
+            if (bankStyle !== 'none') {
+              const crest1: Vec3Tuple = [
+                w1[0] + ox1 * 0.18,
+                w1[1] + 0.06,
+                w1[2] + oz1 * 0.18,
+              ];
+              const rimOut1: Vec3Tuple = [outXZ1[0], w1[1] + 0.02, outXZ1[1]];
+              const footY1 = Math.min(w1[1] - depth - 0.35, fallbackFloorY);
+              const foot1: Vec3Tuple = [
+                outXZ1[0] + ox1 * 0.22,
+                footY1,
+                outXZ1[1] + oz1 * 0.22,
+              ];
+              emitSideQuad(
+                outSkirtTriangles,
+                sideSign,
+                shoreE,
+                midE,
+                crest1,
+                shore1,
+                'oob',
+                { offCourse: true }
+              );
+              // Top rock cap joining cliff-edge grass lip cleanly to overhanging river rock rim
+              emitSideQuad(
+                outSkirtTriangles,
+                sideSign,
+                midE,
+                lipE,
+                rimOut1,
+                crest1,
+                'oob',
+                { offCourse: true }
+              );
+              // Solid outer cliff skirt sealing from cliff edge down to cliff foot
+              emitSideQuad(
+                outSkirtTriangles,
+                sideSign,
+                lipE,
+                footE,
+                foot1,
+                rimOut1,
+                'oob',
+                { offCourse: true }
+              );
+              // Inland cliff-return seal tucked behind the cut cliff wall (extending 10 cm
+              // outward past lipE into the adjacent intact cliff skirt so zero edge sliver shows!)
+              const lipEOut: Vec3Tuple = [
+                lipE[0] + oxE * 0.12,
+                lipE[1] - 0.002,
+                lipE[2] + ozE * 0.12,
+              ];
+              const foot0: Vec3Tuple = [
+                outXZ0[0] + ox0 * 0.12,
+                footYE,
+                outXZ0[1] + oz0 * 0.12,
+              ];
+              emitSideQuad(
+                outSkirtTriangles,
+                sideSign,
+                lip0,
+                foot0,
+                footE,
+                lipE,
+                'oob',
+                { offCourse: true }
+              );
+              emitSideQuad(
+                outSkirtTriangles,
+                sideSign,
+                lipE,
+                lipEOut,
+                footE,
+                [lipE[0], footYE, lipE[2]],
+                'oob',
+                { offCourse: true }
+              );
+            }
+            if (bankStyle === 'rock_wall') {
+              const crest1: Vec3Tuple = [
+                w1[0] + ox1 * 0.18,
+                w1[1] + 0.06,
+                w1[2] + oz1 * 0.18,
+              ];
+              outRockCurbs.push({
+                p0: mid0,
+                p1: crest1,
+                out: [(ox0 + ox1) * 0.5, (oz0 + oz1) * 0.5],
+                width: 0.12,
+                height: rockH,
+                material: 'stone',
+                borderStyle: 'rock_wall',
+                ownerId: spline.id,
+              });
+            }
+          } else {
+            // Segment 0 -> E overhangs the cliff; E -> 1 is inland
+            const lip1: Vec3Tuple = [outXZ1[0], outY1, outXZ1[1]];
+            const mid1: Vec3Tuple = [
+              shore1[0] + (lip1[0] - shore1[0]) * wetFrac,
+              shore1[1] + (lip1[1] - shore1[1]) * wetFrac,
+              shore1[2] + (lip1[2] - shore1[2]) * wetFrac,
+            ];
+            if (1 - tEdge > 1e-3) {
+              emitSideQuad(
+                outSkirtTriangles,
+                sideSign,
+                shoreE,
+                midE,
+                mid1,
+                shore1,
+                'oob',
+                { smoothSeam: true, offCourse: true }
+              );
+              emitSideQuad(
+                outSurfaceTriangles,
+                sideSign,
+                midE,
+                lipE,
+                lip1,
+                mid1,
+                bankMat,
+                { smoothSeam: true, offCourse: true }
+              );
+            }
+            if (bankStyle !== 'none') {
+              const crest0: Vec3Tuple = [
+                w0[0] + ox0 * 0.18,
+                w0[1] + 0.06,
+                w0[2] + oz0 * 0.18,
+              ];
+              const rimOut0: Vec3Tuple = [outXZ0[0], w0[1] + 0.02, outXZ0[1]];
+              const footY0 = Math.min(w0[1] - depth - 0.35, fallbackFloorY);
+              const foot0: Vec3Tuple = [
+                outXZ0[0] + ox0 * 0.22,
+                footY0,
+                outXZ0[1] + oz0 * 0.22,
+              ];
+              emitSideQuad(
+                outSkirtTriangles,
+                sideSign,
+                shore0,
+                crest0,
+                midE,
+                shoreE,
+                'oob',
+                { offCourse: true }
+              );
+              // Top rock cap joining overhanging river rock rim cleanly to cliff-edge grass lip
+              emitSideQuad(
+                outSkirtTriangles,
+                sideSign,
+                crest0,
+                rimOut0,
+                lipE,
+                midE,
+                'oob',
+                { offCourse: true }
+              );
+              // Solid outer cliff skirt sealing from overhanging rim & cliff edge down to cliff foot
+              emitSideQuad(
+                outSkirtTriangles,
+                sideSign,
+                rimOut0,
+                foot0,
+                footE,
+                lipE,
+                'oob',
+                { offCourse: true }
+              );
+              // Inland cliff-return seal tucked behind the cut cliff wall (extending 10 cm
+              // outward past lipE into the adjacent intact cliff skirt so zero edge sliver shows!)
+              const lipEOut: Vec3Tuple = [
+                lipE[0] + oxE * 0.12,
+                lipE[1] - 0.002,
+                lipE[2] + ozE * 0.12,
+              ];
+              const foot1: Vec3Tuple = [
+                outXZ1[0] + ox1 * 0.12,
+                footYE,
+                outXZ1[1] + oz1 * 0.12,
+              ];
+              emitSideQuad(
+                outSkirtTriangles,
+                sideSign,
+                lipE,
+                footE,
+                foot1,
+                lip1,
+                'oob',
+                { offCourse: true }
+              );
+              emitSideQuad(
+                outSkirtTriangles,
+                sideSign,
+                lipEOut,
+                lipE,
+                [lipE[0], footYE, lipE[2]],
+                footE,
+                'oob',
+                { offCourse: true }
+              );
+            }
+            if (bankStyle === 'rock_wall') {
+              const crest0: Vec3Tuple = [
+                w0[0] + ox0 * 0.18,
+                w0[1] + 0.06,
+                w0[2] + oz0 * 0.18,
+              ];
+              outRockCurbs.push({
+                p0: crest0,
+                p1: mid1,
+                out: [(ox0 + ox1) * 0.5, (oz0 + oz1) * 0.5],
+                width: 0.12,
+                height: rockH,
+                material: 'stone',
+                borderStyle: 'rock_wall',
+                ownerId: spline.id,
+              });
+            }
+          }
+        } else if (hasGround) {
+          // Elevated river channel resting on top of lower surrounding ground:
+          // smooth raised containment crest sloping cleanly down to outer ground edge!
+          const rimH = 0.11;
           const crestW = 0.18;
           const crest0: Vec3Tuple = [
             w0[0] + ox0 * crestW,
@@ -1984,41 +2300,109 @@ export function buildRiverSplineGeometry(
           const footY0 =
             g0 !== null
               ? g0
-              : Math.min(w0[1] - depth - 0.25, fallbackFloorY);
+              : Math.min(w0[1] - depth - 0.35, fallbackFloorY);
           const footY1 =
             g1 !== null
               ? g1
-              : Math.min(w1[1] - depth - 0.25, fallbackFloorY);
+              : Math.min(w1[1] - depth - 0.35, fallbackFloorY);
           const outer0: Vec3Tuple = [outXZ0[0], footY0, outXZ0[1]];
           const outer1: Vec3Tuple = [outXZ1[0], footY1, outXZ1[1]];
 
-          if (sideSign === -1) {
-            pushQuad(outSkirtTriangles, crest0, shore0, shore1, crest1, 'oob', {
-              offCourse: true,
+          emitSideQuad(
+            outSkirtTriangles,
+            sideSign,
+            shore0,
+            crest0,
+            crest1,
+            shore1,
+            'oob',
+            { offCourse: true }
+          );
+          emitSideQuad(
+            outSurfaceTriangles,
+            sideSign,
+            crest0,
+            outer0,
+            outer1,
+            crest1,
+            bankMat,
+            { offCourse: true }
+          );
+
+          if (bankStyle === 'rock_wall') {
+            outRockCurbs.push({
+              p0: crest0,
+              p1: crest1,
+              out: [(ox0 + ox1) * 0.5, (oz0 + oz1) * 0.5],
+              width: 0.12,
+              height: rockH,
+              material: 'stone',
+              borderStyle: 'rock_wall',
+              ownerId: spline.id,
             });
-            pushQuad(
-              outSurfaceTriangles,
-              outer0,
-              crest0,
-              crest1,
-              outer1,
-              hasGround ? bankMat : 'oob',
-              { offCourse: true }
-            );
-          } else {
-            pushQuad(outSkirtTriangles, shore0, crest0, crest1, shore1, 'oob', {
-              offCourse: true,
-            });
-            pushQuad(
-              outSurfaceTriangles,
-              crest0,
-              outer0,
-              outer1,
-              crest1,
-              hasGround ? bankMat : 'oob',
-              { offCourse: true }
-            );
           }
+        } else if (bankStyle !== 'none') {
+          // Overhanging past a cliff edge over open air / ocean:
+          // solid cliff-rock containment rim with an upward-facing top cap welded at 0.000 mm
+          // to adjacent waterfall gorges & cliff-crossing transitions, and a flared rock skirt!
+          const crestW = 0.18;
+          const crest0: Vec3Tuple = [
+            w0[0] + ox0 * crestW,
+            w0[1] + 0.06,
+            w0[2] + oz0 * crestW,
+          ];
+          const crest1: Vec3Tuple = [
+            w1[0] + ox1 * crestW,
+            w1[1] + 0.06,
+            w1[2] + oz1 * crestW,
+          ];
+          const rimOut0: Vec3Tuple = [outXZ0[0], w0[1] + 0.02, outXZ0[1]];
+          const rimOut1: Vec3Tuple = [outXZ1[0], w1[1] + 0.02, outXZ1[1]];
+          const footY0 = Math.min(w0[1] - depth - 0.35, fallbackFloorY);
+          const footY1 = Math.min(w1[1] - depth - 0.35, fallbackFloorY);
+          const foot0: Vec3Tuple = [
+            outXZ0[0] + ox0 * 0.22,
+            footY0,
+            outXZ0[1] + oz0 * 0.22,
+          ];
+          const foot1: Vec3Tuple = [
+            outXZ1[0] + ox1 * 0.22,
+            footY1,
+            outXZ1[1] + oz1 * 0.22,
+          ];
+
+          emitSideQuad(
+            outSkirtTriangles,
+            sideSign,
+            shore0,
+            crest0,
+            crest1,
+            shore1,
+            'oob',
+            { offCourse: true }
+          );
+          // Upward-facing rocky top cap
+          emitSideQuad(
+            outSkirtTriangles,
+            sideSign,
+            crest0,
+            rimOut0,
+            rimOut1,
+            crest1,
+            'oob',
+            { offCourse: true }
+          );
+          // Outward-facing rocky cliff skirt (matches cliff rock material!)
+          emitSideQuad(
+            outSkirtTriangles,
+            sideSign,
+            rimOut0,
+            foot0,
+            foot1,
+            rimOut1,
+            'oob',
+            { offCourse: true }
+          );
 
           if (bankStyle === 'rock_wall') {
             outRockCurbs.push({
@@ -2202,11 +2586,18 @@ export function buildRiverSplineGeometry(
           s.rWater[2] + (s.rOuterXZ[1] - s.rWater[2]) * 0.26,
         ];
         row[0] = [s.lOuterXZ[0], lLipY, s.lOuterXZ[1]];
-        row[1] = [
-          s.lWater[0] * 0.6 + lMid[0] * 0.4,
-          s.lWater[1] - 0.05,
-          s.lWater[2] * 0.6 + lMid[2] * 0.4,
-        ];
+        row[1] =
+          s.lGroundY === null && bankStyle !== 'none'
+            ? [
+                s.lWater[0] - f.right[0] * 0.18,
+                s.lWater[1] + 0.06,
+                s.lWater[2] - f.right[1] * 0.18,
+              ]
+            : [
+                s.lWater[0] * 0.6 + lMid[0] * 0.4,
+                s.lWater[1] - 0.05,
+                s.lWater[2] * 0.6 + lMid[2] * 0.4,
+              ];
         row[2] = [
           s.lBed[0] + (s.rBed[0] - s.lBed[0]) * 0.24,
           s.lBed[1],
@@ -2217,11 +2608,18 @@ export function buildRiverSplineGeometry(
           s.rBed[1],
           s.lBed[2] + (s.rBed[2] - s.lBed[2]) * 0.76,
         ];
-        row[4] = [
-          s.rWater[0] * 0.6 + rMid[0] * 0.4,
-          s.rWater[1] - 0.05,
-          s.rWater[2] * 0.6 + rMid[2] * 0.4,
-        ];
+        row[4] =
+          s.rGroundY === null && bankStyle !== 'none'
+            ? [
+                s.rWater[0] + f.right[0] * 0.18,
+                s.rWater[1] + 0.06,
+                s.rWater[2] + f.right[1] * 0.18,
+              ]
+            : [
+                s.rWater[0] * 0.6 + rMid[0] * 0.4,
+                s.rWater[1] - 0.05,
+                s.rWater[2] * 0.6 + rMid[2] * 0.4,
+              ];
         row[5] = [s.rOuterXZ[0], rLipY, s.rOuterXZ[1]];
         leftHasHigh[r] = idx === highIdx && s.lGroundY !== null;
         rightHasHigh[r] = idx === highIdx && s.rGroundY !== null;
@@ -2274,10 +2672,11 @@ export function buildRiverSplineGeometry(
               targetY = gHigh - 0.004;
             } else {
               const smoothV = vDown * vDown * (3 - 2 * vDown);
+              const endFade = detSin(vDown * Math.PI);
               targetY =
                 highY +
                 (lowY - highY) * smoothV +
-                (seedC - 0.5) * 0.16;
+                (seedC - 0.5) * 0.14 * endFade;
               targetY = Math.max(f.pos[1] - 0.08, Math.min(highY - 0.02, targetY));
             }
             row[c] = [rimX, targetY, rimZ];
@@ -2316,13 +2715,26 @@ export function buildRiverSplineGeometry(
       grid[r] = row;
 
       // Watertight outer cliff wings extending laterally into the adjacent intact cliff walls
-      // (tucked 4 cm under intact upper grass so ZERO Z-fighting and ZERO gaps, and tapering
-      // cleanly back into the cliff profile near the waterfall base so no boxy shelf juts out!)
-      const lWingDrop = leftHasHigh[r] ? 0.04 : 0.12;
-      const rWingDrop = rightHasHigh[r] ? 0.04 : 0.12;
-      const lWingW = leftHasHigh[r] ? 0.82 : 0.24 + (1 - vDown) * 0.34;
-      const rWingW = rightHasHigh[r] ? 0.82 : 0.24 + (1 - vDown) * 0.34;
-      const wingBack = leftHasHigh[r] || rightHasHigh[r] ? 0.25 : 0.42;
+      // (tucked 4 cm under intact upper grass so ZERO Z-fighting and ZERO gaps, and keeping a
+      // smooth continuous total lateral profile across interior rows AND endpoint rows!)
+      const isHighRow = idx === highIdx;
+      const lWingDrop = leftHasHigh[r] ? 0.04 : isHighRow ? 0.03 : 0.06;
+      const rWingDrop = rightHasHigh[r] ? 0.04 : isHighRow ? 0.03 : 0.06;
+      const rowOuterLat = isEndpoint ? hw + RIVER_BANK_WIDTH : hw + 0.14;
+      const lTargetLat = leftHasHigh[r]
+        ? hw + 0.96
+        : isHighRow
+          ? hw + RIVER_BANK_WIDTH + 0.02
+          : hw + 0.38 + (1 - vDown) * 0.24;
+      const rTargetLat = rightHasHigh[r]
+        ? hw + 0.96
+        : isHighRow
+          ? hw + RIVER_BANK_WIDTH + 0.02
+          : hw + 0.38 + (1 - vDown) * 0.24;
+      const lWingW = Math.max(0.02, lTargetLat - rowOuterLat);
+      const rWingW = Math.max(0.02, rTargetLat - rowOuterLat);
+      const wingBack =
+        leftHasHigh[r] || rightHasHigh[r] ? 0.25 : isHighRow ? 0.14 : 0.32;
       leftWing[r] = [
         row[0][0] - f.right[0] * lWingW - wfFlowX * wingBack,
         row[0][1] - lWingDrop,
@@ -2334,36 +2746,92 @@ export function buildRiverSplineGeometry(
         row[5][2] + f.right[1] * rWingW - wfFlowZ * wingBack,
       ];
 
-      // Deep cliff-return walls tucked 1.8 m back inside the cliff body on left & right
+      // Deep cliff-return walls tucked 1.8 m back inside the cliff body on left & right.
+      // When the cliff wall sits directly beside the crest (`hasHigh`), keep deep return tucked
+      // 4 cm under intact grass; when the river overhangs past the cliff (`!hasHigh`), keep the
+      // deep return flush with/slightly below the rim so it never protrudes as a raised fin!
       const backDist = 1.8;
+      const resolveDeepY = (
+        wingPt: Vec3Tuple,
+        rimY: number,
+        hasHigh: boolean,
+        refHighY: number
+      ): number => {
+        if (!isHighRow) return wingPt[1];
+        if (!hasHigh) return Math.min(wingPt[1], rimY - 0.03);
+        for (const d of [0.55, 1.15, backDist]) {
+          const gx = wingPt[0] - wfFlowX * d;
+          const gz = wingPt[2] - wfFlowZ * d;
+          const g = sampleGroundY(gx, gz, refHighY, -0.45, 0.55);
+          if (g !== null) {
+            return Math.max(wingPt[1], g - 0.035);
+          }
+        }
+        return wingPt[1];
+      };
+      const lDeepY = resolveDeepY(leftWing[r], row[0][1], leftHasHigh[r], lHighY);
+      const rDeepY = resolveDeepY(rightWing[r], row[5][1], rightHasHigh[r], rHighY);
+      const lDeepInward = isHighRow && !leftHasHigh[r] ? 0.14 : 0;
+      const rDeepInward = isHighRow && !rightHasHigh[r] ? 0.14 : 0;
       leftDeep[r] = [
-        leftWing[r][0] - wfFlowX * backDist,
-        leftWing[r][1],
-        leftWing[r][2] - wfFlowZ * backDist,
+        leftWing[r][0] + f.right[0] * lDeepInward - wfFlowX * backDist,
+        lDeepY,
+        leftWing[r][2] + f.right[1] * lDeepInward - wfFlowZ * backDist,
       ];
       rightDeep[r] = [
-        rightWing[r][0] - wfFlowX * backDist,
-        rightWing[r][1],
-        rightWing[r][2] - wfFlowZ * backDist,
+        rightWing[r][0] - f.right[0] * rDeepInward - wfFlowX * backDist,
+        rDeepY,
+        rightWing[r][2] - f.right[1] * rDeepInward - wfFlowZ * backDist,
       ];
 
       // Flared cliff foot grounding both gorge flanks solidly into the island base
       leftSkirtFoot[r] = [
-        leftWing[r][0] - f.right[0] * 0.28 - wfFlowX * 0.28,
+        leftWing[r][0] - f.right[0] * 0.24 - wfFlowX * 0.24,
         cliffFootY,
-        leftWing[r][2] - f.right[1] * 0.28 - wfFlowZ * 0.28,
+        leftWing[r][2] - f.right[1] * 0.24 - wfFlowZ * 0.24,
       ];
       rightSkirtFoot[r] = [
-        rightWing[r][0] + f.right[0] * 0.28 - wfFlowX * 0.28,
+        rightWing[r][0] + f.right[0] * 0.24 - wfFlowX * 0.24,
         cliffFootY,
-        rightWing[r][2] + f.right[1] * 0.28 - wfFlowZ * 0.28,
+        rightWing[r][2] + f.right[1] * 0.24 - wfFlowZ * 0.24,
       ];
     }
+
+    // Orientation-guaranteed quad emitter so both descending AND ascending river splines
+    // ALWAYS face outward/upward (never backface-culled from above, even on warped quads!)
+    const pushOrientedSkirtTri = (
+      a: Vec3Tuple,
+      b: Vec3Tuple,
+      c: Vec3Tuple,
+      desiredDir: Vec3Tuple
+    ) => {
+      const n = computeTriNormal(a, b, c);
+      const dot =
+        n[0] * desiredDir[0] + n[1] * desiredDir[1] + n[2] * desiredDir[2];
+      if (dot >= 0) {
+        pushTri(outSkirtTriangles, a, b, c, 'oob', { offCourse: true });
+      } else {
+        pushTri(outSkirtTriangles, a, c, b, 'oob', { offCourse: true });
+      }
+    };
+    const pushOrientedSkirtQuad = (
+      a: Vec3Tuple,
+      b: Vec3Tuple,
+      c: Vec3Tuple,
+      d: Vec3Tuple,
+      desiredDir: Vec3Tuple
+    ) => {
+      pushOrientedSkirtTri(a, b, c, desiredDir);
+      pushOrientedSkirtTri(a, c, d, desiredDir);
+    };
 
     // Emit watertight shared-vertex craggy cliff rock face & gorge walls
     for (let r = 0; r < rowCount - 1; r++) {
       const rowA = grid[r];
       const rowB = grid[r + 1];
+      const fMid = frames[rowIndices[r]];
+      const rx = fMid.right[0];
+      const rz = fMid.right[1];
       for (let c = 0; c < cols - 1; c++) {
         const p00 = rowA[c];
         const p10 = rowA[c + 1];
@@ -2382,127 +2850,160 @@ export function buildRiverSplineGeometry(
       }
 
       // Watertight lateral cliff wings tying the rim (col 0 / col 5) solidly into adjacent cliffs
-      pushQuad(
-        outSkirtTriangles,
+      pushOrientedSkirtQuad(
         leftWing[r],
         rowA[0],
         rowB[0],
         leftWing[r + 1],
-        'oob',
-        { offCourse: true }
+        [-rx * 0.45 + wfFlowX * 0.45, 0.95, -rz * 0.45 + wfFlowZ * 0.45]
       );
-      pushQuad(
-        outSkirtTriangles,
+      pushOrientedSkirtQuad(
         rowA[5],
         rightWing[r],
         rightWing[r + 1],
         rowB[5],
-        'oob',
-        { offCourse: true }
+        [rx * 0.45 + wfFlowX * 0.45, 0.95, rz * 0.45 + wfFlowZ * 0.45]
       );
 
       // Continuous watertight side-return cliff enclosures tucked deep into left & right cliffs
-      pushQuad(
-        outSkirtTriangles,
+      pushOrientedSkirtQuad(
         leftDeep[r],
         leftWing[r],
         leftWing[r + 1],
         leftDeep[r + 1],
-        'oob',
-        { offCourse: true }
+        [-rx, 0.65, -rz]
       );
-      pushQuad(
-        outSkirtTriangles,
+      pushOrientedSkirtQuad(
         rightWing[r],
         rightDeep[r],
         rightDeep[r + 1],
         rightWing[r + 1],
-        'oob',
-        { offCourse: true }
+        [rx, 0.65, rz]
       );
 
       // Continuous watertight vertical cliff flanks anchoring the gorge down to the island base
-      pushQuad(
-        outSkirtTriangles,
+      pushOrientedSkirtQuad(
         leftWing[r],
         leftWing[r + 1],
         leftSkirtFoot[r + 1],
         leftSkirtFoot[r],
-        'oob',
-        { offCourse: true }
+        [-rx + wfFlowX * 0.35, 0.15, -rz + wfFlowZ * 0.35]
       );
-      pushQuad(
-        outSkirtTriangles,
+      pushOrientedSkirtQuad(
         rightWing[r + 1],
         rightWing[r],
         rightSkirtFoot[r],
         rightSkirtFoot[r + 1],
-        'oob',
-        { offCourse: true }
+        [rx + wfFlowX * 0.35, 0.15, rz + wfFlowZ * 0.35]
       );
 
       // Deep vertical back-wing enclosures so oblique views past the cliff corner never see hollow space!
-      pushQuad(
-        outSkirtTriangles,
+      pushOrientedSkirtQuad(
         leftDeep[r],
         leftDeep[r + 1],
         [leftDeep[r + 1][0], cliffFootY, leftDeep[r + 1][2]],
         [leftDeep[r][0], cliffFootY, leftDeep[r][2]],
-        'oob',
-        { offCourse: true }
+        [-rx, 0.1, -rz]
       );
-      pushQuad(
-        outSkirtTriangles,
+      pushOrientedSkirtQuad(
         rightDeep[r + 1],
         rightDeep[r],
         [rightDeep[r][0], cliffFootY, rightDeep[r][2]],
         [rightDeep[r + 1][0], cliffFootY, rightDeep[r + 1][2]],
-        'oob',
-        { offCourse: true }
+        [rx, 0.1, rz]
       );
     }
 
+    // Watertight UPWARD-FACING TOP CAPPING FACES at the waterfall crest joining the added
+    // left & right waterfall rock walls cleanly back to the base cliff wall behind them!
+    const highRowIdx = descending ? 0 : rowCount - 1;
+    const lowRowIdx = descending ? rowCount - 1 : 0;
+    const highRow = grid[highRowIdx];
+    const highF = frames[highIdx];
+    const capBackDist = 1.8;
+    const lBackInward = leftHasHigh[highRowIdx] ? 0 : 0.35;
+    const rBackInward = rightHasHigh[highRowIdx] ? 0 : 0.35;
+    const lCapRim = highRow[0];
+    const lCapWing = leftWing[highRowIdx];
+    const lCapDeep = leftDeep[highRowIdx];
+    const lCapBack: Vec3Tuple = [
+      lCapRim[0] + highF.right[0] * lBackInward - wfFlowX * capBackDist,
+      lCapRim[1] - 0.02,
+      lCapRim[2] + highF.right[1] * lBackInward - wfFlowZ * capBackDist,
+    ];
+    pushOrientedSkirtQuad(lCapRim, lCapWing, lCapDeep, lCapBack, [0, 1, 0]);
+    // Also seal vertical side of the top buttress from leftWing -> leftDeep down to cliffFootY
+    pushOrientedSkirtQuad(
+      lCapWing,
+      lCapDeep,
+      [lCapDeep[0], cliffFootY, lCapDeep[2]],
+      leftSkirtFoot[highRowIdx],
+      [-highF.right[0], 0.1, -highF.right[1]]
+    );
+
+    const rCapRim = highRow[5];
+    const rCapWing = rightWing[highRowIdx];
+    const rCapDeep = rightDeep[highRowIdx];
+    const rCapBack: Vec3Tuple = [
+      rCapRim[0] - highF.right[0] * rBackInward - wfFlowX * capBackDist,
+      rCapRim[1] - 0.02,
+      rCapRim[2] - highF.right[1] * rBackInward - wfFlowZ * capBackDist,
+    ];
+    pushOrientedSkirtQuad(rCapRim, rCapBack, rCapDeep, rCapWing, [0, 1, 0]);
+    pushOrientedSkirtQuad(
+      rCapDeep,
+      rCapWing,
+      rightSkirtFoot[highRowIdx],
+      [rCapDeep[0], cliffFootY, rCapDeep[2]],
+      [highF.right[0], 0.1, highF.right[1]]
+    );
+
     // Seal bottom base & crest curtain across ALL columns (including sloped bank wings c=0 & c=4!)
     // down into cliffFootY so zero gaps exist beneath upper/lower riverbanks or waterfall base!
-    const lastRow = grid[rowCount - 1];
-    const firstRow = grid[0];
-    const sealEdgeRow = (row: Vec3Tuple[], lW: Vec3Tuple, rW: Vec3Tuple) => {
+    const sealEdgeRow = (
+      row: Vec3Tuple[],
+      lW: Vec3Tuple,
+      rW: Vec3Tuple,
+      outDir: Vec3Tuple
+    ) => {
       for (let c = 0; c < cols - 1; c++) {
-        pushQuad(
-          outSkirtTriangles,
+        pushOrientedSkirtQuad(
           row[c],
           row[c + 1],
           [row[c + 1][0], cliffFootY, row[c + 1][2]],
           [row[c][0], cliffFootY, row[c][2]],
-          'oob',
-          { offCourse: true }
+          outDir
         );
       }
-      pushQuad(
-        outSkirtTriangles,
+      pushOrientedSkirtQuad(
         lW,
         row[0],
         [row[0][0], cliffFootY, row[0][2]],
         [lW[0], cliffFootY, lW[2]],
-        'oob',
-        { offCourse: true }
+        outDir
       );
-      pushQuad(
-        outSkirtTriangles,
+      pushOrientedSkirtQuad(
         row[5],
         rW,
         [rW[0], cliffFootY, rW[2]],
         [row[5][0], cliffFootY, row[5][2]],
-        'oob',
-        { offCourse: true }
+        outDir
       );
     };
-    sealEdgeRow(firstRow, leftWing[0], rightWing[0]);
-    sealEdgeRow(lastRow, leftWing[rowCount - 1], rightWing[rowCount - 1]);
+    sealEdgeRow(
+      grid[lowRowIdx],
+      leftWing[lowRowIdx],
+      rightWing[lowRowIdx],
+      [wfFlowX, 0, wfFlowZ]
+    );
+    sealEdgeRow(
+      highRow,
+      leftWing[highRowIdx],
+      rightWing[highRowIdx],
+      [wfFlowX, 0, wfFlowZ]
+    );
 
     if (bankStyle === 'rock_wall') {
-      const highF = frames[highIdx];
-      const highRow = grid[descending ? 0 : rowCount - 1];
       for (const side of [-1, 1] as const) {
         const anchor = side < 0 ? highRow[1] : highRow[4];
         appendStylizedBoulder(

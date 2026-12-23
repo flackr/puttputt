@@ -181,7 +181,22 @@ async function boot(): Promise<void> {
     canvas,
     {
       onPointerLockChange: (locked) => {
+        const prevLocked = store.getState().pointerLocked;
         store.setPointerLocked(locked);
+        // If pointer lock is lost while in Desktop Walk Mode (e.g. Esc or alt-tab),
+        // fall back cleanly to classic Putt Mode so you're never stuck in an unlocked
+        // walk state; pressing W immediately re-enters Walk Mode.
+        if (
+          prevLocked &&
+          !locked &&
+          !sceneRenderer.isInXr() &&
+          store.getState().platform === 'desktop' &&
+          store.getState().mode !== 'designer' &&
+          store.getState().putting.walkMode &&
+          cameraRig.getMode() === 'free_walk'
+        ) {
+          store.getHandlers().enterPracticePutting?.();
+        }
       },
       xrControllers,
     }
@@ -456,6 +471,37 @@ async function boot(): Promise<void> {
           }
           return;
         }
+      }
+    }
+
+    // Hole Complete / Course Complete modal hotkeys (E = next hole / play again, Q = leave / clubhouse)
+    // Works without needing to exit pointer lock in Walk Mode!
+    if (
+      !e.repeat &&
+      stNow.platform === 'desktop' &&
+      !sceneRenderer.isInXr() &&
+      stNow.mode !== 'designer' &&
+      !e.ctrlKey &&
+      !e.metaKey &&
+      !e.altKey &&
+      (stNow.match.phase === 'hole_summary' ||
+        stNow.match.phase === 'course_complete')
+    ) {
+      const canAdvance =
+        !stNow.match.isMultiplayer ||
+        Boolean(stNow.activeRoom?.isBroadcaster) ||
+        (stNow.activeRoom?.players.length ?? 0) <= 1;
+      if (e.code === 'KeyE' && canAdvance) {
+        if (stNow.match.phase === 'hole_summary') {
+          void store.getHandlers().advanceNextHole?.();
+        } else {
+          void store.getHandlers().playAgain?.();
+        }
+        return;
+      }
+      if (e.code === 'KeyQ') {
+        store.getHandlers().returnToClubhouse?.();
+        return;
       }
     }
 
@@ -1623,6 +1669,15 @@ async function boot(): Promise<void> {
           store.getState().settings.handedness
         );
         xrPutter.resetTracking();
+      } else if (isWalkModeActive()) {
+        lastWalkAlignedBallPos[0] = localBall.position[0];
+        lastWalkAlignedBallPos[1] = localBall.position[1];
+        lastWalkAlignedBallPos[2] = localBall.position[2];
+        cameraRig.snapFreeWalkToBall(
+          localBall.position,
+          aimYawRad,
+          store.getState().settings.handedness
+        );
       }
     }
     attachPhysicsEvents();
@@ -2287,7 +2342,7 @@ async function boot(): Promise<void> {
       mountHole(clubhouseCourse, 0, true, { preserveCamera: !keepWalkMode });
     }
     store.setMode('clubhouse');
-    store.setMenuCollapsed(false);
+    store.setMenuCollapsed(keepWalkMode);
     store.updatePutting({
       active: false,
       placingBall: false,
@@ -2296,7 +2351,9 @@ async function boot(): Promise<void> {
     });
     store.updateMatch({ ...DEFAULT_MATCH_HUD });
     syncPuttingDrivers(false);
-    if (!keepWalkMode) {
+    if (keepWalkMode) {
+      cameraRig.enterFreeWalk(false);
+    } else {
       cameraRig.applyPreset('practice_green', true);
     }
   };
@@ -3021,7 +3078,7 @@ async function boot(): Promise<void> {
         if (isWalkModeActive()) {
           store.setMenuCollapsed(true);
           exitWalkPuttingStance();
-          cameraRig.enterFreeWalk(false);
+          cameraRig.enterFreeWalk(true);
         } else {
           store.getHandlers().enterPracticePutting?.();
         }
@@ -3036,7 +3093,7 @@ async function boot(): Promise<void> {
       if (isWalkModeActive()) {
         store.setMenuCollapsed(true);
         exitWalkPuttingStance();
-        cameraRig.enterFreeWalk(false);
+        cameraRig.enterFreeWalk(true);
       } else {
         store.getHandlers().enterPracticePutting?.();
       }
@@ -3066,6 +3123,9 @@ async function boot(): Promise<void> {
         resetScores: true,
         teePosition: course.holes[0].tee.position,
       });
+      if (isWalkModeActive()) {
+        cameraRig.enterFreeWalk(true);
+      }
     },
 
     toggleScorecard() {

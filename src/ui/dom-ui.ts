@@ -427,6 +427,10 @@ export class DomUiController {
     const m = state.match;
     if (m.phase === 'clubhouse') return '';
 
+    const isDesktop = state.platform === 'desktop';
+    const nextKeyHint = isDesktop ? ' (E)' : '';
+    const leaveKeyHint = isDesktop ? ' (Q)' : '';
+
     const canAdvance =
       !m.isMultiplayer ||
       Boolean(state.activeRoom?.isBroadcaster) ||
@@ -461,8 +465,8 @@ export class DomUiController {
             ${this.renderScorecardTable(state)}
             <div class="modal-actions">
               ${this.renderSaveRoomCourseButton(state)}
-              ${canAdvance ? '<button class="primary-btn" data-action="play-again">Play Again</button>' : ''}
-              <button class="secondary-btn" data-action="return-clubhouse">${willReturnToClubhouseLeaveRoom(state) ? 'Leave' : 'Return to Clubhouse'}</button>
+              ${canAdvance ? `<button class="primary-btn" data-action="play-again">Play Again${nextKeyHint}</button>` : ''}
+              <button class="secondary-btn" data-action="return-clubhouse">${willReturnToClubhouseLeaveRoom(state) ? 'Leave' : 'Return to Clubhouse'}${leaveKeyHint}</button>
             </div>
           </div>
         </div>
@@ -485,10 +489,10 @@ export class DomUiController {
               ${this.renderSaveRoomCourseButton(state)}
               ${
                 canAdvance
-                  ? `<button class="primary-btn" data-action="next-hole">${isLast ? 'View Final Podium' : `Start Hole ${m.holeIndex + 2}`}</button>`
+                  ? `<button class="primary-btn" data-action="next-hole">${isLast ? `View Final Podium${nextKeyHint}` : `Start Hole ${m.holeIndex + 2}${nextKeyHint}`}</button>`
                   : '<span class="muted small">Waiting for host to advance to next hole…</span>'
               }
-              <button class="secondary-btn" data-action="return-clubhouse">${willReturnToClubhouseLeaveRoom(state) ? 'Leave' : 'Clubhouse'}</button>
+              <button class="secondary-btn" data-action="return-clubhouse">${willReturnToClubhouseLeaveRoom(state) ? 'Leave' : 'Clubhouse'}${leaveKeyHint}</button>
             </div>
           </div>
         </div>

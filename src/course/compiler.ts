@@ -2570,12 +2570,19 @@ export function compileHole(
       if (isPitched) {
         pitchedPieceIds.add(piece.id);
       }
-      const isHorizontalPitch = (deg: number): boolean => {
-        const m = ((deg % 360) + 360) % 360;
-        return m < 10 || Math.abs(m - 360) < 10;
+      const normPitchDeg = (deg: number): number => {
+        let m = ((deg % 360) + 360) % 360;
+        if (m > 180) m -= 360;
+        return m;
       };
-      const entryIsHorizontal = !isPitched || isHorizontalPitch(effEntryAngle);
-      const exitIsHorizontal = !isPitched || isHorizontalPitch(effExitAngle);
+      const entryNormPitch = Math.abs(normPitchDeg(effEntryAngle));
+      const exitNormPitch = Math.abs(normPitchDeg(effExitAngle));
+      const entryIsHorizontal = !isPitched || entryNormPitch < 10;
+      const exitIsHorizontal = !isPitched || exitNormPitch < 10;
+      // Allow any non-vertical/non-inverted end (< 75° pitch) to register an OpenTrackEnd
+      // so pitched tracks (e.g. 24° arch hills, 35° ramps) cleanly cut parent walls on join!
+      const entryCanJoinWall = !isPitched || entryNormPitch < 75;
+      const exitCanJoinWall = !isPitched || exitNormPitch < 75;
       const effDeltaY = piece.deltaY ?? (piece.kind === 'ramp' ? 0.45 : 0);
       const effPeak =
         piece.peakHeight ??
@@ -2619,7 +2626,7 @@ export function compileHole(
         const leftDir: [number, number] = [-detCos(yawRad), detSin(yawRad)];
         if (s.name === 'entry') {
           const isOpen =
-            backH <= 0.001 && entryIsHorizontal && !isClosedRing && !isClosedLoop;
+            backH <= 0.001 && entryCanJoinWall && !isClosedRing && !isClosedLoop;
           bankEndpoints.push({
             ownerId: piece.id,
             piece,
@@ -2654,7 +2661,7 @@ export function compileHole(
           const isOpen =
             frontH <= 0.001 &&
             piece.slopeProfile !== 'launch_quarter' &&
-            exitIsHorizontal &&
+            exitCanJoinWall &&
             !isClosedRing &&
             !isClosedLoop;
           bankEndpoints.push({

@@ -10,6 +10,7 @@ import type {
   DesignerSelection,
   DesignerToolMode,
   GizmoActionKind,
+  PlacementSnapPreview,
 } from './editor-state.ts';
 import { collectHoleSockets } from './piece-palette.ts';
 import {
@@ -210,6 +211,33 @@ export class DesignerGizmos {
     depthTest: false,
   });
 
+  // Reusable 3D snap-attachment preview indicator (zero per-frame allocations!)
+  private readonly snapPreviewGroup = new THREE.Group();
+  private readonly snapRingGeo = new THREE.RingGeometry(0.16, 0.28, 28);
+  private readonly snapDotGeo = new THREE.SphereGeometry(0.085, 14, 12);
+  private readonly snapSpanBarGeo = new THREE.BoxGeometry(1, 0.045, 0.065);
+  private readonly snapArrowShaftGeo = new THREE.BoxGeometry(0.055, 0.04, 0.58);
+  private readonly snapArrowHeadGeo = new THREE.ConeGeometry(0.13, 0.26, 12);
+  private readonly snapRingMesh: THREE.Mesh;
+  private readonly snapDotMesh: THREE.Mesh;
+  private readonly snapSpanBarMesh: THREE.Mesh;
+  private readonly snapArrowShaftMesh: THREE.Mesh;
+  private readonly snapArrowHeadMesh: THREE.Mesh;
+  private readonly matSnapSocket = new THREE.MeshBasicMaterial({
+    color: 0x22ffd8,
+    side: THREE.DoubleSide,
+    depthTest: false,
+    transparent: true,
+    opacity: 0.94,
+  });
+  private readonly matSnapWall = new THREE.MeshBasicMaterial({
+    color: 0xfbbf24,
+    side: THREE.DoubleSide,
+    depthTest: false,
+    transparent: true,
+    opacity: 0.94,
+  });
+
   private readonly raycaster = new THREE.Raycaster();
   private readonly scratchNdc = new THREE.Vector2();
   private readonly scratchPlane = new THREE.Plane(new THREE.Vector3(0, 1, 0), 0);
@@ -279,6 +307,41 @@ export class DesignerGizmos {
     this.ctrlPreviewGroup.add(this.ctrlExtendLine, this.ctrlBadgeGroup);
     this.ctrlPreviewGroup.visible = false;
     this.group.add(this.ctrlPreviewGroup);
+
+    // Build reusable 3D snap-attachment highlight (beacon ring + seam span bar + heading/pitch arrow)
+    this.snapRingGeo.rotateX(-Math.PI / 2);
+    this.snapArrowHeadGeo.rotateX(-Math.PI / 2);
+    this.snapRingMesh = new THREE.Mesh(this.snapRingGeo, this.matSnapSocket);
+    this.snapRingMesh.renderOrder = 35;
+    this.snapDotMesh = new THREE.Mesh(this.snapDotGeo, this.matCtrlWhite);
+    this.snapDotMesh.renderOrder = 36;
+    this.snapSpanBarMesh = new THREE.Mesh(
+      this.snapSpanBarGeo,
+      this.matSnapSocket
+    );
+    this.snapSpanBarMesh.renderOrder = 34;
+    this.snapArrowShaftMesh = new THREE.Mesh(
+      this.snapArrowShaftGeo,
+      this.matSnapSocket
+    );
+    this.snapArrowShaftMesh.position.set(0, 0, -0.35);
+    this.snapArrowShaftMesh.renderOrder = 35;
+    this.snapArrowHeadMesh = new THREE.Mesh(
+      this.snapArrowHeadGeo,
+      this.matSnapSocket
+    );
+    this.snapArrowHeadMesh.position.set(0, 0, -0.74);
+    this.snapArrowHeadMesh.renderOrder = 36;
+    this.snapPreviewGroup.rotation.order = 'YXZ';
+    this.snapPreviewGroup.add(
+      this.snapRingMesh,
+      this.snapDotMesh,
+      this.snapSpanBarMesh,
+      this.snapArrowShaftMesh,
+      this.snapArrowHeadMesh
+    );
+    this.snapPreviewGroup.visible = false;
+    this.group.add(this.snapPreviewGroup);
   }
 
   private clearDynamic(): void {
@@ -669,6 +732,9 @@ export class DesignerGizmos {
     this.group.visible = visible;
     if (!visible || tool !== 'select') {
       this.ctrlPreviewGroup.visible = false;
+    }
+    if (!visible) {
+      this.snapPreviewGroup.visible = false;
     }
     this.clearDynamic();
     if (!visible || !hole) return;
@@ -1749,6 +1815,43 @@ export class DesignerGizmos {
     this.ctrlBadgeGroup.scale.setScalar(scale);
   }
 
+  /**
+   * Highlights the exact attachment socket, wall seam, or bumper snap point that
+   * clicking or dropping will snap onto (including seam width and outgoing pitch/heading).
+   */
+  setSnapPreview(preview: PlacementSnapPreview | null): void {
+    if (!preview || !this.group.visible) {
+      this.snapPreviewGroup.visible = false;
+      return;
+    }
+    const mat =
+      preview.kind === 'wall' ? this.matSnapWall : this.matSnapSocket;
+    this.snapRingMesh.material = mat;
+    this.snapSpanBarMesh.material = mat;
+    this.snapArrowShaftMesh.material = mat;
+    this.snapArrowHeadMesh.material = mat;
+
+    const showDir = preview.width > 0.1;
+    this.snapSpanBarMesh.visible = showDir;
+    this.snapArrowShaftMesh.visible = showDir;
+    this.snapArrowHeadMesh.visible = showDir;
+    if (showDir) {
+      this.snapSpanBarMesh.scale.set(preview.width, 1, 1);
+    }
+
+    this.snapPreviewGroup.position.set(
+      preview.position[0],
+      preview.position[1] + 0.03,
+      preview.position[2]
+    );
+    this.snapPreviewGroup.rotation.set(
+      (preview.pitchDeg * Math.PI) / 180,
+      (preview.yawDeg * Math.PI) / 180,
+      0
+    );
+    this.snapPreviewGroup.visible = true;
+  }
+
   dispose(): void {
     this.clearDynamic();
     this.ctrlDiscGeo.dispose();
@@ -1756,10 +1859,17 @@ export class DesignerGizmos {
     this.ctrlPlusHGeo.dispose();
     this.ctrlPlusVGeo.dispose();
     this.ctrlExtendLineGeo.dispose();
+    this.snapRingGeo.dispose();
+    this.snapDotGeo.dispose();
+    this.snapSpanBarGeo.dispose();
+    this.snapArrowShaftGeo.dispose();
+    this.snapArrowHeadGeo.dispose();
     this.matCtrlDisc.dispose();
     this.matAltRemoveDisc.dispose();
     this.matCtrlWhite.dispose();
     this.matCtrlExtendLine.dispose();
+    this.matSnapSocket.dispose();
+    this.matSnapWall.dispose();
     this.sphereGeo.dispose();
     this.smallSphereGeo.dispose();
     this.coneGeo.dispose();

@@ -16,6 +16,7 @@ import {
   type HoleViewpoint,
   type ObstacleKind,
   type PropKind,
+  type SlopeProfileKind,
   type SplineMouthKind,
   type SplineProfileKind,
   type WeatherEffectKind,
@@ -43,7 +44,9 @@ import {
   wouldCreateAnchorCycle,
 } from './anchors.ts';
 import {
+  applyPieceDragSnap,
   createPieceFromPreset,
+  findBestDragSnapForPiece,
   findNearestSocket,
   findNearestWallTarget,
   snapPieceToSocket,
@@ -52,6 +55,7 @@ import {
   snapSplinePointToWall,
   snapSplineStartToSocket,
   snapSplineStartToWall,
+  type PieceDragSnapResult,
   type PiecePresetId,
 } from './piece-palette.ts';
 import {
@@ -179,6 +183,14 @@ export interface DesignerSnapshot {
   lastEditorAlias: string | null;
 }
 
+export interface PlacementSnapPreview {
+  kind: 'socket' | 'wall' | 'point';
+  position: Vec3Tuple;
+  yawDeg: number;
+  pitchDeg: number;
+  width: number;
+}
+
 export interface DesignerChangeRecord {
   revision: number;
   holeIndex: number;
@@ -228,6 +240,19 @@ export class CourseDesignerEngine {
   private selection: DesignerSelection | null = null;
   private playtesting = false;
   private revision = 1;
+  private dragPieceBaseline: {
+    id: string;
+    baseY: number;
+    yawDeg: number;
+    entryAngleDeg?: number;
+    exitAngleDeg?: number;
+    deltaY?: number;
+    slopeProfile?: SlopeProfileKind;
+  } | null = null;
+  private activePieceDragSnap: {
+    pieceId: string;
+    snap: PieceDragSnapResult;
+  } | null = null;
   private collaborativeActive = false;
   private lastEditorAlias: string | null = null;
 
@@ -685,10 +710,221 @@ export class CourseDesignerEngine {
   }
 
   /**
-   * Records a single undo checkpoint before starting a continuous viewport drag.
+   * Records a single undo checkpoint before starting a continuous viewport drag,
+   * and captures a baseline pose for dragged track pieces so magnetic snapping
+   * restores cleanly when dragging past nearby sockets without stickiness.
    */
   beginDragUndo(): void {
     this.pushUndo();
+    this.activePieceDragSnap = null;
+    if (this.selection?.kind === 'piece') {
+      const p = this.getActiveHole().pieces.find(
+        (x) => x.id === this.selection!.id
+      );
+      if (p) {
+        this.dragPieceBaseline = {
+          id: p.id,
+          baseY: p.position[1],
+          yawDeg: p.yawDeg,
+          entryAngleDeg: p.entryAngleDeg,
+          exitAngleDeg: p.exitAngleDeg,
+          deltaY: p.deltaY,
+          slopeProfile: p.slopeProfile,
+        };
+      } else {
+        this.dragPieceBaseline = null;
+      }
+    } else {
+      this.dragPieceBaseline = null;
+    }
+  }
+
+  /**
+   * Computes the exact attachment point & orientation that clicking at `worldPos`
+   * will snap to in the current placement tool (`place_piece`, `place_spline`,
+   * `place_bumper`), so the 3D viewport can highlight it before the user clicks.
+   */
+  previewPlacementSnap(
+    worldPos: Vec3Tuple,
+    suppressSnap = false
+  ): PlacementSnapPreview | null {
+    if (!this.socketSnap || suppressSnap) return null;
+    const hole = this.getActiveHole();
+
+    if (this.tool === 'place_piece') {
+      const sy = this.resolvePlayablePlacementY(hole, worldPos);
+      const match = findNearestSocket(
+        hole,
+        [worldPos[0], worldPos[2]],
+        0.85,
+        undefined,
+        sy
+      );
+      if (match) {
+        const s = match.socket;
+        const yawDeg =
+          s.name === 'entry' ? (s.yawDeg + 180) % 360 : s.yawDeg;
+        const rawP = s.pitchDeg ?? 0;
+        let normP = ((rawP % 360) + 360) % 360;
+        if (normP > 180) normP -= 360;
+        if (Math.abs(normP) < 0.5) normP = 0;
+        const pitchDeg = s.name === 'entry' ? -normP : normP;
+        return {
+          kind: 'socket',
+          position: [...s.position],
+          yawDeg,
+          pitchDeg,
+          width: s.width || 2.0,
+        };
+      }
+      const wall = findNearestWallTarget(
+        hole,
+        [worldPos[0], worldPos[2]],
+        0.6,
+        undefined,
+        sy
+      );
+      if (wall) {
+        return {
+          kind: 'wall',
+          position: [...wall.position],
+          yawDeg: wall.yawDeg,
+          pitchDeg: 0,
+          width: 2.0,
+        };
+      }
+      return null;
+    }
+
+    if (this.tool === 'place_spline') {
+      const sy =
+        this.splineProfile === 'walkway' || this.splineProfile === 'river'
+          ? Number(worldPos[1].toFixed(3))
+          : this.resolvePlayablePlacementY(hole, worldPos);
+      const excludeId =
+        this.selection &&
+        (this.selection.kind === 'spline' ||
+          this.selection.kind === 'spline_point')
+          ? this.selection.id
+          : undefined;
+      const match = findNearestSocket(
+        hole,
+        [worldPos[0], worldPos[2]],
+        0.85,
+        excludeId,
+        sy
+      );
+      if (match) {
+        const s = match.socket;
+        const yawDeg =
+          s.name === 'entry' ? (s.yawDeg + 180) % 360 : s.yawDeg;
+        return {
+          kind: 'socket',
+          position: [...s.position],
+          yawDeg,
+          pitchDeg: 0,
+          width: s.width || 1.85,
+        };
+      }
+      const wall = findNearestWallTarget(
+        hole,
+        [worldPos[0], worldPos[2]],
+        0.6,
+        excludeId,
+        sy
+      );
+      if (wall) {
+        return {
+          kind: 'wall',
+          position: [...wall.position],
+          yawDeg: wall.yawDeg,
+          pitchDeg: 0,
+          width: 1.85,
+        };
+      }
+      return null;
+    }
+
+    if (
+      this.tool === 'place_bumper' &&
+      (this.bumperKind === 'line' || this.bumperKind === 'spline')
+    ) {
+      const snap = findNearestBumperSnapPoint(
+        hole,
+        [worldPos[0], worldPos[2]],
+        0.45
+      );
+      if (snap) {
+        return {
+          kind: 'point',
+          position: [...snap.position],
+          yawDeg: 0,
+          pitchDeg: 0,
+          width: 0,
+        };
+      }
+    }
+
+    return null;
+  }
+
+  /**
+   * Returns a highlight descriptor when a dragged track piece is currently
+   * magnetically snapped to a socket or wall edge.
+   */
+  getActiveDragSnapPreview(): PlacementSnapPreview | null {
+    const active = this.activePieceDragSnap;
+    if (!active) return null;
+    const snap = active.snap;
+    if (snap.kind === 'socket') {
+      const s = snap.match.socket;
+      const yawDeg =
+        snap.pieceEnd === 'entry'
+          ? s.name === 'entry'
+            ? (s.yawDeg + 180) % 360
+            : s.yawDeg
+          : s.name === 'entry'
+            ? s.yawDeg
+            : (s.yawDeg + 180) % 360;
+      const rawP = s.pitchDeg ?? 0;
+      let normP = ((rawP % 360) + 360) % 360;
+      if (normP > 180) normP -= 360;
+      if (Math.abs(normP) < 0.5) normP = 0;
+      return {
+        kind: 'socket',
+        position: [...s.position],
+        yawDeg,
+        pitchDeg: s.name === 'entry' ? -normP : normP,
+        width: s.width || 2.0,
+      };
+    }
+    return {
+      kind: 'wall',
+      position: [...snap.wall.position],
+      yawDeg:
+        snap.pieceEnd === 'entry'
+          ? snap.wall.yawDeg
+          : (snap.wall.yawDeg + 180) % 360,
+      pitchDeg: 0,
+      width: 2.0,
+    };
+  }
+
+  /**
+   * Finalizes a continuous viewport drag: if a dragged track piece finished snapped
+   * to a socket, opens the mated end-cap walls as part of the same drag Undo step.
+   */
+  endDragUndo(): void {
+    const pending = this.activePieceDragSnap;
+    this.dragPieceBaseline = null;
+    this.activePieceDragSnap = null;
+    if (!pending) return;
+    this.mutateCourse((_, hole) => {
+      const p = hole.pieces.find((x) => x.id === pending.pieceId);
+      if (!p) return;
+      applyPieceDragSnap(p, pending.snap, hole, true);
+      autoAnchorMovedObject(hole, p.id);
+    }, false);
   }
 
   undo(): boolean {
@@ -1508,7 +1744,11 @@ export class CourseDesignerEngine {
     });
   }
 
-  moveSelectedTo(worldPos: Vec3Tuple, recordUndo = true): boolean {
+  moveSelectedTo(
+    worldPos: Vec3Tuple,
+    recordUndo = true,
+    suppressSnap = false
+  ): boolean {
     if (!this.selection) return false;
     const sel = this.selection;
     const sx = this.snapScalar(worldPos[0]);
@@ -1532,8 +1772,81 @@ export class CourseDesignerEngine {
       } else if (sel.kind === 'piece') {
         const p = hole.pieces.find((x) => x.id === sel.id);
         if (p) {
-          p.position[0] = sx;
-          p.position[2] = sz;
+          const base =
+            this.dragPieceBaseline && this.dragPieceBaseline.id === p.id
+              ? this.dragPieceBaseline
+              : null;
+          const baseY = base ? base.baseY : p.position[1];
+          // Restore pre-snap baseline pose before evaluating free position or magnetic snap
+          if (base) {
+            p.position[1] = base.baseY;
+            p.yawDeg = base.yawDeg;
+            if (base.entryAngleDeg !== undefined) {
+              p.entryAngleDeg = base.entryAngleDeg;
+            } else {
+              delete p.entryAngleDeg;
+            }
+            if (base.exitAngleDeg !== undefined) {
+              p.exitAngleDeg = base.exitAngleDeg;
+            } else {
+              delete p.exitAngleDeg;
+            }
+            if (base.deltaY !== undefined) {
+              p.deltaY = base.deltaY;
+            } else {
+              delete p.deltaY;
+            }
+            if (base.slopeProfile !== undefined) {
+              p.slopeProfile = base.slopeProfile;
+            } else {
+              delete p.slopeProfile;
+            }
+          }
+
+          let snapHit: PieceDragSnapResult | null = null;
+          if (this.socketSnap && !suppressSnap) {
+            // Never snap a dragged piece onto itself or onto any of its anchored descendants
+            const excludeIds = new Set<string>([p.id]);
+            const queue: string[] = [p.id];
+            while (queue.length > 0) {
+              const cur = queue.shift()!;
+              for (const child of hole.pieces) {
+                if (child.anchorId === cur && !excludeIds.has(child.id)) {
+                  excludeIds.add(child.id);
+                  queue.push(child.id);
+                }
+              }
+              for (const child of hole.splines) {
+                if (child.anchorId === cur && !excludeIds.has(child.id)) {
+                  excludeIds.add(child.id);
+                  queue.push(child.id);
+                }
+              }
+              for (const child of hole.polygons) {
+                if (child.anchorId === cur && !excludeIds.has(child.id)) {
+                  excludeIds.add(child.id);
+                  queue.push(child.id);
+                }
+              }
+            }
+            const probe: typeof p = {
+              ...p,
+              position: [worldPos[0], baseY, worldPos[2]],
+            };
+            snapHit = findBestDragSnapForPiece(hole, probe, excludeIds);
+          }
+
+          if (snapHit) {
+            applyPieceDragSnap(p, snapHit, hole, recordUndo);
+            this.activePieceDragSnap = !recordUndo
+              ? { pieceId: p.id, snap: snapHit }
+              : null;
+          } else {
+            p.position[0] = sx;
+            p.position[1] = baseY;
+            p.position[2] = sz;
+            this.activePieceDragSnap = null;
+          }
           moved = true;
         }
       } else if (sel.kind === 'spline') {
@@ -1754,11 +2067,12 @@ export class CourseDesignerEngine {
   applyGizmoDrag(
     action: GizmoActionKind,
     worldPos: Vec3Tuple,
-    recordUndo = false
+    recordUndo = false,
+    suppressSnap = false
   ): boolean {
     if (!this.selection) return false;
     if (action === 'move_xz') {
-      return this.moveSelectedTo(worldPos, recordUndo);
+      return this.moveSelectedTo(worldPos, recordUndo, suppressSnap);
     }
 
     const sel = this.selection;

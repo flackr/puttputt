@@ -2176,4 +2176,186 @@ describe('Hybrid 3D Course Designer engine, snapping, craft checks & storage', (
     expect(half2Exit.position[1]).toBeCloseTo(0, 2);
     expect(half2Exit.position[0]).toBeCloseTo(6.8, 2);
   });
+
+  it('magnetically snaps track pieces by entry or exit when dragging, restores pose when dragging past, and opens walls on drop', () => {
+    const engine = new CourseDesignerEngine(
+      createNewCustomCourse('Drag Snap Test'),
+      createMemoryStorage()
+    );
+    const starter = engine.getActiveHole().pieces[0];
+    // Give starter a 90° curve so its exit is rotated (-90° yaw) and capped!
+    engine.setSelection({ kind: 'piece', id: starter.id });
+    engine.updateSelected({ angleDeg: 90, bumperFront: true });
+    const starterExit = collectHoleSockets(engine.getActiveHole()).find(
+      (s) => s.pieceId === starter.id && s.socket.name === 'exit'
+    )!.socket;
+
+    // 1. Place a detached straight piece far away (yaw = 0, back capped)
+    engine.setPiecePreset('straight');
+    const freeId = engine.placeModularPieceAt([8, 0, 2], 0, true);
+    const free = engine.getActiveHole().pieces.find((p) => p.id === freeId)!;
+    engine.setSelection({ kind: 'piece', id: freeId });
+    engine.updateSelected({ bumperBack: true, bumperFront: true });
+
+    // Start dragging `free` near starter's rotated exit socket -> snaps entry to exit!
+    engine.beginDragUndo();
+    engine.applyGizmoDrag(
+      'move_xz',
+      [starterExit.position[0] + 0.25, 0, starterExit.position[2] - 0.15],
+      false
+    );
+    expect(free.position[0]).toBeCloseTo(starterExit.position[0], 3);
+    expect(free.position[2]).toBeCloseTo(starterExit.position[2], 3);
+    expect(free.yawDeg).toBeCloseTo(starterExit.yawDeg, 1);
+    // While still mid-drag, target's front cap hasn't been destructively removed yet
+    expect(starter.bumperFront).toBe(true);
+
+    // 2. Continue dragging past starter (away by > 1m) -> restores baseline yaw (0°) cleanly!
+    engine.applyGizmoDrag('move_xz', [6, 0, 0], false);
+    expect(free.yawDeg).toBeCloseTo(0, 1);
+    expect(free.position[0]).toBeCloseTo(6, 2);
+    expect(starter.bumperFront).toBe(true);
+
+    // 3. Drag back onto starter's exit and drop (`endDragUndo`) -> snaps & opens mated caps!
+    engine.applyGizmoDrag(
+      'move_xz',
+      [starterExit.position[0] + 0.2, 0, starterExit.position[2] + 0.1],
+      false
+    );
+    engine.endDragUndo();
+    expect(free.position[0]).toBeCloseTo(starterExit.position[0], 3);
+    expect(free.position[2]).toBeCloseTo(starterExit.position[2], 3);
+    expect(free.bumperBack).toBe(false);
+    expect(starter.bumperFront).toBe(false);
+
+    // 4. Dragging a second piece so its EXIT meets another piece's ENTRY snaps exit-to-entry!
+    const targetId = engine.placeModularPieceAt([-6, 0, -4], 0, true);
+    const targetEntry = collectHoleSockets(engine.getActiveHole()).find(
+      (s) => s.pieceId === targetId && s.socket.name === 'entry'
+    )!.socket;
+    const feederId = engine.placeModularPieceAt([-6, 0, 5], 0, true);
+    const feeder = engine.getActiveHole().pieces.find((p) => p.id === feederId)!;
+    engine.setSelection({ kind: 'piece', id: feederId });
+    // Position feeder so its exit (at z - 3.2) lands within snapRadius of targetEntry (z = -4)
+    engine.beginDragUndo();
+    engine.applyGizmoDrag('move_xz', [-6.2, 0, -0.6], false);
+    engine.endDragUndo();
+    const feederExit = collectHoleSockets(engine.getActiveHole()).find(
+      (s) => s.pieceId === feederId && s.socket.name === 'exit'
+    )!.socket;
+    expect(feederExit.position[0]).toBeCloseTo(targetEntry.position[0], 3);
+    expect(feederExit.position[2]).toBeCloseTo(targetEntry.position[2], 3);
+    expect(feeder.bumperFront).toBe(false);
+
+    // 5. Holding Alt (`suppressSnap = true`) allows free placement right next to a socket
+    engine.beginDragUndo();
+    engine.applyGizmoDrag('move_xz', [-6.25, 0, -0.5], false, true);
+    engine.endDragUndo();
+    expect(feeder.position[0]).toBeCloseTo(-6.25, 2);
+  });
+
+  it('removes connecting walls when snapping tracks with non-matching entry angles and previews snap attachment points before clicking', () => {
+    const engine = new CourseDesignerEngine(
+      createNewCustomCourse('Non-Matching Pitch Wall Removal & Preview'),
+      createMemoryStorage()
+    );
+    const starter = engine.getActiveHole().pieces[0];
+    // Explicitly toggle Front Cap via inspector (sets both bumperFront & bumperFrontHeight)
+    engine.setSelection({ kind: 'piece', id: starter.id });
+    engine.updateSelected({ bumperFront: true });
+    expect(starter.bumperFront).toBe(true);
+    expect(starter.bumperFrontHeight).toBeGreaterThan(0.05);
+
+    const starterExit = collectHoleSockets(engine.getActiveHole()).find(
+      (s) => s.pieceId === starter.id && s.socket.name === 'exit'
+    )!.socket;
+
+    // 1. Placement hover preview BEFORE clicking highlights starter's exit socket!
+    engine.setPiecePreset('hill'); // Arch Hill: entryAngleDeg = 24° (non-matching with 0°!)
+    const hoverPreview = engine.previewPlacementSnap([
+      starterExit.position[0] + 0.15,
+      0,
+      starterExit.position[2] - 0.2,
+    ]);
+    expect(hoverPreview).not.toBeNull();
+    expect(hoverPreview!.kind).toBe('socket');
+    expect(hoverPreview!.position[0]).toBeCloseTo(starterExit.position[0], 3);
+    expect(hoverPreview!.position[2]).toBeCloseTo(starterExit.position[2], 3);
+    expect(hoverPreview!.width).toBeCloseTo(starterExit.width, 2);
+    // Holding Shift suppresses placement snap preview
+    expect(
+      engine.previewPlacementSnap(
+        [starterExit.position[0] + 0.15, 0, starterExit.position[2] - 0.2],
+        true
+      )
+    ).toBeNull();
+
+    // Verify DesignerGizmos renders & hides the snap highlight cleanly
+    const gizmos = new DesignerGizmos();
+    gizmos.rebuild(engine.getActiveHole(), null, 'place_piece', true);
+    gizmos.setSnapPreview(hoverPreview);
+    gizmos.setSnapPreview(null);
+    gizmos.dispose();
+
+    // 2. Place the non-matching 24° Arch Hill onto starter's capped 0° exit -> clears BOTH bumperFront & bumperFrontHeight!
+    const hillId = engine.placeModularPieceAt(
+      [starterExit.position[0] + 0.15, 0, starterExit.position[2] - 0.2],
+      0,
+      false
+    );
+    const hill = engine.getActiveHole().pieces.find((p) => p.id === hillId)!;
+    expect(hill.entryAngleDeg).toBe(24);
+    expect(starter.bumperFront).toBe(false);
+    expect(starter.bumperFrontHeight).toBe(0);
+
+    // 3. Also snap a 24° pitched track directly onto a walled polygon edge -> compiler MUST cut the doorway!
+    engine.setPolygonDrawOptions({ mode: 'preset' });
+    engine.setPolygonPreset('fairway_green');
+    const polyId = engine.placePolygonAt([8, 0, 0]);
+    const poly = engine.getActiveHole().polygons.find((p) => p.id === polyId)!;
+    // Polygon front (-Z) edge is around z = -1.8..-2.2; hover near z = -2.1 -> wall snap preview!
+    engine.setPiecePreset('hill');
+    const wallPreview = engine.previewPlacementSnap([8, 0, -2.15]);
+    expect(wallPreview?.kind).toBe('wall');
+    const wallHillId = engine.placeModularPieceAt([8, 0, -2.15], 0, false);
+    const wallHill = engine.getActiveHole().pieces.find((p) => p.id === wallHillId)!;
+    expect(wallHill.entryAngleDeg).toBe(24);
+
+    // Compile the hole and confirm ZERO bumper wall blocks the seam between starter & hill
+    // AND ZERO bumper wall blocks the doorway between the polygon and wallHill!
+    const compiled = compileHole(
+      engine.getActiveHole(),
+      engine.getCourse().environment.terrainColor
+    );
+    const blockingStarterSeam = compiled.staticTriangles.filter((t) => {
+      if (t.material !== 'wood_bumper') return false;
+      const cx = (t.a[0] + t.b[0] + t.c[0]) / 3;
+      const cz = (t.a[2] + t.b[2] + t.c[2]) / 3;
+      const cy = (t.a[1] + t.b[1] + t.c[1]) / 3;
+      return (
+        Math.abs(cx - starterExit.position[0]) < 0.7 &&
+        Math.abs(cz - starterExit.position[2]) < 0.12 &&
+        cy > 0.01 &&
+        cy < 0.2
+      );
+    });
+    expect(blockingStarterSeam).toHaveLength(0);
+
+    const blockingPolyWall = compiled.staticTriangles.filter((t) => {
+      if (t.material !== 'wood_bumper') return false;
+      const cx = (t.a[0] + t.b[0] + t.c[0]) / 3;
+      const cz = (t.a[2] + t.b[2] + t.c[2]) / 3;
+      const cy = (t.a[1] + t.b[1] + t.c[1]) / 3;
+      return (
+        Math.abs(cx - wallHill.position[0]) < 0.7 &&
+        Math.abs(cz - wallHill.position[2]) < 0.14 &&
+        cy > 0.01 &&
+        cy < 0.2 &&
+        Math.abs(t.normal[2]) > 0.7
+      );
+    });
+    expect(blockingPolyWall).toHaveLength(0);
+    expect(poly.vertices.length).toBeGreaterThanOrEqual(3);
+    compiled.dispose();
+  });
 });

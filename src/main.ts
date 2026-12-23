@@ -444,6 +444,9 @@ async function boot(): Promise<void> {
       if (e.key === 'Control' || e.key === 'Alt') {
         updateDesignerPointModifierPreview(e.ctrlKey, e.altKey);
       }
+      if (e.key === 'Shift') {
+        updateDesignerPlacementSnapPreview(true);
+      }
       if ((e.ctrlKey || e.metaKey) && e.code === 'KeyZ') {
         e.preventDefault();
         if (e.shiftKey) {
@@ -619,6 +622,9 @@ async function boot(): Promise<void> {
     if (e.key === 'Control' || e.key === 'Alt') {
       updateDesignerPointModifierPreview(e.ctrlKey, e.altKey);
     }
+    if (e.key === 'Shift') {
+      updateDesignerPlacementSnapPreview(false);
+    }
     if (e.code === 'Tab' && tabOpenedScorecard) {
       tabOpenedScorecard = false;
       store.setScorecardOpen(false);
@@ -628,6 +634,7 @@ async function boot(): Promise<void> {
     puttKeys.clear();
     lastDesignerPointerNdc = null;
     updateDesignerPointModifierPreview(false, false);
+    designerGizmos.setSnapPreview(null);
     if (tabOpenedScorecard) {
       tabOpenedScorecard = false;
       store.setScorecardOpen(false);
@@ -2116,6 +2123,43 @@ async function boot(): Promise<void> {
 
   let boardPointerDownPos: { x: number; y: number } | null = null;
 
+  const updateDesignerPlacementSnapPreview = (shiftHeld: boolean): void => {
+    const st = store.getState();
+    const dSnap = designerEngine.getSnapshot();
+    const isPlaceSnapTool =
+      dSnap.tool === 'place_piece' ||
+      dSnap.tool === 'place_spline' ||
+      dSnap.tool === 'place_bumper';
+    if (
+      st.mode !== 'designer' ||
+      st.putting.active ||
+      designerDragActive ||
+      !isPlaceSnapTool ||
+      !lastDesignerPointerNdc ||
+      !dSnap.socketSnap ||
+      shiftHeld
+    ) {
+      designerGizmos.setSnapPreview(null);
+      return;
+    }
+    const hit = designerGizmos.pickSurfaceOrPlane(
+      lastDesignerPointerNdc[0],
+      lastDesignerPointerNdc[1],
+      sceneRenderer.camera,
+      activeHole.renderGroup,
+      0
+    );
+    if (!hit) {
+      designerGizmos.setSnapPreview(null);
+      return;
+    }
+    const preview = designerEngine.previewPlacementSnap(
+      hit.position,
+      shiftHeld
+    );
+    designerGizmos.setSnapPreview(preview);
+  };
+
   const updateDesignerPointModifierPreview = (
     ctrlHeld: boolean,
     altHeld: boolean
@@ -2452,12 +2496,15 @@ async function boot(): Promise<void> {
 
       if (dSnap.tool === 'place_piece') {
         designerEngine.placeModularPieceAt(hit.position, 0, e.shiftKey);
+        updateDesignerPlacementSnapPreview(e.shiftKey);
       } else if (dSnap.tool === 'place_spline') {
         designerEngine.placeOrExtendSplineAt(hit.position, e.shiftKey);
+        updateDesignerPlacementSnapPreview(e.shiftKey);
       } else if (dSnap.tool === 'place_polygon') {
         designerEngine.placePolygonAt(hit.position, e.shiftKey);
       } else if (dSnap.tool === 'place_bumper') {
         designerEngine.placeOrExtendBumperAt(hit.position, e.shiftKey);
+        updateDesignerPlacementSnapPreview(e.shiftKey);
       } else if (dSnap.tool === 'sculpt') {
         designerEngine.sculptElevationAt(hit.position, e.shiftKey);
       } else if (dSnap.tool === 'place_obstacle') {
@@ -2479,9 +2526,11 @@ async function boot(): Promise<void> {
         if (e.target === canvas) {
           lastDesignerPointerNdc = getCanvasNdc(e);
           updateDesignerPointModifierPreview(e.ctrlKey, e.altKey);
+          updateDesignerPlacementSnapPreview(e.shiftKey);
         } else {
           lastDesignerPointerNdc = null;
           updateDesignerPointModifierPreview(false, false);
+          designerGizmos.setSnapPreview(null);
         }
         return;
       }
@@ -2572,8 +2621,10 @@ async function boot(): Promise<void> {
           pos[1],
           pos[2] - designerDragOffset[2],
         ],
-        false
+        false,
+        e.altKey
       );
+      designerGizmos.setSnapPreview(designerEngine.getActiveDragSnapPreview());
     }
   });
 
@@ -2581,6 +2632,8 @@ async function boot(): Promise<void> {
     if (designerDragActive) {
       designerDragActive = false;
       designerDragDeadzoneStart = null;
+      designerEngine.endDragUndo();
+      designerGizmos.setSnapPreview(null);
       flushDeferredDesignerPhysics();
       const quality = designerEngine.runQualityCheck(activeHole);
       store.updateDesigner({ quality });

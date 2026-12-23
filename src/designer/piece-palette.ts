@@ -422,18 +422,26 @@ export function openSocketWall(match: SocketMatch, hole: HoleDefinition): void {
   if (match.sourceKind === 'piece') {
     const parent = hole.pieces.find((p) => p.id === match.pieceId);
     if (!parent) return;
-    if (s.name === 'exit' && parent.bumperFront) {
+    if (s.name === 'exit') {
       parent.bumperFront = false;
-    } else if (s.name === 'entry' && parent.bumperBack) {
+      if (parent.bumperFrontHeight !== undefined) {
+        parent.bumperFrontHeight = 0;
+      }
+    } else if (s.name === 'entry') {
       parent.bumperBack = false;
+      if (parent.bumperBackHeight !== undefined) {
+        parent.bumperBackHeight = 0;
+      }
     }
   } else {
     const sp = hole.splines.find((x) => x.id === match.pieceId);
     if (!sp) return;
     if (s.name === 'exit') {
       sp.endCapBumper = false;
+      if (sp.endMouth === 'closed') sp.endMouth = 'shaped';
     } else if (s.name === 'entry') {
       sp.startCapBumper = false;
+      if (sp.startMouth === 'closed') sp.startMouth = 'shaped';
     }
   }
 }
@@ -503,6 +511,9 @@ export function snapPieceToSocket(
       }
     }
     piece.bumperBack = false;
+    if (piece.bumperBackHeight !== undefined) {
+      piece.bumperBackHeight = 0;
+    }
   }
 
   openSocketWall(match, hole);
@@ -703,6 +714,9 @@ export function snapPieceToWall(
     piece.position = [...wall.position];
     piece.yawDeg = yawDeg;
     piece.bumperBack = false;
+    if (piece.bumperBackHeight !== undefined) {
+      piece.bumperBackHeight = 0;
+    }
   }
 }
 
@@ -779,4 +793,302 @@ export function createPieceFromPreset(
     PIECE_PRESETS.find((p) => p.id === presetId) ?? PIECE_PRESETS[0];
   const uid = `pc-${presetId}-${Math.random().toString(36).slice(2, 6)}`;
   return preset.create(uid, pos, yawDeg);
+}
+
+export type PieceDragSnapResult =
+  | {
+      kind: 'socket';
+      pieceEnd: 'entry' | 'exit';
+      match: SocketMatch;
+    }
+  | {
+      kind: 'wall';
+      pieceEnd: 'entry' | 'exit';
+      wall: WallEdgeMatch;
+    };
+
+/**
+ * Finds the best magnetic socket (matching EITHER the dragged piece's `entry` OR `exit`
+ * against any other piece/spline's `entry`/`exit` socket) or nearby wall edge for a
+ * track piece being dragged in the Designer.
+ */
+export function findBestDragSnapForPiece(
+  hole: HoleDefinition,
+  candidate: ModularPieceInstance,
+  excludeIds: ReadonlySet<string>,
+  snapRadius = 0.7,
+  maxDeltaY = 0.85
+): PieceDragSnapResult | null {
+  const allTargets = collectHoleSockets(hole).filter(
+    (item) =>
+      !excludeIds.has(item.pieceId) &&
+      (item.socket.name === 'exit' || item.socket.name === 'entry')
+  );
+  const built = buildModularPiece(candidate, { deferCurbs: true });
+
+  let bestSocket: {
+    pieceEnd: 'entry' | 'exit';
+    match: SocketMatch;
+    score: number;
+  } | null = null;
+
+  if (candidate.kind === 'green_pad') {
+    const r = candidate.radius ?? 2.2;
+    const apothem =
+      (candidate.shape ?? 'octagon') === 'octagon'
+        ? r * Math.cos(Math.PI / 8)
+        : r;
+    for (const target of allTargets) {
+      const s = target.socket;
+      const yawDeg = s.name === 'entry' ? (s.yawDeg + 180) % 360 : s.yawDeg;
+      const yawRad = (yawDeg * Math.PI) / 180;
+      const expectedCx = s.position[0] + -Math.sin(yawRad) * apothem;
+      const expectedCz = s.position[2] + -Math.cos(yawRad) * apothem;
+      const distXZ = Math.hypot(
+        candidate.position[0] - expectedCx,
+        candidate.position[2] - expectedCz
+      );
+      if (distXZ > snapRadius) continue;
+      const dy = Math.abs(candidate.position[1] - s.position[1]);
+      if (dy > maxDeltaY) continue;
+      const dist3D = Math.hypot(distXZ, dy);
+      const bias = s.name === 'exit' ? 0 : 0.05;
+      if (!bestSocket || dist3D + bias < bestSocket.score) {
+        bestSocket = {
+          pieceEnd: 'entry',
+          match: {
+            sourceKind: target.sourceKind,
+            pieceId: target.pieceId,
+            socket: s,
+            distance: dist3D,
+          },
+          score: dist3D + bias,
+        };
+      }
+    }
+    return bestSocket
+      ? { kind: 'socket', pieceEnd: bestSocket.pieceEnd, match: bestSocket.match }
+      : null;
+  }
+
+  const candSockets = built.sockets.filter(
+    (s): s is PieceSocket & { name: 'entry' | 'exit' } =>
+      s.name === 'entry' || s.name === 'exit'
+  );
+
+  for (const cs of candSockets) {
+    for (const target of allTargets) {
+      const ts = target.socket;
+      const distXZ = Math.hypot(
+        cs.position[0] - ts.position[0],
+        cs.position[2] - ts.position[2]
+      );
+      if (distXZ > snapRadius) continue;
+      const dy = Math.abs(cs.position[1] - ts.position[1]);
+      if (dy > maxDeltaY) continue;
+      const dist3D = Math.hypot(distXZ, dy);
+      // Slightly prefer natural head-to-tail joins (`entry <-> exit`) over head-to-head
+      const oppositeEnds = cs.name !== ts.name;
+      const bias = oppositeEnds ? 0 : 0.06;
+      const score = dist3D + bias;
+      if (!bestSocket || score < bestSocket.score) {
+        bestSocket = {
+          pieceEnd: cs.name,
+          match: {
+            sourceKind: target.sourceKind,
+            pieceId: target.pieceId,
+            socket: ts,
+            distance: dist3D,
+          },
+          score,
+        };
+      }
+    }
+  }
+
+  if (bestSocket) {
+    return {
+      kind: 'socket',
+      pieceEnd: bestSocket.pieceEnd,
+      match: bestSocket.match,
+    };
+  }
+
+  // Fallback: snap piece entry OR exit flush onto a nearby wall/green edge
+  let bestWallSnap: { pieceEnd: 'entry' | 'exit'; wall: WallEdgeMatch } | null =
+    null;
+  for (const cs of candSockets) {
+    const wall = findNearestWallTarget(
+      hole,
+      [cs.position[0], cs.position[2]],
+      0.45,
+      candidate.id,
+      cs.position[1]
+    );
+    if (!wall || excludeIds.has(wall.ownerId)) continue;
+    if (!bestWallSnap || wall.distance < bestWallSnap.wall.distance) {
+      bestWallSnap = { pieceEnd: cs.name, wall };
+    }
+  }
+  if (bestWallSnap) {
+    return {
+      kind: 'wall',
+      pieceEnd: bestWallSnap.pieceEnd,
+      wall: bestWallSnap.wall,
+    };
+  }
+
+  return null;
+}
+
+function normalizePitchForSnap(rawPitch: number): number {
+  let norm = ((rawPitch % 360) + 360) % 360;
+  if (norm > 180) norm -= 360;
+  return Math.abs(norm) < 0.5 ? 0 : Number(norm.toFixed(1));
+}
+
+/**
+ * Aligns a dragged track piece onto a `PieceDragSnapResult` while preserving its
+ * authored width. Pass `openWalls = true` on drop/commit to remove mated end-caps.
+ */
+export function applyPieceDragSnap(
+  piece: ModularPieceInstance,
+  snap: PieceDragSnapResult,
+  hole: HoleDefinition,
+  openWalls = false
+): void {
+  if (snap.kind === 'wall') {
+    if (snap.pieceEnd === 'entry') {
+      snapPieceToWall(piece, snap.wall);
+    } else {
+      // Align piece's EXIT socket flush onto the wall facing inward (`wall.yawDeg + 180`)
+      const desiredExitYaw = (snap.wall.yawDeg + 180) % 360;
+      const probeZero = buildModularPiece(
+        { ...piece, position: [0, 0, 0], yawDeg: 0 },
+        { deferCurbs: true }
+      );
+      const exitRelYaw =
+        probeZero.sockets.find((sock) => sock.name === 'exit')?.yawDeg ?? 0;
+      const alignedYaw = Number((desiredExitYaw - exitRelYaw).toFixed(2));
+      const probeAligned = buildModularPiece(
+        { ...piece, position: [0, 0, 0], yawDeg: alignedYaw },
+        { deferCurbs: true }
+      );
+      const exitOffset = probeAligned.sockets.find(
+        (sock) => sock.name === 'exit'
+      )?.position ?? [0, 0, 0];
+      piece.yawDeg = alignedYaw;
+      piece.position = [
+        Number((snap.wall.position[0] - exitOffset[0]).toFixed(4)),
+        Number((snap.wall.position[1] - exitOffset[1]).toFixed(4)),
+        Number((snap.wall.position[2] - exitOffset[2]).toFixed(4)),
+      ];
+      piece.bumperFront = false;
+      if (piece.bumperFrontHeight !== undefined) {
+        piece.bumperFrontHeight = 0;
+      }
+    }
+    return;
+  }
+
+  const s = snap.match.socket;
+  if (piece.kind === 'green_pad') {
+    const yawDeg = s.name === 'entry' ? (s.yawDeg + 180) % 360 : s.yawDeg;
+    const yawRad = (yawDeg * Math.PI) / 180;
+    const r = piece.radius ?? 2.2;
+    const apothem =
+      (piece.shape ?? 'octagon') === 'octagon'
+        ? r * Math.cos(Math.PI / 8)
+        : r;
+    piece.yawDeg = yawDeg;
+    piece.position = [
+      Number((s.position[0] + -Math.sin(yawRad) * apothem).toFixed(4)),
+      Number(s.position[1].toFixed(4)),
+      Number((s.position[2] + -Math.cos(yawRad) * apothem).toFixed(4)),
+    ];
+    if (openWalls) {
+      openSocketWall(snap.match, hole);
+    }
+    return;
+  }
+
+  const normPitch = normalizePitchForSnap(s.pitchDeg ?? 0);
+  const relSweep = (piece.exitAngleDeg ?? 0) - (piece.entryAngleDeg ?? 0);
+
+  if (snap.pieceEnd === 'entry') {
+    const yawDeg = s.name === 'entry' ? (s.yawDeg + 180) % 360 : s.yawDeg;
+    piece.position = [
+      Number(s.position[0].toFixed(4)),
+      Number(s.position[1].toFixed(4)),
+      Number(s.position[2].toFixed(4)),
+    ];
+    piece.yawDeg = yawDeg;
+    if (normPitch !== 0) {
+      const matchedEntry = Number(
+        (s.name === 'entry' ? -normPitch : normPitch).toFixed(1)
+      );
+      piece.entryAngleDeg = matchedEntry;
+      piece.exitAngleDeg = Number(
+        Math.max(-360, Math.min(720, matchedEntry + relSweep)).toFixed(1)
+      );
+      delete piece.slopeProfile;
+      if (Math.abs(relSweep) < 0.5) {
+        delete piece.deltaY;
+      }
+    }
+    if (openWalls) {
+      piece.bumperBack = false;
+      if (piece.bumperBackHeight !== undefined) piece.bumperBackHeight = 0;
+      openSocketWall(snap.match, hole);
+    }
+    return;
+  }
+
+  // snap.pieceEnd === 'exit': align piece's EXIT socket millimeter-exact onto target socket!
+  const desiredExitYaw =
+    s.name === 'entry' ? s.yawDeg : (s.yawDeg + 180) % 360;
+  if (normPitch !== 0) {
+    const matchedExit = Number(
+      (s.name === 'exit' ? -normPitch : normPitch).toFixed(1)
+    );
+    const matchedEntry = Number(
+      Math.max(-360, Math.min(720, matchedExit - relSweep)).toFixed(1)
+    );
+    if (Math.abs(matchedEntry) < 0.5) {
+      delete piece.entryAngleDeg;
+    } else {
+      piece.entryAngleDeg = matchedEntry;
+    }
+    piece.exitAngleDeg = matchedExit;
+    delete piece.slopeProfile;
+    if (Math.abs(relSweep) < 0.5) {
+      delete piece.deltaY;
+    }
+  }
+  const probeZero = buildModularPiece(
+    { ...piece, position: [0, 0, 0], yawDeg: 0 },
+    { deferCurbs: true }
+  );
+  const exitZero = probeZero.sockets.find((sock) => sock.name === 'exit');
+  const exitRelYaw = exitZero?.yawDeg ?? 0;
+  const alignedYaw = Number((desiredExitYaw - exitRelYaw).toFixed(2));
+  const probeAligned = buildModularPiece(
+    { ...piece, position: [0, 0, 0], yawDeg: alignedYaw },
+    { deferCurbs: true }
+  );
+  const exitOffset = probeAligned.sockets.find(
+    (sock) => sock.name === 'exit'
+  )?.position ?? [0, 0, 0];
+
+  piece.yawDeg = alignedYaw;
+  piece.position = [
+    Number((s.position[0] - exitOffset[0]).toFixed(4)),
+    Number((s.position[1] - exitOffset[1]).toFixed(4)),
+    Number((s.position[2] - exitOffset[2]).toFixed(4)),
+  ];
+  if (openWalls) {
+    piece.bumperFront = false;
+    if (piece.bumperFrontHeight !== undefined) piece.bumperFrontHeight = 0;
+    openSocketWall(snap.match, hole);
+  }
 }

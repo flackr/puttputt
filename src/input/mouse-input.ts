@@ -19,6 +19,7 @@ import {
 export class MouseSwingInput {
   private readonly canvas: HTMLCanvasElement;
   private enabled = false;
+  private canSwing = true;
   private armed = false;
   private aimingDrag = false;
   private lastSwingX = 0;
@@ -94,7 +95,7 @@ export class MouseSwingInput {
   private readonly onPointerDown = (e: PointerEvent): void => {
     if (!this.enabled || e.pointerType === 'touch') return;
 
-    if (e.button === 0) {
+    if (e.button === 0 && this.canSwing) {
       this.armed = true;
       this.followThroughTimer = 0;
       this.lastSwingX = e.clientX;
@@ -104,7 +105,7 @@ export class MouseSwingInput {
       this.faceTwistRad = 0;
       this.pendingForwardDelta = 0;
       this.pendingLateralDelta = 0;
-    } else if (e.button === 2) {
+    } else if (e.button === 2 || (e.button === 0 && !this.canSwing)) {
       this.aimingDrag = true;
       this.lastAimX = e.clientX;
       this.lastAimY = e.clientY;
@@ -135,7 +136,8 @@ export class MouseSwingInput {
   private readonly onPointerUp = (e: PointerEvent): void => {
     if (e.button === 0 && this.armed) {
       this.cancelSwing();
-    } else if (e.button === 2) {
+    }
+    if (e.button === 2 || (e.button === 0 && this.aimingDrag)) {
       this.aimingDrag = false;
     }
   };
@@ -148,6 +150,7 @@ export class MouseSwingInput {
     settings: UserSettings,
     dt: number
   ): void {
+    this.canSwing = ballAtRest;
     if (!this.enabled) {
       putterOut.active = false;
       putterOut.visible = false;

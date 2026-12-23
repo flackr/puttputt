@@ -3670,11 +3670,15 @@ async function boot(): Promise<void> {
       activeHole.movingObstacles.update(liveObstacleSec);
     }
 
+    const isTurnBased = currentState.match.mode === 'turn_based';
+    const ballReadyToPutt = isTurnBased
+      ? !physics.hasMovingBalls()
+      : localBall.atRest && !localBall.sunk;
     const canPuttRightNow =
       !puttSim.isTurnBasedPlaybackActive() &&
       !committingLocalShot &&
       pendingLocalCommit === null &&
-      !physics.hasMovingBalls() &&
+      ballReadyToPutt &&
       (currentState.match.phase === 'clubhouse' || currentState.match.canPutt);
 
     // 1. Update active physical putter driver (VR, Desktop Mouse, Mobile Touch, or Magic Window Motion)
@@ -3759,12 +3763,44 @@ async function boot(): Promise<void> {
         aimYawRad -= aimSpeed * dt;
       }
 
-      if (!canPuttRightNow) {
-        putterState.active = false;
-        putterState.visible = false;
-      } else if (currentState.platform === 'mobile') {
+      // Always allow rotating & tilting the camera view (even while the ball is in motion!)
+      if (currentState.platform === 'mobile') {
         aimYawRad += touchSwing.consumeAimYawDelta();
         cameraRig.adjustPuttPitch(touchSwing.consumeAimPitchDelta());
+      } else {
+        aimYawRad += mouseSwing.consumeAimYawDelta();
+        cameraRig.adjustPuttPitch(mouseSwing.consumeAimPitchDelta());
+      }
+
+      if (!canPuttRightNow) {
+        if (currentState.platform === 'mobile') {
+          if (currentState.settings.mobileSwingMode === 'motion') {
+            motionSwing.update(
+              putterState,
+              localBall.position,
+              false,
+              aimYawRad,
+              currentState.settings,
+              dt
+            );
+          } else {
+            touchSwing.update(putterState, localBall.position, false, aimYawRad, dt);
+          }
+        } else {
+          mouseSwing.update(
+            putterState,
+            localBall.position,
+            false,
+            aimYawRad,
+            currentState.settings,
+            dt
+          );
+        }
+        putterState.active = false;
+        if (!putterState.visible) {
+          putterState.visible = false;
+        }
+      } else if (currentState.platform === 'mobile') {
         if (currentState.settings.mobileSwingMode === 'motion') {
           motionSwing.update(
             putterState,
@@ -3784,8 +3820,6 @@ async function boot(): Promise<void> {
           );
         }
       } else {
-        aimYawRad += mouseSwing.consumeAimYawDelta();
-        cameraRig.adjustPuttPitch(mouseSwing.consumeAimPitchDelta());
         mouseSwing.update(
           putterState,
           localBall.position,
@@ -3912,7 +3946,9 @@ async function boot(): Promise<void> {
         currentState.match.phase !== 'hole_summary' &&
         currentState.match.phase !== 'course_complete' &&
         !spectatingActive &&
-        canPuttRightNow &&
+        (currentState.match.phase === 'clubhouse' ||
+          currentState.match.canPutt ||
+          !localBall.atRest) &&
         cameraRig.getMode() !== 'free_walk';
       mouseSwing.setEnabled(wantMousePutt);
     }

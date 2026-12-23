@@ -755,4 +755,213 @@ describe('Course schema & unified geometry compiler', () => {
     expect(bOpen.position[2]).toBeGreaterThan(0.15);
     openMouthHole.dispose();
   });
+
+  it('compiles 360° skewed vertical loops, pitched ramps, flat skew tracks, and low-friction OOB wood_bumper surfaces', () => {
+    // 1. Full 360° skewed wooden loop: a fast putt rides all the way over the inverted top
+    //    and exits cleanly onto the offset landing green!
+    const loopHole = compileHole({
+      id: 'loop-360-physics',
+      name: 'Loop 360',
+      par: 3,
+      oobMinY: -4,
+      tee: { position: [0, 0, 2.5], yawDeg: 0 },
+      cups: [{ id: 'c1', position: [1.75, 0, -4.5] }],
+      pieces: [
+        {
+          id: 'runup',
+          kind: 'straight',
+          position: [0, 0, 3.0],
+          yawDeg: 0,
+          length: 3.0,
+          width: 1.4,
+          surface: 'fairway',
+          bumperLeft: true,
+          bumperRight: true,
+          bumperBack: true,
+          bumperFront: false,
+        },
+        {
+          id: 'loop-piece',
+          kind: 'straight',
+          position: [0, 0, 0],
+          yawDeg: 0,
+          length: 7.5,
+          width: 1.4,
+          exitAngleDeg: 360,
+          skew: 1.75,
+          thickness: 0.22,
+          surface: 'wood_bumper',
+          bumperMaterial: 'wood_bumper',
+          bumperLeft: true,
+          bumperRight: true,
+        },
+        {
+          id: 'exit-green',
+          kind: 'straight',
+          position: [1.75, 0, 0],
+          yawDeg: 0,
+          length: 9.0,
+          width: 1.8,
+          surface: 'fairway',
+          bumperLeft: true,
+          bumperRight: true,
+          bumperBack: false,
+          bumperFront: true,
+        },
+      ],
+      splines: [],
+      polygons: [],
+      obstacles: [],
+      props: [],
+    });
+
+    const loopWorld = new PhysicsWorld({
+      triangles: loopHole.staticTriangles,
+      cups: [],
+      oobMinY: -4,
+    });
+    const lb = loopWorld.spawnBall('p1', [0, 0, 2.2]);
+    loopWorld.applyBallImpulse('p1', [0, 0, -9.0]);
+    let peakY = 0;
+    let loopOobReason: string | null = null;
+    loopWorld.onEvent((ev) => {
+      if (ev.type === 'oob') loopOobReason = ev.reason;
+    });
+    for (let i = 0; i < 240 * 8; i++) {
+      loopWorld.step(1 / 240);
+      if (lb.position[1] > peakY) peakY = lb.position[1];
+      if (lb.atRest) break;
+    }
+    expect(loopOobReason).toBeNull();
+    // R = 7.5 / (2*pi) ≈ 1.19 m -> inverted top is at y ≈ 2.38 m!
+    expect(peakY).toBeGreaterThan(2.15);
+    expect(lb.atRest).toBe(true);
+    expect(lb.position[0]).toBeGreaterThan(1.0);
+    expect(lb.position[0]).toBeLessThan(2.5);
+    expect(lb.position[2]).toBeLessThan(-0.5);
+    loopHole.dispose();
+
+    // 2. wood_bumper surface has lower rolling friction than fairway AND triggers off_green
+    //    OOB (not a valid safe position) if the ball comes to rest on a wood track or polygon!
+    const woodVsFairway = compileHole({
+      id: 'wood-friction-oob',
+      name: 'Wood Friction & OOB',
+      par: 2,
+      oobMinY: -4,
+      tee: { position: [0, 0, 4.0], yawDeg: 0 },
+      cups: [{ id: 'c1', position: [0, 0, -4.0] }],
+      pieces: [
+        {
+          id: 'fairway-lane',
+          kind: 'straight',
+          position: [-2.5, 0, 4.0],
+          yawDeg: 0,
+          length: 10.0,
+          width: 1.4,
+          surface: 'fairway',
+          bumperLeft: true,
+          bumperRight: true,
+        },
+        {
+          id: 'wood-lane',
+          kind: 'straight',
+          position: [2.5, 0, 4.0],
+          yawDeg: 0,
+          length: 10.0,
+          width: 1.4,
+          surface: 'wood_bumper',
+          bumperLeft: true,
+          bumperRight: true,
+        },
+      ],
+      splines: [],
+      polygons: [
+        {
+          id: 'wood-poly',
+          position: [7.0, 0, 0],
+          surface: 'wood_bumper',
+          thickness: 0.3,
+          vertices: [
+            { x: -1.5, z: 1.5, bumperToNext: true },
+            { x: 1.5, z: 1.5, bumperToNext: true },
+            { x: 1.5, z: -1.5, bumperToNext: true },
+            { x: -1.5, z: -1.5, bumperToNext: true },
+          ],
+        },
+      ],
+      obstacles: [],
+      props: [],
+    });
+
+    // Compare rolling distance over 1.2s at identical 2.4 m/s launch (wood rolls much farther!)
+    const wFric = new PhysicsWorld({
+      triangles: woodVsFairway.staticTriangles,
+      cups: [],
+      oobMinY: -4,
+      resetWhenStoppedOffGreen: false,
+    });
+    const bf = wFric.spawnBall('fairway', [-2.5, 0, 3.5]);
+    const bw = wFric.spawnBall('wood', [2.5, 0, 3.5]);
+    wFric.applyBallImpulse('fairway', [0, 0, -2.4]);
+    wFric.applyBallImpulse('wood', [0, 0, -2.4]);
+    for (let i = 0; i < 240 * 3; i++) {
+      wFric.step(1 / 240);
+    }
+    const fairwayDist = 3.5 - bf.position[2];
+    const woodDist = 3.5 - bw.position[2];
+    expect(woodDist).toBeGreaterThan(fairwayDist * 1.35);
+
+    // Coming to rest on a wood_bumper polygon MUST trigger off_green OOB back to lastSafePosition!
+    const wOob = new PhysicsWorld({
+      triangles: woodVsFairway.staticTriangles,
+      cups: [],
+      oobMinY: -4,
+    });
+    const oobReasons: string[] = [];
+    wOob.onEvent((ev) => {
+      if (ev.type === 'oob') oobReasons.push(ev.reason);
+    });
+    const bp = wOob.spawnBall('poly-ball', [-2.5, 0, 3.5]);
+    bp.position = [7.0, 0.025, 0];
+    bp.velocity = [0, 0, -0.15];
+    bp.atRest = false;
+    bp.strokes = 1;
+    for (let i = 0; i < 240 * 4; i++) {
+      wOob.step(1 / 240);
+      if (oobReasons.length > 0) break;
+    }
+    expect(oobReasons).toContain('off_green');
+    expect(bp.position[0]).toBeCloseTo(-2.5, 2);
+    expect(bp.strokes).toBe(2);
+    woodVsFairway.dispose();
+
+    // 3. Pitched 45° ramp launches ball airborne & flat track with skew offsets exit socket cleanly!
+    const rampBuilt = buildModularPiece({
+      id: 'ramp-45',
+      kind: 'straight',
+      position: [0, 0, 0],
+      yawDeg: 0,
+      length: 2.8,
+      width: 1.4,
+      exitAngleDeg: 45,
+      surface: 'wood_bumper',
+    });
+    const rampExit = rampBuilt.sockets.find((s) => s.name === 'exit')!;
+    expect(rampExit.position[1]).toBeGreaterThan(0.9);
+    expect(rampExit.position[2]).toBeLessThan(-2.0);
+
+    const skewBuilt = buildModularPiece({
+      id: 'skew-flat',
+      kind: 'straight',
+      position: [0, 0, 0],
+      yawDeg: 0,
+      length: 3.6,
+      width: 1.4,
+      skew: -1.5,
+      surface: 'fairway',
+    });
+    const skewExit = skewBuilt.sockets.find((s) => s.name === 'exit')!;
+    expect(skewExit.position[0]).toBeCloseTo(-1.5, 3);
+    expect(skewExit.position[2]).toBeCloseTo(-3.6, 3);
+  });
 });

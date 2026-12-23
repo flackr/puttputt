@@ -2155,10 +2155,14 @@ export class CourseDesignerEngine {
           const peakHeight = num('peakHeight');
           const radius = num('radius');
           const angleDeg = num('angleDeg');
+          const entryAngleDeg = num('entryAngleDeg');
+          const exitAngleDeg = num('exitAngleDeg');
+          const skew = num('skew');
           const bankDeg = num('bankDeg');
           const startBankDeg = num('startBankDeg');
           const endBankDeg = num('endBankDeg');
           const slopeProfile = str('slopeProfile');
+          const trackShape = str('trackShape');
           const surface = str('surface');
           if (x !== undefined) p.position[0] = x;
           if (y !== undefined) p.position[1] = y;
@@ -2193,6 +2197,68 @@ export class CourseDesignerEngine {
               delete p.radius;
             }
             p.angleDeg = Math.max(-360, Math.min(360, angleDeg));
+          }
+          if (entryAngleDeg !== undefined) {
+            const clampedEntry = Math.max(-360, Math.min(720, entryAngleDeg));
+            if (Math.abs(clampedEntry) < 1e-4) {
+              delete p.entryAngleDeg;
+            } else {
+              p.entryAngleDeg = Number(clampedEntry.toFixed(1));
+              delete p.slopeProfile;
+            }
+          }
+          if (exitAngleDeg !== undefined) {
+            const clampedExit = Math.max(-360, Math.min(720, exitAngleDeg));
+            if (Math.abs(clampedExit) < 1e-4) {
+              delete p.exitAngleDeg;
+            } else {
+              p.exitAngleDeg = Number(clampedExit.toFixed(1));
+              delete p.slopeProfile;
+            }
+          }
+          if (trackShape !== undefined && p.kind !== 'green_pad') {
+            delete p.slopeProfile;
+            delete p.peakHeight;
+            if (trackShape === 'flat') {
+              delete p.entryAngleDeg;
+              delete p.exitAngleDeg;
+              delete p.skew;
+              p.deltaY = 0;
+            } else if (trackShape === 'jump') {
+              p.entryAngleDeg = 0;
+              p.exitAngleDeg = 35;
+              p.deltaY = 0;
+              if (!p.length || p.length > 4) p.length = 2.4;
+              if (p.thickness === undefined) p.thickness = 0.22;
+            } else if (trackShape === 'crest') {
+              const curEntry = p.entryAngleDeg ?? 35;
+              p.entryAngleDeg = Math.abs(curEntry) > 0.5 ? curEntry : 35;
+              delete p.exitAngleDeg;
+              p.deltaY = 0;
+              if (p.thickness === undefined) p.thickness = 0.22;
+            } else if (trackShape === 'arch') {
+              p.entryAngleDeg = 24;
+              p.exitAngleDeg = -24;
+              p.deltaY = 0;
+              if (!p.length || p.length < 2) p.length = 3.2;
+              if (p.thickness === undefined) p.thickness = 0.22;
+            } else if (trackShape === 'loop') {
+              p.entryAngleDeg = 0;
+              p.exitAngleDeg = 360;
+              p.deltaY = 0;
+              p.length = 7.5;
+              p.skew = Number(((p.width ?? 1.4) + 0.35).toFixed(2));
+              p.surface = 'wood_bumper';
+              p.thickness = 0.22;
+            }
+          }
+          if (skew !== undefined) {
+            const clampedSkew = Math.max(-24, Math.min(24, skew));
+            if (Math.abs(clampedSkew) < 1e-4) {
+              delete p.skew;
+            } else {
+              p.skew = Number(clampedSkew.toFixed(2));
+            }
           }
           if (bankDeg !== undefined) {
             p.bankDeg = Math.max(-85, Math.min(85, bankDeg));

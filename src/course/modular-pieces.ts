@@ -1,4 +1,4 @@
-import { detCos, detHypot, detSin } from '../core/det-math.ts';
+import { detAtan2, detCos, detHypot, detSin } from '../core/det-math.ts';
 import type {
   PhysicsTriangle,
   SurfaceMaterialId,
@@ -15,6 +15,8 @@ export interface PieceSocket {
   name: string;
   position: Vec3Tuple;
   yawDeg: number;
+  /** Optional vertical pitch angle in degrees at this socket (0 = horizontal, +45 = climbing, 180 = inverted). */
+  pitchDeg?: number;
   width: number;
 }
 
@@ -830,12 +832,349 @@ export function buildModularPiece(
     piece.kind === 'tee_pad';
   const rawAngleDeg =
     piece.angleDeg ?? (piece.kind === 'curve' ? 90 : 0);
-  const isCurvedTrack = isTrackKind && Math.abs(rawAngleDeg) > 0.5;
+  const rawEntryAngleDeg = piece.entryAngleDeg ?? 0;
+  const rawExitAngleDeg = piece.exitAngleDeg ?? 0;
+  const isPitchedTrack =
+    isTrackKind &&
+    (Math.abs(rawEntryAngleDeg) > 0.5 || Math.abs(rawExitAngleDeg) > 0.5);
+  const isCurvedTrack =
+    isTrackKind && !isPitchedTrack && Math.abs(rawAngleDeg) > 0.5;
 
-  if (isTrackKind && !isCurvedTrack) {
+  if (isPitchedTrack) {
+    // Unified vertical pitch track builder supporting ANY `(entryAngleDeg, exitAngleDeg)`:
+    // - Constant pitch (`entry === exit`): straight tilted ramp or upside-down continuation
+    // - Curved vertical arc (`entry !== exit`): quarter jumps (0°->35°), smooth crests (45°->0°),
+    //   arch hills (24°->-24°), half-loops (0°->180° / 180°->360°), and full 360° vertical loops!
+    // Uses exact local-frame 3D extrusion (inward normal U, lateral right R) with zero gimbal lock.
+    const phi0 = (rawEntryAngleDeg * Math.PI) / 180;
+    const phi1 = (rawExitAngleDeg * Math.PI) / 180;
+    const dPhi = phi1 - phi0;
+    const absDPhi = Math.abs(dPhi);
+    const absDPhiDeg = Math.abs(rawExitAngleDeg - rawEntryAngleDeg);
+    const isConstantPitch = absDPhiDeg <= 0.5;
+    const length = piece.length ?? (absDPhiDeg >= 180 ? 7.5 : 3.2);
+    const width = piece.width ?? 1.8;
+    const hw = width * 0.5;
+    const skew = piece.skew ?? 0;
+    const deltaY = piece.deltaY ?? 0;
+    const deckThick = piece.thickness ?? 0.22;
+    const hasBacking = deckThick > 0.001;
+    const emitOuterBacking = hasBacking && piece.bottomCap !== false;
+    const radiusAbs = isConstantPitch
+      ? 0
+      : Math.max(0.45, length / Math.max(1e-4, absDPhi));
+    const radiusSigned = dPhi >= 0 ? radiusAbs : -radiusAbs;
+    const arcLen = isConstantPitch ? length : radiusAbs * absDPhi;
+
+    const midLeftBankRad = getPieceLeftBankRad(piece);
+    const startLeftBankRad =
+      options?.startLeftBankRad ??
+      (piece.startBankDeg !== undefined
+        ? getPieceLeftBankRad(piece, piece.startBankDeg)
+        : midLeftBankRad);
+    const endLeftBankRad =
+      options?.endLeftBankRad ??
+      (piece.endBankDeg !== undefined
+        ? getPieceLeftBankRad(piece, piece.endBankDeg)
+        : midLeftBankRad);
+
+    const segments = isConstantPitch
+      ? Math.min(36, Math.max(Math.abs(skew) > 1e-4 ? 16 : 6, Math.ceil(length / 0.35)))
+      : Math.min(
+          144,
+          Math.max(
+            18,
+            Math.ceil(absDPhiDeg / 3.5),
+            Math.ceil(arcLen / 0.25)
+          )
+        );
+
+    const WVec = (x: number, y: number, z: number): Vec3Tuple => [
+      x * cosY + z * sinY,
+      y,
+      -x * sinY + z * cosY,
+    ];
+
+    const leftTop: Vec3Tuple[] = [];
+    const rightTop: Vec3Tuple[] = [];
+    const leftBot: Vec3Tuple[] = [];
+    const rightBot: Vec3Tuple[] = [];
+    const worldR: Vec3Tuple[] = [];
+    const worldU: Vec3Tuple[] = [];
+    const worldT: Vec3Tuple[] = [];
+
+    const cosPhi0 = detCos(phi0);
+    const sinPhi0 = detSin(phi0);
+
+    for (let i = 0; i <= segments; i++) {
+      const t = i / segments;
+      const phi = isConstantPitch ? phi0 : phi0 + t * dPhi;
+      const sinP = detSin(phi);
+      const cosP = detCos(phi);
+      const s3 = t * t * (3 - 2 * t);
+      const ds3 = 6 * t * (1 - t);
+
+      const cx = skew * s3;
+      const cy = isConstantPitch
+        ? length * t * sinPhi0 + deltaY * s3
+        : radiusSigned * (cosPhi0 - cosP) + deltaY * s3;
+      const cz = isConstantPitch
+        ? -length * t * cosPhi0
+        : radiusSigned * (sinPhi0 - sinP);
+
+      const rawTx = skew * ds3;
+      const rawTy = arcLen * sinP + deltaY * ds3;
+      const rawTz = -arcLen * cosP;
+      const tLen = detHypot(rawTx, rawTy, rawTz) || 1;
+      const tx = rawTx / tLen;
+      const ty = rawTy / tLen;
+      const tz = rawTz / tLen;
+
+      // Exact continuous playable deck normal in YZ plane:
+      // T_yz = (0, sin(phi), -cos(phi)), N_yz = (0, cos(phi), sin(phi)) => T x N = (+1, 0, 0)!
+      const nAx = 0;
+      const nAy = cosP;
+      const nAz = sinP;
+
+      // R_raw = normalize(T x N_arc), U_raw = R_raw x T
+      const rx0 = ty * nAz - tz * nAy;
+      const ry0 = tz * nAx - tx * nAz;
+      const rz0 = tx * nAy - ty * nAx;
+      const rLen = detHypot(rx0, ry0, rz0) || 1;
+      const rxRaw = rx0 / rLen;
+      const ryRaw = ry0 / rLen;
+      const rzRaw = rz0 / rLen;
+
+      const uxRaw = ryRaw * tz - rzRaw * ty;
+      const uyRaw = rzRaw * tx - rxRaw * tz;
+      const uzRaw = rxRaw * ty - ryRaw * tx;
+
+      const bankAtT = evalBankLift(
+        t,
+        startLeftBankRad,
+        midLeftBankRad,
+        endLeftBankRad
+      );
+      const cosB = detCos(bankAtT);
+      const sinB = detSin(bankAtT);
+      const rx = rxRaw * cosB - uxRaw * sinB;
+      const ry = ryRaw * cosB - uyRaw * sinB;
+      const rz = rzRaw * cosB - uzRaw * sinB;
+      const ux = uxRaw * cosB + rxRaw * sinB;
+      const uy = uyRaw * cosB + ryRaw * sinB;
+      const uz = uzRaw * cosB + rzRaw * sinB;
+
+      const ltx = cx - rx * hw;
+      const lty = cy - ry * hw;
+      const ltz = cz - rz * hw;
+      const rtx = cx + rx * hw;
+      const rty = cy + ry * hw;
+      const rtz = cz + rz * hw;
+
+      leftTop.push(W([ltx, lty, ltz]));
+      rightTop.push(W([rtx, rty, rtz]));
+      leftBot.push(
+        W([ltx - ux * deckThick, lty - uy * deckThick, ltz - uz * deckThick])
+      );
+      rightBot.push(
+        W([rtx - ux * deckThick, rty - uy * deckThick, rtz - uz * deckThick])
+      );
+      worldR.push(WVec(rx, ry, rz));
+      worldU.push(WVec(ux, uy, uz));
+      worldT.push(WVec(tx, ty, tz));
+    }
+
+    const { leftH, rightH, backH, frontH } = resolvePieceRailHeights(piece);
+    const backingMat: SurfaceMaterialId = bumperMat;
+
+    for (let i = 0; i < segments; i++) {
+      // Smooth curved playable/loop deck (smoothSeam = true for silky centripetal loop riding!)
+      pushQuad(
+        surfaceTriangles,
+        leftTop[i],
+        rightTop[i],
+        rightTop[i + 1],
+        leftTop[i + 1],
+        surface,
+        true
+      );
+      if (hasBacking) {
+        // Left & right solid deck thickness sides
+        pushQuad(
+          surfaceTriangles,
+          leftTop[i],
+          leftTop[i + 1],
+          leftBot[i + 1],
+          leftBot[i],
+          backingMat,
+          false
+        );
+        pushQuad(
+          surfaceTriangles,
+          rightTop[i],
+          rightBot[i],
+          rightBot[i + 1],
+          rightTop[i + 1],
+          backingMat,
+          false
+        );
+        if (emitOuterBacking) {
+          // Solid outer/underside backing shell
+          pushQuad(
+            surfaceTriangles,
+            leftBot[i],
+            leftBot[i + 1],
+            rightBot[i + 1],
+            rightBot[i],
+            backingMat,
+            false
+          );
+        }
+      }
+    }
+
+    if (hasBacking) {
+      // Start & end solid deck thickness caps
+      pushQuad(
+        surfaceTriangles,
+        leftTop[0],
+        leftBot[0],
+        rightBot[0],
+        rightTop[0],
+        backingMat,
+        false
+      );
+      pushQuad(
+        surfaceTriangles,
+        rightTop[segments],
+        rightBot[segments],
+        leftBot[segments],
+        leftTop[segments],
+        backingMat,
+        false
+      );
+    }
+
+    // 3D local-frame side rails extruded along `+worldU` and `±worldR`
+    const emitPitchedSideRail = (side: 'left' | 'right', h: number): void => {
+      if (h <= 0.001) return;
+      const isLeft = side === 'left';
+      const outSign = isLeft ? -1 : 1;
+      const ib: Vec3Tuple[] = [];
+      const it: Vec3Tuple[] = [];
+      const ob: Vec3Tuple[] = [];
+      const ot: Vec3Tuple[] = [];
+      for (let i = 0; i <= segments; i++) {
+        const base = isLeft ? leftTop[i] : rightTop[i];
+        const r = worldR[i];
+        const u = worldU[i];
+        const ox = r[0] * outSign * bumperW;
+        const oy = r[1] * outSign * bumperW;
+        const oz = r[2] * outSign * bumperW;
+        const ux = u[0] * h;
+        const uy = u[1] * h;
+        const uz = u[2] * h;
+        ib.push(base);
+        it.push([base[0] + ux, base[1] + uy, base[2] + uz]);
+        ob.push([base[0] + ox, base[1] + oy, base[2] + oz]);
+        ot.push([base[0] + ox + ux, base[1] + oy + uy, base[2] + oz + uz]);
+      }
+      for (let i = 0; i < segments; i++) {
+        if (isLeft) {
+          pushQuad(surfaceTriangles, ib[i], ib[i + 1], it[i + 1], it[i], bumperMat, false);
+          pushQuad(surfaceTriangles, ot[i], it[i], it[i + 1], ot[i + 1], bumperMat, false);
+          pushQuad(surfaceTriangles, ob[i], ot[i], ot[i + 1], ob[i + 1], bumperMat, false);
+          pushQuad(surfaceTriangles, ob[i], ob[i + 1], ib[i + 1], ib[i], bumperMat, false);
+        } else {
+          pushQuad(surfaceTriangles, ib[i], it[i], it[i + 1], ib[i + 1], bumperMat, false);
+          pushQuad(surfaceTriangles, it[i], ot[i], ot[i + 1], it[i + 1], bumperMat, false);
+          pushQuad(surfaceTriangles, ob[i], ob[i + 1], ot[i + 1], ot[i], bumperMat, false);
+          pushQuad(surfaceTriangles, ib[i], ib[i + 1], ob[i + 1], ob[i], bumperMat, false);
+        }
+      }
+      // Solid rail start & end caps
+      if (isLeft) {
+        pushQuad(surfaceTriangles, ob[0], ib[0], it[0], ot[0], bumperMat, false);
+        pushQuad(surfaceTriangles, ib[segments], ob[segments], ot[segments], it[segments], bumperMat, false);
+      } else {
+        pushQuad(surfaceTriangles, ib[0], ob[0], ot[0], it[0], bumperMat, false);
+        pushQuad(surfaceTriangles, ob[segments], ib[segments], it[segments], ot[segments], bumperMat, false);
+      }
+    };
+
+    emitPitchedSideRail('left', leftH);
+    emitPitchedSideRail('right', rightH);
+
+    // Optional back / front 3D cap bars extruded along `+worldU`
+    const emitPitchedEndCapBar = (idx: number, outSign: -1 | 1, h: number): void => {
+      if (h <= 0.001) return;
+      const l = leftTop[idx];
+      const r = rightTop[idx];
+      const u = worldU[idx];
+      const tVec = worldT[idx];
+      const dx = tVec[0] * outSign * bumperW;
+      const dy = tVec[1] * outSign * bumperW;
+      const dz = tVec[2] * outSign * bumperW;
+      const ux = u[0] * h;
+      const uy = u[1] * h;
+      const uz = u[2] * h;
+      const lIb: Vec3Tuple = l;
+      const rIb: Vec3Tuple = r;
+      const lIt: Vec3Tuple = [l[0] + ux, l[1] + uy, l[2] + uz];
+      const rIt: Vec3Tuple = [r[0] + ux, r[1] + uy, r[2] + uz];
+      const lOb: Vec3Tuple = [l[0] + dx, l[1] + dy, l[2] + dz];
+      const rOb: Vec3Tuple = [r[0] + dx, r[1] + dy, r[2] + dz];
+      const lOt: Vec3Tuple = [lOb[0] + ux, lOb[1] + uy, lOb[2] + uz];
+      const rOt: Vec3Tuple = [rOb[0] + ux, rOb[1] + uy, rOb[2] + uz];
+      if (outSign < 0) {
+        pushQuad(surfaceTriangles, lIb, lIt, rIt, rIb, bumperMat, false);
+        pushQuad(surfaceTriangles, lOb, rOb, rOt, lOt, bumperMat, false);
+        pushQuad(surfaceTriangles, lOt, rOt, rIt, lIt, bumperMat, false);
+        pushQuad(surfaceTriangles, lIb, rIb, rOb, lOb, bumperMat, false);
+        pushQuad(surfaceTriangles, lOb, lOt, lIt, lIb, bumperMat, false);
+        pushQuad(surfaceTriangles, rIb, rIt, rOt, rOb, bumperMat, false);
+      } else {
+        pushQuad(surfaceTriangles, rIb, rIt, lIt, lIb, bumperMat, false);
+        pushQuad(surfaceTriangles, rOb, lOb, lOt, rOt, bumperMat, false);
+        pushQuad(surfaceTriangles, lIt, rIt, rOt, lOt, bumperMat, false);
+        pushQuad(surfaceTriangles, lOb, rOb, rIb, lIb, bumperMat, false);
+        pushQuad(surfaceTriangles, lIb, lIt, lOt, lOb, bumperMat, false);
+        pushQuad(surfaceTriangles, rOb, rOt, rIt, rIb, bumperMat, false);
+      }
+    };
+
+    emitPitchedEndCapBar(0, -1, backH);
+    emitPitchedEndCapBar(segments, 1, frontH);
+
+    const endX = skew;
+    const endY = isConstantPitch
+      ? length * sinPhi0 + deltaY
+      : radiusSigned * (cosPhi0 - detCos(phi1)) + deltaY;
+    const endZ = isConstantPitch
+      ? -length * cosPhi0
+      : radiusSigned * (sinPhi0 - detSin(phi1));
+    sockets.push(
+      {
+        name: 'entry',
+        position: W([0, 0, 0]),
+        yawDeg: piece.yawDeg,
+        pitchDeg: rawEntryAngleDeg,
+        width,
+      },
+      {
+        name: 'exit',
+        position: W([endX, endY, endZ]),
+        yawDeg: piece.yawDeg,
+        pitchDeg: rawExitAngleDeg,
+        width,
+      }
+    );
+  } else if (isTrackKind && !isCurvedTrack) {
     const length = piece.length ?? (piece.kind === 'tee_pad' ? 1.8 : 3.0);
     const width = piece.width ?? 1.8;
     const hw = width * 0.5;
+    const skew = piece.skew ?? 0;
+    const hasSkew = Math.abs(skew) > 1e-4;
     const slopeProfile: SlopeProfileKind =
       piece.slopeProfile ?? (piece.kind === 'hill' ? 'hill' : 'smooth');
     const deltaY =
@@ -870,13 +1209,15 @@ export function buildModularPiece(
     const segments = Math.min(
       36,
       Math.max(
-        slopeProfile === 'launch_quarter'
-          ? 14
-          : slopeProfile === 'hill'
-            ? 12
-            : hasElevation
+        hasSkew
+          ? 16
+          : slopeProfile === 'launch_quarter'
+            ? 14
+            : slopeProfile === 'hill'
               ? 12
-              : 2,
+              : hasElevation
+                ? 12
+                : 2,
         Math.ceil(maxBankTwistDeg / 6) * 2
       )
     );
@@ -889,6 +1230,8 @@ export function buildModularPiece(
     for (let i = 0; i <= segments; i++) {
       const t = i / segments;
       const z = -t * length;
+      const s3 = t * t * (3 - 2 * t);
+      const cx = skew * s3;
       const y = evalY(t);
       const bankAtT = evalBankLift(
         t,
@@ -898,12 +1241,17 @@ export function buildModularPiece(
       );
       const cosB = detCos(bankAtT);
       const sinB = detSin(bankAtT);
-      leftPts.push(W([-hw * cosB, y + hw * sinB, z]));
-      rightPts.push(W([hw * cosB, y - hw * sinB, z]));
+      // Local right vector perpendicular to S-curve tangent (dx/dt = 6*skew*t*(1-t), dz/dt = -length)
+      const dxdt = skew * 6 * t * (1 - t);
+      const tLen = detHypot(dxdt, -length) || 1;
+      const rx = length / tLen;
+      const rz = dxdt / tLen;
+      leftPts.push(W([cx - rx * hw * cosB, y + hw * sinB, z - rz * hw * cosB]));
+      rightPts.push(W([cx + rx * hw * cosB, y - hw * sinB, z + rz * hw * cosB]));
     }
 
-    const leftOut = WDir(-1, 0);
-    const rightOut = WDir(1, 0);
+    const leftSegOuts: Array<[number, number]> = [];
+    const rightSegOuts: Array<[number, number]> = [];
     const backOut = WDir(0, 1);
     const frontOut = WDir(0, -1);
 
@@ -921,21 +1269,31 @@ export function buildModularPiece(
         surface,
         true
       );
+      const ldx = leftPts[i + 1][0] - leftPts[i][0];
+      const ldz = leftPts[i + 1][2] - leftPts[i][2];
+      const lLen = detHypot(ldx, ldz) || 1;
+      const lOut: [number, number] = [ldz / lLen, -ldx / lLen];
+      const rdx = rightPts[i + 1][0] - rightPts[i][0];
+      const rdz = rightPts[i + 1][2] - rightPts[i][2];
+      const rLen = detHypot(rdx, rdz) || 1;
+      const rOut: [number, number] = [-rdz / rLen, rdx / rLen];
+      leftSegOuts.push(lOut);
+      rightSegOuts.push(rOut);
       if (hasSkirt) {
         addEdgeSkirt(
           skirtTriangles,
           leftPts[i + 1],
           leftPts[i],
-          leftOut[0],
-          leftOut[1],
+          lOut[0],
+          lOut[1],
           thickness
         );
         addEdgeSkirt(
           skirtTriangles,
           rightPts[i],
           rightPts[i + 1],
-          rightOut[0],
-          rightOut[1],
+          rOut[0],
+          rOut[1],
           thickness
         );
         if (emitBottomCap) {
@@ -969,8 +1327,8 @@ export function buildModularPiece(
           curbSegments,
           leftPts[i + 1],
           leftPts[i],
-          leftOut[0],
-          leftOut[1],
+          leftSegOuts[i][0],
+          leftSegOuts[i][1],
           bumperW,
           leftH,
           bumperMat
@@ -983,8 +1341,8 @@ export function buildModularPiece(
           curbSegments,
           rightPts[i],
           rightPts[i + 1],
-          rightOut[0],
-          rightOut[1],
+          rightSegOuts[i][0],
+          rightSegOuts[i][1],
           bumperW,
           rightH,
           bumperMat
@@ -1046,12 +1404,28 @@ export function buildModularPiece(
       );
     }
 
+    const legacyEntryPitch =
+      slopeProfile === 'linear' && Math.abs(deltaY) > 1e-4
+        ? Number(((detAtan2(deltaY, length) * 180) / Math.PI).toFixed(1))
+        : 0;
+    const legacyExitPitch =
+      slopeProfile === 'launch_quarter' && Math.abs(deltaY) > 1e-4
+        ? Number(((detAtan2(2 * deltaY, length) * 180) / Math.PI).toFixed(1))
+        : legacyEntryPitch;
+
     sockets.push(
-      { name: 'entry', position: W([0, 0, 0]), yawDeg: piece.yawDeg, width },
+      {
+        name: 'entry',
+        position: W([0, 0, 0]),
+        yawDeg: piece.yawDeg,
+        pitchDeg: legacyEntryPitch,
+        width,
+      },
       {
         name: 'exit',
-        position: W([0, evalY(1), -length]),
+        position: W([skew, evalY(1), -length]),
         yawDeg: piece.yawDeg,
+        pitchDeg: legacyExitPitch,
         width,
       }
     );

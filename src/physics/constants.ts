@@ -80,9 +80,9 @@ export const SURFACE_PHYSICS: Record<SurfaceMaterialId, SurfacePhysicsProps> = {
     tangentialDamping: 0.02,
   },
   wood_bumper: {
-    rollingFriction: 0.08,
-    lowSpeedFrictionRatio: 0.5,
-    staticSlopeThreshold: 0.05,
+    rollingFriction: 0.025,
+    lowSpeedFrictionRatio: 0.6,
+    staticSlopeThreshold: 0.022,
     restitution: 0.76,
     tangentialDamping: 0.05,
   },

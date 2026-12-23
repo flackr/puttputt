@@ -2072,4 +2072,108 @@ describe('Hybrid 3D Course Designer engine, snapping, craft checks & storage', (
     engine.insertSubPointOnSelected();
     expect(sp.points[1].fillAngleDeg).toBe(315);
   });
+
+  it('places Loop presets and edits exitAngleDeg, skew, and wood_bumper surfaces on pieces and polygons', () => {
+    const engine = new CourseDesignerEngine(
+      createNewCustomCourse('Loops & Wood Designer'),
+      createMemoryStorage()
+    );
+    engine.setPiecePreset('loop');
+    const loopId = engine.placeModularPieceAt([0, 0, -4], 0, true);
+    const loopPiece = engine.getActiveHole().pieces.find((p) => p.id === loopId)!;
+    expect(loopPiece.exitAngleDeg).toBe(360);
+    expect(loopPiece.skew).toBeCloseTo(1.75, 2);
+    expect(loopPiece.surface).toBe('wood_bumper');
+
+    engine.setSelection({ kind: 'piece', id: loopId });
+    engine.updateSelected({ exitAngleDeg: 90, skew: -1.2, surface: 'fairway' });
+    expect(loopPiece.exitAngleDeg).toBe(90);
+    expect(loopPiece.skew).toBeCloseTo(-1.2, 2);
+    expect(loopPiece.surface).toBe('fairway');
+
+    engine.setPolygonDrawOptions({ mode: 'preset' });
+    engine.setPolygonPreset('fairway_green');
+    const polyId = engine.placePolygonAt([3, 0, 0]);
+    engine.setSelection({ kind: 'polygon', id: polyId });
+    engine.updateSelected({ surface: 'wood_bumper' });
+    const poly = engine.getActiveHole().polygons.find((p) => p.id === polyId)!;
+    expect(poly.surface).toBe('wood_bumper');
+  });
+
+  it('auto-matches entryAngleDeg on socket attachment for smooth multi-piece ramps and split loops', () => {
+    const engine = new CourseDesignerEngine(
+      createNewCustomCourse('Pitched Continuation Test'),
+      createMemoryStorage()
+    );
+
+    // 1. Place a Jump Ramp (0° -> 35° saved cleanly as effective parameters, no slopeProfile!)
+    engine.setPiecePreset('launch_ramp');
+    const ramp1Id = engine.placeModularPieceAt([0, 0, -4], 0, true);
+    const ramp1 = engine.getActiveHole().pieces.find((p) => p.id === ramp1Id)!;
+    expect(ramp1.kind).toBe('straight');
+    expect(ramp1.slopeProfile).toBeUndefined();
+    expect(ramp1.entryAngleDeg).toBe(0);
+    expect(ramp1.exitAngleDeg).toBe(35);
+
+    const exit1 = collectHoleSockets(engine.getActiveHole()).find(
+      (s) => s.pieceId === ramp1Id && s.socket.name === 'exit'
+    )!.socket;
+    expect(exit1.pitchDeg).toBeCloseTo(35, 1);
+
+    // 2. Attach a plain Track to ramp1's 35° exit -> auto-continues straight at 35° -> 35°!
+    engine.setPiecePreset('straight');
+    const midId = engine.placeModularPieceAt(exit1.position, 0, false);
+    const mid = engine.getActiveHole().pieces.find((p) => p.id === midId)!;
+    expect(mid.entryAngleDeg).toBeCloseTo(35, 1);
+    expect(mid.exitAngleDeg).toBeCloseTo(35, 1);
+
+    // 3. Attach a Crest piece to mid's 35° exit and level off smoothly to 0°!
+    const exit2 = collectHoleSockets(engine.getActiveHole()).find(
+      (s) => s.pieceId === midId && s.socket.name === 'exit'
+    )!.socket;
+    const crestId = engine.placeModularPieceAt(exit2.position, 0, false);
+    engine.setSelection({ kind: 'piece', id: crestId });
+    engine.updateSelected({ trackShape: 'crest' });
+    const crest = engine.getActiveHole().pieces.find((p) => p.id === crestId)!;
+    expect(crest.entryAngleDeg).toBeCloseTo(35, 1);
+    expect(crest.exitAngleDeg).toBeUndefined();
+
+    // 4. Verify a ball rolls smoothly up the entire 3-piece chain (0°->35° + 35°->35° + 35°->0°)!
+    const exit3 = collectHoleSockets(engine.getActiveHole()).find(
+      (s) => s.pieceId === crestId && s.socket.name === 'exit'
+    )!.socket;
+    expect(exit3.pitchDeg).toBeCloseTo(0, 1);
+    expect(exit3.position[1]).toBeGreaterThan(2.5);
+
+    // Attach flat landing green onto exit3 (0°) -> stays dead flat (0° -> 0°)!
+    engine.setPiecePreset('straight');
+    const topId = engine.placeModularPieceAt(exit3.position, 0, false);
+    const top = engine.getActiveHole().pieces.find((p) => p.id === topId)!;
+    expect(top.entryAngleDeg).toBeUndefined();
+    expect(top.exitAngleDeg).toBeUndefined();
+    expect(top.position[1]).toBeCloseTo(exit3.position[1], 3);
+
+    // 5. Split 2-piece 360° loop: 0°->180° half-loop + attached piece continuing from 180° -> 360°!
+    engine.setPiecePreset('straight');
+    const half1Id = engine.placeModularPieceAt([5, 0, 0], 0, true);
+    engine.setSelection({ kind: 'piece', id: half1Id });
+    engine.updateSelected({ entryAngleDeg: 0, exitAngleDeg: 180, length: 3.75, skew: 0.9 });
+    const half1Exit = collectHoleSockets(engine.getActiveHole()).find(
+      (s) => s.pieceId === half1Id && s.socket.name === 'exit'
+    )!.socket;
+    expect(half1Exit.pitchDeg).toBeCloseTo(180, 1);
+
+    const half2Id = engine.placeModularPieceAt(half1Exit.position, 0, false);
+    const half2 = engine.getActiveHole().pieces.find((p) => p.id === half2Id)!;
+    expect(half2.entryAngleDeg).toBeCloseTo(180, 1);
+    expect(half2.exitAngleDeg).toBeCloseTo(180, 1);
+    engine.setSelection({ kind: 'piece', id: half2Id });
+    engine.updateSelected({ exitAngleDeg: 360, length: 3.75, skew: 0.9 });
+    const half2Exit = collectHoleSockets(engine.getActiveHole()).find(
+      (s) => s.pieceId === half2Id && s.socket.name === 'exit'
+    )!.socket;
+    // Returns cleanly back to ground level y ≈ 0 at x ≈ 5 + 1.8 = 6.8!
+    expect(half2Exit.position[1]).toBeCloseTo(0, 2);
+    expect(half2Exit.position[0]).toBeCloseTo(6.8, 2);
+  });
 });

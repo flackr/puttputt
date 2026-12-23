@@ -77,6 +77,12 @@ export interface ModularPieceInstance {
   width?: number;
   radius?: number;
   angleDeg?: number;
+  /** Optional vertical entry pitch angle in degrees (0 = flat, +45 = climbing 45°, 180 = inverted). */
+  entryAngleDeg?: number;
+  /** Optional vertical exit pitch angle in degrees (0 = flat, 35 = jump ramp, 90 = quarter-pipe, 360 = full vertical loop). */
+  exitAngleDeg?: number;
+  /** Optional lateral exit offset in meters (negative = left, positive = right) relative to entrance. */
+  skew?: number;
   bankDeg?: number;
   /** Optional explicit bank angle (degrees) at track entry (t = 0); when omitted, auto-matches neighbors or uniform `bankDeg` */
   startBankDeg?: number;
@@ -777,6 +783,43 @@ export function validateCourseDefinition(course: unknown): ValidationResult {
       const polyCount = Array.isArray(hole.polygons) ? hole.polygons.length : 0;
       if (pieceCount + splineCount + polyCount === 0) {
         warnings.push(`${prefix} has no playable surface geometry`);
+      }
+      if (Array.isArray(hole.pieces)) {
+        hole.pieces.forEach((piece, pIdx) => {
+          if (
+            piece.entryAngleDeg !== undefined &&
+            (typeof piece.entryAngleDeg !== 'number' ||
+              !Number.isFinite(piece.entryAngleDeg) ||
+              piece.entryAngleDeg < -360 ||
+              piece.entryAngleDeg > 720)
+          ) {
+            errors.push(
+              `${prefix} piece[${pIdx}].entryAngleDeg must be between -360 and 720`
+            );
+          }
+          if (
+            piece.exitAngleDeg !== undefined &&
+            (typeof piece.exitAngleDeg !== 'number' ||
+              !Number.isFinite(piece.exitAngleDeg) ||
+              piece.exitAngleDeg < -360 ||
+              piece.exitAngleDeg > 720)
+          ) {
+            errors.push(
+              `${prefix} piece[${pIdx}].exitAngleDeg must be between -360 and 720`
+            );
+          }
+          if (
+            piece.skew !== undefined &&
+            (typeof piece.skew !== 'number' ||
+              !Number.isFinite(piece.skew) ||
+              piece.skew < -24 ||
+              piece.skew > 24)
+          ) {
+            errors.push(
+              `${prefix} piece[${pIdx}].skew must be between -24 and 24`
+            );
+          }
+        });
       }
       if (Array.isArray(hole.splines)) {
         const validMouths = new Set<string>(['shaped', 'ledge', 'open', 'closed']);

@@ -23,6 +23,7 @@ export type PiecePresetId =
   | 'ramp_up'
   | 'ramp_down'
   | 'launch_ramp'
+  | 'loop'
   | 'hill'
   | 'bridge'
   | 'green_octagon'
@@ -66,15 +67,15 @@ export const PIECE_PRESETS: readonly PiecePresetMeta[] = [
     shortLabel: 'Curve R',
     create: (id, pos, yawDeg) => ({
       id,
-      kind: 'curve',
+      kind: 'straight',
       position: [...pos],
       yawDeg,
-      radius: 2.4,
+      length: 3.77,
       angleDeg: 90,
       width: 2.0,
       surface: 'fairway',
-      bumperInner: true,
-      bumperOuter: true,
+      bumperLeft: true,
+      bumperRight: true,
     }),
   },
   {
@@ -83,16 +84,16 @@ export const PIECE_PRESETS: readonly PiecePresetMeta[] = [
     shortLabel: 'Curve L',
     create: (id, pos, yawDeg) => ({
       id,
-      kind: 'curve',
+      kind: 'straight',
       position: [...pos],
       yawDeg,
-      radius: 2.4,
+      length: 3.77,
       angleDeg: -90,
       width: 2.0,
       deltaY: 0,
       surface: 'fairway',
-      bumperInner: true,
-      bumperOuter: true,
+      bumperLeft: true,
+      bumperRight: true,
     }),
   },
   {
@@ -101,16 +102,16 @@ export const PIECE_PRESETS: readonly PiecePresetMeta[] = [
     shortLabel: 'Curve ↑',
     create: (id, pos, yawDeg) => ({
       id,
-      kind: 'curve',
+      kind: 'straight',
       position: [...pos],
       yawDeg,
-      radius: 2.5,
+      length: 3.93,
       angleDeg: 90,
       width: 2.0,
       deltaY: 0.45,
       surface: 'fairway',
-      bumperInner: true,
-      bumperOuter: true,
+      bumperLeft: true,
+      bumperRight: true,
     }),
   },
   {
@@ -119,16 +120,16 @@ export const PIECE_PRESETS: readonly PiecePresetMeta[] = [
     shortLabel: 'Curve ↓',
     create: (id, pos, yawDeg) => ({
       id,
-      kind: 'curve',
+      kind: 'straight',
       position: [...pos],
       yawDeg,
-      radius: 2.5,
+      length: 3.93,
       angleDeg: -90,
       width: 2.0,
       deltaY: -0.45,
       surface: 'fairway',
-      bumperInner: true,
-      bumperOuter: true,
+      bumperLeft: true,
+      bumperRight: true,
     }),
   },
   {
@@ -137,7 +138,7 @@ export const PIECE_PRESETS: readonly PiecePresetMeta[] = [
     shortLabel: 'Ramp ↑',
     create: (id, pos, yawDeg) => ({
       id,
-      kind: 'ramp',
+      kind: 'straight',
       position: [...pos],
       yawDeg,
       length: 2.8,
@@ -154,7 +155,7 @@ export const PIECE_PRESETS: readonly PiecePresetMeta[] = [
     shortLabel: 'Ramp ↓',
     create: (id, pos, yawDeg) => ({
       id,
-      kind: 'ramp',
+      kind: 'straight',
       position: [...pos],
       yawDeg,
       length: 2.8,
@@ -167,17 +168,18 @@ export const PIECE_PRESETS: readonly PiecePresetMeta[] = [
   },
   {
     id: 'launch_ramp',
-    label: 'Quarter Jump Ramp (+0.60m)',
+    label: 'Quarter Jump Ramp (0° → 35°)',
     shortLabel: 'Jump Ramp',
     create: (id, pos, yawDeg) => ({
       id,
-      kind: 'ramp',
+      kind: 'straight',
       position: [...pos],
       yawDeg,
-      length: 2.2,
+      length: 2.4,
       width: 2.0,
-      deltaY: 0.6,
-      slopeProfile: 'launch_quarter',
+      entryAngleDeg: 0,
+      exitAngleDeg: 35,
+      thickness: 0.22,
       surface: 'fairway',
       bumperLeft: true,
       bumperRight: true,
@@ -185,16 +187,18 @@ export const PIECE_PRESETS: readonly PiecePresetMeta[] = [
   },
   {
     id: 'hill',
-    label: 'Arch Hill',
+    label: 'Arch Hill (24° → -24°)',
     shortLabel: 'Hill',
     create: (id, pos, yawDeg) => ({
       id,
-      kind: 'hill',
+      kind: 'straight',
       position: [...pos],
       yawDeg,
       length: 3.2,
       width: 2.0,
-      peakHeight: 0.32,
+      entryAngleDeg: 24,
+      exitAngleDeg: -24,
+      thickness: 0.22,
       surface: 'fairway',
       bumperLeft: true,
       bumperRight: true,
@@ -206,7 +210,7 @@ export const PIECE_PRESETS: readonly PiecePresetMeta[] = [
     shortLabel: 'Bridge',
     create: (id, pos, yawDeg) => ({
       id,
-      kind: 'bridge',
+      kind: 'straight',
       position: [...pos],
       yawDeg,
       length: 2.8,
@@ -264,12 +268,32 @@ export const PIECE_PRESETS: readonly PiecePresetMeta[] = [
       bumperBack: true,
     }),
   },
+  {
+    id: 'loop',
+    label: '360° Vertical Loop',
+    shortLabel: 'Loop',
+    create: (id, pos, yawDeg) => ({
+      id,
+      kind: 'straight',
+      position: [...pos],
+      yawDeg,
+      length: 7.5,
+      width: 1.4,
+      exitAngleDeg: 360,
+      skew: 1.75,
+      thickness: 0.22,
+      surface: 'wood_bumper',
+      bumperMaterial: 'wood_bumper',
+      bumperLeft: true,
+      bumperRight: true,
+    }),
+  },
 ];
 
 /**
  * Simplified generic Track presets exposed in the Designer UI: every straight,
- * curve, spiral, banked lane, ramp, hill, bridge, or jump is authored cleanly
- * from these 4 presets plus Track inspector parameters.
+ * curve, spiral, banked lane, ramp, hill, bridge, loop, or jump is authored cleanly
+ * from these presets plus Track inspector parameters.
  */
 export const CORE_PIECE_PRESETS: ReadonlyArray<{
   id: PiecePresetId;
@@ -278,6 +302,7 @@ export const CORE_PIECE_PRESETS: ReadonlyArray<{
   { id: 'straight', shortLabel: 'Track' },
   { id: 'curve_right', shortLabel: 'Curved' },
   { id: 'launch_ramp', shortLabel: 'Jump Ramp' },
+  { id: 'loop', shortLabel: '360° Loop' },
   { id: 'green_octagon', shortLabel: 'Green Pad' },
 ];
 
@@ -452,6 +477,30 @@ export function snapPieceToSocket(
     piece.yawDeg = yawDeg;
     if (piece.kind !== 'green_pad') {
       piece.width = s.width || piece.width || 2.0;
+      // Match parent socket pitch by default for a smooth vertical continuation!
+      // Normalize modulo 360 into (-180, 180] so a 360° loop exit continues flat (0°).
+      const rawParentPitch = s.pitchDeg ?? 0;
+      let normPitch = ((rawParentPitch % 360) + 360) % 360;
+      if (normPitch > 180) normPitch -= 360;
+      if (Math.abs(normPitch) < 0.5) normPitch = 0;
+      if (normPitch !== 0) {
+        const matchedEntry = Number(
+          (s.name === 'entry' ? -normPitch : normPitch).toFixed(1)
+        );
+        const relSweep =
+          (piece.exitAngleDeg ?? 0) - (piece.entryAngleDeg ?? 0);
+        piece.entryAngleDeg = matchedEntry;
+        piece.exitAngleDeg = Number(
+          Math.max(-360, Math.min(720, matchedEntry + relSweep)).toFixed(1)
+        );
+        delete piece.slopeProfile;
+        if (Math.abs(relSweep) < 0.5) {
+          delete piece.deltaY;
+        }
+        if (piece.thickness === undefined) {
+          piece.thickness = 0.22;
+        }
+      }
     }
     piece.bumperBack = false;
   }

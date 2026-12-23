@@ -1247,11 +1247,25 @@ export class PhysicsWorld {
         }
       } else if (relVn < 0) {
         const impactSpeed = -relVn;
+        const relSpeed = detHypot3(
+          ball.velocity[0] - ovx,
+          ball.velocity[1] - ovy,
+          ball.velocity[2] - ovz
+        );
+        // Grazing facet transition along a smooth curved track/loop/half-pipe (`smoothSeam`):
+        // redirect smoothly along the curved tangent without artificial facet bounce-off!
+        const isSmoothGrazing =
+          Boolean(tri.smoothSeam) &&
+          !isDynamicHit &&
+          relSpeed > 0.25 &&
+          ((tri.normal[1] < 0.75 && impactSpeed < relSpeed * 0.25) ||
+            (tri.material === 'wood_bumper' && impactSpeed < relSpeed * 0.12));
         // Smooth linear restitution ramp across [0.25, 0.30] m/s eliminates the
         // discontinuous step-function cliff at 0.25 m/s while preserving crisp
         // bounces above 0.30 m/s and chatter-free rolling below 0.25 m/s.
-        const restFactor =
-          impactSpeed <= 0.25
+        const restFactor = isSmoothGrazing
+          ? 0
+          : impactSpeed <= 0.25
             ? 0
             : impactSpeed >= 0.3
               ? 1
@@ -1262,7 +1276,7 @@ export class PhysicsWorld {
         ball.velocity[1] -= (1 + restitution) * relVn * ny;
         ball.velocity[2] -= (1 + restitution) * relVn * nz;
 
-        if (impactSpeed > 0.35 && props.tangentialDamping > 0) {
+        if (!isSmoothGrazing && impactSpeed > 0.35 && props.tangentialDamping > 0) {
           const dampFactor =
             impactSpeed >= 0.42 ? 1 : (impactSpeed - 0.35) / 0.07;
           const newRelVn =
@@ -1350,7 +1364,7 @@ export class PhysicsWorld {
           hitDynamicObstacle = true;
         }
 
-        if (tri.smoothSeam && tri.normal[1] > 0.5 && alignWithFace > 0.55) {
+        if (tri.smoothSeam && (tri.normal[1] > 0.5 || tri.normal[1] < 0.25) && alignWithFace > 0.55) {
           nx = tri.normal[0];
           ny = tri.normal[1];
           nz = tri.normal[2];
@@ -1399,8 +1413,20 @@ export class PhysicsWorld {
           }
         } else if (relVn < 0) {
           const impactSpeed = -relVn;
-          const restFactor =
-            impactSpeed <= 0.25
+          const relSpeed = detHypot3(
+            ball.velocity[0] - ovx,
+            ball.velocity[1] - ovy,
+            ball.velocity[2] - ovz
+          );
+          const isSmoothGrazing =
+            Boolean(tri.smoothSeam) &&
+            !isDynamicTri &&
+            relSpeed > 0.25 &&
+            ((tri.normal[1] < 0.75 && impactSpeed < relSpeed * 0.25) ||
+              (tri.material === 'wood_bumper' && impactSpeed < relSpeed * 0.12));
+          const restFactor = isSmoothGrazing
+            ? 0
+            : impactSpeed <= 0.25
               ? 0
               : impactSpeed >= 0.3
                 ? 1

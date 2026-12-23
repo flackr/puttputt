@@ -541,7 +541,12 @@ function renderSelectionInspectorCard(
     if (!p) return '';
     const isPad = p.kind === 'green_pad';
     const rawAngle = p.angleDeg ?? (p.kind === 'curve' ? 90 : 0);
-    const isCurved = !isPad && Math.abs(rawAngle) > 0.5;
+    const rawEntryAngle = p.entryAngleDeg ?? 0;
+    const rawExitAngle = p.exitAngleDeg ?? 0;
+    const isPitched =
+      !isPad &&
+      (Math.abs(rawEntryAngle) > 0.5 || Math.abs(rawExitAngle) > 0.5);
+    const isCurved = !isPad && !isPitched && Math.abs(rawAngle) > 0.5;
     const slopeProfile =
       p.slopeProfile ?? (p.kind === 'hill' ? 'hill' : 'smooth');
     const effDeltaY = p.deltaY ?? (p.kind === 'ramp' ? 0.45 : 0);
@@ -551,15 +556,17 @@ function renderSelectionInspectorCard(
     const hasRight = rightH > 0.001;
     const hasBack = backH > 0.001;
     const hasFront = frontH > 0.001;
-    const effThickness = p.thickness ?? 0.35;
+    const effThickness = p.thickness ?? (isPitched ? 0.22 : 0.35);
 
     const absRad = (Math.abs(rawAngle) * Math.PI) / 180;
     const minCurveR = (p.width ?? 2.0) * 0.5 + 0.35;
-    const effLen = isCurved
-      ? p.length !== undefined
-        ? Math.max(p.length, minCurveR * absRad)
-        : Math.max(minCurveR, p.radius ?? 2.4) * absRad
-      : (p.length ?? 3.0);
+    const effLen = isPitched
+      ? (p.length ?? (Math.abs(rawExitAngle - rawEntryAngle) >= 180 ? 7.5 : 3.2))
+      : isCurved
+        ? p.length !== undefined
+          ? Math.max(p.length, minCurveR * absRad)
+          : Math.max(minCurveR, p.radius ?? 2.4) * absRad
+        : (p.length ?? 3.0);
 
     const extraNums = isPad
       ? numField('Rad', 'radius', p.radius ?? 2.2, 0.1)
@@ -567,9 +574,12 @@ function renderSelectionInspectorCard(
           numField('Len', 'length', effLen, 0.2),
           numField('Wid', 'width', p.width ?? 2.0, 0.1),
           numField('Arc°', 'angleDeg', rawAngle, 15),
+          numField('Entry°', 'entryAngleDeg', rawEntryAngle, 15),
+          numField('Exit°', 'exitAngleDeg', rawExitAngle, 15),
+          numField('Skew', 'skew', p.skew ?? 0, 0.2),
           numField('Rise', 'deltaY', effDeltaY, 0.05),
           numField('Bank°', 'bankDeg', p.bankDeg ?? 0, 2),
-          slopeProfile === 'hill'
+          !isPitched && slopeProfile === 'hill'
             ? numField('Peak', 'peakHeight', p.peakHeight ?? 0.35, 0.05)
             : '',
         ].join('');
@@ -614,10 +624,26 @@ function renderSelectionInspectorCard(
           </div>
         </details>`;
 
+    const pieceSurfaceOptions = (
+      [
+        ['fairway', 'Green Fairway'],
+        ['wood_bumper', 'Wood (Fast / OOB)'],
+        ['sand', 'Sand'],
+        ['ice', 'Glacier Ice'],
+        ['boost', 'Boost'],
+        ['stone', 'Stone (OOB)'],
+      ] as const
+    )
+      .map(
+        ([m, label]) =>
+          `<option value="${m}" ${(p.surface ?? 'fairway') === m ? 'selected' : ''}>${label}</option>`
+      )
+      .join('');
+
     return `
       <div class="des-sel-card">
         <div class="des-sel-header">
-          <strong>🧱 ${isPad ? 'Green Pad' : isCurved ? 'Curved Track' : 'Track Segment'}</strong>
+          <strong>🧱 ${isPad ? 'Green Pad' : isPitched ? (Math.abs(rawExitAngle - rawEntryAngle) >= 350 ? 'Vertical Loop' : 'Pitched Track') : isCurved ? 'Curved Track' : 'Track Segment'}</strong>
           <button class="text-btn danger-text" data-action="des-delete-sel">Delete</button>
         </div>
         <div class="des-num-grid">
@@ -630,29 +656,22 @@ function renderSelectionInspectorCard(
         ${
           !isPad
             ? `
-          <label class="des-inline-field">
-            <span>Slope</span>
-            <select class="select-input compact" data-sel-str="slopeProfile">
-              <option value="smooth" ${slopeProfile === 'smooth' ? 'selected' : ''}>Smooth Ramp</option>
-              <option value="linear" ${slopeProfile === 'linear' ? 'selected' : ''}>Linear Slope</option>
-              <option value="launch_quarter" ${slopeProfile === 'launch_quarter' ? 'selected' : ''}>Quarter Jump</option>
-              <option value="hill" ${slopeProfile === 'hill' ? 'selected' : ''}>Arch Hill</option>
-            </select>
-          </label>
-          <label class="des-inline-field">
-            <span>Surface</span>
-            <select class="select-input compact" data-sel-str="surface">
-              ${(['fairway', 'sand', 'ice', 'boost', 'stone'] as const)
-                .map(
-                  (m) =>
-                    `<option value="${m}" ${(p.surface ?? 'fairway') === m ? 'selected' : ''}>${m}</option>`
-                )
-                .join('')}
-            </select>
-          </label>
+          <div class="des-hole-ops">
+            <button class="chip-btn" data-sel-quick-str="trackShape:flat">Flat</button>
+            <button class="chip-btn" data-sel-quick-str="trackShape:jump">Jump 35°</button>
+            <button class="chip-btn" data-sel-quick-str="trackShape:crest">Crest</button>
+            <button class="chip-btn" data-sel-quick-str="trackShape:arch">Arch</button>
+            <button class="chip-btn" data-sel-quick-str="trackShape:loop">360° Loop</button>
+          </div>
         `
             : ''
         }
+        <label class="des-inline-field">
+          <span>Surface</span>
+          <select class="select-input compact" data-sel-str="surface">
+            ${pieceSurfaceOptions}
+          </select>
+        </label>
         <div class="des-check-grid">${railChecks}</div>
         ${advancedHeights}
         ${
@@ -964,15 +983,17 @@ function renderSelectionInspectorCard(
           <label class="des-inline-field">
             <span>Surface</span>
             <select class="select-input compact" data-sel-str="surface">
-              ${(['fairway', 'water', 'sand', 'ice', 'boost', 'rough'] as const)
+              ${(['fairway', 'wood_bumper', 'water', 'sand', 'ice', 'boost', 'rough'] as const)
                 .map(
                   (m) =>
                     `<option value="${m}" ${poly.surface === m ? 'selected' : ''}>${
                       m === 'water'
                         ? 'Water (Pond)'
-                        : m === 'ice' && (poly.recessionDepth ?? 0) > 0.01
-                          ? 'Ice (Frozen Pond)'
-                          : m
+                        : m === 'wood_bumper'
+                          ? 'Wood (Fast / OOB)'
+                          : m === 'ice' && (poly.recessionDepth ?? 0) > 0.01
+                            ? 'Ice (Frozen Pond)'
+                            : m
                     }</option>`
                 )
                 .join('')}

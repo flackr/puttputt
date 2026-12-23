@@ -2537,6 +2537,7 @@ export function compileHole(
   };
 
   const ownerSurfaceMeta = new Map<string, OwnerSurfaceMeta>();
+  const pitchedPieceIds = new Set<string>();
 
   for (const piece of hole.pieces) {
     const built = getOrBuildPiece(piece);
@@ -2562,11 +2563,26 @@ export function compileHole(
       const bumperHeight = piece.bumperHeight ?? 0.12;
       const thickness = piece.thickness ?? 0.35;
       const rawAngle = piece.angleDeg ?? (piece.kind === 'curve' ? 90 : 0);
+      const effEntryAngle = piece.entryAngleDeg ?? 0;
+      const effExitAngle = piece.exitAngleDeg ?? 0;
+      const isPitched =
+        Math.abs(effEntryAngle) > 0.5 || Math.abs(effExitAngle) > 0.5;
+      if (isPitched) {
+        pitchedPieceIds.add(piece.id);
+      }
+      const isHorizontalPitch = (deg: number): boolean => {
+        const m = ((deg % 360) + 360) % 360;
+        return m < 10 || Math.abs(m - 360) < 10;
+      };
+      const entryIsHorizontal = !isPitched || isHorizontalPitch(effEntryAngle);
+      const exitIsHorizontal = !isPitched || isHorizontalPitch(effExitAngle);
       const effDeltaY = piece.deltaY ?? (piece.kind === 'ramp' ? 0.45 : 0);
       const effPeak =
         piece.peakHeight ??
         (piece.kind === 'hill' || piece.slopeProfile === 'hill' ? 0.35 : 0);
       const isFlat =
+        !isPitched &&
+        Math.abs(piece.skew ?? 0) < 1e-4 &&
         Math.abs(effDeltaY) < 1e-4 &&
         Math.abs(effPeak) < 1e-4 &&
         Math.abs(piece.bankDeg ?? 0) < 0.1;
@@ -2575,9 +2591,17 @@ export function compileHole(
       const hasRight = rightH > 0.001;
 
       const isClosedRing =
+        !isPitched &&
         Math.abs(Math.abs(rawAngle) - 360) < 0.5 &&
         Math.abs(effDeltaY) < 1e-4 &&
         Math.abs(effPeak) < 1e-4;
+      const isClosedLoop =
+        isPitched &&
+        entryIsHorizontal &&
+        exitIsHorizontal &&
+        Math.abs(effExitAngle - effEntryAngle) >= 350 &&
+        Math.abs(piece.skew ?? 0) < 0.1 &&
+        Math.abs(effDeltaY) < 0.1;
       const pieceLeftBankRad = getPieceLeftBankRad(piece);
       const entryExplicit = piece.startBankDeg !== undefined;
       const exitExplicit = piece.endBankDeg !== undefined;
@@ -2594,7 +2618,8 @@ export function compileHole(
         const fwdZ = -detCos(yawRad);
         const leftDir: [number, number] = [-detCos(yawRad), detSin(yawRad)];
         if (s.name === 'entry') {
-          const isOpen = backH <= 0.001 && !isClosedRing;
+          const isOpen =
+            backH <= 0.001 && entryIsHorizontal && !isClosedRing && !isClosedLoop;
           bankEndpoints.push({
             ownerId: piece.id,
             piece,
@@ -2614,11 +2639,11 @@ export function compileHole(
                 s.position,
                 [-fwdX, -fwdZ],
                 s.width,
-                hasRight,
-                hasLeft,
+                !isPitched && hasRight,
+                !isPitched && hasLeft,
                 surface,
                 bumperMat,
-                thickness,
+                isPitched ? 0 : thickness,
                 isFlat,
                 bumperWidth,
                 Math.max(leftH, rightH, bumperHeight)
@@ -2629,7 +2654,9 @@ export function compileHole(
           const isOpen =
             frontH <= 0.001 &&
             piece.slopeProfile !== 'launch_quarter' &&
-            !isClosedRing;
+            exitIsHorizontal &&
+            !isClosedRing &&
+            !isClosedLoop;
           bankEndpoints.push({
             ownerId: piece.id,
             piece,
@@ -2649,11 +2676,11 @@ export function compileHole(
                 s.position,
                 [fwdX, fwdZ],
                 s.width,
-                hasLeft,
-                hasRight,
+                !isPitched && hasLeft,
+                !isPitched && hasRight,
                 surface,
                 bumperMat,
-                thickness,
+                isPitched ? 0 : thickness,
                 isFlat,
                 bumperWidth,
                 Math.max(leftH, rightH, bumperHeight)
@@ -3160,8 +3187,8 @@ export function compileHole(
   //    (so exact boundary vertices are created right ON the mating plane dPlane = 0!).
   let clippedCurbs: CurbSegment[] = allCurbSegments;
   for (const clip of junctionRes.groundClips) {
-    // Preserve 3D U-channel/tube cross-sections intact while still allowing them to open parent walls!
-    if (shapedPipeSplineIds.has(clip.ownerId)) continue;
+    // Preserve 3D U-channel/tube & vertical loop/ramp cross-sections intact while still allowing them to open parent walls!
+    if (shapedPipeSplineIds.has(clip.ownerId) || pitchedPieceIds.has(clip.ownerId)) continue;
     const clipMaxDeltaY = clip.maxDeltaY ?? 0.85;
     const tris = ownerTriangles.get(clip.ownerId);
     if (tris) {
@@ -3213,7 +3240,7 @@ export function compileHole(
   // 2. Height-match sloped/raised joining segments AFTER clipping so EVERY clipped boundary
   //    vertex right at dPlane = 0 sits at EXACT parent elevation (0.000 mm vertical step in floor & bumper!).
   for (const blend of junctionRes.heightBlends) {
-    if (shapedPipeSplineIds.has(blend.ownerId)) continue;
+    if (shapedPipeSplineIds.has(blend.ownerId) || pitchedPieceIds.has(blend.ownerId)) continue;
     const tris = ownerTriangles.get(blend.ownerId);
     const skirts = ownerSkirts.get(blend.ownerId);
     if (tris && skirts) {

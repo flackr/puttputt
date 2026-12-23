@@ -11,6 +11,7 @@ import {
   cutCupHoleFromTriangles,
 } from '../../src/course/compiler.ts';
 import { pushQuad } from '../../src/course/modular-pieces.ts';
+import { computeMouseClubSpeed } from '../../src/input/mouse-input.ts';
 import { MotionSwingInput } from '../../src/input/motion-input.ts';
 import { computeSwipeStrike } from '../../src/input/touch-input.ts';
 import { updatePutterStateFromLocalSwing } from '../../src/input/swing-math.ts';
@@ -327,7 +328,8 @@ describe('Deterministic 240 Hz mini-golf physics & cup cutouts', () => {
     expect(firmRight).not.toBeNull();
     expect(firmRight!.clubSpeed).toBeGreaterThan(3.0);
     expect(firmRight!.clubSpeed).toBeLessThanOrEqual(4.8);
-    expect(firmRight!.arcRad).toBeGreaterThan(0.25); // steered right of aim!
+    expect(firmRight!.arcRad).toBeGreaterThan(0.2); // steered right of aim (25% gentler twist)
+    expect(firmRight!.arcRad).toBeLessThan(0.28);
   });
 
   it('sinks a dead-straight putt down the flat Clubhouse main lane into the real cut 3D Short Putt cup', () => {
@@ -784,7 +786,8 @@ describe('Deterministic 240 Hz mini-golf physics & cup cutouts', () => {
     expect(firmLeft).not.toBeNull();
     expect(firmLeft!.clubSpeed).toBeGreaterThan(tapIn!.clubSpeed * 2.2);
     expect(firmLeft!.clubSpeed).toBeLessThanOrEqual(4.8);
-    expect(firmLeft!.arcRad).toBeLessThan(-0.15);
+    expect(firmLeft!.arcRad).toBeLessThan(-0.11);
+    expect(firmLeft!.arcRad).toBeGreaterThan(-0.18);
   });
 
   it('auto-resets a ball wedged between steep cliff faces and supports manual resetBallToLastSafe (+1 stroke)', () => {
@@ -1191,5 +1194,19 @@ describe('Deterministic 240 Hz mini-golf physics & cup cutouts', () => {
     expect(alice.atRest).toBe(true);
     expect(alice.position[0]).toBeCloseTo(0, 5);
     expect(bob.position[0]).toBeGreaterThan(0.2);
+  });
+
+  it('shapes desktop mouse swing velocity smoothly from delicate tap-ins to full power with tempo assist', () => {
+    const gentle = computeMouseClubSpeed(0.3, 0.14);
+    const medium = computeMouseClubSpeed(1.8, 0.3);
+    const strong = computeMouseClubSpeed(4.5, 0.55);
+    const slowDespiteDeepBackswing = computeMouseClubSpeed(0.3, 0.65);
+
+    expect(gentle).toBeGreaterThan(0.2);
+    expect(gentle).toBeLessThan(0.4);
+    expect(medium).toBeGreaterThan(gentle * 3);
+    expect(strong).toBeGreaterThan(medium * 1.8);
+    // Deliberate slow push stays gentle even after a deep backswing
+    expect(slowDespiteDeepBackswing).toBeCloseTo(gentle, 5);
   });
 });

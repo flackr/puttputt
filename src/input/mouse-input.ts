@@ -6,6 +6,37 @@ import {
   updatePutterStateFromLocalSwing,
 } from './swing-math.ts';
 
+interface MouseSwingSample {
+  timeSec: number;
+  forward: number;
+  lateral: number;
+}
+
+const MOUSE_RING_SIZE = 12;
+const MOUSE_VELOCITY_WINDOW_SEC = 0.055; // 55 ms smoothing window (eliminates pointermove frame jitter)
+
+/**
+ * Pure deterministic curve mapping windowed unclamped mouse swing velocity &
+ * backswing depth into physical putter clubhead speed (m/s).
+ * Provides fine low-speed control for tap-ins and smooth tempo-stabilized power
+ * on medium/long swings without ever clipping against the visual follow-through clamp.
+ */
+export function computeMouseClubSpeed(
+  rawForwardSpeed: number,
+  maxBackswingMeters: number
+): number {
+  const speed = Math.max(0, rawForwardSpeed);
+  if (speed < 1e-4) return 0;
+  const shapedSpeed = Math.pow(speed, 0.86) * 0.88;
+  const extraBackswing = Math.max(0, maxBackswingMeters - 0.12);
+  const tempoTarget = 0.35 + extraBackswing * 4.8;
+  const blended =
+    speed < 0.35
+      ? shapedSpeed
+      : shapedSpeed * 0.82 + Math.min(shapedSpeed * 1.35, tempoTarget) * 0.18;
+  return Math.min(6.4, blended);
+}
+
 /**
  * Desktop 1:1 direct mouse-driven physical putter swing.
  *
@@ -30,11 +61,21 @@ export class MouseSwingInput {
   private aimPitchDelta = 0;
 
   private forwardOffset = PUTTER_ADDRESS_OFFSET;
+  private rawForwardOffset = PUTTER_ADDRESS_OFFSET;
+  private rawLateralOffset = 0;
+  private maxBackswingMeters = -PUTTER_ADDRESS_OFFSET;
   private lateralOffset = 0;
   private faceTwistRad = 0;
   private pendingForwardDelta = 0;
   private pendingLateralDelta = 0;
   private followThroughTimer = 0;
+  private clockSec = 0;
+  private readonly ring: MouseSwingSample[] = Array.from(
+    { length: MOUSE_RING_SIZE },
+    () => ({ timeSec: 0, forward: PUTTER_ADDRESS_OFFSET, lateral: 0 })
+  );
+  private ringHead = 0;
+  private ringCount = 0;
 
   constructor(canvas: HTMLCanvasElement) {
     this.canvas = canvas;
@@ -80,10 +121,14 @@ export class MouseSwingInput {
   private cancelSwing(): void {
     this.armed = false;
     this.forwardOffset = PUTTER_ADDRESS_OFFSET;
+    this.rawForwardOffset = PUTTER_ADDRESS_OFFSET;
+    this.rawLateralOffset = 0;
+    this.maxBackswingMeters = -PUTTER_ADDRESS_OFFSET;
     this.lateralOffset = 0;
     this.faceTwistRad = 0;
     this.pendingForwardDelta = 0;
     this.pendingLateralDelta = 0;
+    this.ringCount = 0;
   }
 
   private readonly onContextMenu = (e: MouseEvent): void => {
@@ -101,10 +146,14 @@ export class MouseSwingInput {
       this.lastSwingX = e.clientX;
       this.lastSwingY = e.clientY;
       this.forwardOffset = PUTTER_ADDRESS_OFFSET;
+      this.rawForwardOffset = PUTTER_ADDRESS_OFFSET;
+      this.rawLateralOffset = 0;
+      this.maxBackswingMeters = -PUTTER_ADDRESS_OFFSET;
       this.lateralOffset = 0;
       this.faceTwistRad = 0;
       this.pendingForwardDelta = 0;
       this.pendingLateralDelta = 0;
+      this.ringCount = 0;
     } else if (e.button === 2 || (e.button === 0 && !this.canSwing)) {
       this.aimingDrag = true;
       this.lastAimX = e.clientX;
@@ -184,38 +233,86 @@ export class MouseSwingInput {
     }
 
     if (this.armed) {
+      this.clockSec += Math.max(0.001, dt);
       const sens = settings.mouseSensitivity;
-      // Gentler forward weight (~43% softer) so short/medium putts have fine touch
-      // without overshooting, while fast flicks still reach full ramp power.
       const dFwd = this.pendingForwardDelta * 0.00125 * sens;
-      const dLat = this.pendingLateralDelta * 0.00115 * sens;
+      const dLat = this.pendingLateralDelta * 0.0009 * sens;
       this.pendingForwardDelta = 0;
       this.pendingLateralDelta = 0;
 
+      // Track unclamped swing travel for velocity so fast swings never clip
+      // against the visual follow-through clamp on the contact frame!
+      const prevRawFwd = this.rawForwardOffset;
+      const prevRawLat = this.rawLateralOffset;
+      this.rawForwardOffset = Math.max(-0.85, this.rawForwardOffset + dFwd);
+      this.rawLateralOffset += dLat;
+
       this.forwardOffset = Math.max(
         -0.75,
-        Math.min(0.42, this.forwardOffset + dFwd)
+        Math.min(0.42, this.rawForwardOffset)
       );
-      // Horizontal movement shifts the swing path AND rotates the clubface into
-      // the actual mouse travel angle, producing realistic off-angle push/pull putts
-      // if you don't swing straight!
+      if (this.forwardOffset < 0) {
+        this.maxBackswingMeters = Math.max(
+          this.maxBackswingMeters,
+          -this.forwardOffset
+        );
+      }
+
+      // Horizontal movement shifts the swing path AND gently twists the clubface
+      // (~25% softer twist than raw path angle so straight putts feel natural)
       this.lateralOffset = Math.max(
-        -0.14,
-        Math.min(0.14, this.lateralOffset * Math.exp(-3.2 * dt) + dLat)
+        -0.11,
+        Math.min(0.11, this.lateralOffset * Math.exp(-3.4 * dt) + dLat)
       );
 
       const moveMag = Math.hypot(dFwd, dLat);
       let nextTwist = this.faceTwistRad * Math.exp(-3.6 * dt);
       if (moveMag > 0.0004) {
-        // Compute swing path angle relative to straight ahead (+ = left/pull, - = right/push).
-        // Use |dFwd| so pushing forward-right twists the face open (right) and pulling
-        // straight back doesn't invert the angle abruptly.
         const pathAngle = Math.atan2(-dLat, Math.max(0.004, Math.abs(dFwd)));
         const blend = Math.min(0.65, moveMag * 18);
         const signedAngle = dFwd >= -0.0005 ? pathAngle : -pathAngle * 0.45;
-        nextTwist = nextTwist * (1 - blend) + signedAngle * 0.72 * blend;
+        nextTwist = nextTwist * (1 - blend) + signedAngle * 0.54 * blend;
       }
-      this.faceTwistRad = Math.max(-0.42, Math.min(0.42, nextTwist));
+      this.faceTwistRad = Math.max(-0.315, Math.min(0.315, nextTwist));
+
+      // Record unclamped sample in 55 ms velocity ring buffer (matching VR smoothing!)
+      const slot = this.ring[this.ringHead];
+      slot.timeSec = this.clockSec;
+      slot.forward = this.rawForwardOffset;
+      slot.lateral = this.rawLateralOffset;
+      this.ringHead = (this.ringHead + 1) % MOUSE_RING_SIZE;
+      this.ringCount = Math.min(MOUSE_RING_SIZE, this.ringCount + 1);
+
+      let oldest = slot;
+      for (let i = 0; i < this.ringCount; i++) {
+        const s = this.ring[i];
+        if (
+          this.clockSec - s.timeSec <= MOUSE_VELOCITY_WINDOW_SEC &&
+          s.timeSec < oldest.timeSec
+        ) {
+          oldest = s;
+        }
+      }
+
+      const safeDt = Math.max(0.004, dt);
+      const instFwdVel = (this.rawForwardOffset - prevRawFwd) / safeDt;
+      const instLatVel = (this.rawLateralOffset - prevRawLat) / safeDt;
+      const span = this.clockSec - oldest.timeSec;
+
+      let rawFwdVel = instFwdVel;
+      let rawLatVel = instLatVel;
+      if (span > 0.004) {
+        const winFwdVel = (this.rawForwardOffset - oldest.forward) / span;
+        const winLatVel = (this.rawLateralOffset - oldest.lateral) / span;
+        // If player just reversed from backswing into forward stroke, avoid cancellation
+        if (winFwdVel * instFwdVel < 0 || Math.abs(instFwdVel) > Math.abs(winFwdVel) * 1.8) {
+          rawFwdVel = instFwdVel * 0.7 + winFwdVel * 0.3;
+          rawLatVel = instLatVel * 0.7 + winLatVel * 0.3;
+        } else {
+          rawFwdVel = winFwdVel * 0.68 + instFwdVel * 0.32;
+          rawLatVel = winLatVel * 0.68 + instLatVel * 0.32;
+        }
+      }
 
       updatePutterStateFromLocalSwing(
         putterOut,
@@ -231,6 +328,22 @@ export class MouseSwingInput {
         dt,
         0.65
       );
+
+      // Override putter head velocity with windowed, soft-curved unclamped swing speed
+      const sinY = Math.sin(aimYawRad);
+      const cosY = Math.cos(aimYawRad);
+      const fwdX = -sinY;
+      const fwdZ = -cosY;
+      const rightX = cosY;
+      const rightZ = -sinY;
+      const shapedFwdSpeed =
+        rawFwdVel >= 0
+          ? computeMouseClubSpeed(rawFwdVel, this.maxBackswingMeters)
+          : -computeMouseClubSpeed(-rawFwdVel, 0);
+      const scaledLatSpeed = rawLatVel * 0.65;
+      putterOut.velocity[0] = fwdX * shapedFwdSpeed + rightX * scaledLatSpeed;
+      putterOut.velocity[1] = 0;
+      putterOut.velocity[2] = fwdZ * shapedFwdSpeed + rightZ * scaledLatSpeed;
     } else {
       // Smoothly return to address stance behind the ball
       const damp = 1 - Math.exp(-14 * dt);

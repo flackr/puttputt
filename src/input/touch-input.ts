@@ -16,7 +16,8 @@ export interface ComputedSwipeStrike {
   arcRad: number; // radians: + = swiped right of aim line, - = swiped left
 }
 
-const MAX_SWIPE_ARC_RAD = 0.62; // ±35 deg deliberate swipe-arc steering
+const MAX_SWIPE_ARC_RAD = 0.465; // ±26.6 deg deliberate swipe-arc steering (25% gentler than raw angle)
+const SWIPE_ARC_SCALE = 0.75; // 25% softer steering sensitivity so straight swipes stay true
 const MAX_SWIPE_CLUB_SPEED = 4.8; // ~7.0 m/s max ball speed (climbs ramps cleanly)
 const MIN_SWIPE_CLUB_SPEED = 0.34; // gentle tap-in floor
 
@@ -83,13 +84,15 @@ export function computeSwipeStrike(
     Math.min(MAX_SWIPE_CLUB_SPEED, rawClubSpeed)
   );
 
-  // Putt steering angle: blend overall stroke direction (65%) + final release direction (35%)
+  // Putt steering angle: blend overall stroke direction (65%) + final release direction (35%),
+  // scaled by 0.75 (25% softer clubface twist for more forgiving straight swipes)
   const overallAngle = Math.atan2(totalDxPx, Math.max(1, totalUpPx));
   const releaseAngle =
     velUpPx > 12 ? Math.atan2(velDxPx, Math.max(1, velUpPx)) : overallAngle;
+  const rawArcRad = (overallAngle * 0.65 + releaseAngle * 0.35) * SWIPE_ARC_SCALE;
   const arcRad = Math.max(
     -MAX_SWIPE_ARC_RAD,
-    Math.min(MAX_SWIPE_ARC_RAD, overallAngle * 0.65 + releaseAngle * 0.35)
+    Math.min(MAX_SWIPE_ARC_RAD, rawArcRad)
   );
 
   return { clubSpeed, arcRad };

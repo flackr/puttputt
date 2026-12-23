@@ -238,6 +238,9 @@ async function boot(): Promise<void> {
   let designerPhysicsDirty = false;
   let lastMountedEnvKey = '';
   let lastDesignerGeometryKey = '';
+  let lastDesignerPointerNdc: [number, number] | null = null;
+  let designerCtrlHoverActive = false;
+  let designerDragDeadzoneStart: { x: number; y: number } | null = null;
   let designerDragPlaneY = 0;
   let designerDragAction: GizmoActionKind = 'move_xz';
   let designerDragAnchor: Vec3Tuple = [0, 0, 0];
@@ -438,6 +441,9 @@ async function boot(): Promise<void> {
 
     // Course Designer keyboard shortcuts (Undo/Redo, Delete, Rotate Q/E, Drop Ball P)
     if (stNow.mode === 'designer') {
+      if (e.key === 'Control' || e.key === 'Alt') {
+        updateDesignerPointModifierPreview(e.ctrlKey, e.altKey);
+      }
       if ((e.ctrlKey || e.metaKey) && e.code === 'KeyZ') {
         e.preventDefault();
         if (e.shiftKey) {
@@ -610,6 +616,9 @@ async function boot(): Promise<void> {
   });
   window.addEventListener('keyup', (e) => {
     puttKeys.delete(e.code);
+    if (e.key === 'Control' || e.key === 'Alt') {
+      updateDesignerPointModifierPreview(e.ctrlKey, e.altKey);
+    }
     if (e.code === 'Tab' && tabOpenedScorecard) {
       tabOpenedScorecard = false;
       store.setScorecardOpen(false);
@@ -617,6 +626,8 @@ async function boot(): Promise<void> {
   });
   window.addEventListener('blur', () => {
     puttKeys.clear();
+    lastDesignerPointerNdc = null;
+    updateDesignerPointModifierPreview(false, false);
     if (tabOpenedScorecard) {
       tabOpenedScorecard = false;
       store.setScorecardOpen(false);
@@ -2105,6 +2116,67 @@ async function boot(): Promise<void> {
 
   let boardPointerDownPos: { x: number; y: number } | null = null;
 
+  const updateDesignerPointModifierPreview = (
+    ctrlHeld: boolean,
+    altHeld: boolean
+  ): void => {
+    const st = store.getState();
+    const canPreview =
+      st.mode === 'designer' &&
+      !st.putting.active &&
+      !designerDragActive &&
+      (ctrlHeld !== altHeld) &&
+      lastDesignerPointerNdc !== null &&
+      designerEngine.getSnapshot().tool === 'select';
+    if (!canPreview || !lastDesignerPointerNdc) {
+      designerGizmos.setCtrlInsertPreview(null, null);
+      if (designerCtrlHoverActive) {
+        designerCtrlHoverActive = false;
+        canvas.style.cursor = '';
+      }
+      return;
+    }
+    const aspect =
+      canvas.clientWidth > 0 && canvas.clientHeight > 0
+        ? canvas.clientWidth / canvas.clientHeight
+        : 1.6;
+    if (ctrlHeld) {
+      const candidate = designerGizmos.pickCtrlInsertCandidate(
+        lastDesignerPointerNdc[0],
+        lastDesignerPointerNdc[1],
+        sceneRenderer.camera,
+        designerEngine.getActiveHole(),
+        designerEngine.getSnapshot().selection,
+        aspect
+      );
+      designerGizmos.setCtrlInsertPreview(candidate, sceneRenderer.camera);
+      if (candidate) {
+        designerCtrlHoverActive = true;
+        canvas.style.cursor = 'copy';
+      } else if (designerCtrlHoverActive) {
+        designerCtrlHoverActive = false;
+        canvas.style.cursor = '';
+      }
+    } else {
+      const candidate = designerGizmos.pickAltRemoveCandidate(
+        lastDesignerPointerNdc[0],
+        lastDesignerPointerNdc[1],
+        sceneRenderer.camera,
+        designerEngine.getActiveHole(),
+        designerEngine.getSnapshot().selection,
+        aspect
+      );
+      designerGizmos.setAltRemovePreview(candidate, sceneRenderer.camera);
+      if (candidate) {
+        designerCtrlHoverActive = true;
+        canvas.style.cursor = 'pointer';
+      } else if (designerCtrlHoverActive) {
+        designerCtrlHoverActive = false;
+        canvas.style.cursor = '';
+      }
+    }
+  };
+
   canvas.addEventListener('pointerdown', (e) => {
     const st = store.getState();
 
@@ -2153,6 +2225,39 @@ async function boot(): Promise<void> {
       return;
     }
 
+    // 2a. Alt / Option + Click on a spline/polygon/bumper point in Select mode removes it!
+    //     (Clicking open space with Alt still falls through to Alt+Left-drag camera orbit.)
+    if (
+      st.mode === 'designer' &&
+      !st.putting.active &&
+      e.button === 0 &&
+      e.altKey &&
+      !e.ctrlKey &&
+      designerEngine.getSnapshot().tool === 'select'
+    ) {
+      const [ndcX, ndcY] = getCanvasNdc(e);
+      const aspect =
+        canvas.clientWidth > 0 && canvas.clientHeight > 0
+          ? canvas.clientWidth / canvas.clientHeight
+          : 1.6;
+      const removeCand = designerGizmos.pickAltRemoveCandidate(
+        ndcX,
+        ndcY,
+        sceneRenderer.camera,
+        designerEngine.getActiveHole(),
+        designerEngine.getSnapshot().selection,
+        aspect
+      );
+      if (removeCand) {
+        e.preventDefault();
+        cameraRig.cancelPointerOrbit();
+        designerEngine.applyAltRemoveCandidate(removeCand);
+        lastDesignerPointerNdc = [ndcX, ndcY];
+        updateDesignerPointModifierPreview(false, true);
+        return;
+      }
+    }
+
     // 2. Course Designer 3D Editing Viewport (Left-click edits, Right-drag orbits!)
     if (st.mode === 'designer' && !st.putting.active && e.button === 0 && !e.altKey) {
       const [ndcX, ndcY] = getCanvasNdc(e);
@@ -2198,6 +2303,58 @@ async function boot(): Promise<void> {
       }
 
       if (dSnap.tool === 'select') {
+        if (e.ctrlKey) {
+          const aspect =
+            canvas.clientWidth > 0 && canvas.clientHeight > 0
+              ? canvas.clientWidth / canvas.clientHeight
+              : 1.6;
+          const candidate = designerGizmos.pickCtrlInsertCandidate(
+            ndcX,
+            ndcY,
+            sceneRenderer.camera,
+            designerEngine.getActiveHole(),
+            dSnap.selection,
+            aspect
+          );
+          if (candidate) {
+            e.preventDefault();
+            designerGizmos.setCtrlInsertPreview(null, null);
+            designerCtrlHoverActive = false;
+            canvas.style.cursor = '';
+            designerEngine.beginDragUndo();
+            const created = designerEngine.applyCtrlInsertCandidate(
+              candidate,
+              false
+            );
+            if (created) {
+              designerDragActive = true;
+              designerDragPlaneY = created.anchorPos[1];
+              designerDragAnchor = [...created.anchorPos];
+              designerDragAction = e.shiftKey ? 'move_y' : 'move_xz';
+              designerDragOffset = [0, 0, 0];
+              // For spline_extend, keep a tiny 4px click deadzone so clicking & releasing
+              // without moving preserves the extended offset, while dragging moves the new
+              // point directly to the exact cursor position (offset = 0)!
+              designerDragDeadzoneStart =
+                candidate.kind === 'spline_extend'
+                  ? { x: e.clientX, y: e.clientY }
+                  : null;
+              if (designerDragAction === 'move_y') {
+                const vHit = designerGizmos.pickVerticalAxis(
+                  ndcX,
+                  ndcY,
+                  sceneRenderer.camera,
+                  designerDragAnchor
+                );
+                if (vHit) {
+                  designerDragOffset[1] = vHit[1] - designerDragAnchor[1];
+                }
+              }
+            }
+            return;
+          }
+        }
+
         const picked = designerGizmos.pickHandle(
           ndcX,
           ndcY,
@@ -2214,6 +2371,7 @@ async function boot(): Promise<void> {
           designerEngine.setSelection(picked.selection);
           designerEngine.beginDragUndo();
           designerDragActive = true;
+          designerDragDeadzoneStart = null;
           designerDragPlaneY = picked.anchorY;
           designerDragAnchor = [...picked.anchorPos];
           designerDragAction =
@@ -2249,6 +2407,7 @@ async function boot(): Promise<void> {
             designerEngine.setSelection(objHit.selection);
             designerEngine.beginDragUndo();
             designerDragActive = true;
+            designerDragDeadzoneStart = null;
             designerDragPlaneY = objHit.anchorPos[1];
             designerDragAnchor = [...objHit.anchorPos];
             designerDragAction = e.shiftKey ? 'move_y' : 'move_xz';
@@ -2316,6 +2475,16 @@ async function boot(): Promise<void> {
   window.addEventListener('pointermove', (e) => {
     if (!designerDragActive) {
       const st = store.getState();
+      if (st.mode === 'designer' && !st.putting.active) {
+        if (e.target === canvas) {
+          lastDesignerPointerNdc = getCanvasNdc(e);
+          updateDesignerPointModifierPreview(e.ctrlKey, e.altKey);
+        } else {
+          lastDesignerPointerNdc = null;
+          updateDesignerPointModifierPreview(false, false);
+        }
+        return;
+      }
       if (
         !sceneRenderer.isInXr() &&
         st.mode === 'clubhouse' &&
@@ -2349,7 +2518,16 @@ async function boot(): Promise<void> {
     }
     if (store.getState().mode !== 'designer') {
       designerDragActive = false;
+      designerDragDeadzoneStart = null;
       return;
+    }
+    if (designerDragDeadzoneStart) {
+      const distPx = Math.hypot(
+        e.clientX - designerDragDeadzoneStart.x,
+        e.clientY - designerDragDeadzoneStart.y
+      );
+      if (distPx < 4) return;
+      designerDragDeadzoneStart = null;
     }
     const [ndcX, ndcY] = getCanvasNdc(e);
     const activeAction: GizmoActionKind =
@@ -2402,10 +2580,12 @@ async function boot(): Promise<void> {
   window.addEventListener('pointerup', (e) => {
     if (designerDragActive) {
       designerDragActive = false;
+      designerDragDeadzoneStart = null;
       flushDeferredDesignerPhysics();
       const quality = designerEngine.runQualityCheck(activeHole);
       store.updateDesigner({ quality });
       publishDesignerDraftSoon(true);
+      updateDesignerPointModifierPreview(e.ctrlKey, e.altKey);
     }
     if (boardPointerDownPos && e.button === 0) {
       const down = boardPointerDownPos;

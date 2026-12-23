@@ -1807,4 +1807,232 @@ describe('Hybrid 3D Course Designer engine, snapping, craft checks & storage', (
     expect(vp.yawDeg).toBeCloseTo(0, 1);
     expect(vp.pitchDeg).toBeCloseTo(-26.6, 0);
   });
+
+  it('supports Ctrl+Hover preview, Ctrl+Click/Drag point insertion on spline & polygon lines, and spline end extension in Select mode', () => {
+    const engine = new CourseDesignerEngine(
+      createNewCustomCourse('Ctrl Insert Test'),
+      createMemoryStorage()
+    );
+    // Add a 2-point open spline and a 4-vertex polygon (with one curved edge)
+    engine.mutateCourse((_, hole) => {
+      hole.splines.push({
+        id: 'sp-ctrl',
+        surface: 'fairway',
+        points: [
+          { position: [-2, 0, 2], width: 1.6, bankDeg: 0 },
+          { position: [2, 0.4, 2], width: 2.0, bankDeg: 10 },
+        ],
+      });
+      hole.polygons.push({
+        id: 'pg-ctrl',
+        position: [0, 0.1, -2],
+        surface: 'fairway',
+        thickness: 0.25,
+        vertices: [
+          { x: -2, z: 1, bumperToNext: true },
+          { x: 2, z: 1, bumperToNext: true, curveControl: [2.6, 0] },
+          { x: 2, z: -1, bumperToNext: true },
+          { x: -2, z: -1, bumperToNext: true },
+        ],
+      });
+    });
+
+    const gizmos = new DesignerGizmos();
+    const hole = engine.getActiveHole();
+    gizmos.rebuild(hole, null, 'select', true);
+
+    const cam = new THREE.PerspectiveCamera(50, 1.6, 0.1, 100);
+    cam.position.set(0, 10, 6);
+    cam.lookAt(0, 0, 0);
+    cam.updateMatrixWorld(true);
+    cam.updateProjectionMatrix();
+
+    const projectNdc = (p: [number, number, number]): [number, number] => {
+      const v = new THREE.Vector3(p[0], p[1], p[2]).project(cam);
+      return [v.x, v.y];
+    };
+
+    // 1. Hovering near the middle of the spline line picks `spline_insert`
+    const [midX, midY] = projectNdc([0, 0.42, 2]);
+    const midCand = gizmos.pickCtrlInsertCandidate(midX, midY, cam, hole, null, 1.6);
+    expect(midCand).toMatchObject({
+      kind: 'spline_insert',
+      splineId: 'sp-ctrl',
+      afterIndex: 0,
+    });
+    expect(midCand!.position[0]).toBeCloseTo(0, 1);
+    expect(midCand!.position[2]).toBeCloseTo(2, 1);
+    // Show "+" preview badge cleanly
+    gizmos.setCtrlInsertPreview(midCand, cam);
+
+    // 2. Ctrl+Click + Drag inserts point & drags it in ONE single undoable operation!
+    engine.beginDragUndo();
+    const createdMid = engine.applyCtrlInsertCandidate(midCand!, false);
+    expect(createdMid).not.toBeNull();
+    expect(createdMid!.selection).toEqual({
+      kind: 'spline_point',
+      id: 'sp-ctrl',
+      subIndex: 1,
+    });
+    expect(engine.getActiveHole().splines.find((s) => s.id === 'sp-ctrl')!.points).toHaveLength(3);
+    // Interpolated width & bankDeg smoothly between endpoints
+    const insertedPt = engine.getActiveHole().splines.find((s) => s.id === 'sp-ctrl')!.points[1];
+    expect(insertedPt.width).toBeCloseTo(1.8, 1);
+    expect(insertedPt.bankDeg).toBeCloseTo(5, 0);
+    // Drag immediately in the same gesture without extra undo checkpoint
+    engine.applyGizmoDrag('move_xz', [0.5, 0.2, 2.75], false);
+    expect(engine.getActiveHole().splines.find((s) => s.id === 'sp-ctrl')!.points[1].position[2]).toBeCloseTo(2.75, 2);
+    // Single undo removes BOTH the drag and the inserted point!
+    engine.undo();
+    expect(engine.getActiveHole().splines.find((s) => s.id === 'sp-ctrl')!.points).toHaveLength(2);
+
+    // 3. Hovering on the LAST point of an open spline picks `spline_extend` (`end: 'end'`)
+    const [endX, endY] = projectNdc([2, 0.62, 2]);
+    const endCand = gizmos.pickCtrlInsertCandidate(
+      endX,
+      endY,
+      cam,
+      engine.getActiveHole(),
+      null,
+      1.6
+    );
+    expect(endCand).toMatchObject({
+      kind: 'spline_extend',
+      splineId: 'sp-ctrl',
+      end: 'end',
+    });
+    expect(endCand!.position[0]).toBeGreaterThan(2.5);
+    gizmos.setCtrlInsertPreview(endCand, cam);
+    const createdEnd = engine.applyCtrlInsertCandidate(endCand!, true);
+    expect(createdEnd!.selection).toEqual({
+      kind: 'spline_point',
+      id: 'sp-ctrl',
+      subIndex: 2,
+    });
+    expect(engine.getActiveHole().splines.find((s) => s.id === 'sp-ctrl')!.points).toHaveLength(3);
+
+    // 4. Hovering on the FIRST point of an open spline picks `spline_extend` (`end: 'start'`)
+    const [startX, startY] = projectNdc([-2, 0.22, 2]);
+    const startCand = gizmos.pickCtrlInsertCandidate(
+      startX,
+      startY,
+      cam,
+      engine.getActiveHole(),
+      null,
+      1.6
+    );
+    expect(startCand).toMatchObject({
+      kind: 'spline_extend',
+      splineId: 'sp-ctrl',
+      end: 'start',
+    });
+    expect(startCand!.position[0]).toBeLessThan(-2.5);
+    const createdStart = engine.applyCtrlInsertCandidate(startCand!, true);
+    expect(createdStart!.selection).toEqual({
+      kind: 'spline_point',
+      id: 'sp-ctrl',
+      subIndex: 0,
+    });
+    expect(engine.getActiveHole().splines.find((s) => s.id === 'sp-ctrl')!.points).toHaveLength(4);
+
+    // 5. Hovering on a polygon's curved quadratic Bezier edge picks `polygon_insert` and splits via de Casteljau!
+    // Midpoint of quadratic Bezier from (2,1) -> ctrl(2.6,0) -> (2,-1) is local (2.3, 0) -> world (2.3, 0.1, -2)
+    const [polyX, polyY] = projectNdc([2.3, 0.26, -2]);
+    const polyCand = gizmos.pickCtrlInsertCandidate(
+      polyX,
+      polyY,
+      cam,
+      engine.getActiveHole(),
+      null,
+      1.6
+    );
+    expect(polyCand).toMatchObject({
+      kind: 'polygon_insert',
+      polyId: 'pg-ctrl',
+      edgeIndex: 1,
+    });
+    const createdVert = engine.applyCtrlInsertCandidate(polyCand!, true);
+    expect(createdVert!.selection).toEqual({
+      kind: 'polygon_vertex',
+      id: 'pg-ctrl',
+      subIndex: 2,
+    });
+    const updatedPoly = engine.getActiveHole().polygons.find((p) => p.id === 'pg-ctrl')!;
+    expect(updatedPoly.vertices).toHaveLength(5);
+    expect(updatedPoly.vertices[1].curveControl).toBeDefined();
+    expect(updatedPoly.vertices[2].curveControl).toBeDefined();
+    expect(updatedPoly.vertices[2].x).toBeCloseTo(2.3, 1);
+
+    // 6. Alt/Option + Hover/Click on a spline point (> 2 pts) shows "-" preview & removes it!
+    const spNow = engine.getActiveHole().splines.find((s) => s.id === 'sp-ctrl')!;
+    expect(spNow.points).toHaveLength(4);
+    const pt2 = spNow.points[2].position;
+    const [remSpX, remSpY] = projectNdc([pt2[0], pt2[1] + 0.22, pt2[2]]);
+    const remSpCand = gizmos.pickAltRemoveCandidate(
+      remSpX,
+      remSpY,
+      cam,
+      engine.getActiveHole(),
+      null,
+      1.6
+    );
+    expect(remSpCand).toMatchObject({
+      kind: 'spline_point',
+      splineId: 'sp-ctrl',
+      pointIndex: 2,
+    });
+    gizmos.setAltRemovePreview(remSpCand, cam);
+    expect(engine.applyAltRemoveCandidate(remSpCand!)).toBe(true);
+    expect(engine.getActiveHole().splines.find((s) => s.id === 'sp-ctrl')!.points).toHaveLength(3);
+
+    // Removing down to 2 points prevents further removal (pickAltRemoveCandidate returns null!)
+    const pt1 = engine.getActiveHole().splines.find((s) => s.id === 'sp-ctrl')!.points[1].position;
+    const [remSp2X, remSp2Y] = projectNdc([pt1[0], pt1[1] + 0.22, pt1[2]]);
+    const remSpCand2 = gizmos.pickAltRemoveCandidate(
+      remSp2X,
+      remSp2Y,
+      cam,
+      engine.getActiveHole(),
+      null,
+      1.6
+    );
+    expect(engine.applyAltRemoveCandidate(remSpCand2!)).toBe(true);
+    expect(engine.getActiveHole().splines.find((s) => s.id === 'sp-ctrl')!.points).toHaveLength(2);
+    const pt0 = engine.getActiveHole().splines.find((s) => s.id === 'sp-ctrl')!.points[0].position;
+    const [minSpX, minSpY] = projectNdc([pt0[0], pt0[1] + 0.22, pt0[2]]);
+    expect(
+      gizmos.pickAltRemoveCandidate(
+        minSpX,
+        minSpY,
+        cam,
+        engine.getActiveHole(),
+        null,
+        1.6
+      )
+    ).toBeNull();
+
+    // 7. Alt/Option + Hover/Click on a polygon vertex (> 3 verts) removes it & is undoable!
+    const [remPgX, remPgY] = projectNdc([2.3, 0.28, -2]);
+    const remPgCand = gizmos.pickAltRemoveCandidate(
+      remPgX,
+      remPgY,
+      cam,
+      engine.getActiveHole(),
+      null,
+      1.6
+    );
+    expect(remPgCand).toMatchObject({
+      kind: 'polygon_vertex',
+      polyId: 'pg-ctrl',
+      vertexIndex: 2,
+    });
+    expect(engine.applyAltRemoveCandidate(remPgCand!)).toBe(true);
+    expect(engine.getActiveHole().polygons.find((p) => p.id === 'pg-ctrl')!.vertices).toHaveLength(4);
+    engine.undo();
+    expect(engine.getActiveHole().polygons.find((p) => p.id === 'pg-ctrl')!.vertices).toHaveLength(5);
+
+    gizmos.setAltRemovePreview(null, null);
+    gizmos.setCtrlInsertPreview(null, null);
+    gizmos.dispose();
+  });
 });

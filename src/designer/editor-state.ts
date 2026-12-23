@@ -67,15 +67,20 @@ import {
   deleteBumperPoint,
   deletePolygonVertex,
   deleteSplineControlPoint,
+  extendSplineEndpoint,
   findNearestBumperSnapPoint,
   findNearestPolygonEdgeAnchor,
   insertBumperPointAfter,
   insertPolygonVertexAfter,
+  insertPolygonVertexAt,
   insertSplineControlPointAfter,
+  insertSplineControlPointAt,
   restoreWallBetweenPoints,
   roundPolygonCorner,
   snapPointToHoleWallEdge,
   togglePolygonEdgeCurve,
+  type AltRemoveCandidate,
+  type CtrlInsertCandidate,
   type PolygonInsertAnchor,
   type PolygonPresetId,
 } from './shape-tools.ts';
@@ -3029,6 +3034,175 @@ export class CourseDesignerEngine {
       }
     });
     return deleted;
+  }
+
+  /**
+   * Executes a Ctrl+Click point insertion on a spline segment, spline start/end extension,
+   * or polygon edge, selects the newly created control point, and returns its selection +
+   * anchor position so pointerdown can immediately begin dragging it in one gesture.
+   */
+  applyCtrlInsertCandidate(
+    candidate: CtrlInsertCandidate,
+    recordUndo = true
+  ): { selection: DesignerSelection; anchorPos: Vec3Tuple } | null {
+    let result: { selection: DesignerSelection; anchorPos: Vec3Tuple } | null =
+      null;
+    const label =
+      candidate.kind === 'spline_extend'
+        ? `ctrl_extend_spline:${candidate.end}`
+        : candidate.kind === 'spline_insert'
+          ? 'ctrl_insert_spline_point'
+          : 'ctrl_insert_polygon_vertex';
+
+    this.mutateCourse(
+      (_, hole) => {
+        if (candidate.kind === 'spline_insert') {
+          const sp = hole.splines.find((s) => s.id === candidate.splineId);
+          if (!sp) return;
+          const idx = insertSplineControlPointAt(
+            sp,
+            candidate.afterIndex,
+            candidate.position,
+            candidate.t
+          );
+          const pt = sp.points[idx];
+          const sel: DesignerSelection = {
+            kind: 'spline_point',
+            id: sp.id,
+            subIndex: idx,
+          };
+          this.selection = sel;
+          result = { selection: sel, anchorPos: [...pt.position] };
+        } else if (candidate.kind === 'spline_extend') {
+          const sp = hole.splines.find((s) => s.id === candidate.splineId);
+          if (!sp) return;
+          const idx = extendSplineEndpoint(sp, candidate.end, candidate.position);
+          const pt = sp.points[idx];
+          const sel: DesignerSelection = {
+            kind: 'spline_point',
+            id: sp.id,
+            subIndex: idx,
+          };
+          this.selection = sel;
+          result = { selection: sel, anchorPos: [...pt.position] };
+        } else {
+          const poly = hole.polygons.find((p) => p.id === candidate.polyId);
+          if (!poly) return;
+          const idx = insertPolygonVertexAt(
+            poly,
+            candidate.edgeIndex,
+            candidate.position,
+            candidate.t
+          );
+          const v = poly.vertices[idx];
+          const tiltXSlope = Math.tan(
+            (Math.max(-65, Math.min(65, poly.tiltXDeg ?? 0)) * Math.PI) / 180
+          );
+          const tiltZSlope = Math.tan(
+            (Math.max(-65, Math.min(65, poly.tiltZDeg ?? 0)) * Math.PI) / 180
+          );
+          const wy =
+            poly.position[1] +
+            (v.y ?? 0) +
+            v.x * tiltXSlope +
+            v.z * tiltZSlope;
+          const sel: DesignerSelection = {
+            kind: 'polygon_vertex',
+            id: poly.id,
+            subIndex: idx,
+          };
+          this.selection = sel;
+          result = {
+            selection: sel,
+            anchorPos: [poly.position[0] + v.x, wy, poly.position[2] + v.z],
+          };
+        }
+      },
+      recordUndo,
+      label
+    );
+
+    return result;
+  }
+
+  /**
+   * Executes an Alt/Option+Click point removal on a spline control point, polygon vertex,
+   * or standalone bumper point (respecting minimum point counts so shapes stay valid).
+   */
+  applyAltRemoveCandidate(candidate: AltRemoveCandidate): boolean {
+    let removed = false;
+    this.mutateCourse(
+      (_, hole) => {
+        if (candidate.kind === 'spline_point') {
+          const sp = hole.splines.find((s) => s.id === candidate.splineId);
+          if (!sp) return;
+          if (deleteSplineControlPoint(sp, candidate.pointIndex)) {
+            removed = true;
+            if (
+              this.selection &&
+              this.selection.id === sp.id &&
+              this.selection.kind === 'spline_point'
+            ) {
+              const nextSub = Math.min(
+                sp.points.length - 1,
+                Math.max(0, candidate.pointIndex - 1)
+              );
+              this.selection = {
+                kind: 'spline_point',
+                id: sp.id,
+                subIndex: nextSub,
+              };
+            }
+          }
+        } else if (candidate.kind === 'polygon_vertex') {
+          const poly = hole.polygons.find((p) => p.id === candidate.polyId);
+          if (!poly) return;
+          if (deletePolygonVertex(poly, candidate.vertexIndex)) {
+            removed = true;
+            if (
+              this.selection &&
+              this.selection.id === poly.id &&
+              (this.selection.kind === 'polygon_vertex' ||
+                this.selection.kind === 'polygon_curve')
+            ) {
+              const nextSub = Math.min(
+                poly.vertices.length - 1,
+                Math.max(0, candidate.vertexIndex - 1)
+              );
+              this.selection = {
+                kind: 'polygon_vertex',
+                id: poly.id,
+                subIndex: nextSub,
+              };
+            }
+          }
+        } else {
+          const bm = hole.bumpers?.find((b) => b.id === candidate.bumperId);
+          if (!bm) return;
+          if (deleteBumperPoint(bm, candidate.pointIndex)) {
+            removed = true;
+            if (
+              this.selection &&
+              this.selection.id === bm.id &&
+              this.selection.kind === 'bumper_point'
+            ) {
+              const nextSub = Math.min(
+                bm.points.length - 1,
+                Math.max(0, candidate.pointIndex - 1)
+              );
+              this.selection = {
+                kind: 'bumper_point',
+                id: bm.id,
+                subIndex: nextSub,
+              };
+            }
+          }
+        }
+      },
+      true,
+      `alt_remove:${candidate.kind}`
+    );
+    return removed;
   }
 
   insertSubPointOnSelected(): boolean {

@@ -14,6 +14,8 @@ import type {
 import { collectHoleSockets } from './piece-palette.ts';
 import {
   collectBumperSnapPoints,
+  type AltRemoveCandidate,
+  type CtrlInsertCandidate,
   type PolygonInsertAnchor,
 } from './shape-tools.ts';
 
@@ -168,6 +170,46 @@ export class DesignerGizmos {
     opacity: 0.9,
   });
 
+  // Reusable billboarded circular "+" / "-" modifier hover preview gizmo (zero per-frame allocations!)
+  private readonly ctrlPreviewGroup = new THREE.Group();
+  private readonly ctrlBadgeGroup = new THREE.Group();
+  private readonly ctrlDiscGeo = new THREE.CircleGeometry(0.18, 24);
+  private readonly ctrlBorderGeo = new THREE.RingGeometry(0.16, 0.205, 24);
+  private readonly ctrlPlusHGeo = new THREE.PlaneGeometry(0.19, 0.048);
+  private readonly ctrlPlusVGeo = new THREE.PlaneGeometry(0.048, 0.19);
+  private readonly ctrlExtendLineGeo = new THREE.BufferGeometry();
+  private readonly ctrlExtendPositions = new Float32Array(6);
+  private readonly ctrlExtendLine: THREE.Line;
+  private readonly ctrlDiscMesh: THREE.Mesh;
+  private readonly ctrlPlusVMesh: THREE.Mesh;
+  private readonly matCtrlDisc = new THREE.MeshBasicMaterial({
+    color: 0x10b981,
+    side: THREE.DoubleSide,
+    depthTest: false,
+    transparent: true,
+    opacity: 0.94,
+  });
+  private readonly matAltRemoveDisc = new THREE.MeshBasicMaterial({
+    color: 0xef4444,
+    side: THREE.DoubleSide,
+    depthTest: false,
+    transparent: true,
+    opacity: 0.95,
+  });
+  private readonly matCtrlWhite = new THREE.MeshBasicMaterial({
+    color: 0xffffff,
+    side: THREE.DoubleSide,
+    depthTest: false,
+    transparent: true,
+    opacity: 0.98,
+  });
+  private readonly matCtrlExtendLine = new THREE.LineBasicMaterial({
+    color: 0x34d399,
+    transparent: true,
+    opacity: 0.92,
+    depthTest: false,
+  });
+
   private readonly raycaster = new THREE.Raycaster();
   private readonly scratchNdc = new THREE.Vector2();
   private readonly scratchPlane = new THREE.Plane(new THREE.Vector3(0, 1, 0), 0);
@@ -176,6 +218,10 @@ export class DesignerGizmos {
   private readonly scratchCamDir = new THREE.Vector3();
   private readonly scratchVertNormal = new THREE.Vector3();
   private readonly scratchAnchor = new THREE.Vector3();
+  private readonly scratchProj = new THREE.Vector3();
+  private readonly scratchSegA = new THREE.Vector3();
+  private readonly scratchSegB = new THREE.Vector3();
+  private readonly scratchSegClosest = new THREE.Vector3();
   private readonly lineGeos: THREE.BufferGeometry[] = [];
 
   constructor() {
@@ -199,6 +245,40 @@ export class DesignerGizmos {
 
     this.group.add(this.gridHelper);
     this.group.add(this.dynamicGroup);
+
+    // Build reusable circular "+" / "-" modifier preview badge
+    this.ctrlDiscMesh = new THREE.Mesh(this.ctrlDiscGeo, this.matCtrlDisc);
+    this.ctrlDiscMesh.renderOrder = 40;
+    const border = new THREE.Mesh(this.ctrlBorderGeo, this.matCtrlWhite);
+    border.position.z = 0.001;
+    border.renderOrder = 41;
+    const plusH = new THREE.Mesh(this.ctrlPlusHGeo, this.matCtrlWhite);
+    plusH.position.z = 0.002;
+    plusH.renderOrder = 42;
+    this.ctrlPlusVMesh = new THREE.Mesh(this.ctrlPlusVGeo, this.matCtrlWhite);
+    this.ctrlPlusVMesh.position.z = 0.002;
+    this.ctrlPlusVMesh.renderOrder = 42;
+    this.ctrlBadgeGroup.add(
+      this.ctrlDiscMesh,
+      border,
+      plusH,
+      this.ctrlPlusVMesh
+    );
+
+    this.ctrlExtendLineGeo.setAttribute(
+      'position',
+      new THREE.BufferAttribute(this.ctrlExtendPositions, 3)
+    );
+    this.ctrlExtendLine = new THREE.Line(
+      this.ctrlExtendLineGeo,
+      this.matCtrlExtendLine
+    );
+    this.ctrlExtendLine.renderOrder = 39;
+    this.ctrlExtendLine.frustumCulled = false;
+
+    this.ctrlPreviewGroup.add(this.ctrlExtendLine, this.ctrlBadgeGroup);
+    this.ctrlPreviewGroup.visible = false;
+    this.group.add(this.ctrlPreviewGroup);
   }
 
   private clearDynamic(): void {
@@ -587,6 +667,9 @@ export class DesignerGizmos {
     polygonInsertAnchor?: PolygonInsertAnchor | null
   ): void {
     this.group.visible = visible;
+    if (!visible || tool !== 'select') {
+      this.ctrlPreviewGroup.visible = false;
+    }
     this.clearDynamic();
     if (!visible || !hole) return;
 
@@ -1205,8 +1288,478 @@ export class DesignerGizmos {
     return [hit.x, planeY, hit.z];
   }
 
+  /**
+   * Computes the closest parameter t in [0, 1] on 3D segment (a -> b) to the current
+   * raycaster ray (exact ray-to-segment distance in 3D).
+   */
+  private closestSegmentParamToRay(a: THREE.Vector3, b: THREE.Vector3): number {
+    const ro = this.raycaster.ray.origin;
+    const rd = this.raycaster.ray.direction;
+    const sx = b.x - a.x;
+    const sy = b.y - a.y;
+    const sz = b.z - a.z;
+    const wx = ro.x - a.x;
+    const wy = ro.y - a.y;
+    const wz = ro.z - a.z;
+
+    const aa = rd.x * rd.x + rd.y * rd.y + rd.z * rd.z; // ~1
+    const bb = rd.x * sx + rd.y * sy + rd.z * sz;
+    const cc = sx * sx + sy * sy + sz * sz;
+    if (cc < 1e-8) return 0.5;
+    const dd = rd.x * wx + rd.y * wy + rd.z * wz;
+    const ee = sx * wx + sy * wy + sz * wz;
+    const denom = aa * cc - bb * bb;
+    let t: number;
+    if (denom < 1e-8) {
+      t = ee / cc;
+    } else {
+      const sRay = (bb * ee - cc * dd) / denom;
+      if (sRay < 0) {
+        t = ee / cc;
+      } else {
+        t = (aa * ee - bb * dd) / denom;
+      }
+    }
+    return Math.max(0, Math.min(1, t));
+  }
+
+  private screenDistToPointNdc(
+    pt: THREE.Vector3,
+    ndcX: number,
+    ndcY: number,
+    camera: THREE.Camera,
+    aspect: number
+  ): number {
+    this.scratchProj.copy(pt).project(camera);
+    if (this.scratchProj.z < -1 || this.scratchProj.z > 1) return Infinity;
+    const dx = (this.scratchProj.x - ndcX) * aspect;
+    const dy = this.scratchProj.y - ndcY;
+    return Math.hypot(dx, dy);
+  }
+
+  /**
+   * Finds the closest Ctrl+Hover / Ctrl+Click point-insertion target in Select mode:
+   *  - Open spline start/end point -> extends the spline just beyond that endpoint
+   *  - Spline line segment -> inserts a new control point right on the line
+   *  - Polygon perimeter edge (straight or curved) -> inserts a new vertex on the edge
+   */
+  pickCtrlInsertCandidate(
+    ndcX: number,
+    ndcY: number,
+    camera: THREE.Camera,
+    hole: HoleDefinition,
+    activeSelection: DesignerSelection | null,
+    aspect = 1.6
+  ): CtrlInsertCandidate | null {
+    if (!this.group.visible) return null;
+    this.scratchNdc.set(ndcX, ndcY);
+    this.raycaster.setFromCamera(this.scratchNdc, camera);
+
+    const ENDPOINT_THRESH = 0.085;
+    const LINE_THRESH = 0.068;
+    let bestScore = Infinity;
+    let best: CtrlInsertCandidate | null = null;
+
+    // 1. Open spline start/end extension & spline line insertion
+    for (const sp of hole.splines) {
+      const n = sp.points.length;
+      if (n < 2) continue;
+      const selBonus = activeSelection?.id === sp.id ? 0.008 : 0;
+
+      if (!sp.closed) {
+        const ends: Array<{ end: 'start' | 'end'; idx: number; nbr: number }> = [
+          { end: 'start', idx: 0, nbr: 1 },
+          { end: 'end', idx: n - 1, nbr: n - 2 },
+        ];
+        for (const { end, idx, nbr } of ends) {
+          const ep = sp.points[idx].position;
+          const np = sp.points[nbr].position;
+          let dx = ep[0] - np[0];
+          let dy = ep[1] - np[1];
+          let dz = ep[2] - np[2];
+          const hLen = Math.hypot(dx, dz);
+          if (hLen > 1e-4) {
+            dx /= hLen;
+            dz /= hLen;
+            dy = Math.max(-0.35, Math.min(0.35, dy / hLen));
+          } else {
+            dx = 0;
+            dy = 0;
+            dz = end === 'end' ? -1 : 1;
+          }
+          const extDist = 0.9;
+          const extPos: Vec3Tuple = [
+            Number((ep[0] + dx * extDist).toFixed(3)),
+            Number((ep[1] + dy * extDist).toFixed(3)),
+            Number((ep[2] + dz * extDist).toFixed(3)),
+          ];
+          const visualPos: Vec3Tuple = [extPos[0], extPos[1] + 0.22, extPos[2]];
+
+          this.scratchSegA.set(ep[0], ep[1] + 0.22, ep[2]);
+          const distEp = this.screenDistToPointNdc(
+            this.scratchSegA,
+            ndcX,
+            ndcY,
+            camera,
+            aspect
+          );
+          this.scratchSegB.set(visualPos[0], visualPos[1], visualPos[2]);
+          const distExt = this.screenDistToPointNdc(
+            this.scratchSegB,
+            ndcX,
+            ndcY,
+            camera,
+            aspect
+          );
+          const minD = Math.min(distEp, distExt);
+          if (minD <= ENDPOINT_THRESH) {
+            // Slight priority bias so hovering directly on the end handle prefers extending
+            const score = minD - 0.018 - selBonus;
+            if (score < bestScore) {
+              bestScore = score;
+              best = {
+                kind: 'spline_extend',
+                splineId: sp.id,
+                end,
+                endpointPos: [...ep],
+                position: extPos,
+                visualPos,
+              };
+            }
+          }
+        }
+      }
+
+      const segCount = sp.closed ? n : n - 1;
+      for (let i = 0; i < segCount; i++) {
+        const a = sp.points[i].position;
+        const b = sp.points[(i + 1) % n].position;
+        this.scratchSegA.set(a[0], a[1] + 0.22, a[2]);
+        this.scratchSegB.set(b[0], b[1] + 0.22, b[2]);
+        const rawT = this.closestSegmentParamToRay(
+          this.scratchSegA,
+          this.scratchSegB
+        );
+        const t = Math.max(0.06, Math.min(0.94, rawT));
+        this.scratchSegClosest.lerpVectors(
+          this.scratchSegA,
+          this.scratchSegB,
+          t
+        );
+        const d = this.screenDistToPointNdc(
+          this.scratchSegClosest,
+          ndcX,
+          ndcY,
+          camera,
+          aspect
+        );
+        if (d <= LINE_THRESH) {
+          const score = d - selBonus;
+          if (score < bestScore) {
+            bestScore = score;
+            const pos: Vec3Tuple = [
+              Number((a[0] + (b[0] - a[0]) * t).toFixed(3)),
+              Number((a[1] + (b[1] - a[1]) * t).toFixed(3)),
+              Number((a[2] + (b[2] - a[2]) * t).toFixed(3)),
+            ];
+            best = {
+              kind: 'spline_insert',
+              splineId: sp.id,
+              afterIndex: i,
+              t,
+              position: pos,
+              visualPos: [pos[0], pos[1] + 0.22, pos[2]],
+            };
+          }
+        }
+      }
+    }
+
+    // 2. Polygon perimeter edge insertion (straight AND curved quadratic Bezier edges!)
+    for (const poly of hole.polygons) {
+      const n = poly.vertices.length;
+      if (n < 3) continue;
+      const selBonus = activeSelection?.id === poly.id ? 0.008 : 0;
+      const tiltXSlope = Math.tan(
+        (Math.max(-65, Math.min(65, poly.tiltXDeg ?? 0)) * Math.PI) / 180
+      );
+      const tiltZSlope = Math.tan(
+        (Math.max(-65, Math.min(65, poly.tiltZDeg ?? 0)) * Math.PI) / 180
+      );
+      const polyY = (lx: number, lz: number, ly = 0): number =>
+        poly.position[1] + ly + lx * tiltXSlope + lz * tiltZSlope;
+
+      for (let i = 0; i < n; i++) {
+        const va = poly.vertices[i];
+        const vb = poly.vertices[(i + 1) % n];
+        const subSteps = va.curveControl ? 8 : 1;
+        for (let s = 0; s < subSteps; s++) {
+          const u0 = s / subSteps;
+          const u1 = (s + 1) / subSteps;
+          const evalPt = (u: number): Vec3Tuple => {
+            let lx: number;
+            let lz: number;
+            if (va.curveControl) {
+              const inv = 1 - u;
+              lx =
+                inv * inv * va.x +
+                2 * inv * u * va.curveControl[0] +
+                u * u * vb.x;
+              lz =
+                inv * inv * va.z +
+                2 * inv * u * va.curveControl[1] +
+                u * u * vb.z;
+            } else {
+              lx = va.x + (vb.x - va.x) * u;
+              lz = va.z + (vb.z - va.z) * u;
+            }
+            const ly = (va.y ?? 0) + ((vb.y ?? 0) - (va.y ?? 0)) * u;
+            return [
+              poly.position[0] + lx,
+              polyY(lx, lz, ly),
+              poly.position[2] + lz,
+            ];
+          };
+
+          const p0 = evalPt(u0);
+          const p1 = evalPt(u1);
+          this.scratchSegA.set(p0[0], p0[1] + 0.16, p0[2]);
+          this.scratchSegB.set(p1[0], p1[1] + 0.16, p1[2]);
+          const localT = this.closestSegmentParamToRay(
+            this.scratchSegA,
+            this.scratchSegB
+          );
+          const u = Math.max(0.04, Math.min(0.96, u0 + (u1 - u0) * localT));
+          const hitPt = evalPt(u);
+          this.scratchSegClosest.set(hitPt[0], hitPt[1] + 0.16, hitPt[2]);
+          const d = this.screenDistToPointNdc(
+            this.scratchSegClosest,
+            ndcX,
+            ndcY,
+            camera,
+            aspect
+          );
+          if (d <= LINE_THRESH) {
+            const score = d - selBonus;
+            if (score < bestScore) {
+              bestScore = score;
+              const pos: Vec3Tuple = [
+                Number(hitPt[0].toFixed(3)),
+                Number(hitPt[1].toFixed(3)),
+                Number(hitPt[2].toFixed(3)),
+              ];
+              best = {
+                kind: 'polygon_insert',
+                polyId: poly.id,
+                edgeIndex: i,
+                t: u,
+                position: pos,
+                visualPos: [pos[0], pos[1] + 0.16, pos[2]],
+              };
+            }
+          }
+        }
+      }
+    }
+
+    return best;
+  }
+
+  /**
+   * Finds the closest removable point under the cursor when holding Alt/Option in Select mode:
+   *  - Spline control points (only when `points.length > 2`)
+   *  - Polygon vertices (only when `vertices.length > 3`)
+   *  - Standalone bumper points (only when `points.length > 2`)
+   */
+  pickAltRemoveCandidate(
+    ndcX: number,
+    ndcY: number,
+    camera: THREE.Camera,
+    hole: HoleDefinition,
+    activeSelection: DesignerSelection | null,
+    aspect = 1.6
+  ): AltRemoveCandidate | null {
+    if (!this.group.visible) return null;
+
+    const POINT_THRESH = 0.085;
+    let bestScore = Infinity;
+    let best: AltRemoveCandidate | null = null;
+
+    for (const sp of hole.splines) {
+      if (sp.points.length <= 2) continue;
+      const selBonus = activeSelection?.id === sp.id ? 0.008 : 0;
+      for (let i = 0; i < sp.points.length; i++) {
+        const pt = sp.points[i].position;
+        const visualPos: Vec3Tuple = [pt[0], pt[1] + 0.22, pt[2]];
+        this.scratchSegA.set(visualPos[0], visualPos[1], visualPos[2]);
+        const d = this.screenDistToPointNdc(
+          this.scratchSegA,
+          ndcX,
+          ndcY,
+          camera,
+          aspect
+        );
+        if (d <= POINT_THRESH && d - selBonus < bestScore) {
+          bestScore = d - selBonus;
+          best = {
+            kind: 'spline_point',
+            splineId: sp.id,
+            pointIndex: i,
+            position: [...pt],
+            visualPos,
+          };
+        }
+      }
+    }
+
+    for (const poly of hole.polygons) {
+      if (poly.vertices.length <= 3) continue;
+      const selBonus = activeSelection?.id === poly.id ? 0.008 : 0;
+      const tiltXSlope = Math.tan(
+        (Math.max(-65, Math.min(65, poly.tiltXDeg ?? 0)) * Math.PI) / 180
+      );
+      const tiltZSlope = Math.tan(
+        (Math.max(-65, Math.min(65, poly.tiltZDeg ?? 0)) * Math.PI) / 180
+      );
+      for (let i = 0; i < poly.vertices.length; i++) {
+        const v = poly.vertices[i];
+        const wx = poly.position[0] + v.x;
+        const wy =
+          poly.position[1] +
+          (v.y ?? 0) +
+          v.x * tiltXSlope +
+          v.z * tiltZSlope;
+        const wz = poly.position[2] + v.z;
+        const visualPos: Vec3Tuple = [wx, wy + 0.18, wz];
+        this.scratchSegA.set(visualPos[0], visualPos[1], visualPos[2]);
+        const d = this.screenDistToPointNdc(
+          this.scratchSegA,
+          ndcX,
+          ndcY,
+          camera,
+          aspect
+        );
+        if (d <= POINT_THRESH && d - selBonus < bestScore) {
+          bestScore = d - selBonus;
+          best = {
+            kind: 'polygon_vertex',
+            polyId: poly.id,
+            vertexIndex: i,
+            position: [wx, wy, wz],
+            visualPos,
+          };
+        }
+      }
+    }
+
+    if (hole.bumpers) {
+      for (const bm of hole.bumpers) {
+        if (bm.points.length <= 2) continue;
+        const selBonus = activeSelection?.id === bm.id ? 0.008 : 0;
+        for (let i = 0; i < bm.points.length; i++) {
+          const pt = bm.points[i];
+          const visualPos: Vec3Tuple = [pt[0], pt[1] + 0.2, pt[2]];
+          this.scratchSegA.set(visualPos[0], visualPos[1], visualPos[2]);
+          const d = this.screenDistToPointNdc(
+            this.scratchSegA,
+            ndcX,
+            ndcY,
+            camera,
+            aspect
+          );
+          if (d <= POINT_THRESH && d - selBonus < bestScore) {
+            bestScore = d - selBonus;
+            best = {
+              kind: 'bumper_point',
+              bumperId: bm.id,
+              pointIndex: i,
+              position: [...pt],
+              visualPos,
+            };
+          }
+        }
+      }
+    }
+
+    return best;
+  }
+
+  /**
+   * Shows or hides the billboarded circular "+" Ctrl-insert preview badge (and
+   * extension preview segment when extending an open spline endpoint).
+   */
+  setCtrlInsertPreview(
+    candidate: CtrlInsertCandidate | null,
+    camera: THREE.Camera | null
+  ): void {
+    if (!candidate || !camera || !this.group.visible) {
+      this.ctrlPreviewGroup.visible = false;
+      return;
+    }
+
+    this.ctrlPreviewGroup.visible = true;
+    this.ctrlDiscMesh.material = this.matCtrlDisc;
+    this.ctrlPlusVMesh.visible = true;
+    const [vx, vy, vz] = candidate.visualPos;
+    this.ctrlBadgeGroup.position.set(vx, vy, vz);
+    this.ctrlBadgeGroup.quaternion.copy(camera.quaternion);
+    const camDist = camera.position.distanceTo(this.ctrlBadgeGroup.position);
+    const scale = Math.max(0.55, Math.min(1.85, camDist * 0.068));
+    this.ctrlBadgeGroup.scale.setScalar(scale);
+
+    if (candidate.kind === 'spline_extend') {
+      const ep = candidate.endpointPos;
+      this.ctrlExtendPositions[0] = ep[0];
+      this.ctrlExtendPositions[1] = ep[1] + 0.22;
+      this.ctrlExtendPositions[2] = ep[2];
+      this.ctrlExtendPositions[3] = vx;
+      this.ctrlExtendPositions[4] = vy;
+      this.ctrlExtendPositions[5] = vz;
+      (
+        this.ctrlExtendLineGeo.getAttribute('position') as THREE.BufferAttribute
+      ).needsUpdate = true;
+      this.ctrlExtendLine.visible = true;
+    } else {
+      this.ctrlExtendLine.visible = false;
+    }
+  }
+
+  /**
+   * Shows or hides the billboarded circular "-" Alt/Option-remove preview badge
+   * directly on a removable spline point, polygon vertex, or bumper point.
+   */
+  setAltRemovePreview(
+    candidate: AltRemoveCandidate | null,
+    camera: THREE.Camera | null
+  ): void {
+    if (!candidate || !camera || !this.group.visible) {
+      this.ctrlPreviewGroup.visible = false;
+      return;
+    }
+
+    this.ctrlPreviewGroup.visible = true;
+    this.ctrlDiscMesh.material = this.matAltRemoveDisc;
+    this.ctrlPlusVMesh.visible = false;
+    this.ctrlExtendLine.visible = false;
+    const [vx, vy, vz] = candidate.visualPos;
+    this.ctrlBadgeGroup.position.set(vx, vy, vz);
+    this.ctrlBadgeGroup.quaternion.copy(camera.quaternion);
+    const camDist = camera.position.distanceTo(this.ctrlBadgeGroup.position);
+    const scale = Math.max(0.55, Math.min(1.85, camDist * 0.068));
+    this.ctrlBadgeGroup.scale.setScalar(scale);
+  }
+
   dispose(): void {
     this.clearDynamic();
+    this.ctrlDiscGeo.dispose();
+    this.ctrlBorderGeo.dispose();
+    this.ctrlPlusHGeo.dispose();
+    this.ctrlPlusVGeo.dispose();
+    this.ctrlExtendLineGeo.dispose();
+    this.matCtrlDisc.dispose();
+    this.matAltRemoveDisc.dispose();
+    this.matCtrlWhite.dispose();
+    this.matCtrlExtendLine.dispose();
     this.sphereGeo.dispose();
     this.smallSphereGeo.dispose();
     this.coneGeo.dispose();

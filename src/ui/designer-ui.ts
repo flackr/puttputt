@@ -392,7 +392,7 @@ function renderSubPalette(state: AppUiState): string {
     <div class="des-sub-section">
       <div class="des-sub-title">Select &amp; Direct Edit</div>
       <p class="muted small">
-        Click <strong>anywhere</strong> on a piece, shape, obstacle, or handle to select &amp; drag. Drag <strong>▲ arrows</strong> for height/rise/bank, <strong>↻ cyan ring</strong> to rotate, <strong>◆ diamonds</strong> to stretch/resize, or hold <strong>Shift</strong> while dragging to move vertically (<strong>Q/E</strong> rotates, <strong>Del</strong> removes).
+        Click <strong>anywhere</strong> on a piece, shape, obstacle, or handle to select &amp; drag. Hold <strong>Ctrl</strong> and click/drag a spline or polygon edge to insert a point (or a spline end to extend it); hold <strong>Alt / Option</strong> and click a point to remove it. Hold <strong>Shift</strong> while dragging to move vertically (<strong>Q/E</strong> rotates, <strong>Del</strong> removes).
       </p>
     </div>
   `;

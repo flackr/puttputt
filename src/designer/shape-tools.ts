@@ -160,6 +160,116 @@ export function appendSplineControlPoint(
   return spline.points.length - 1;
 }
 
+export type AltRemoveCandidate =
+  | {
+      kind: 'spline_point';
+      splineId: string;
+      pointIndex: number;
+      position: Vec3Tuple;
+      visualPos: Vec3Tuple;
+    }
+  | {
+      kind: 'polygon_vertex';
+      polyId: string;
+      vertexIndex: number;
+      position: Vec3Tuple;
+      visualPos: Vec3Tuple;
+    }
+  | {
+      kind: 'bumper_point';
+      bumperId: string;
+      pointIndex: number;
+      position: Vec3Tuple;
+      visualPos: Vec3Tuple;
+    };
+
+export type CtrlInsertCandidate =
+  | {
+      kind: 'spline_insert';
+      splineId: string;
+      afterIndex: number;
+      t: number;
+      position: Vec3Tuple;
+      visualPos: Vec3Tuple;
+    }
+  | {
+      kind: 'spline_extend';
+      splineId: string;
+      end: 'start' | 'end';
+      endpointPos: Vec3Tuple;
+      position: Vec3Tuple;
+      visualPos: Vec3Tuple;
+    }
+  | {
+      kind: 'polygon_insert';
+      polyId: string;
+      edgeIndex: number;
+      t: number;
+      position: Vec3Tuple;
+      visualPos: Vec3Tuple;
+    };
+
+export function insertSplineControlPointAt(
+  spline: SplineTrack,
+  afterIndex: number,
+  position: Vec3Tuple,
+  t = 0.5
+): number {
+  const n = spline.points.length;
+  if (n < 2) return afterIndex;
+  const clampedIdx = Math.max(0, Math.min(n - 1, afterIndex));
+  const nextIdx = spline.closed
+    ? (clampedIdx + 1) % n
+    : Math.min(n - 1, clampedIdx + 1);
+  const a = spline.points[clampedIdx];
+  const b = spline.points[nextIdx];
+  const u = Math.max(0, Math.min(1, t));
+  const inserted: SplineControlPoint = {
+    position: [
+      Number(position[0].toFixed(3)),
+      Number(position[1].toFixed(3)),
+      Number(position[2].toFixed(3)),
+    ],
+    width: Number((a.width + (b.width - a.width) * u).toFixed(2)),
+    bankDeg: Number(
+      ((a.bankDeg ?? 0) + ((b.bankDeg ?? 0) - (a.bankDeg ?? 0)) * u).toFixed(1)
+    ),
+    leftBumper: a.leftBumper ?? true,
+    rightBumper: a.rightBumper ?? true,
+  };
+  const insertAt = clampedIdx + 1;
+  spline.points.splice(insertAt, 0, inserted);
+  return insertAt;
+}
+
+export function extendSplineEndpoint(
+  spline: SplineTrack,
+  end: 'start' | 'end',
+  position: Vec3Tuple
+): number {
+  const ref =
+    end === 'start'
+      ? spline.points[0]
+      : spline.points[spline.points.length - 1];
+  const next: SplineControlPoint = {
+    position: [
+      Number(position[0].toFixed(3)),
+      Number(position[1].toFixed(3)),
+      Number(position[2].toFixed(3)),
+    ],
+    width: ref?.width ?? 1.8,
+    bankDeg: ref?.bankDeg ?? 0,
+    leftBumper: ref?.leftBumper ?? true,
+    rightBumper: ref?.rightBumper ?? true,
+  };
+  if (end === 'start') {
+    spline.points.unshift(next);
+    return 0;
+  }
+  spline.points.push(next);
+  return spline.points.length - 1;
+}
+
 export function insertSplineControlPointAfter(
   spline: SplineTrack,
   index: number
@@ -744,6 +854,71 @@ export function roundPolygonCorner(
   };
   poly.vertices.splice(index, 1, t1, t2);
   return index;
+}
+
+export function insertPolygonVertexAt(
+  poly: PolygonSurface,
+  edgeIndex: number,
+  worldPos: Vec3Tuple,
+  t = 0.5
+): number {
+  const n = poly.vertices.length;
+  if (n < 2) return edgeIndex;
+  const idx = ((edgeIndex % n) + n) % n;
+  const a = poly.vertices[idx];
+  const b = poly.vertices[(idx + 1) % n];
+  const u = Math.max(0.02, Math.min(0.98, t));
+
+  const lx = Number((worldPos[0] - poly.position[0]).toFixed(3));
+  const lz = Number((worldPos[2] - poly.position[2]).toFixed(3));
+  const hasVertY = a.y !== undefined || b.y !== undefined;
+  const ly = hasVertY
+    ? Number((((a.y ?? 0) + ((b.y ?? 0) - (a.y ?? 0)) * u)).toFixed(3))
+    : undefined;
+
+  const inheritedEdgeProps = {
+    bumperToNext: a.bumperToNext,
+    ...(a.wallHeightToNext !== undefined
+      ? { wallHeightToNext: a.wallHeightToNext }
+      : {}),
+    ...(a.skirtHeightToNext !== undefined
+      ? { skirtHeightToNext: a.skirtHeightToNext }
+      : {}),
+    ...(a.borderStyleToNext !== undefined
+      ? { borderStyleToNext: a.borderStyleToNext }
+      : {}),
+    ...(ly !== undefined ? { y: ly } : {}),
+  };
+
+  if (a.curveControl) {
+    // Split quadratic Bezier curve cleanly at exact parameter u using de Casteljau!
+    const [cx, cz] = a.curveControl;
+    const c1: [number, number] = [
+      Number((a.x + (cx - a.x) * u).toFixed(3)),
+      Number((a.z + (cz - a.z) * u).toFixed(3)),
+    ];
+    const c2: [number, number] = [
+      Number((cx + (b.x - cx) * u).toFixed(3)),
+      Number((cz + (b.z - cz) * u).toFixed(3)),
+    ];
+    a.curveControl = c1;
+    const inserted = {
+      x: lx,
+      z: lz,
+      ...inheritedEdgeProps,
+      curveControl: c2,
+    };
+    poly.vertices.splice(idx + 1, 0, inserted);
+    return idx + 1;
+  }
+
+  const inserted = {
+    x: lx,
+    z: lz,
+    ...inheritedEdgeProps,
+  };
+  poly.vertices.splice(idx + 1, 0, inserted);
+  return idx + 1;
 }
 
 export function insertPolygonVertexAfter(

@@ -1554,6 +1554,10 @@ export class CameraRigController {
     this.onPointerLockChange?.(locked);
   };
 
+  cancelPointerOrbit(): void {
+    this.isPointerDragging = false;
+  }
+
   private readonly onPointerDown = (e: PointerEvent): void => {
     // Right-click & drag while spectating unlocks automatic rotation for manual orbit!
     if (this.spectateActive && e.button === 2) {

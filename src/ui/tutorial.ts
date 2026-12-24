@@ -473,7 +473,7 @@ export function getTutorialStepView(
           totalSteps,
           badge: `Step ${stepNumber} of ${totalSteps}`,
           title: 'Swing Left / Right to Putt',
-          body: 'Hold Left-Click and swing the mouse smoothly left and right through the ball — your speed controls shot power!',
+          body: 'Click (or hold Left-Click) and swing the mouse smoothly left and right through the ball — your speed controls shot power!',
           actionHint: 'Hit the ball to continue',
           kind: 'try',
           placement: 'top-clear-bottom',
@@ -511,7 +511,7 @@ export function getTutorialStepView(
         totalSteps,
         badge: `Step ${stepNumber} of ${totalSteps}`,
         title: 'Swing to Putt',
-        body: 'Hold Left-Click, pull back slightly, and push the mouse forward smoothly through the ball. Your swing speed determines shot power!',
+        body: 'Click (or hold Left-Click), pull back slightly, and push the mouse forward smoothly through the ball. Your swing speed determines shot power!',
         actionHint: 'Strike the ball to continue',
         kind: 'try',
         placement: 'top-clear-bottom',
@@ -834,7 +834,7 @@ export function getControlsGuideModel(state: AppUiState): ControlsGuideModel {
               { keys: '✎ Edit', label: 'Back to Editor' },
             ]
           : [
-              { keys: 'Left-Click + Drag', label: 'Swing' },
+              { keys: 'Left-Click / Drag', label: 'Swing' },
               { keys: 'Right-Click + Drag', label: 'Aim / Tilt' },
               { keys: 'A / D · R', label: 'Turn / Aim Cup' },
               { keys: '✎ Edit', label: 'Exit Playtest' },
@@ -1005,7 +1005,7 @@ export function getControlsGuideModel(state: AppUiState): ControlsGuideModel {
 
   // Desktop Classic Putting
   const classicItems: ControlsGuideItem[] = [
-    { keys: 'Left-Click + Drag', label: 'Pull & Push Swing' },
+    { keys: 'Left-Click / Drag', label: 'Pull & Push Swing' },
     { keys: 'Right-Click + Drag', label: 'Aim / Tilt' },
     { keys: 'A / D · R', label: 'Turn / Aim Cup' },
     { keys: 'H', label: 'Hole Overview' },

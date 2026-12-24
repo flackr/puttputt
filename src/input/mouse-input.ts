@@ -36,6 +36,24 @@ interface MouseSwingSample {
 
 const MOUSE_RING_SIZE = 12;
 const MOUSE_VELOCITY_WINDOW_SEC = 0.055; // 55 ms smoothing window (eliminates pointermove frame jitter)
+/** Cumulative pointer travel (px) while LMB is held before a click is treated as a drag gesture. */
+export const MOUSE_CLICK_DRAG_THRESHOLD_PX = 8;
+
+export interface MouseSwingEventTarget {
+  addEventListener(type: string, listener: EventListenerOrEventListenerObject): void;
+  removeEventListener(type: string, listener: EventListenerOrEventListenerObject): void;
+  requestPointerLock?: () => Promise<void> | void;
+}
+
+export interface MouseSwingHost {
+  readonly win: Pick<Window, 'addEventListener' | 'removeEventListener'>;
+  readonly doc: {
+    readonly pointerLockElement: unknown;
+    exitPointerLock?: () => Promise<void> | void;
+    addEventListener(type: string, listener: EventListenerOrEventListenerObject): void;
+    removeEventListener(type: string, listener: EventListenerOrEventListenerObject): void;
+  };
+}
 
 /**
  * Pure deterministic curve mapping windowed unclamped mouse swing velocity &
@@ -62,21 +80,30 @@ export function computeMouseClubSpeed(
 /**
  * Desktop 1:1 direct mouse-driven physical putter swing.
  *
- * - Hold Left Mouse Button to grip/arm the putter and lock cursor deltas.
- * - Pull mouse backward (+movementY) for backswing, push forward (-movementY)
- *   to swing the 3D putter head directly through the ball at real-time speed.
- * - Lateral mouse wobble (movementX) shifts the swing path slightly sideways
- *   and twists the clubface angle, recreating the skill & touch of VR putting!
- * - Hold Right Mouse Button (or drag when unarmed) to orbit aiming angle.
+ * Supports both effortless click-to-putt and classic click-and-drag:
+ * - Left-click down arms the putter and requests pointer lock for unconstrained swings.
+ * - Click without dragging: stays armed and locked after release so you can swipe freely
+ *   without holding the button; exits pointer lock & disarms when you hit the ball,
+ *   click again, or lose pointer lock (e.g. Esc).
+ * - Click and drag: releases pointer lock & disarms as soon as you hit the ball or
+ *   release the mouse button.
+ * - Right-click and drag orbits aiming angle.
  */
 export class MouseSwingInput {
-  private readonly canvas: HTMLCanvasElement;
+  private readonly canvas: MouseSwingEventTarget;
+  private readonly host: MouseSwingHost | null;
   private enabled = false;
   private canSwing = true;
   private walkPuttingMode = false;
   private handedness: Handedness = 'right';
   private lookSensitivity = 1.0;
   private armed = false;
+  private buttonHeld = false;
+  private draggedWhileHeld = false;
+  private dragAccumPx = 0;
+  private ownedPointerLock = false;
+  private sawPointerLockForSwing = false;
+  private pendingLockRelease = false;
   private aimingDrag = false;
   private lastSwingX = 0;
   private lastSwingY = 0;
@@ -102,12 +129,25 @@ export class MouseSwingInput {
   private ringHead = 0;
   private ringCount = 0;
 
-  constructor(canvas: HTMLCanvasElement) {
+  constructor(canvas: MouseSwingEventTarget, host?: MouseSwingHost) {
     this.canvas = canvas;
-    this.canvas.addEventListener('pointerdown', this.onPointerDown);
-    window.addEventListener('pointermove', this.onPointerMove);
-    window.addEventListener('pointerup', this.onPointerUp);
-    this.canvas.addEventListener('contextmenu', this.onContextMenu);
+    this.host =
+      host ??
+      (typeof window !== 'undefined' && typeof document !== 'undefined'
+        ? { win: window, doc: document }
+        : null);
+    this.canvas.addEventListener('pointerdown', this.onPointerDown as EventListener);
+    this.host?.win.addEventListener('pointermove', this.onPointerMove as EventListener);
+    this.host?.win.addEventListener('pointerup', this.onPointerUp as EventListener);
+    this.canvas.addEventListener('contextmenu', this.onContextMenu as EventListener);
+    this.host?.doc.addEventListener(
+      'pointerlockchange',
+      this.onPointerLockChange as EventListener
+    );
+    this.host?.doc.addEventListener(
+      'pointerlockerror',
+      this.onPointerLockError as EventListener
+    );
   }
 
   setEnabled(enabled: boolean): void {
@@ -137,11 +177,15 @@ export class MouseSwingInput {
 
   /**
    * Called when the ball is struck so the putter finishes a brief visual
-   * follow-through and cleanly disarms.
+   * follow-through, disarms, and releases any swing-owned pointer lock.
    */
   notifyBallStruck(): void {
     this.armed = false;
+    this.buttonHeld = false;
+    this.draggedWhileHeld = false;
+    this.dragAccumPx = 0;
     this.followThroughTimer = 0.28;
+    this.releaseSwingPointerLock();
   }
 
   consumeAimYawDelta(): number {
@@ -156,8 +200,63 @@ export class MouseSwingInput {
     return d;
   }
 
+  private isCanvasPointerLocked(): boolean {
+    return Boolean(this.host && this.host.doc.pointerLockElement === this.canvas);
+  }
+
+  private requestSwingPointerLock(): void {
+    if (!this.host || typeof this.canvas.requestPointerLock !== 'function') {
+      return;
+    }
+    this.ownedPointerLock = true;
+    this.sawPointerLockForSwing = false;
+    this.pendingLockRelease = false;
+    try {
+      const result = this.canvas.requestPointerLock() as unknown;
+      if (
+        result &&
+        typeof (result as Promise<unknown>).catch === 'function'
+      ) {
+        (result as Promise<unknown>).catch(() => {
+          this.ownedPointerLock = false;
+          this.pendingLockRelease = false;
+        });
+      }
+    } catch {
+      this.ownedPointerLock = false;
+      this.pendingLockRelease = false;
+    }
+  }
+
+  private releaseSwingPointerLock(): void {
+    const wasOwned = this.ownedPointerLock;
+    const sawLock = this.sawPointerLockForSwing;
+    this.ownedPointerLock = false;
+    this.sawPointerLockForSwing = false;
+    if (!wasOwned || !this.host) {
+      return;
+    }
+    if (this.isCanvasPointerLocked()) {
+      this.pendingLockRelease = false;
+      try {
+        const res = this.host.doc.exitPointerLock?.() as unknown;
+        if (res && typeof (res as Promise<unknown>).catch === 'function') {
+          (res as Promise<unknown>).catch(() => {});
+        }
+      } catch {
+        // Ignore browser exitPointerLock rejection
+      }
+    } else if (!sawLock) {
+      // Request may still be in flight asynchronously — release immediately if it settles.
+      this.pendingLockRelease = true;
+    }
+  }
+
   private cancelSwing(): void {
     this.armed = false;
+    this.buttonHeld = false;
+    this.draggedWhileHeld = false;
+    this.dragAccumPx = 0;
     this.forwardOffset = PUTTER_ADDRESS_OFFSET;
     this.rawForwardOffset = PUTTER_ADDRESS_OFFSET;
     this.rawLateralOffset = 0;
@@ -167,7 +266,48 @@ export class MouseSwingInput {
     this.pendingForwardDelta = 0;
     this.pendingLateralDelta = 0;
     this.ringCount = 0;
+    this.releaseSwingPointerLock();
   }
+
+  private readonly onPointerLockChange = (): void => {
+    const locked = this.isCanvasPointerLocked();
+    if (locked) {
+      if (this.pendingLockRelease || (!this.armed && this.ownedPointerLock)) {
+        this.pendingLockRelease = false;
+        this.ownedPointerLock = false;
+        this.sawPointerLockForSwing = false;
+        try {
+          const res = this.host?.doc.exitPointerLock?.() as unknown;
+          if (res && typeof (res as Promise<unknown>).catch === 'function') {
+            (res as Promise<unknown>).catch(() => {});
+          }
+        } catch {
+          // Ignore browser exitPointerLock rejection
+        }
+        return;
+      }
+      if (this.armed) {
+        this.sawPointerLockForSwing = true;
+      }
+      return;
+    }
+
+    // Pointer lock was lost (e.g. Esc, alt-tab, or exiting lock)
+    const shouldDisarm = this.armed && this.sawPointerLockForSwing;
+    this.ownedPointerLock = false;
+    this.sawPointerLockForSwing = false;
+    this.pendingLockRelease = false;
+    if (shouldDisarm) {
+      this.cancelSwing();
+    }
+  };
+
+  private readonly onPointerLockError = (): void => {
+    if (this.ownedPointerLock && !this.sawPointerLockForSwing) {
+      this.ownedPointerLock = false;
+      this.pendingLockRelease = false;
+    }
+  };
 
   private readonly onContextMenu = (e: MouseEvent): void => {
     if (this.enabled) {
@@ -179,7 +319,15 @@ export class MouseSwingInput {
     if (!this.enabled || e.pointerType === 'touch') return;
 
     if (e.button === 0 && this.canSwing) {
+      // Second click while click-to-putt is armed: cleanly disarm and exit pointer lock!
+      if (this.armed) {
+        this.cancelSwing();
+        return;
+      }
       this.armed = true;
+      this.buttonHeld = true;
+      this.draggedWhileHeld = false;
+      this.dragAccumPx = 0;
       this.followThroughTimer = 0;
       this.lastSwingX = e.clientX;
       this.lastSwingY = e.clientY;
@@ -192,10 +340,21 @@ export class MouseSwingInput {
       this.pendingForwardDelta = 0;
       this.pendingLateralDelta = 0;
       this.ringCount = 0;
+      if (this.isCanvasPointerLocked()) {
+        // Pointer lock already owned by Walk Mode — keep it active after swing ends!
+        this.ownedPointerLock = false;
+        this.sawPointerLockForSwing = true;
+        this.pendingLockRelease = false;
+      } else {
+        this.requestSwingPointerLock();
+      }
     } else if (
       e.button === 2 ||
       (e.button === 0 && !this.canSwing && !this.walkPuttingMode)
     ) {
+      if (this.armed) {
+        this.cancelSwing();
+      }
       this.aimingDrag = true;
       this.lastAimX = e.clientX;
       this.lastAimY = e.clientY;
@@ -204,15 +363,19 @@ export class MouseSwingInput {
 
   private readonly onPointerMove = (e: PointerEvent): void => {
     if (!this.enabled || e.pointerType === 'touch') return;
-    const locked =
-      typeof document !== 'undefined' &&
-      document.pointerLockElement === this.canvas;
+    const locked = this.isCanvasPointerLocked();
 
     if (this.armed) {
       const dx = locked ? e.movementX : e.clientX - this.lastSwingX;
       const dy = locked ? e.movementY : e.clientY - this.lastSwingY;
       this.lastSwingX = e.clientX;
       this.lastSwingY = e.clientY;
+      if (this.buttonHeld) {
+        this.dragAccumPx += Math.hypot(dx, dy);
+        if (this.dragAccumPx >= MOUSE_CLICK_DRAG_THRESHOLD_PX) {
+          this.draggedWhileHeld = true;
+        }
+      }
       const mapped = mapMouseDeltaToSwingAxes(
         dx,
         dy,
@@ -235,8 +398,18 @@ export class MouseSwingInput {
   };
 
   private readonly onPointerUp = (e: PointerEvent): void => {
-    if (e.button === 0 && this.armed) {
-      this.cancelSwing();
+    if (e.button === 0) {
+      if (this.armed && this.buttonHeld) {
+        this.buttonHeld = false;
+        if (this.draggedWhileHeld) {
+          // User dragged while holding the button and released -> disarm & exit pointer lock.
+          this.cancelSwing();
+        }
+        // Otherwise: user clicked without dragging -> stay armed in pointer lock until
+        // they hit the ball, click again, or lose pointer lock!
+      } else {
+        this.buttonHeld = false;
+      }
     }
     if (e.button === 2 || (e.button === 0 && this.aimingDrag)) {
       this.aimingDrag = false;
@@ -423,9 +596,18 @@ export class MouseSwingInput {
   }
 
   dispose(): void {
-    this.canvas.removeEventListener('pointerdown', this.onPointerDown);
-    window.removeEventListener('pointermove', this.onPointerMove);
-    window.removeEventListener('pointerup', this.onPointerUp);
-    this.canvas.removeEventListener('contextmenu', this.onContextMenu);
+    this.releaseSwingPointerLock();
+    this.canvas.removeEventListener('pointerdown', this.onPointerDown as EventListener);
+    this.host?.win.removeEventListener('pointermove', this.onPointerMove as EventListener);
+    this.host?.win.removeEventListener('pointerup', this.onPointerUp as EventListener);
+    this.canvas.removeEventListener('contextmenu', this.onContextMenu as EventListener);
+    this.host?.doc.removeEventListener(
+      'pointerlockchange',
+      this.onPointerLockChange as EventListener
+    );
+    this.host?.doc.removeEventListener(
+      'pointerlockerror',
+      this.onPointerLockError as EventListener
+    );
   }
 }

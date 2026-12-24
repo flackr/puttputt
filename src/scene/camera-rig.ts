@@ -447,6 +447,7 @@ export class CameraRigController {
   private mode: DesktopCameraMode = 'orbit';
   private pointerLocked = false;
   private onPointerLockChange?: (locked: boolean) => void;
+  private isSwingArmed?: () => boolean;
 
   // Orbit mode state
   private target = new THREE.Vector3(0, 0.65, -1.6);
@@ -584,6 +585,7 @@ export class CameraRigController {
     canvas: HTMLCanvasElement,
     options: {
       onPointerLockChange?: (locked: boolean) => void;
+      isSwingArmed?: () => boolean;
       xrControllers?: XrControllerTracker;
     } = {}
   ) {
@@ -592,6 +594,7 @@ export class CameraRigController {
     this.xrRig = xrRig;
     this.canvas = canvas;
     this.onPointerLockChange = options.onPointerLockChange;
+    this.isSwingArmed = options.isSwingArmed;
     this.xrControllers = options.xrControllers ?? null;
 
     // Default XR spawn right in front of the Clubhouse Board overlooking the green
@@ -1783,10 +1786,10 @@ export class CameraRigController {
     if (this.mode === 'putting' || this.mode === 'magic_window') return;
 
     if (this.pointerLocked) {
-      // In Walk-Putting stance, free head-look only runs when neither LMB (swing)
-      // nor RMB (aim angle) is being held!
+      // In Walk-Putting stance, free head-look only runs when neither LMB/RMB is held
+      // nor click-to-putt swing control is currently armed!
       if (this.walkPutting) {
-        if ((e.buttons & 3) !== 0) return;
+        if ((e.buttons & 3) !== 0 || this.isSwingArmed?.()) return;
         const sensitivity = 0.0024 * this.mouseLookSensitivity;
         if (this.walkPuttLookUpHeld) {
           // While holding Q, moving mouse left/right adjusts how far you peek

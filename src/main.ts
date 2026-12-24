@@ -252,6 +252,7 @@ async function boot(): Promise<void> {
   // Authoritative 1:1 WebXR left/right hand controller tracker (survives VR exit/re-entry!)
   const xrControllers = new XrControllerTracker(sceneRenderer.renderer);
 
+  const mouseSwing = new MouseSwingInput(canvas);
   const cameraRig = new CameraRigController(
     sceneRenderer.renderer,
     sceneRenderer.camera,
@@ -277,6 +278,7 @@ async function boot(): Promise<void> {
           store.getHandlers().enterPracticePutting?.();
         }
       },
+      isSwingArmed: () => mouseSwing.isArmed(),
       xrControllers,
     }
   );
@@ -321,7 +323,6 @@ async function boot(): Promise<void> {
   let designerDragOffset: Vec3Tuple = [0, 0, 0];
 
   // 4. Cross-Platform Unified Physical Putting Inputs
-  const mouseSwing = new MouseSwingInput(canvas);
   const touchSwing = new TouchSwingInput(canvas);
   const motionSwing = new MotionSwingInput();
   const xrPutter = new XrPutterInput(sceneRenderer.renderer, xrControllers);

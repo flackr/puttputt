@@ -1,0 +1,296 @@
+import { DEFAULT_SETTINGS } from '../../src/core/settings.ts';
+import {
+  MouseSwingInput,
+  type MouseSwingEventTarget,
+  type MouseSwingHost,
+} from '../../src/input/mouse-input.ts';
+import { createDefaultPutterState } from '../../src/physics/putter-impact.ts';
+
+type ListenerFn = (event: unknown) => void;
+
+class MockEventBus {
+  private readonly listeners = new Map<string, Set<ListenerFn>>();
+
+  addEventListener(type: string, listener: EventListenerOrEventListenerObject): void {
+    const fn =
+      typeof listener === 'function'
+        ? (listener as ListenerFn)
+        : (e: unknown) => listener.handleEvent(e as Event);
+    let set = this.listeners.get(type);
+    if (!set) {
+      set = new Set();
+      this.listeners.set(type, set);
+    }
+    set.add(fn);
+  }
+
+  removeEventListener(
+    type: string,
+    listener: EventListenerOrEventListenerObject
+  ): void {
+    if (typeof listener === 'function') {
+      this.listeners.get(type)?.delete(listener as ListenerFn);
+    }
+  }
+
+  dispatch(type: string, event: unknown = {}): void {
+    const set = this.listeners.get(type);
+    if (!set) return;
+    for (const fn of set) {
+      fn(event);
+    }
+  }
+}
+
+function createMockMouseEnv(options?: { deferLock?: boolean }) {
+  const canvasBus = new MockEventBus();
+  const winBus = new MockEventBus();
+  const docBus = new MockEventBus();
+
+  let lockEl: unknown = null;
+  let requestCount = 0;
+  let exitCount = 0;
+
+  const canvas: MouseSwingEventTarget & {
+    dispatch: (type: string, ev?: unknown) => void;
+  } = {
+    addEventListener: (t, l) => canvasBus.addEventListener(t, l),
+    removeEventListener: (t, l) => canvasBus.removeEventListener(t, l),
+    dispatch: (t, ev) => canvasBus.dispatch(t, ev),
+    requestPointerLock: () => {
+      requestCount += 1;
+      if (!options?.deferLock) {
+        lockEl = canvas;
+        docBus.dispatch('pointerlockchange');
+      }
+    },
+  };
+
+  const host: MouseSwingHost = {
+    win: {
+      addEventListener: (t, l) => winBus.addEventListener(t, l),
+      removeEventListener: (t, l) => winBus.removeEventListener(t, l),
+    },
+    doc: {
+      get pointerLockElement() {
+        return lockEl;
+      },
+      exitPointerLock: () => {
+        exitCount += 1;
+        if (lockEl !== null) {
+          lockEl = null;
+          docBus.dispatch('pointerlockchange');
+        }
+      },
+      addEventListener: (t, l) => docBus.addEventListener(t, l),
+      removeEventListener: (t, l) => docBus.removeEventListener(t, l),
+    },
+  };
+
+  return {
+    canvas,
+    host,
+    winBus,
+    docBus,
+    get lockEl() {
+      return lockEl;
+    },
+    setLock(el: unknown) {
+      lockEl = el;
+      docBus.dispatch('pointerlockchange');
+    },
+    get requestCount() {
+      return requestCount;
+    },
+    get exitCount() {
+      return exitCount;
+    },
+  };
+}
+
+describe('MouseSwingInput pointer lock & click-or-drag putting', () => {
+  test('click without dragging locks pointer, keeps putter armed after mouseup, and exits pointer lock on ball strike', () => {
+    const env = createMockMouseEnv();
+    const input = new MouseSwingInput(env.canvas, env.host);
+    input.setEnabled(true);
+
+    // Click down -> arms putter and acquires pointer lock
+    env.canvas.dispatch('pointerdown', {
+      button: 0,
+      pointerType: 'mouse',
+      clientX: 400,
+      clientY: 300,
+    });
+    expect(input.isArmed()).toBe(true);
+    expect(env.requestCount).toBe(1);
+    expect(env.lockEl).toBe(env.canvas);
+
+    // Tiny tremor (< 8 px) before release is still treated as a click
+    env.winBus.dispatch('pointermove', {
+      pointerType: 'mouse',
+      clientX: 402,
+      clientY: 301,
+      movementX: 2,
+      movementY: 1,
+    });
+    env.winBus.dispatch('pointerup', { button: 0, pointerType: 'mouse' });
+
+    // Stays armed & pointer-locked after releasing the click!
+    expect(input.isArmed()).toBe(true);
+    expect(env.lockEl).toBe(env.canvas);
+    expect(env.exitCount).toBe(0);
+
+    // Free mouse movement swings the putter without holding LMB
+    const putter = createDefaultPutterState();
+    env.winBus.dispatch('pointermove', {
+      pointerType: 'mouse',
+      clientX: 402,
+      clientY: 301,
+      movementX: 0,
+      movementY: 120,
+    });
+    input.update(putter, [0, 0, 0], true, 0, DEFAULT_SETTINGS, 1 / 60);
+    expect(putter.active).toBe(true);
+    expect(putter.position[2]).toBeGreaterThan(0.1);
+
+    // Hitting the ball disarms and releases pointer lock
+    input.notifyBallStruck();
+    expect(input.isArmed()).toBe(false);
+    expect(env.lockEl).toBeNull();
+    expect(env.exitCount).toBe(1);
+
+    input.dispose();
+  });
+
+  test('click without dragging exits pointer lock and disarms when clicking a second time or losing pointer lock', () => {
+    const env = createMockMouseEnv();
+    const input = new MouseSwingInput(env.canvas, env.host);
+    input.setEnabled(true);
+
+    // Click to arm
+    env.canvas.dispatch('pointerdown', {
+      button: 0,
+      pointerType: 'mouse',
+      clientX: 300,
+      clientY: 300,
+    });
+    env.winBus.dispatch('pointerup', { button: 0, pointerType: 'mouse' });
+    expect(input.isArmed()).toBe(true);
+    expect(env.lockEl).toBe(env.canvas);
+
+    // Second click disarms and exits pointer lock
+    env.canvas.dispatch('pointerdown', {
+      button: 0,
+      pointerType: 'mouse',
+      clientX: 300,
+      clientY: 300,
+    });
+    expect(input.isArmed()).toBe(false);
+    expect(env.lockEl).toBeNull();
+    env.winBus.dispatch('pointerup', { button: 0, pointerType: 'mouse' });
+    expect(input.isArmed()).toBe(false);
+
+    // Re-arm via click, then lose pointer lock externally (e.g. Esc) -> disarms!
+    env.canvas.dispatch('pointerdown', {
+      button: 0,
+      pointerType: 'mouse',
+      clientX: 300,
+      clientY: 300,
+    });
+    env.winBus.dispatch('pointerup', { button: 0, pointerType: 'mouse' });
+    expect(input.isArmed()).toBe(true);
+    expect(env.lockEl).toBe(env.canvas);
+
+    env.setLock(null);
+    expect(input.isArmed()).toBe(false);
+
+    input.dispose();
+  });
+
+  test('dragging while holding mouse down disarms and exits pointer lock upon mouse release', () => {
+    const env = createMockMouseEnv();
+    const input = new MouseSwingInput(env.canvas, env.host);
+    input.setEnabled(true);
+
+    env.canvas.dispatch('pointerdown', {
+      button: 0,
+      pointerType: 'mouse',
+      clientX: 400,
+      clientY: 300,
+    });
+    expect(input.isArmed()).toBe(true);
+    expect(env.lockEl).toBe(env.canvas);
+
+    // Drag backswing > 8 px while holding button
+    env.winBus.dispatch('pointermove', {
+      pointerType: 'mouse',
+      clientX: 400,
+      clientY: 350,
+      movementX: 0,
+      movementY: 50,
+    });
+    expect(input.isArmed()).toBe(true);
+
+    // Releasing after dragging disarms AND leaves pointer lock
+    env.winBus.dispatch('pointerup', { button: 0, pointerType: 'mouse' });
+    expect(input.isArmed()).toBe(false);
+    expect(env.lockEl).toBeNull();
+    expect(env.exitCount).toBe(1);
+
+    input.dispose();
+  });
+
+  test('preserves pre-existing Walk Mode pointer lock after strike or cancel while still supporting click-to-putt', () => {
+    const env = createMockMouseEnv();
+    // Simulate Walk Mode already holding pointer lock before arming!
+    env.setLock(env.canvas);
+
+    const input = new MouseSwingInput(env.canvas, env.host);
+    input.setEnabled(true);
+    input.setWalkPuttingMode(true, 'right');
+
+    env.canvas.dispatch('pointerdown', {
+      button: 0,
+      pointerType: 'mouse',
+      clientX: 400,
+      clientY: 300,
+    });
+    expect(env.requestCount).toBe(0);
+    env.winBus.dispatch('pointerup', { button: 0, pointerType: 'mouse' });
+    expect(input.isArmed()).toBe(true);
+
+    // Ball strike disarms without exiting Walk Mode's pointer lock
+    input.notifyBallStruck();
+    expect(input.isArmed()).toBe(false);
+    expect(env.lockEl).toBe(env.canvas);
+    expect(env.exitCount).toBe(0);
+
+    input.dispose();
+  });
+
+  test('releases pointer lock cleanly even if strike or drag-release happens before async lock settles', () => {
+    const env = createMockMouseEnv({ deferLock: true });
+    const input = new MouseSwingInput(env.canvas, env.host);
+    input.setEnabled(true);
+
+    env.canvas.dispatch('pointerdown', {
+      button: 0,
+      pointerType: 'mouse',
+      clientX: 400,
+      clientY: 300,
+    });
+    expect(env.requestCount).toBe(1);
+    expect(env.lockEl).toBeNull();
+
+    // Fast flick hits ball BEFORE browser fires pointerlockchange
+    input.notifyBallStruck();
+    expect(input.isArmed()).toBe(false);
+
+    // Async pointer lock now settles -> MouseSwingInput exits it immediately!
+    env.setLock(env.canvas);
+    expect(env.lockEl).toBeNull();
+    expect(env.exitCount).toBe(1);
+
+    input.dispose();
+  });
+});

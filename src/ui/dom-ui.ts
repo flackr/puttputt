@@ -755,7 +755,7 @@ export class DomUiController {
         : `Strokes: <strong>${p.strokes}${onCourse ? `/${m.strokeCap}` : ''}</strong>`;
       const hintText = p.walkPutting
         ? p.armed
-          ? 'Swing mouse Left / Right through the ball!'
+          ? 'Swing mouse Left / Right (Click or Esc to cancel)'
           : 'Ready to putt'
         : waitingOther
           ? `👀 ${escapeHtml(m.activeTurnAlias ?? 'Other player')}'s turn`
@@ -871,7 +871,7 @@ export class DomUiController {
               ? 'Click anywhere on the green to drop your ball'
               : p.ballAtRest
                 ? p.armed
-                  ? 'Pull back & push forward through the ball!'
+                  ? 'Pull back & push forward to putt (Click or Esc to cancel)'
                   : 'Ready to putt'
                 : 'Ball rolling…'
           }

@@ -22,8 +22,11 @@ import {
   computeWalkPuttStance,
   computeXrBallSnapStand,
   computeXrSpectateStand,
+  evaluateXrFlightCharge,
   evaluateXrRoomscaleHeight,
   evaluateXrTurnInput,
+  XR_FLIGHT_HOLD_DURATION_SEC,
+  XR_FLIGHT_VERTICAL_CONE_COS,
 } from '../../src/scene/camera-rig.ts';
 
 function createMemoryStorage(): StorageLike {
@@ -268,6 +271,62 @@ describe('Core loop and user settings', () => {
       targetFootY: 2.0,
       enterHover: true,
     });
+
+    // Grounded VR smooth-walk flight charge when aiming mostly straight up (< 30° from vertical):
+    // Suppresses ground walking, fires ONE subtle vibration hint on the first frame, stays quiet
+    // while continuing to hold, and enters flight after XR_FLIGHT_HOLD_DURATION_SEC!
+    const steepPitchY = Math.cos((15 * Math.PI) / 180); // 15° from vertical (> cos 30°)
+    expect(steepPitchY).toBeGreaterThan(XR_FLIGHT_VERTICAL_CONE_COS);
+    const firstHint = evaluateXrFlightCharge(steepPitchY, 0, -0.7, 0.016, 0, false);
+    expect(firstHint.suppressGroundMove).toBe(true);
+    expect(firstHint.enterHover).toBe(false);
+    expect(firstHint.nextHintFired).toBe(true);
+    expect(firstHint.hapticIntensity).toBeGreaterThan(0);
+    expect(firstHint.hapticIntensity).toBeLessThanOrEqual(0.3);
+    expect(firstHint.hapticDurationMs).toBeGreaterThan(0);
+
+    // Subsequent frames while continuing to hold stay suppressed with NO extra pulses
+    const heldFrame = evaluateXrFlightCharge(
+      steepPitchY,
+      0,
+      -0.7,
+      0.3,
+      firstHint.nextHoldSec,
+      firstHint.nextHintFired
+    );
+    expect(heldFrame.suppressGroundMove).toBe(true);
+    expect(heldFrame.nextHintFired).toBe(true);
+    expect(heldFrame.hapticIntensity).toBe(0);
+
+    // Completing the hold duration enters flight without extra vibration
+    const takeoff = evaluateXrFlightCharge(
+      steepPitchY,
+      0,
+      -0.7,
+      0.05,
+      XR_FLIGHT_HOLD_DURATION_SEC - 0.02,
+      true
+    );
+    expect(takeoff.enterHover).toBe(true);
+    expect(takeoff.hapticIntensity).toBe(0);
+    expect(takeoff.nextHintFired).toBe(false);
+
+    // Releasing resets hint latch so pushing up again fires a subtle hint once more
+    const released = evaluateXrFlightCharge(steepPitchY, 0, 0, 0.1, 0.3, true);
+    expect(released.nextHintFired).toBe(false);
+    expect(released.suppressGroundMove).toBe(false);
+
+    // Aiming > 30° from vertical (e.g. 45° from vertical) does NOT suppress ground walking
+    const shallowPitchY = Math.cos((45 * Math.PI) / 180);
+    const walkUp = evaluateXrFlightCharge(shallowPitchY, 0, -0.7, 0.016, 0, false);
+    expect(walkUp.suppressGroundMove).toBe(false);
+    expect(walkUp.hapticIntensity).toBe(0);
+    expect(walkUp.nextHoldSec).toBeGreaterThan(0);
+
+    // Pulling backward while aiming straight up does NOT suppress ground walking or vibrate
+    const pullBack = evaluateXrFlightCharge(steepPitchY, 0, 0.7, 0.016, 0, false);
+    expect(pullBack.suppressGroundMove).toBe(false);
+    expect(pullBack.hapticIntensity).toBe(0);
 
     // Spectate snap: stands behind (+Z) & off to the open side (+X for right-handed putter),
     // facing mostly toward the hole (-Z) and partly toward the player (-X)

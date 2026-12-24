@@ -11,6 +11,10 @@ import type {
 import type { MagicWindowPose } from '../input/motion-input.ts';
 import type { XrControllerTracker } from '../input/xr-controllers.ts';
 import {
+  triggerGamepadHaptic,
+  type HapticGamepadLike,
+} from '../input/xr-input.ts';
+import {
   computePlayerPlatformRideDelta,
   createPlatformRideAnchor,
   updatePlayerPlatformAnchor,
@@ -33,6 +37,10 @@ export const XR_SNAP_TURN_ENGAGE_THRESHOLD = 0.72;
 export const XR_SNAP_TURN_RELEASE_THRESHOLD = 0.38;
 export const XR_WALK_MAX_STEP_DOWN = 0.5;
 export const XR_ROOMSCALE_MAX_DROP = 0.45;
+/** Cosine of 30° from vertical (+Y): aiming steeper than 60° above horizon counts as "mostly up". */
+export const XR_FLIGHT_VERTICAL_CONE_COS = Math.cos((30 * Math.PI) / 180);
+export const XR_FLIGHT_CHARGE_PITCH_Y = 0.42;
+export const XR_FLIGHT_HOLD_DURATION_SEC = 0.95;
 const XR_WALK_OPTIONS: WalkColliderOptions = {
   maxStepDown: XR_WALK_MAX_STEP_DOWN,
 };
@@ -314,6 +322,80 @@ export function evaluateXrTurnInput(
   return { snapDir: 0, smoothRate: 0, nextLatched };
 }
 
+export interface XrFlightChargeStep {
+  nextHoldSec: number;
+  nextHintFired: boolean;
+  enterHover: boolean;
+  /** True when aiming within 30° of straight up while pushing forward: suppress ground walking! */
+  suppressGroundMove: boolean;
+  /** Haptic intensity in [0, 1] to pulse this frame (0 = no pulse). */
+  hapticIntensity: number;
+  /** Haptic pulse duration in milliseconds (0 = no pulse). */
+  hapticDurationMs: number;
+}
+
+/**
+ * Evaluates grounded VR smooth-walk flight charge & haptic feedback:
+ * - Aiming mostly straight up (< 30° from vertical, `aimPitchY >= cos(30°)`) while
+ *   pushing forward suppresses awkward ground movement, charges flight takeoff, and
+ *   fires a single subtle vibration pulse to hint that continuing to hold will fly.
+ * - Aiming moderately upward (`aimPitchY > 0.42`) while pushing strongly forward still
+ *   walks normally while charging flight takeoff.
+ */
+export function evaluateXrFlightCharge(
+  aimPitchY: number,
+  moveX: number,
+  moveZ: number,
+  dt: number,
+  holdSec: number,
+  hintFired: boolean,
+  out: XrFlightChargeStep = {
+    nextHoldSec: 0,
+    nextHintFired: false,
+    enterHover: false,
+    suppressGroundMove: false,
+    hapticIntensity: 0,
+    hapticDurationMs: 0,
+  }
+): XrFlightChargeStep {
+  const fwdPush = -moveZ;
+  const pushingUpVertical =
+    fwdPush > 0.15 &&
+    fwdPush >= Math.abs(moveX) &&
+    aimPitchY >= XR_FLIGHT_VERTICAL_CONE_COS;
+  const pushingUpSloped = fwdPush > 0.52 && aimPitchY > XR_FLIGHT_CHARGE_PITCH_Y;
+
+  out.enterHover = false;
+  out.suppressGroundMove = pushingUpVertical;
+  out.hapticIntensity = 0;
+  out.hapticDurationMs = 0;
+
+  if (pushingUpVertical || pushingUpSloped) {
+    const nextHold = holdSec + dt;
+    if (nextHold >= XR_FLIGHT_HOLD_DURATION_SEC) {
+      out.enterHover = true;
+      out.nextHoldSec = 0;
+      out.nextHintFired = false;
+      return out;
+    }
+    out.nextHoldSec = nextHold;
+    if (pushingUpVertical) {
+      if (!hintFired) {
+        out.hapticIntensity = 0.22;
+        out.hapticDurationMs = 45;
+      }
+      out.nextHintFired = true;
+    } else {
+      out.nextHintFired = false;
+    }
+    return out;
+  }
+
+  out.nextHoldSec = Math.max(0, holdSec - dt * 2.5);
+  out.nextHintFired = false;
+  return out;
+}
+
 interface PresetSpec {
   target: Vec3Tuple;
   yaw: number;
@@ -404,6 +486,7 @@ export class CameraRigController {
   private targetXrFootY = 0;
   private xrHovering = false;
   private xrHoverHoldSec = 0;
+  private xrFlightHintFired = false;
   private readonly scratchWalkStep: WalkStepResult = {
     x: 0,
     y: 0,
@@ -422,6 +505,14 @@ export class CameraRigController {
   private readonly scratchRoomscale: XrRoomscaleHeightResult = {
     targetFootY: 0,
     enterHover: false,
+  };
+  private readonly scratchFlightCharge: XrFlightChargeStep = {
+    nextHoldSec: 0,
+    nextHintFired: false,
+    enterHover: false,
+    suppressGroundMove: false,
+    hapticIntensity: 0,
+    hapticDurationMs: 0,
   };
   private readonly fpRideAnchor: PlatformRideAnchor = createPlatformRideAnchor();
   private readonly xrRideAnchor: PlatformRideAnchor = createPlatformRideAnchor();
@@ -1162,6 +1253,7 @@ export class CameraRigController {
     this.xrRig.rotation.y = rigYaw;
     this.xrHovering = hover;
     this.xrHoverHoldSec = 0;
+    this.xrFlightHintFired = false;
     // Brief safety lockout so snapping next to the ball never triggers a phantom putt!
     this.xrLocomotionCooldown = Math.max(this.xrLocomotionCooldown, 0.45);
 
@@ -1951,6 +2043,7 @@ export class CameraRigController {
     let moveZ = 0;
     let moveMagSq = 0;
     let moveController: THREE.Group | null = null;
+    let moveGamepad: Gamepad | null = null;
     let turnAxX = 0;
     let turnAxY = 0;
     let teleportController: THREE.Group | null = null;
@@ -1970,11 +2063,13 @@ export class CameraRigController {
           moveX = axX;
           moveZ = axY;
           moveController = ctrl;
+          moveGamepad = gp;
         }
       } else {
         if (Math.abs(axY) > 0.15 && Math.abs(axY) > Math.abs(moveZ)) {
           moveZ = axY;
           moveController = ctrl;
+          moveGamepad = gp;
         }
         if (Math.abs(axX) > Math.abs(turnAxX)) {
           turnAxX = axX;
@@ -2051,17 +2146,33 @@ export class CameraRigController {
 
       const aimPitchY = this.scratchForward.y;
       const pushingForward = -moveZ > 0.52;
+      let suppressGroundMove = false;
 
       if (!this.xrHovering) {
-        if (pushingForward && aimPitchY > 0.42) {
-          this.xrHoverHoldSec += dt;
-          if (this.xrHoverHoldSec >= 0.95) {
-            this.xrHovering = true;
-            this.xrHoverHoldSec = 0;
-          }
-        } else {
-          this.xrHoverHoldSec = Math.max(0, this.xrHoverHoldSec - dt * 2.5);
+        const charge = evaluateXrFlightCharge(
+          aimPitchY,
+          moveX,
+          moveZ,
+          dt,
+          this.xrHoverHoldSec,
+          this.xrFlightHintFired,
+          this.scratchFlightCharge
+        );
+        this.xrHoverHoldSec = charge.nextHoldSec;
+        this.xrFlightHintFired = charge.nextHintFired;
+        suppressGroundMove = charge.suppressGroundMove;
+        if (charge.hapticIntensity > 0) {
+          triggerGamepadHaptic(
+            moveGamepad as HapticGamepadLike | null,
+            charge.hapticIntensity,
+            charge.hapticDurationMs
+          );
         }
+        if (charge.enterHover) {
+          this.xrHovering = true;
+        }
+      } else {
+        this.xrFlightHintFired = false;
       }
 
       if (this.xrHovering) {
@@ -2119,7 +2230,7 @@ export class CameraRigController {
           }
         }
       } else {
-        if (hasMoveInput) {
+        if (hasMoveInput && !suppressGroundMove) {
           // Project controller/joystick facing onto horizontal XZ plane; if the
           // controller is held nearly straight vertical, fall back to its thumbstick
           // face orientation so direction stays intuitive even when pointing down!

@@ -39,7 +39,7 @@ function makeBaseHole(overrides: Partial<HoleDefinition> = {}): HoleDefinition {
 }
 
 describe('Ponds, Frozen Ponds, Rivers, Waterfalls & Rock Walls', () => {
-  it('compiles a recessed Pond and carves overlapping rough island terrain below the pond bed', () => {
+  it('compiles a recessed Pond and cleanly subtracts overlapping rough island terrain with watertight welded banks', () => {
     const hole = makeBaseHole({
       polygons: [
         {
@@ -81,17 +81,22 @@ describe('Ponds, Frozen Ponds, Rivers, Waterfalls & Rock Walls', () => {
       expect(tri.waterFlow).toEqual([0, 0, 0]);
     }
 
-    // Rough island vertices strictly inside the pond footprint were carved below pond bed (-0.75)
+    // Exact river-style subtraction removes ALL rough island terrain strictly inside the pond footprint
     const roughInside = compiled.staticTriangles.filter((t) => {
       if (t.material !== 'rough') return false;
       const cx = (t.a[0] + t.b[0] + t.c[0]) / 3;
       const cz = (t.a[2] + t.b[2] + t.c[2]) / 3;
-      return Math.abs(cx) < 0.8 && Math.abs(cz) < 0.8;
+      return Math.abs(cx) < 1.55 && Math.abs(cz) < 1.35;
     });
-    expect(roughInside.length).toBeGreaterThan(0);
-    for (const tri of roughInside) {
-      const avgY = (tri.a[1] + tri.b[1] + tri.c[1]) / 3;
-      expect(avgY).toBeLessThan(-0.5);
+    expect(roughInside.length).toBe(0);
+
+    // Watertight mitered outer bank connects smoothly from pond rim to exact island height (-0.06)
+    const bankTris = compiled.staticTriangles.filter(
+      (t) => t.material === 'rough' && t.offCourse === true
+    );
+    expect(bankTris.length).toBeGreaterThanOrEqual(8);
+    for (const tri of bankTris) {
+      expect(tri.normal[1]).toBeGreaterThan(0);
     }
 
     compiled.dispose();
@@ -1148,5 +1153,153 @@ describe('Ponds, Frozen Ponds, Rivers, Waterfalls & Rock Walls', () => {
     expect(floatingGrassVerts.length).toBe(0);
 
     compiled.dispose();
+  });
+
+  it('carves octagonal frozen ponds, concave ponds, and angled river-pond mouths cleanly without expensive island remeshing', () => {
+    // 1. Octagonal frozen pond on an unsubdivided rough island (repro case)
+    const frozenPondHole = makeBaseHole({
+      polygons: [
+        {
+          id: 'h1-iobk-island',
+          position: [0, -0.06, 0],
+          surface: 'rough',
+          thickness: 2.75,
+          vertices: [
+            { x: -6.5, z: 6.2 },
+            { x: -7.2, z: 0 },
+            { x: -6.5, z: -6.2 },
+            { x: 0, z: -7 },
+            { x: 6.5, z: -6.2 },
+            { x: 7.2, z: 0 },
+            { x: 6.5, z: 6.2 },
+            { x: 0, z: 7 },
+          ],
+        },
+        {
+          id: 'pg-frozen_pond-wb06',
+          position: [0.5, 0, 2.25],
+          surface: 'ice',
+          recessionDepth: 0.55,
+          bankStyle: 'rock_wall',
+          thickness: 0.55,
+          vertices: [
+            { x: -1.45, z: 1.15 },
+            { x: 0, z: 1.65 },
+            { x: 1.55, z: 1.1 },
+            { x: 1.9, z: -0.1 },
+            { x: 1.3, z: -1.35 },
+            { x: -0.15, z: -1.65 },
+            { x: -1.55, z: -1.2 },
+            { x: -1.85, z: 0.05 },
+          ],
+          anchorId: 'h1-iobk-island',
+        },
+      ],
+    });
+
+    const compiledFrozen = compileHole(frozenPondHole);
+    const roughTris = compiledFrozen.staticTriangles.filter(
+      (t) => t.material === 'rough'
+    );
+    // Flat rough island is NOT unnecessarily subdivided into ~1400 grid cells!
+    expect(roughTris.length).toBeLessThan(200);
+    // Zero rough triangles sit inside the frozen pond interior
+    const roughInFrozen = roughTris.filter((t) => {
+      const cx = (t.a[0] + t.b[0] + t.c[0]) / 3;
+      const cz = (t.a[2] + t.b[2] + t.c[2]) / 3;
+      return Math.hypot(cx - 0.5, cz - 2.25) < 1.35;
+    });
+    expect(roughInFrozen.length).toBe(0);
+    // All pond outer bank triangles face upward and weld at exact island height (-0.06)
+    const pondBankTris = roughTris.filter((t) => t.offCourse === true);
+    expect(pondBankTris.length).toBe(16);
+    for (const tri of pondBankTris) {
+      expect(tri.normal[1]).toBeGreaterThan(0.5);
+      const minY = Math.min(tri.a[1], tri.b[1], tri.c[1]);
+      expect(minY).toBeCloseTo(-0.06, 3);
+    }
+    compiledFrozen.dispose();
+
+    // 2. Concave L-shaped pond + angled river flowing into a recessed pond
+    const combinedHole = makeBaseHole({
+      polygons: [
+        {
+          id: 'island',
+          position: [0, -0.06, 0],
+          surface: 'rough',
+          thickness: 2.75,
+          vertices: [
+            { x: -7.5, z: 7 },
+            { x: 7.5, z: 7 },
+            { x: 7.5, z: -7 },
+            { x: -7.5, z: -7 },
+          ],
+        },
+        {
+          id: 'pond-recessed',
+          position: [-3, -0.18, -0.5],
+          surface: 'water',
+          recessionDepth: 0.55,
+          bankStyle: 'terrain',
+          vertices: [
+            { x: -1.6, z: 1.4 },
+            { x: 1.6, z: 1.4 },
+            { x: 1.6, z: -1.4 },
+            { x: -1.6, z: -1.4 },
+          ],
+        },
+        {
+          id: 'pond-concave',
+          position: [3, -0.14, 1.5],
+          surface: 'water',
+          recessionDepth: 0.55,
+          bankStyle: 'rock_wall',
+          vertices: [
+            { x: -1.8, z: 1.8 },
+            { x: 1.8, z: 1.8 },
+            { x: 1.8, z: 0.2 },
+            { x: 0.1, z: 0.2 },
+            { x: 0.1, z: -1.8 },
+            { x: -1.8, z: -1.8 },
+          ],
+        },
+      ],
+      splines: [
+        {
+          id: 'angled-river',
+          profile: 'river',
+          surface: 'water',
+          recessionDepth: 0.45,
+          flowSpeed: 1,
+          bankStyle: 'terrain',
+          points: [
+            { position: [-5.2, 0.05, -4.8], width: 1.2 },
+            { position: [-4.0, -0.15, -3.5], width: 1.25 },
+            { position: [-3.0, -0.18, -2.0], width: 1.3 },
+          ],
+        },
+      ],
+    });
+
+    const compiledCombined = compileHole(combinedHole);
+    // Zero rough bank triangles poke over the water surface of the river-connected pond!
+    const bankOverWater = compiledCombined.staticTriangles.filter((t) => {
+      if (t.material !== 'rough') return false;
+      const cx = (t.a[0] + t.b[0] + t.c[0]) / 3;
+      const cz = (t.a[2] + t.b[2] + t.c[2]) / 3;
+      return cx > -4.55 && cx < -1.45 && cz > -1.85 && cz < 0.85;
+    });
+    expect(bankOverWater.length).toBe(0);
+    // Zero rough triangles poke inside the concave pond's arms
+    const roughInConcave = compiledCombined.staticTriangles.filter((t) => {
+      if (t.material !== 'rough') return false;
+      const cx = (t.a[0] + t.b[0] + t.c[0]) / 3;
+      const cz = (t.a[2] + t.b[2] + t.c[2]) / 3;
+      const inLeftArm = cx > 1.25 && cx < 3.05 && cz > -0.25 && cz < 3.25;
+      const inTopArm = cx > 1.25 && cx < 4.75 && cz > 1.75 && cz < 3.25;
+      return inLeftArm || inTopArm;
+    });
+    expect(roughInConcave.length).toBe(0);
+    compiledCombined.dispose();
   });
 });

@@ -3035,9 +3035,10 @@ export function compileHole(
   cacheStats.waterChanged =
     !reuseWaterTerrain || cache?.lastWaterKey !== waterTerrainKey;
 
+  const roughNeedsSubdivide = hasSunkenGreens || islandElevNodes.length > 0;
   if (!reuseWaterTerrain) {
     for (const poly of roughPolys) {
-      const built = getOrBuildPolygon(poly, needsTerrainCarving);
+      const built = getOrBuildPolygon(poly, roughNeedsSubdivide);
       ownerTriangles.set(poly.id, cloneTriList(built.surfaceTriangles));
       ownerSkirts.set(poly.id, cloneTriList(built.skirtTriangles));
       ownerSurfaceMeta.set(poly.id, {
@@ -3511,6 +3512,7 @@ export function compileHole(
         const conn = connectedEndsByRiverId.get(riv.id) ?? {
           start: false,
           end: false,
+          ponds: [],
         };
         const surfTris: PhysicsTriangle[] = [];
         const skTris: PhysicsTriangle[] = [];
@@ -3524,7 +3526,8 @@ export function compileHole(
           surfTris,
           skTris,
           waterRockCurbs,
-          waterVisuals
+          waterVisuals,
+          conn.ponds
         );
         waterSurfaceTriangles.push(...surfTris);
         waterSkirtTriangles.push(...skTris);

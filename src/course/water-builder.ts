@@ -64,6 +64,7 @@ export type TierGroundSampler = (
 ) => number | null;
 
 const RIVER_BANK_WIDTH = 0.52;
+const POND_BANK_WIDTH = RIVER_BANK_WIDTH;
 const WATERFALL_GRADE_THRESHOLD = 0.48;
 
 function detHash(x: number, y: number, z: number): number {
@@ -683,6 +684,237 @@ function buildConvexTriCutCell2D(
   };
 }
 
+interface PondRingLayout {
+  outerRing: Array<{ x: number; z: number }>;
+  edgeOuts: Array<[number, number]>;
+  miterDirs: Array<[number, number]>;
+  areaSign: 1 | -1;
+}
+
+/**
+ * Computes the shared mitered outer bank ring for a pond polygon so BOTH
+ * exact terrain subtraction (`carveTerrainForWaterAndSunkenShapes`) and
+ * watertight bank stitching (`buildPondGeometry`) use the exact same
+ * outer boundary coordinates to 0.000 mm!
+ */
+function computePondRingLayout(
+  pts: ReadonlyArray<{ x: number; z: number }>,
+  bankWidth: number
+): PondRingLayout {
+  const n = pts.length;
+  const areaSign: 1 | -1 = signedAreaXZ(pts) >= 0 ? 1 : -1;
+  const edgeOuts: Array<[number, number]> = new Array(n);
+  const edgeLens: number[] = new Array(n);
+
+  for (let i = 0; i < n; i++) {
+    const a = pts[i];
+    const b = pts[(i + 1) % n];
+    const ex = b.x - a.x;
+    const ez = b.z - a.z;
+    const len = detHypot(ex, ez);
+    edgeLens[i] = len;
+    const safeLen = len > 1e-6 ? len : 1;
+    edgeOuts[i] = [(areaSign * ez) / safeLen, (-areaSign * ex) / safeLen];
+  }
+
+  const outerRing: Array<{ x: number; z: number }> = new Array(n);
+  const miterDirs: Array<[number, number]> = new Array(n);
+
+  for (let i = 0; i < n; i++) {
+    const prevIdx = (i - 1 + n) % n;
+    const nPrev = edgeOuts[prevIdx];
+    const nNext = edgeOuts[i];
+    const mx = nPrev[0] + nNext[0];
+    const mz = nPrev[1] + nNext[1];
+    const mLen = detHypot(mx, mz);
+    let ux: number;
+    let uz: number;
+    let scale: number;
+    if (mLen < 1e-5) {
+      ux = nNext[0];
+      uz = nNext[1];
+      scale = 1;
+    } else {
+      ux = mx / mLen;
+      uz = mz / mLen;
+      const cosHalf = ux * nNext[0] + uz * nNext[1];
+      scale = Math.min(1.65, 1 / Math.max(0.6, cosHalf));
+    }
+
+    // Clamp reflex (concave) corners so narrow inward pockets never self-intersect
+    const cross = nPrev[0] * nNext[1] - nPrev[1] * nNext[0];
+    const isReflex = cross * areaSign < -1e-4;
+    const effW = isReflex
+      ? Math.min(bankWidth, 0.45 * Math.min(edgeLens[prevIdx], edgeLens[i]))
+      : bankWidth;
+
+    const offset = effW * scale;
+    miterDirs[i] = [ux, uz];
+    outerRing[i] = {
+      x: pts[i].x + ux * offset,
+      z: pts[i].z + uz * offset,
+    };
+  }
+
+  return { outerRing, edgeOuts, miterDirs, areaSign };
+}
+
+/** Deterministic 2D ear-clipping triangulator for concave pond outer rings. */
+function triangulateRingXZ(
+  pts: ReadonlyArray<{ x: number; z: number }>
+): Array<[number, number, number]> {
+  const n = pts.length;
+  if (n < 3) return [];
+  if (n === 3) return [[0, 1, 2]];
+
+  const ccw = signedAreaXZ(pts) >= 0;
+  const indices: number[] = [];
+  for (let i = 0; i < n; i++) indices.push(i);
+
+  const cross2 = (
+    a: { x: number; z: number },
+    b: { x: number; z: number },
+    c: { x: number; z: number }
+  ): number => (b.x - a.x) * (c.z - a.z) - (b.z - a.z) * (c.x - a.x);
+
+  const pointInTri = (
+    p: { x: number; z: number },
+    a: { x: number; z: number },
+    b: { x: number; z: number },
+    c: { x: number; z: number }
+  ): boolean => {
+    const c1 = cross2(a, b, p);
+    const c2 = cross2(b, c, p);
+    const c3 = cross2(c, a, p);
+    return ccw
+      ? c1 >= -1e-6 && c2 >= -1e-6 && c3 >= -1e-6
+      : c1 <= 1e-6 && c2 <= 1e-6 && c3 <= 1e-6;
+  };
+
+  const out: Array<[number, number, number]> = [];
+  let guard = n * n + 10;
+  while (indices.length > 3 && guard-- > 0) {
+    let clipped = false;
+    for (let i = 0; i < indices.length; i++) {
+      const iPrev = indices[(i - 1 + indices.length) % indices.length];
+      const iCurr = indices[i];
+      const iNext = indices[(i + 1) % indices.length];
+      const a = pts[iPrev];
+      const b = pts[iCurr];
+      const c = pts[iNext];
+      const turn = cross2(a, b, c);
+      if (ccw ? turn <= 1e-7 : turn >= -1e-7) continue;
+
+      let containsOther = false;
+      for (let k = 0; k < indices.length; k++) {
+        const idx = indices[k];
+        if (idx === iPrev || idx === iCurr || idx === iNext) continue;
+        if (pointInTri(pts[idx], a, b, c)) {
+          containsOther = true;
+          break;
+        }
+      }
+      if (containsOther) continue;
+
+      out.push([iPrev, iCurr, iNext]);
+      indices.splice(i, 1);
+      clipped = true;
+      break;
+    }
+    if (!clipped) break;
+  }
+  if (indices.length === 3) {
+    out.push([indices[0], indices[1], indices[2]]);
+  }
+  return out;
+}
+
+/**
+ * Emits exact convex cut cell(s) for an arbitrary 2D polygon ring:
+ * - Fast path (convex rings, e.g. octagons/ovals/rectangles): ONE single N-plane
+ *   `ConvexCutCell2D` — minimal splits and ultra-fast carving!
+ * - General path (concave rings): ear-clipped triangles via `triangulateRingXZ`.
+ */
+function pushConvexPolygonCutCells2D(
+  out: ConvexCutCell2D[],
+  ringXZ: ReadonlyArray<{ x: number; z: number }>,
+  minY: number,
+  maxY: number
+): void {
+  const n = ringXZ.length;
+  if (n < 3) return;
+
+  let cx = 0;
+  let cz = 0;
+  let minX = Infinity;
+  let maxX = -Infinity;
+  let minZ = Infinity;
+  let maxZ = -Infinity;
+  for (let i = 0; i < n; i++) {
+    const p = ringXZ[i];
+    cx += p.x;
+    cz += p.z;
+    if (p.x < minX) minX = p.x;
+    if (p.x > maxX) maxX = p.x;
+    if (p.z < minZ) minZ = p.z;
+    if (p.z > maxZ) maxZ = p.z;
+  }
+  cx /= n;
+  cz /= n;
+
+  const planes: CutHalfPlane2D[] = [];
+  for (let i = 0; i < n; i++) {
+    const a = ringXZ[i];
+    const b = ringXZ[(i + 1) % n];
+    const dx = b.x - a.x;
+    const dz = b.z - a.z;
+    const len = detHypot(dx, dz);
+    if (len < 1e-6) continue;
+    let nx = -dz / len;
+    let nz = dx / len;
+    if ((cx - a.x) * nx + (cz - a.z) * nz > 0) {
+      nx = -nx;
+      nz = -nz;
+    }
+    planes.push({ px: a.x, pz: a.z, nx, nz });
+  }
+
+  let isConvex = planes.length >= 3;
+  if (isConvex) {
+    for (let pIdx = 0; pIdx < planes.length && isConvex; pIdx++) {
+      const pl = planes[pIdx];
+      for (let vIdx = 0; vIdx < n; vIdx++) {
+        const v = ringXZ[vIdx];
+        if ((v.x - pl.px) * pl.nx + (v.z - pl.pz) * pl.nz > 1e-4) {
+          isConvex = false;
+          break;
+        }
+      }
+    }
+  }
+
+  if (isConvex) {
+    out.push({ planes, minX, maxX, minZ, maxZ, minY, maxY });
+    return;
+  }
+
+  const tris = triangulateRingXZ(ringXZ);
+  for (let i = 0; i < tris.length; i++) {
+    const [ia, ib, ic] = tris[i];
+    const a = ringXZ[ia];
+    const b = ringXZ[ib];
+    const c = ringXZ[ic];
+    const cell = buildConvexTriCutCell2D(
+      [a.x, a.z],
+      [b.x, b.z],
+      [c.x, c.z],
+      minY,
+      maxY
+    );
+    if (cell) out.push(cell);
+  }
+}
+
 /**
  * Emits a single 4-plane convex quad cut cell with the two LONG SIDE-BANK PLANES
  * (`l0 -> l1` and `r1 -> r0`) ordered FIRST so big island triangles split cleanly
@@ -1085,13 +1317,17 @@ export interface PondOpeningSpec {
   centerXZ: [number, number];
   halfWidth: number;
   waterY: number;
+  /** Horizontal unit vector pointing along the river into the pond */
+  dirXZ: [number, number];
+  /** Exact water-channel cut cells (±hw) for slicing pond banks cleanly at any entry angle */
+  channelCutCells: ConvexCutCell2D[];
 }
 
 /**
  * Cleanly carves rough island & cliff-mesa terrain, side skirts, and cliff rims for:
+ * - Ponds & frozen ponds (EXACT mitered outer-bank subtraction matching `buildPondGeometry` -> zero gaps or sawtooth!)
  * - River splines (EXACT corridor subtraction along curved outer banks -> zero sawtooth or gaps!)
  * - Waterfalls (exact cliff-wall & flared-skirt cutout across the waterfall corridor!)
- * - Ponds & frozen ponds (depresses interior below pond bed; gentle rim blend on matching tier)
  * - Negative-elevation sunken putting greens (depresses overlapping island lawn below the green)
  */
 export function carveTerrainForWaterAndSunkenShapes(
@@ -1109,46 +1345,38 @@ export function carveTerrainForWaterAndSunkenShapes(
     { triangles: PhysicsTriangle[]; target: 'green' | 'island' }
   >
 ): void {
-  const pondSpecs: Array<{
-    pts: Array<{ x: number; z: number }>;
-    waterY: number;
-    bedY: number;
-    minX: number;
-    maxX: number;
-    minZ: number;
-    maxZ: number;
-  }> = [];
+  // Exact convex corridor/basin cells for slicing rough island top surfaces, cliff skirts & cliff rims cleanly
+  // (shared identically by BOTH ponds and rivers!)
+  const topCutCells: ConvexCutCell2D[] = [];
+  const skirtCutCells: ConvexCutCell2D[] = [];
+  const rimCutCells: ConvexCutCell2D[] = [];
 
   for (const poly of hole.polygons) {
     if (!isPondPolygon(poly)) continue;
     const pts = pondPerimeters.get(poly.id);
     if (!pts || pts.length < 3) continue;
+    const waterY = poly.position[1];
     const depth = Math.max(0.15, poly.recessionDepth ?? 0.55);
-    let minX = Infinity;
-    let maxX = -Infinity;
-    let minZ = Infinity;
-    let maxZ = -Infinity;
-    for (const p of pts) {
-      if (p.x < minX) minX = p.x;
-      if (p.x > maxX) maxX = p.x;
-      if (p.z < minZ) minZ = p.z;
-      if (p.z > maxZ) maxZ = p.z;
-    }
-    pondSpecs.push({
-      pts,
-      waterY: poly.position[1],
-      bedY: poly.position[1] - depth,
-      minX: minX - 1.2,
-      maxX: maxX + 1.2,
-      minZ: minZ - 1.2,
-      maxZ: maxZ + 1.2,
-    });
-  }
+    const bedY = waterY - depth;
 
-  // Exact convex corridor cells for slicing rough island top surfaces, cliff skirts & cliff rims cleanly
-  const riverTopCutCells: ConvexCutCell2D[] = [];
-  const riverSkirtCutCells: ConvexCutCell2D[] = [];
-  const riverRimCutCells: ConvexCutCell2D[] = [];
+    // 1. Exact outer-bank footprint cut matching `buildPondGeometry` to 0.000 mm
+    const { outerRing } = computePondRingLayout(pts, POND_BANK_WIDTH);
+    pushConvexPolygonCutCells2D(topCutCells, outerRing, bedY - 0.25, waterY + 0.95);
+
+    // 2. Exact 3D-prism cliff-skirt cuts (matching river skirt carving):
+    //    (a) Full-depth basin cut strictly inside the pond + 5 cm margin
+    const { outerRing: basinRing } = computePondRingLayout(pts, 0.05);
+    pushConvexPolygonCutCells2D(skirtCutCells, basinRing, bedY - 0.08, waterY + 0.24);
+    //    (b) Above-water bank-lip notch so cliff rims don't poke through sloped banks
+    pushConvexPolygonCutCells2D(skirtCutCells, outerRing, waterY + 0.01, waterY + 0.72);
+
+    // 3. Slightly wider rim cut for dark cliff-edge outlines
+    const { outerRing: rimRing } = computePondRingLayout(
+      pts,
+      POND_BANK_WIDTH + 0.08
+    );
+    pushConvexPolygonCutCells2D(rimCutCells, rimRing, bedY - 0.2, waterY + 0.2);
+  }
 
   for (const sp of hole.splines) {
     if (sp.profile !== 'river') continue;
@@ -1210,7 +1438,7 @@ export function carveTerrainForWaterAndSunkenShapes(
       const minY = Math.min(a.pos[1], b.pos[1]) - depth - 0.25;
       const maxY = Math.max(a.pos[1], b.pos[1]) + 0.95;
 
-      pushConvexQuadCutCell2D(riverTopCutCells, l0, r0, r1, l1, minY, maxY);
+      pushConvexQuadCutCell2D(topCutCells, l0, r0, r1, l1, minY, maxY);
 
       // 2. Exact 3D-prism cliff-skirt cut:
       //    (a) Full-depth water-channel cut strictly within `±(hw + 0.05)` for the segment's
@@ -1238,7 +1466,7 @@ export function carveTerrainForWaterAndSunkenShapes(
       const skMinY = segLowY - depth - 0.08;
       const skMaxY = segHighY + 0.24;
       pushConvexQuadCutCell2D(
-        riverSkirtCutCells,
+        skirtCutCells,
         sl0,
         sr0,
         sr1,
@@ -1260,7 +1488,7 @@ export function carveTerrainForWaterAndSunkenShapes(
         const notchMinY = segLowY + 0.01;
         const notchMaxY = segHighY + 0.72;
         pushConvexQuadCutCell2D(
-          riverSkirtCutCells,
+          skirtCutCells,
           l0,
           r0,
           r1,
@@ -1293,7 +1521,7 @@ export function carveTerrainForWaterAndSunkenShapes(
           fr0[1] + flowZ * ext,
         ];
         pushConvexQuadCutCell2D(
-          riverSkirtCutCells,
+          skirtCutCells,
           fl0,
           fr0,
           fr1,
@@ -1323,7 +1551,7 @@ export function carveTerrainForWaterAndSunkenShapes(
         b.pos[2] + b.right[1] * rw1,
       ];
       pushConvexQuadCutCell2D(
-        riverRimCutCells,
+        rimCutCells,
         rl0,
         rr0,
         rr1,
@@ -1334,15 +1562,11 @@ export function carveTerrainForWaterAndSunkenShapes(
     }
   }
 
-  if (
-    pondSpecs.length === 0 &&
-    riverTopCutCells.length === 0 &&
-    sunkenGreenPerimeters.length === 0
-  ) {
+  if (topCutCells.length === 0 && sunkenGreenPerimeters.length === 0) {
     return;
   }
 
-  const adjustVertexForPondsAndGreens = (v: Vec3Tuple): Vec3Tuple => {
+  const adjustVertexForSunkenGreens = (v: Vec3Tuple): Vec3Tuple => {
     const x = v[0];
     let y = v[1];
     const z = v[2];
@@ -1353,29 +1577,6 @@ export function carveTerrainForWaterAndSunkenShapes(
       }
     }
 
-    for (const pond of pondSpecs) {
-      if (x < pond.minX || x > pond.maxX || z < pond.minZ || z > pond.maxZ) {
-        continue;
-      }
-      if (pointInPolyXZ(x, z, pond.pts)) {
-        if (y >= pond.bedY - 0.25) {
-          y = Math.min(y, pond.bedY - 0.05);
-        }
-      } else {
-        const edgeDist = distToPolygonEdgeXZ(x, z, pond.pts);
-        if (
-          edgeDist < 0.85 &&
-          pond.waterY > y - 0.02 &&
-          pond.waterY - y < 0.75
-        ) {
-          const u = 1 - edgeDist / 0.85;
-          const smooth = u * u * (3 - 2 * u);
-          const targetRim = pond.waterY + 0.1;
-          y = y + (targetRim - y) * smooth * 0.75;
-        }
-      }
-    }
-
     return [x, y, z];
   };
 
@@ -1383,41 +1584,40 @@ export function carveTerrainForWaterAndSunkenShapes(
     if (poly.surface !== 'rough') continue;
     let tris = ownerTriangles.get(poly.id);
     if (tris) {
-      if (pondSpecs.length > 0 || sunkenGreenPerimeters.length > 0) {
+      if (sunkenGreenPerimeters.length > 0) {
         for (let i = 0; i < tris.length; i++) {
           const tri = tris[i];
-          tri.a = adjustVertexForPondsAndGreens(tri.a);
-          tri.b = adjustVertexForPondsAndGreens(tri.b);
-          tri.c = adjustVertexForPondsAndGreens(tri.c);
+          tri.a = adjustVertexForSunkenGreens(tri.a);
+          tri.b = adjustVertexForSunkenGreens(tri.b);
+          tri.c = adjustVertexForSunkenGreens(tri.c);
           tri.normal = computeTriNormal(tri.a, tri.b, tri.c);
         }
       }
-      // EXACT curved-corridor subtraction for rivers -> ZERO sawtooth & ZERO green poking through water!
-      if (riverTopCutCells.length > 0) {
-        tris = subtractCutCellsFromTriangles(tris, riverTopCutCells);
+      // EXACT polygon/corridor subtraction for ponds & rivers -> ZERO sawtooth & ZERO green poking through water!
+      if (topCutCells.length > 0) {
+        tris = subtractCutCellsFromTriangles(tris, topCutCells);
         ownerTriangles.set(poly.id, tris);
       }
     }
 
-    // EXACT corridor subtraction on island / cliff-mesa side walls across rivers & waterfalls!
-    // Keeps adjacent cliff walls 100% intact right up to the waterfall edges with zero jagged holes!
-    if (ownerSkirts && riverSkirtCutCells.length > 0) {
+    // EXACT corridor/basin subtraction on island / cliff-mesa side walls across ponds, rivers & waterfalls!
+    if (ownerSkirts && skirtCutCells.length > 0) {
       const skirts = ownerSkirts.get(poly.id);
       if (skirts && skirts.length > 0) {
         ownerSkirts.set(
           poly.id,
-          subtractCutCellsFromTriangles(skirts, riverSkirtCutCells)
+          subtractCutCellsFromTriangles(skirts, skirtCutCells)
         );
       }
     }
 
-    // Exact subtraction on dark cliff-edge rim strips across river mouths & waterfall notches!
-    if (ownerCliffEdges && riverRimCutCells.length > 0) {
+    // Exact subtraction on dark cliff-edge rim strips across pond/river mouths & waterfall notches!
+    if (ownerCliffEdges && rimCutCells.length > 0) {
       const entry = ownerCliffEdges.get(poly.id);
       if (entry && entry.triangles.length > 0) {
         entry.triangles = subtractCutCellsFromTriangles(
           entry.triangles,
-          riverRimCutCells
+          rimCutCells
         );
       }
     }
@@ -1450,7 +1650,6 @@ export function buildPondGeometry(
   const bedY = waterY - depth;
   const isIce = poly.surface === 'ice';
   const bankStyle = poly.bankStyle ?? 'terrain';
-  const areaSign = signedAreaXZ(worldPerimeterXZ) >= 0 ? 1 : -1;
 
   // 1. Water or Ice top surface sheet at exact `waterY`
   for (const [ia, ib, ic] of baseTriangles) {
@@ -1486,111 +1685,421 @@ export function buildPondGeometry(
     });
   }
 
-  // 3. Perimeter inner basin walls, automatic elevated containment berm, and optional rock wall
-  const edgeOuts: Array<[number, number]> = [];
+  // 3. Watertight shared-vertex mitered perimeter banks stitched directly to the exact
+  //    cut terrain edge (`outerRing`, identical to `buildRiverSplineGeometry` -> ZERO gaps or corner slits!)
+  const { outerRing, edgeOuts, miterDirs } = computePondRingLayout(
+    worldPerimeterXZ,
+    POND_BANK_WIDTH
+  );
+  // Grass ('rough') slopes naturally right up to both terrain banks AND rock-wall boulders
+  // (no artificial flat gray concrete collar outside the rocks!), while overhanging cliff-air
+  // sections use brown cliff rock ('oob') to blend cleanly with cliff faces.
+  const bankMat: SurfaceMaterialId = 'rough';
+  const rockH = Math.max(0.12, poly.bumperHeight ?? 0.18);
+
+  const lerp3 = (a: Vec3Tuple, b: Vec3Tuple, t: number): Vec3Tuple => [
+    a[0] + (b[0] - a[0]) * t,
+    a[1] + (b[1] - a[1]) * t,
+    a[2] + (b[2] - a[2]) * t,
+  ];
+
+  // Sample exact cut-band ground height at every mitered outer vertex (same vertical band as topCutCells!)
+  const cutGroundYs: Array<number | null> = new Array(n);
+  const hasBelowGrounds: boolean[] = new Array(n);
+  const shorePts: Vec3Tuple[] = new Array(n);
+  const bedPts: Vec3Tuple[] = new Array(n);
+  const midPts: Vec3Tuple[] = new Array(n);
+  const lipPts: Vec3Tuple[] = new Array(n);
+  const footPts: Vec3Tuple[] = new Array(n);
+
+  const makeBankPointsAt = (
+    sx: number,
+    sz: number,
+    ox: number,
+    oz: number,
+    mx: number,
+    mz: number,
+    gCut: number | null
+  ): {
+    shore: Vec3Tuple;
+    mid: Vec3Tuple;
+    lip: Vec3Tuple;
+    foot: Vec3Tuple;
+    hasBelow: boolean;
+  } => {
+    const shore: Vec3Tuple = [sx, waterY - 0.015, sz];
+    if (gCut !== null) {
+      const lip: Vec3Tuple = [ox, gCut, oz];
+      if (waterY <= gCut + 0.02) {
+        // Recessed into island terrain: smooth river-style angled slope right to cut grass lip
+        const wetFrac = 0.26;
+        const mid = lerp3(shore, lip, wetFrac);
+        const footY = Math.min(bedY - 0.35, fallbackFloorY);
+        const foot: Vec3Tuple = [ox + mx * 0.24, footY, oz + mz * 0.24];
+        return { shore, mid, lip, foot, hasBelow: true };
+      }
+      // Slightly elevated / flush basin carved into island: crisp low containment crest sloping
+      // smoothly down into the exact cut island edge at `gCut` (0.000 mm weld!)
+      const crestFrac = 0.3;
+      const rimY = waterY + 0.07;
+      const mid: Vec3Tuple = [
+        sx + (ox - sx) * crestFrac,
+        rimY,
+        sz + (oz - sz) * crestFrac,
+      ];
+      const footY = Math.min(bedY - 0.35, fallbackFloorY);
+      const foot: Vec3Tuple = [ox + mx * 0.24, footY, oz + mz * 0.24];
+      return { shore, mid, lip, foot, hasBelow: true };
+    }
+
+    // Elevated above lower island OR overhanging a cliff/ocean -> raised containment berm + flared skirt
+    const belowG = sampleGroundY(ox, oz, waterY, -10.0, -depth - 0.25);
+    const hasBelow = belowG !== null;
+    const crestFrac = 0.3;
+    const rimY = waterY + 0.12;
+    const mid: Vec3Tuple = [
+      sx + (ox - sx) * crestFrac,
+      rimY,
+      sz + (oz - sz) * crestFrac,
+    ];
+    const lip: Vec3Tuple = [ox, waterY + (hasBelow ? 0.08 : 0.04), oz];
+    const footY = hasBelow
+      ? Math.min(belowG - 0.08, bedY - 0.15)
+      : Math.min(bedY - 0.4, fallbackFloorY);
+    const foot: Vec3Tuple = [ox + mx * 0.42, footY, oz + mz * 0.42];
+    return { shore, mid, lip, foot, hasBelow };
+  };
+
   for (let i = 0; i < n; i++) {
-    const a = worldPerimeterXZ[i];
-    const b = worldPerimeterXZ[(i + 1) % n];
-    const ex = b.x - a.x;
-    const ez = b.z - a.z;
-    const len = detHypot(ex, ez) || 1;
-    edgeOuts.push([(areaSign * ez) / len, (-areaSign * ex) / len]);
+    const v = worldPerimeterXZ[i];
+    const o = outerRing[i];
+    const m = miterDirs[i];
+    const gCut = sampleGroundY(o.x, o.z, waterY, -depth - 0.25, 0.95);
+    cutGroundYs[i] = gCut;
+    bedPts[i] = [v.x, bedY, v.z];
+    const ptsAt = makeBankPointsAt(v.x, v.z, o.x, o.z, m[0], m[1], gCut);
+    hasBelowGrounds[i] = ptsAt.hasBelow;
+    shorePts[i] = ptsAt.shore;
+    midPts[i] = ptsAt.mid;
+    lipPts[i] = ptsAt.lip;
+    footPts[i] = ptsAt.foot;
   }
 
-  const isEdgeInOpening = (ax: number, az: number, bx: number, bz: number): boolean => {
-    const mx = (ax + bx) * 0.5;
-    const mz = (az + bz) * 0.5;
-    for (const op of openings) {
-      const d = detHypot(mx - op.centerXZ[0], mz - op.centerXZ[1]);
-      if (d <= op.halfWidth + 0.25) return true;
-    }
-    return false;
+  const rockAnchorPt = (mid: Vec3Tuple, lip: Vec3Tuple): Vec3Tuple => {
+    const rockY = Math.max(
+      waterY - 0.02,
+      Math.min(mid[1], lip[1] + (mid[1] - lip[1]) * 0.65) - 0.015
+    );
+    return [mid[0], rockY, mid[2]];
   };
+
+  // Collect above-waterline bank triangles into staging buffers when connected rivers exist so
+  // exact river water-channel cells slice pond banks cleanly at ANY entry angle (zero gaps!)
+  const hasOpenings = openings.length > 0;
+  const bankSurfTarget: PhysicsTriangle[] = hasOpenings
+    ? []
+    : outSurfaceTriangles;
+  const bankSkirtTarget: PhysicsTriangle[] = hasOpenings
+    ? []
+    : outSkirtTriangles;
 
   for (let i = 0; i < n; i++) {
     const next = (i + 1) % n;
     const a = worldPerimeterXZ[i];
     const b = worldPerimeterXZ[next];
+    const oa = outerRing[i];
+    const ob = outerRing[next];
+    const ma = miterDirs[i];
+    const mb = miterDirs[next];
     const out = edgeOuts[i];
-    const inOpening = isEdgeInOpening(a.x, a.z, b.x, b.z);
-
-    const mx = (a.x + b.x) * 0.5 + out[0] * 0.45;
-    const mz = (a.z + b.z) * 0.5 + out[1] * 0.45;
-    const groundY = sampleGroundY(mx, mz, waterY, -depth - 1.5, 1.2);
-    const isElevated = groundY === null || waterY > groundY + 0.03;
-
-    const rimY = inOpening
-      ? waterY - 0.02
-      : isElevated
-        ? waterY + 0.14
-        : Math.max(waterY + 0.04, (groundY ?? waterY) + 0.01);
-
-    const aBed: Vec3Tuple = [a.x, bedY, a.z];
-    const bBed: Vec3Tuple = [b.x, bedY, b.z];
-    const aRimIn: Vec3Tuple = [a.x + out[0] * 0.08, rimY, a.z + out[1] * 0.08];
-    const bRimIn: Vec3Tuple = [b.x + out[0] * 0.08, rimY, b.z + out[1] * 0.08];
 
     const dx = b.x - a.x;
     const dz = b.z - a.z;
+    const edgeLen = detHypot(dx, dz);
+    if (edgeLen < 1e-5) continue;
     const flip = dx * out[1] - dz * out[0] < 0;
-    const inA0 = flip ? bBed : aBed;
-    const inB0 = flip ? aBed : bBed;
-    const inA1 = flip ? bRimIn : aRimIn;
-    const inB1 = flip ? aRimIn : bRimIn;
 
-    pushQuad(outSkirtTriangles, inA0, inB0, inB1, inA1, 'oob', {
-      offCourse: true,
-    });
+    // Monotone inside->outside band emitter: produces exact inward-facing basin walls
+    // (`bed -> shore`) and upward/outward-facing banks & skirts (`shore -> mid -> lip -> foot`)!
+    const emitPondBand = (
+      target: PhysicsTriangle[],
+      inA: Vec3Tuple,
+      outA: Vec3Tuple,
+      outB: Vec3Tuple,
+      inB: Vec3Tuple,
+      mat: SurfaceMaterialId,
+      opts?: { smoothSeam?: boolean; offCourse?: boolean }
+    ) => {
+      if (flip) {
+        pushQuad(target, inB, outB, outA, inA, mat, opts);
+      } else {
+        pushQuad(target, inA, outA, outB, inB, mat, opts);
+      }
+    };
 
-    if (!inOpening && (isElevated || bankStyle !== 'none')) {
-      const bermTopW = isElevated ? 0.24 : 0.18;
-      const bermFlare = isElevated ? 0.65 : 0.34;
-      const baseFootY =
-        groundY !== null
-          ? Math.min(groundY - 0.08, rimY - 0.1)
-          : Math.min(bedY - 0.4, fallbackFloorY);
-      const aRimOut: Vec3Tuple = [
-        a.x + out[0] * (0.08 + bermTopW),
-        rimY,
-        a.z + out[1] * (0.08 + bermTopW),
-      ];
-      const bRimOut: Vec3Tuple = [
-        b.x + out[0] * (0.08 + bermTopW),
-        rimY,
-        b.z + out[1] * (0.08 + bermTopW),
-      ];
-      const aFoot: Vec3Tuple = [
-        a.x + out[0] * (0.08 + bermTopW + bermFlare),
-        baseFootY,
-        a.z + out[1] * (0.08 + bermTopW + bermFlare),
-      ];
-      const bFoot: Vec3Tuple = [
-        b.x + out[0] * (0.08 + bermTopW + bermFlare),
-        baseFootY,
-        b.z + out[1] * (0.08 + bermTopW + bermFlare),
-      ];
+    // Always emit solid inward-facing underwater basin wall from bed up to tucked shoreline
+    emitPondBand(
+      outSkirtTriangles,
+      bedPts[i],
+      shorePts[i],
+      shorePts[next],
+      bedPts[next],
+      'oob',
+      { smoothSeam: true, offCourse: true }
+    );
 
-      const rAIn = flip ? bRimIn : aRimIn;
-      const rBIn = flip ? aRimIn : bRimIn;
-      const rAOut = flip ? bRimOut : aRimOut;
-      const rBOut = flip ? aRimOut : bRimOut;
-      const fA = flip ? bFoot : aFoot;
-      const fB = flip ? aFoot : bFoot;
+    const has0 = cutGroundYs[i] !== null;
+    const has1 = cutGroundYs[next] !== null;
 
-      const rimMat: SurfaceMaterialId =
-        bankStyle === 'rock_wall' ? 'stone' : 'rough';
-      pushQuad(outSurfaceTriangles, rAIn, rBIn, rBOut, rAOut, rimMat, {
-        offCourse: true,
-      });
-      pushQuad(outSkirtTriangles, rAOut, rBOut, fB, fA, 'oob', {
-        offCourse: true,
-      });
+    if (has0 && has1) {
+      // Inland edge: exact river-style watertight bank welded flush to cut island grass!
+      emitPondBand(
+        bankSkirtTarget,
+        shorePts[i],
+        midPts[i],
+        midPts[next],
+        shorePts[next],
+        'oob',
+        { smoothSeam: true, offCourse: true }
+      );
+      emitPondBand(
+        bankSurfTarget,
+        midPts[i],
+        lipPts[i],
+        lipPts[next],
+        midPts[next],
+        bankMat,
+        { smoothSeam: true, offCourse: true }
+      );
+    } else if (!has0 && !has1) {
+      // Elevated over lower island (grass berm) OR overhanging cliff/ocean (cliff rock cap!)
+      const isOverOpenAir = !hasBelowGrounds[i] && !hasBelowGrounds[next];
+      emitPondBand(
+        bankSkirtTarget,
+        shorePts[i],
+        midPts[i],
+        midPts[next],
+        shorePts[next],
+        'oob',
+        { offCourse: true }
+      );
+      if (isOverOpenAir) {
+        emitPondBand(
+          bankSkirtTarget,
+          midPts[i],
+          lipPts[i],
+          lipPts[next],
+          midPts[next],
+          'oob',
+          { offCourse: true }
+        );
+      } else {
+        emitPondBand(
+          bankSurfTarget,
+          midPts[i],
+          lipPts[i],
+          lipPts[next],
+          midPts[next],
+          bankMat,
+          { offCourse: true }
+        );
+      }
+      emitPondBand(
+        bankSkirtTarget,
+        lipPts[i],
+        footPts[i],
+        footPts[next],
+        lipPts[next],
+        'oob',
+        { offCourse: true }
+      );
+    } else {
+      // Cliff-crossing edge: binary-search exact cliff boundary so inland half welds at 0.000 mm
+      // and overhanging half transitions seamlessly into solid cliff containment rock!
+      let lo = 0;
+      let hi = 1;
+      let gEdge = cutGroundYs[i] ?? cutGroundYs[next] ?? waterY;
+      for (let iter = 0; iter < 10; iter++) {
+        const tm = (lo + hi) * 0.5;
+        const ox = oa.x + (ob.x - oa.x) * tm;
+        const oz = oa.z + (ob.z - oa.z) * tm;
+        const gm = sampleGroundY(ox, oz, waterY, -depth - 0.25, 0.95);
+        if (gm !== null) {
+          gEdge = gm;
+          if (has0) lo = tm;
+          else hi = tm;
+        } else {
+          if (has0) hi = tm;
+          else lo = tm;
+        }
+      }
+      const tEdge = (lo + hi) * 0.5;
+      const sxE = a.x + dx * tEdge;
+      const szE = a.z + dz * tEdge;
+      const oxE = oa.x + (ob.x - oa.x) * tEdge;
+      const ozE = oa.z + (ob.z - oa.z) * tEdge;
+      const mxE = ma[0] + (mb[0] - ma[0]) * tEdge;
+      const mzE = ma[1] + (mb[1] - ma[1]) * tEdge;
+      const pE = makeBankPointsAt(sxE, szE, oxE, ozE, mxE, mzE, gEdge);
 
-      if (bankStyle === 'rock_wall') {
-        const rockH = Math.max(0.12, poly.bumperHeight ?? 0.18);
+      if (has0) {
+        if (tEdge > 1e-3) {
+          emitPondBand(
+            bankSkirtTarget,
+            shorePts[i],
+            midPts[i],
+            pE.mid,
+            pE.shore,
+            'oob',
+            { smoothSeam: true, offCourse: true }
+          );
+          emitPondBand(
+            bankSurfTarget,
+            midPts[i],
+            lipPts[i],
+            pE.lip,
+            pE.mid,
+            bankMat,
+            { smoothSeam: true, offCourse: true }
+          );
+        }
+        emitPondBand(
+          bankSkirtTarget,
+          pE.shore,
+          pE.mid,
+          midPts[next],
+          shorePts[next],
+          'oob',
+          { offCourse: true }
+        );
+        emitPondBand(
+          bankSkirtTarget,
+          pE.mid,
+          pE.lip,
+          lipPts[next],
+          midPts[next],
+          'oob',
+          { offCourse: true }
+        );
+        emitPondBand(
+          bankSkirtTarget,
+          pE.lip,
+          pE.foot,
+          footPts[next],
+          lipPts[next],
+          'oob',
+          { offCourse: true }
+        );
+        // Inland cliff-return seal tucked behind cut cliff edge
+        emitPondBand(
+          bankSkirtTarget,
+          lipPts[i],
+          footPts[i],
+          pE.foot,
+          pE.lip,
+          'oob',
+          { offCourse: true }
+        );
+      } else {
+        emitPondBand(
+          bankSkirtTarget,
+          shorePts[i],
+          midPts[i],
+          pE.mid,
+          pE.shore,
+          'oob',
+          { offCourse: true }
+        );
+        emitPondBand(
+          bankSkirtTarget,
+          midPts[i],
+          lipPts[i],
+          pE.lip,
+          pE.mid,
+          'oob',
+          { offCourse: true }
+        );
+        emitPondBand(
+          bankSkirtTarget,
+          lipPts[i],
+          footPts[i],
+          pE.foot,
+          pE.lip,
+          'oob',
+          { offCourse: true }
+        );
+        emitPondBand(
+          bankSkirtTarget,
+          pE.lip,
+          pE.foot,
+          footPts[next],
+          lipPts[next],
+          'oob',
+          { offCourse: true }
+        );
+        if (1 - tEdge > 1e-3) {
+          emitPondBand(
+            bankSkirtTarget,
+            pE.shore,
+            pE.mid,
+            midPts[next],
+            shorePts[next],
+            'oob',
+            { smoothSeam: true, offCourse: true }
+          );
+          emitPondBand(
+            bankSurfTarget,
+            pE.mid,
+            pE.lip,
+            lipPts[next],
+            midPts[next],
+            bankMat,
+            { smoothSeam: true, offCourse: true }
+          );
+        }
+      }
+    }
+
+    // Rock-wall boulders along the rim, cleanly split across any angled river mouths
+    if (bankStyle === 'rock_wall') {
+      let rockIntervals: Array<[number, number]> = [[0, 1]];
+      for (const op of openings) {
+        const proj = distToSegmentXZ(
+          op.centerXZ[0],
+          op.centerXZ[1],
+          a.x,
+          a.z,
+          b.x,
+          b.z
+        );
+        if (proj.dist > op.halfWidth + 0.6) continue;
+        const cosAngle = Math.max(
+          0.35,
+          Math.abs(op.dirXZ[0] * out[0] + op.dirXZ[1] * out[1])
+        );
+        const halfSpanT = ((op.halfWidth + 0.16) / cosAngle) / edgeLen;
+        const cut0 = Math.max(0, proj.rawT - halfSpanT);
+        const cut1 = Math.min(1, proj.rawT + halfSpanT);
+        if (cut1 <= cut0 + 1e-4) continue;
+        const nextIntervals: Array<[number, number]> = [];
+        for (const [s0, s1] of rockIntervals) {
+          if (cut1 <= s0 || cut0 >= s1) {
+            nextIntervals.push([s0, s1]);
+          } else {
+            if (cut0 > s0 + 1e-3) nextIntervals.push([s0, cut0]);
+            if (cut1 < s1 - 1e-3) nextIntervals.push([cut1, s1]);
+          }
+        }
+        rockIntervals = nextIntervals;
+      }
+
+      const rockA = rockAnchorPt(midPts[i], lipPts[i]);
+      const rockB = rockAnchorPt(midPts[next], lipPts[next]);
+      for (const [t0, t1] of rockIntervals) {
+        if (t1 - t0 < 1e-3) continue;
         outRockCurbs.push({
-          p0: aRimIn,
-          p1: bRimIn,
+          p0: t0 <= 1e-5 ? rockA : lerp3(rockA, rockB, t0),
+          p1: t1 >= 1 - 1e-5 ? rockB : lerp3(rockA, rockB, t1),
           out: [out[0], out[1]],
           width: 0.12,
           height: rockH,
@@ -1599,6 +2108,26 @@ export function buildPondGeometry(
           ownerId: poly.id,
         });
       }
+    }
+  }
+
+  if (hasOpenings) {
+    const channelCells: ConvexCutCell2D[] = [];
+    for (const op of openings) {
+      for (const cell of op.channelCutCells) {
+        channelCells.push(cell);
+      }
+    }
+    if (channelCells.length > 0) {
+      outSurfaceTriangles.push(
+        ...subtractCutCellsFromTriangles(bankSurfTarget, channelCells)
+      );
+      outSkirtTriangles.push(
+        ...subtractCutCellsFromTriangles(bankSkirtTarget, channelCells)
+      );
+    } else {
+      outSurfaceTriangles.push(...bankSurfTarget);
+      outSkirtTriangles.push(...bankSkirtTarget);
     }
   }
 }
@@ -1622,10 +2151,16 @@ export function buildRiverSplineGeometry(
   outSurfaceTriangles: PhysicsTriangle[],
   outSkirtTriangles: PhysicsTriangle[],
   outRockCurbs: CurbSegment[],
-  outVisuals: CompiledWaterVisuals
+  outVisuals: CompiledWaterVisuals,
+  connectedPonds?: ReadonlyArray<{
+    pts: ReadonlyArray<{ x: number; z: number }>;
+    waterY: number;
+  }>
 ): void {
   const m = frames.length;
   if (m < 2) return;
+  const startSurfIdx = outSurfaceTriangles.length;
+  const startSkirtIdx = outSkirtTriangles.length;
 
   const isIce = spline.surface === 'ice';
   const depth = Math.max(0.12, spline.recessionDepth ?? 0.45);
@@ -3147,13 +3682,49 @@ export function buildRiverSplineGeometry(
       emitInlandEndCap(m - 1, true);
     }
   }
+
+  // Trim any above-waterline river bank triangles that poke inside a connected pond's water basin
+  // (keeps angled river-to-pond mouths 100% free of overhanging grass/dirt!)
+  if (connectedPonds && connectedPonds.length > 0) {
+    const pondCutCells: ConvexCutCell2D[] = [];
+    for (const cp of connectedPonds) {
+      pushConvexPolygonCutCells2D(
+        pondCutCells,
+        cp.pts,
+        cp.waterY - 0.08,
+        cp.waterY + 1.25
+      );
+    }
+    if (pondCutCells.length > 0) {
+      const addedSurf = outSurfaceTriangles.splice(startSurfIdx);
+      const waterSurf: PhysicsTriangle[] = [];
+      const bankSurf: PhysicsTriangle[] = [];
+      for (const t of addedSurf) {
+        if (t.material === 'water' || t.material === 'ice') {
+          waterSurf.push(t);
+        } else {
+          bankSurf.push(t);
+        }
+      }
+      outSurfaceTriangles.push(
+        ...waterSurf,
+        ...subtractCutCellsFromTriangles(bankSurf, pondCutCells)
+      );
+
+      const addedSkirt = outSkirtTriangles.splice(startSkirtIdx);
+      outSkirtTriangles.push(
+        ...subtractCutCellsFromTriangles(addedSkirt, pondCutCells)
+      );
+    }
+  }
 }
 
 /**
  * Resolves River <-> Pond connections (matching fairway-to-green joining):
  * snaps river endpoints near/inside a pond to the pond's water level (when within
- * `0.38 m` vertically; higher drops remain waterfalls plunging into the pond!) and
- * records bank openings on each connected pond.
+ * `0.38 m` vertically; higher drops remain waterfalls plunging into the pond!),
+ * smoothly extends angled mouths cleanly across the pond boundary, and records exact
+ * river channel cut cells on each connected pond.
  */
 export function resolveRiverPondConnections(
   riverSplines: readonly SplineTrack[],
@@ -3162,19 +3733,40 @@ export function resolveRiverPondConnections(
   pondPerimeters: Map<string, Array<{ x: number; z: number }>>
 ): {
   openingsByPondId: Map<string, PondOpeningSpec[]>;
-  connectedEndsByRiverId: Map<string, { start: boolean; end: boolean }>;
+  connectedEndsByRiverId: Map<
+    string,
+    {
+      start: boolean;
+      end: boolean;
+      ponds: Array<{ pts: Array<{ x: number; z: number }>; waterY: number }>;
+    }
+  >;
 } {
   const openingsByPondId = new Map<string, PondOpeningSpec[]>();
-  const connectedEndsByRiverId = new Map<string, { start: boolean; end: boolean }>();
+  const connectedEndsByRiverId = new Map<
+    string,
+    {
+      start: boolean;
+      end: boolean;
+      ponds: Array<{ pts: Array<{ x: number; z: number }>; waterY: number }>;
+    }
+  >();
 
   for (const riv of riverSplines) {
     const frames = riverFramesById.get(riv.id);
     if (!frames || frames.length < 2) continue;
     let startConn = false;
     let endConn = false;
+    const connectedPonds: Array<{
+      pts: Array<{ x: number; z: number }>;
+      waterY: number;
+    }> = [];
 
-    const tryEnd = (endIdx: number): boolean => {
+    const tryEnd = (isStart: boolean): boolean => {
+      const endIdx = isStart ? 0 : frames.length - 1;
+      const adjIdx = isStart ? 1 : frames.length - 2;
       const f = frames[endIdx];
+      const fAdj = frames[adjIdx];
       const ex = f.pos[0];
       const ey = f.pos[1];
       const ez = f.pos[2];
@@ -3190,7 +3782,7 @@ export function resolveRiverPondConnections(
         if (Math.abs(ey - pondY) <= 0.38) {
           const blendSteps = Math.min(3, Math.floor(frames.length / 2));
           for (let k = 0; k < blendSteps; k++) {
-            const idx = endIdx === 0 ? k : frames.length - 1 - k;
+            const idx = isStart ? k : frames.length - 1 - k;
             const w = 1 - k / blendSteps;
             frames[idx].pos = [
               frames[idx].pos[0],
@@ -3198,6 +3790,108 @@ export function resolveRiverPondConnections(
               frames[idx].pos[2],
             ];
           }
+
+          // Direction pointing from river into pond
+          const dx = f.pos[0] - fAdj.pos[0];
+          const dz = f.pos[2] - fAdj.pos[2];
+          const dLen = detHypot(dx, dz) || 1;
+          const dirX = dx / dLen;
+          const dirZ = dz / dLen;
+          const hw = f.width * 0.5;
+
+          // If either water corner of an angled mouth sits outside the pond perimeter,
+          // extend one flush frame slightly inside the pond so the water sheets join
+          // across the full channel width with ZERO corner notch!
+          const lIn = pointInPolyXZ(
+            f.pos[0] - f.right[0] * hw,
+            f.pos[2] - f.right[1] * hw,
+            pts
+          );
+          const rIn = pointInPolyXZ(
+            f.pos[0] + f.right[0] * hw,
+            f.pos[2] + f.right[1] * hw,
+            pts
+          );
+          if (!lIn || !rIn) {
+            let extDist = 0;
+            const maxExt = Math.min(1.6, edgeDist + hw + 0.45);
+            for (let step = 0.25; step <= maxExt; step += 0.2) {
+              const tx = f.pos[0] + dirX * step;
+              const tz = f.pos[2] + dirZ * step;
+              const cIn = pointInPolyXZ(tx, tz, pts);
+              const clIn = pointInPolyXZ(
+                tx - f.right[0] * hw,
+                tz - f.right[1] * hw,
+                pts
+              );
+              const crIn = pointInPolyXZ(
+                tx + f.right[0] * hw,
+                tz + f.right[1] * hw,
+                pts
+              );
+              if (cIn) extDist = step;
+              if (clIn && crIn) {
+                extDist = step;
+                break;
+              }
+            }
+            if (extDist > 0.05) {
+              const extFrame: RiverSampleFrame = {
+                pos: [
+                  f.pos[0] + dirX * extDist,
+                  pondY,
+                  f.pos[2] + dirZ * extDist,
+                ],
+                tangent: [f.tangent[0], 0, f.tangent[2]],
+                right: [f.right[0], f.right[1]],
+                width: f.width,
+              };
+              if (isStart) {
+                frames.unshift(extFrame);
+              } else {
+                frames.push(extFrame);
+              }
+            }
+          }
+
+          // Build exact water-channel cut cells (±hw) for the last few segments entering the pond
+          // so `buildPondGeometry` clips its banks cleanly against the exact river channel!
+          const channelCutCells: ConvexCutCell2D[] = [];
+          const segLimit = Math.min(6, frames.length - 1);
+          for (let s = 0; s < segLimit; s++) {
+            const idx0 = isStart ? s : frames.length - 1 - s;
+            const idx1 = isStart ? s + 1 : frames.length - 2 - s;
+            const fa = frames[idx0];
+            const fb = frames[idx1];
+            const wa = fa.width * 0.5 + 0.01;
+            const wb = fb.width * 0.5 + 0.01;
+            const l0: [number, number] = [
+              fa.pos[0] - fa.right[0] * wa,
+              fa.pos[2] - fa.right[1] * wa,
+            ];
+            const r0: [number, number] = [
+              fa.pos[0] + fa.right[0] * wa,
+              fa.pos[2] + fa.right[1] * wa,
+            ];
+            const l1: [number, number] = [
+              fb.pos[0] - fb.right[0] * wb,
+              fb.pos[2] - fb.right[1] * wb,
+            ];
+            const r1: [number, number] = [
+              fb.pos[0] + fb.right[0] * wb,
+              fb.pos[2] + fb.right[1] * wb,
+            ];
+            pushConvexQuadCutCell2D(
+              channelCutCells,
+              l0,
+              r0,
+              r1,
+              l1,
+              pondY - 0.08,
+              pondY + 1.25
+            );
+          }
+
           let list = openingsByPondId.get(pond.id);
           if (!list) {
             list = [];
@@ -3207,7 +3901,10 @@ export function resolveRiverPondConnections(
             centerXZ: [ex, ez],
             halfWidth: f.width * 0.55,
             waterY: pondY,
+            dirXZ: [dirX, dirZ],
+            channelCutCells,
           });
+          connectedPonds.push({ pts, waterY: pondY });
           return true;
         }
       }
@@ -3215,10 +3912,14 @@ export function resolveRiverPondConnections(
     };
 
     if (!riv.closed) {
-      startConn = tryEnd(0);
-      endConn = tryEnd(frames.length - 1);
+      startConn = tryEnd(true);
+      endConn = tryEnd(false);
     }
-    connectedEndsByRiverId.set(riv.id, { start: startConn, end: endConn });
+    connectedEndsByRiverId.set(riv.id, {
+      start: startConn,
+      end: endConn,
+      ponds: connectedPonds,
+    });
   }
 
   return { openingsByPondId, connectedEndsByRiverId };

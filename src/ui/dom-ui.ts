@@ -22,6 +22,11 @@ import {
   renderDesignerStudioHtml,
 } from './designer-ui.ts';
 import { morphHtml } from './dom-morph.ts';
+import {
+  getControlsGuideModel,
+  getTutorialStepView,
+  type TutorialPuttingMethod,
+} from './tutorial.ts';
 
 function escapeHtml(text: unknown): string {
   return String(text ?? '')
@@ -111,23 +116,46 @@ export class DomUiController {
     }
 
     const activeRoom = state.activeRoom;
-    const bannerHtml = state.statusBanner
+    const updateBannerHtml =
+      state.appUpdateAvailable && !state.appUpdateDismissed
+        ? `<div class="banner banner-update" data-key="app-update-banner" role="status">
+             <span>✨ A new version of PuttPutt is available.</span>
+             <div class="banner-actions">
+               <button class="chip-btn chip-live" data-action="reload-app-update">Reload Now</button>
+               <button class="icon-btn" data-action="dismiss-update-banner" aria-label="Dismiss update">✕</button>
+             </div>
+           </div>`
+        : '';
+    const statusBannerHtml = state.statusBanner
       ? `<div class="banner banner-${state.statusBanner.kind}" data-key="status-banner">
            <span>${escapeHtml(state.statusBanner.text)}</span>
            <button class="icon-btn" data-action="dismiss-banner" aria-label="Dismiss">✕</button>
          </div>`
       : '';
+    const bannerHtml = `${updateBannerHtml}${statusBannerHtml}`;
+    const controlsGuideHtml = this.renderControlsGuideDock(state);
 
     if (state.mode === 'designer') {
       const playtestHud = state.putting.active
         ? this.renderCollapsedHud(state)
         : '';
-      const nextHtml = renderDesignerStudioHtml(state, bannerHtml, playtestHud);
+      const nextHtml = `${renderDesignerStudioHtml(state, bannerHtml, playtestHud)}${controlsGuideHtml}`;
       if (nextHtml === this.lastRenderedHtml) return;
       this.lastRenderedHtml = nextHtml;
       morphHtml(this.root, nextHtml);
       return;
     }
+
+    const tutView = getTutorialStepView(state);
+    const menuBlocksTutorial =
+      Boolean(tutView) &&
+      !state.menuCollapsed &&
+      tutView?.step !== 'solo' &&
+      tutView?.step !== 'multiplayer' &&
+      tutView?.step !== 'settings';
+    const spot = menuBlocksTutorial ? 'menu_btn' : tutView?.spotlight;
+    const spotClass = (id: NonNullable<typeof spot>): string =>
+      spot === id ? ' tutorial-spotlight' : '';
 
     const m = state.match;
     const onCourse = m.phase !== 'clubhouse';
@@ -166,11 +194,11 @@ export class DomUiController {
           : '🎙 Live';
 
     const voiceBtnHtml = activeRoom
-      ? `<button class="chip-btn ${state.voice.connected && !state.voice.muted ? 'chip-live' : ''}" data-action="quick-voice">${voiceLabel}</button>`
+      ? `<button class="chip-btn ${state.voice.connected && !state.voice.muted ? 'chip-live' : ''}${spotClass('voice_btn')}" data-action="quick-voice">${voiceLabel}</button>`
       : '';
 
     const vrBtnHtml = state.xrSupported
-      ? `<button class="chip-btn chip-accent" data-action="toggle-xr" title="Enter VR">🥽 VR</button>`
+      ? `<button class="chip-btn chip-accent${spotClass('vr_btn')}" data-action="toggle-xr" title="Enter VR">🥽 VR</button>`
       : '';
 
     const fsBtnHtml = state.fullscreenSupported
@@ -203,10 +231,10 @@ export class DomUiController {
           <div class="top-popup-section">
             <span class="top-popup-label">Camera &amp; Play</span>
             <div class="top-popup-grid">
-              <button class="chip-btn ${state.putting.active && !state.putting.walkMode ? 'chip-live' : ''}" data-action="cam-putt" data-popup-close="1">⛳ Putt${puttKeyHint}</button>
-              <button class="chip-btn ${state.putting.walkMode ? 'chip-live' : ''}" data-action="cam-walk" data-popup-close="1">🚶 Walk${walkKeyHint}</button>
+              <button class="chip-btn ${state.putting.active && !state.putting.walkMode ? 'chip-live' : ''}${spotClass('putt_btn')}" data-action="cam-putt" data-popup-close="1">⛳ Putt${puttKeyHint}</button>
+              <button class="chip-btn ${state.putting.walkMode ? 'chip-live' : ''}${spotClass('walk_btn')}" data-action="cam-walk" data-popup-close="1">🚶 Walk${walkKeyHint}</button>
               ${onCourse ? '' : '<button class="chip-btn" data-action="cam-board" data-popup-close="1">📋 Board</button>'}
-              <button class="chip-btn ${!state.putting.active && !state.putting.walkMode ? 'chip-live' : ''}" data-action="cam-overview" data-popup-close="1">🗺 ${onCourse ? 'Hole' : 'Island'}${holeKeyHint}</button>
+              <button class="chip-btn ${!state.putting.active && !state.putting.walkMode ? 'chip-live' : ''}${spotClass('overview_btn')}" data-action="cam-overview" data-popup-close="1">🗺 ${onCourse ? 'Hole' : 'Island'}${holeKeyHint}</button>
             </div>
           </div>
           <div class="top-popup-section">
@@ -224,13 +252,13 @@ export class DomUiController {
           <div class="top-popup-section">
             <span class="top-popup-label">Display &amp; Menu</span>
             <div class="top-popup-grid">
-              ${vrBtnHtml ? `<button class="chip-btn chip-accent" data-action="toggle-xr" data-popup-close="1">🥽 VR</button>` : ''}
+              ${vrBtnHtml ? `<button class="chip-btn chip-accent${spotClass('vr_btn')}" data-action="toggle-xr" data-popup-close="1">🥽 VR</button>` : ''}
               ${
                 state.fullscreenSupported
                   ? `<button class="chip-btn ${state.isFullscreen ? 'chip-live' : ''}" data-action="toggle-fullscreen" data-popup-close="1">${state.isFullscreen ? '⛶ Exit Full' : '⛶ Fullscreen'}</button>`
                   : ''
               }
-              <button class="chip-btn" data-action="toggle-menu" data-popup-close="1">
+              <button class="chip-btn${spotClass('menu_btn')}" data-action="toggle-menu" data-popup-close="1">
                 ${state.menuCollapsed ? '☰ Open Menu' : '✕ Hide Menu'}
               </button>
             </div>
@@ -251,10 +279,10 @@ export class DomUiController {
           <div class="top-inline-extras">
             ${hostHoleSwitcherHtml('bar')}
             <div class="preset-group" role="group" aria-label="Camera Views">
-              <button class="chip-btn ${state.putting.active && !state.putting.walkMode ? 'chip-live' : ''}" data-action="cam-putt">⛳ Putt${puttKeyHint}</button>
-              <button class="chip-btn ${state.putting.walkMode ? 'chip-live' : ''}" data-action="cam-walk">Walk${walkKeyHint}</button>
+              <button class="chip-btn ${state.putting.active && !state.putting.walkMode ? 'chip-live' : ''}${spotClass('putt_btn')}" data-action="cam-putt">⛳ Putt${puttKeyHint}</button>
+              <button class="chip-btn ${state.putting.walkMode ? 'chip-live' : ''}${spotClass('walk_btn')}" data-action="cam-walk">Walk${walkKeyHint}</button>
               ${onCourse ? '' : '<button class="chip-btn" data-action="cam-board">Board</button>'}
-              <button class="chip-btn ${!state.putting.active && !state.putting.walkMode ? 'chip-live' : ''}" data-action="cam-overview">${onCourse ? 'Hole' : 'Island'}${holeKeyHint}</button>
+              <button class="chip-btn ${!state.putting.active && !state.putting.walkMode ? 'chip-live' : ''}${spotClass('overview_btn')}" data-action="cam-overview">${onCourse ? 'Hole' : 'Island'}${holeKeyHint}</button>
             </div>
             ${
               onCourse
@@ -271,15 +299,18 @@ export class DomUiController {
             ${voiceBtnHtml}
             ${vrBtnHtml}
             ${fsBtnHtml}
-            <button class="chip-btn" data-action="toggle-menu">
+            <button class="chip-btn${spotClass('menu_btn')}" data-action="toggle-menu">
               ${state.menuCollapsed ? 'Menu' : 'Hide'}
             </button>
           </div>
 
           <div class="top-compact-actions">
             ${voiceBtnHtml}
-            ${fsBtnHtml || vrBtnHtml}
-            <button class="chip-btn ${this.topPopupOpen ? 'chip-accent' : ''}" data-action="toggle-top-popup" aria-expanded="${this.topPopupOpen ? 'true' : 'false'}" aria-label="Open menu and actions">
+            ${vrBtnHtml || fsBtnHtml}
+            <button class="chip-btn ${!state.tutorial.controlsGuideCollapsed ? 'chip-live' : ''}${spotClass('controls_btn')}" data-action="toggle-controls-guide" aria-expanded="${!state.tutorial.controlsGuideCollapsed ? 'true' : 'false'}" aria-label="Toggle controls guide" title="Show or hide controls">
+              ?
+            </button>
+            <button class="chip-btn ${this.topPopupOpen ? 'chip-accent' : ''}${spot === 'putt_btn' || spot === 'walk_btn' || spot === 'overview_btn' || spot === 'menu_btn' ? ' tutorial-spotlight' : ''}" data-action="toggle-top-popup" aria-expanded="${this.topPopupOpen ? 'true' : 'false'}" aria-label="Open menu and actions">
               ${this.topPopupOpen ? '✕' : '☰'}
             </button>
           </div>
@@ -294,10 +325,10 @@ export class DomUiController {
       <aside class="clubhouse-panel" data-key="clubhouse-panel" aria-label="Clubhouse Menu">
         <nav class="tab-bar" role="tablist">
           ${this.renderTab('home', 'Clubhouse', state.activeTab)}
-          ${this.renderTab('solo', 'Solo', state.activeTab)}
-          ${this.renderTab('multiplayer', activeRoom ? `Room (${activeRoom.players.length})` : 'Multiplayer', state.activeTab)}
+          ${this.renderTab('solo', 'Solo', state.activeTab, spot === 'tab_solo')}
+          ${this.renderTab('multiplayer', activeRoom ? `Room (${activeRoom.players.length})` : 'Multiplayer', state.activeTab, spot === 'tab_multiplayer')}
           ${this.renderTab('designer', 'Designer', state.activeTab)}
-          ${this.renderTab('settings', 'Settings', state.activeTab)}
+          ${this.renderTab('settings', 'Settings', state.activeTab, spot === 'tab_settings')}
         </nav>
         <div class="tab-body">
           ${this.renderTabBody(state)}
@@ -306,10 +337,142 @@ export class DomUiController {
     `;
 
     const matchOverlaysHtml = this.renderMatchOverlays(state);
-    const nextHtml = `${topBarHtml}${bannerHtml}${panelHtml}${matchOverlaysHtml}`;
+    const tutorialHtml = this.renderTutorialCard(state);
+    const nextHtml = `${topBarHtml}${bannerHtml}${panelHtml}${tutorialHtml}${controlsGuideHtml}${matchOverlaysHtml}`;
     if (nextHtml === this.lastRenderedHtml) return;
     this.lastRenderedHtml = nextHtml;
     morphHtml(this.root, nextHtml);
+  }
+
+  private renderTutorialCard(state: AppUiState): string {
+    const view = getTutorialStepView(state);
+    if (!view) return '';
+
+    const progressPct =
+      view.totalSteps > 0
+        ? Math.round((view.stepNumber / view.totalSteps) * 100)
+        : 100;
+
+    const choicesHtml =
+      view.kind === 'choice' && view.choices
+        ? `<div class="tutorial-choices">
+             ${view.choices
+               .map(
+                 (c) => `
+               <button class="action-card tutorial-choice-btn" data-tut-method="${escapeHtml(c.method)}">
+                 <strong>${escapeHtml(c.title)}</strong>
+                 <span>${escapeHtml(c.desc)}</span>
+               </button>
+             `
+               )
+               .join('')}
+           </div>`
+        : '';
+
+    const isMenuStep =
+      view.step === 'solo' ||
+      view.step === 'multiplayer' ||
+      view.step === 'settings';
+    const menuBlockingHtml =
+      !state.menuCollapsed && !isMenuStep
+        ? `<div class="tutorial-menu-warn">
+             <span>⚠ ${
+               state.platform === 'mobile'
+                 ? 'Menu is open — tap ☰ → Hide Menu in the top-right to close it.'
+                 : 'Menu is open — click Hide in the top-right bar to close it.'
+             }</span>
+           </div>`
+        : '';
+
+    const tryBadgeHtml =
+      view.kind === 'try' && view.actionHint
+        ? `<div class="tutorial-try-pill">🎯 ${escapeHtml(view.actionHint)}</div>`
+        : '';
+
+    const footerHtml =
+      view.kind === 'confirm'
+        ? `<div class="tutorial-footer">
+             <button class="primary-btn" data-action="tut-next">${escapeHtml(view.confirmLabel ?? 'Okay')}</button>
+           </div>`
+        : view.kind === 'try'
+          ? `<div class="tutorial-footer tutorial-footer-try">
+               <button class="text-btn" data-action="tut-next">${escapeHtml(view.confirmLabel ?? 'Next →')}</button>
+             </div>`
+          : '';
+
+    return `
+      <section class="tutorial-card tutorial-pos-${view.placement}" data-key="tutorial-card" aria-label="Tutorial Guide">
+        <div class="tutorial-header">
+          <span class="tutorial-badge">${escapeHtml(view.badge)}</span>
+          <button class="text-btn tutorial-skip-btn" data-action="tut-skip" title="Disable tutorial hints">Skip Tutorial</button>
+        </div>
+        ${
+          view.totalSteps > 0
+            ? `<div class="tutorial-progress-track" aria-hidden="true">
+                 <div class="tutorial-progress-fill" style="width:${progressPct}%"></div>
+               </div>`
+            : ''
+        }
+        <h3 class="tutorial-title">${escapeHtml(view.title)}</h3>
+        <p class="tutorial-body">${escapeHtml(view.body)}</p>
+        ${menuBlockingHtml}
+        ${choicesHtml}
+        ${tryBadgeHtml}
+        ${footerHtml}
+      </section>
+    `;
+  }
+
+  private renderControlsGuideDock(state: AppUiState): string {
+    if (state.inXr) return '';
+    // Hide while a full match summary / scorecard modal is up or Clubhouse menu panel covers left side on small screens
+    const m = state.match;
+    if (
+      m.phase === 'hole_summary' ||
+      m.phase === 'course_complete' ||
+      m.scorecardOpen
+    ) {
+      return '';
+    }
+    const model = getControlsGuideModel(state);
+    const collapsed = state.tutorial.controlsGuideCollapsed;
+    const inDesigner =
+      state.mode === 'designer' && !state.designer.snapshot?.playtesting;
+    const dockClass = `controls-guide-dock${inDesigner ? ' in-designer' : ''}${collapsed ? ' collapsed' : ''}`;
+    const tutSpot = getTutorialStepView(state)?.spotlight;
+
+    if (collapsed) {
+      return `
+        <div class="${dockClass}" data-key="controls-guide-dock">
+          <button class="controls-guide-pill${tutSpot === 'controls_btn' ? ' tutorial-spotlight' : ''}" data-action="toggle-controls-guide" title="Show available controls for ${escapeHtml(model.modeTitle)}" aria-expanded="false">
+            <span>${model.icon}</span>
+            <strong>Controls</strong>
+            <span class="controls-guide-caret">▴</span>
+          </button>
+        </div>
+      `;
+    }
+
+    const rows = model.items
+      .map(
+        (item) => `
+          <div class="controls-guide-row">
+            <kbd class="controls-kbd">${escapeHtml(item.keys)}</kbd>
+            <span class="controls-desc">${escapeHtml(item.label)}</span>
+          </div>
+        `
+      )
+      .join('');
+
+    return `
+      <aside class="${dockClass}" data-key="controls-guide-dock" aria-label="Mode Controls">
+        <div class="controls-guide-header">
+          <span class="controls-guide-title">${model.icon} ${escapeHtml(model.modeTitle)}</span>
+          <button class="icon-btn controls-guide-toggle${tutSpot === 'controls_close_btn' ? ' tutorial-spotlight' : ''}" data-action="toggle-controls-guide" title="Hide controls guide" aria-label="Hide controls guide" aria-expanded="true">▾</button>
+        </div>
+        <div class="controls-guide-list">${rows}</div>
+      </aside>
+    `;
   }
 
   private renderScorecardTable(state: AppUiState): string {
@@ -593,18 +756,18 @@ export class DomUiController {
       const hintText = p.walkPutting
         ? p.armed
           ? 'Swing mouse Left / Right through the ball!'
-          : 'Hold LMB & swing Left/Right • Move mouse look • Hold Q peek hole • W/S or RMB aim • E stand up'
+          : 'Ready to putt'
         : waitingOther
-          ? `👀 ${escapeHtml(m.activeTurnAlias ?? 'Other player')}'s turn • WASD walk • R watch shot • Tab scores`
+          ? `👀 ${escapeHtml(m.activeTurnAlias ?? 'Other player')}'s turn`
           : !state.pointerLocked
-            ? 'Click scene to look & walk • WASD walk • E near ball to putt • R snap to ball'
+            ? 'Click scene to walk & look'
             : canPuttNow && p.walkNearBall
-              ? '⛳ Press E to Putt • WASD walk • R snap to ball • Space hover • Esc menu'
+              ? '⛳ Press E to Putt!'
               : canPuttNow
-                ? 'Walk up to your ball & press E to putt • R snap to ball • Space hover • Esc menu'
+                ? 'Walk to ball & press E'
                 : p.ballAtRest
-                  ? 'WASD walk • R snap to view • Space hover • Tab scores • Esc menu'
-                  : 'Ball rolling… • Move mouse to watch • WASD walk • R snap to ball';
+                  ? 'Walking'
+                  : 'Ball rolling…';
 
       return `
         ${turnBanner}
@@ -625,16 +788,7 @@ export class DomUiController {
     }
 
     if (!state.putting.active) {
-      return `
-        ${state.pointerLocked ? '<div class="crosshair" aria-hidden="true"></div>' : ''}
-        <div class="roam-hint">
-          ${
-            state.platform === 'desktop'
-              ? 'Drag to orbit • Scroll zoom • Press W to Walk or P to Putt'
-              : 'Drag to orbit • Pinch zoom • Tap ⛳ Putt above'
-          }
-        </div>
-      `;
+      return `${state.pointerLocked ? '<div class="crosshair" aria-hidden="true"></div>' : ''}`;
     }
 
     const waitingOnOtherTurn =
@@ -714,13 +868,11 @@ export class DomUiController {
         <span class="putt-hint">
           ${
             p.placingBall
-              ? 'Click anywhere on the green to drop your ball (B or Esc to cancel)'
+              ? 'Click anywhere on the green to drop your ball'
               : p.ballAtRest
                 ? p.armed
-                  ? 'Pull back & push mouse forward through the ball!'
-                  : onCourse
-                    ? 'Hold Left Click & push mouse forward • Right-Drag aim/tilt • Hold Tab scores • V overview'
-                    : 'Hold Left Click & push mouse forward • Right-Drag aim/tilt • B place ball • V overview'
+                  ? 'Pull back & push forward through the ball!'
+                  : 'Ready to putt'
                 : 'Ball rolling…'
           }
         </span>
@@ -731,7 +883,6 @@ export class DomUiController {
             : ''
         }
         <button class="chip-btn" data-action="align-cup">Aim Cup (R)</button>
-        <button class="chip-btn" data-action="toggle-aerial">Overview (V)</button>
       </div>
     `;
 
@@ -766,11 +917,15 @@ export class DomUiController {
     `;
 
     const followBall = state.settings.followBall;
+    const enableMotionSpot =
+      getTutorialStepView(state)?.spotlight === 'enable_motion_btn'
+        ? ' tutorial-spotlight'
+        : '';
     const mobileMotionControls = `
       <div class="magic-window-hud" data-key="magic-window-hud">
         ${
           p.motionPermission === 'unknown'
-            ? `<button class="primary-btn magic-perm-btn" data-action="enable-motion">Enable Phone Motion Sensors</button>`
+            ? `<button class="primary-btn magic-perm-btn${enableMotionSpot}" data-action="enable-motion">Enable Phone Motion Sensors</button>`
             : p.motionPermission === 'denied' || p.motionPermission === 'unsupported'
               ? `<div class="roam-hint">Motion sensors unavailable — switch to Touch Mode below.</div>`
               : p.magicAwayFromBall && !followBall && p.ballAtRest && !p.sunk
@@ -805,8 +960,13 @@ export class DomUiController {
     `;
   }
 
-  private renderTab(id: AppUiState['activeTab'], label: string, active: string): string {
-    return `<button class="tab-btn ${id === active ? 'active' : ''}" data-tab="${id}" role="tab" aria-selected="${id === active}">${escapeHtml(label)}</button>`;
+  private renderTab(
+    id: AppUiState['activeTab'],
+    label: string,
+    active: string,
+    spotlight = false
+  ): string {
+    return `<button class="tab-btn ${id === active ? 'active' : ''}${spotlight ? ' tutorial-spotlight' : ''}" data-tab="${id}" role="tab" aria-selected="${id === active}">${escapeHtml(label)}</button>`;
   }
 
   private renderTabBody(state: AppUiState): string {
@@ -882,6 +1042,10 @@ export class DomUiController {
             <strong>Practice Putting</strong>
             <span>Putt live into all 3 recessed cups right now!</span>
           </button>
+        </div>
+        <div class="row-between">
+          <span class="muted small">Need a quick walkthrough of controls &amp; modes?</span>
+          <button class="text-btn" data-action="tut-restart">🎓 Replay Tutorial</button>
         </div>
       </div>
     `;
@@ -1324,6 +1488,12 @@ export class DomUiController {
           <span>Mouse Look Sensitivity (${s.mouseLookSensitivity.toFixed(1)}x)</span>
           <input id="setting-mouse-look-sens" type="range" min="0.2" max="2.5" step="0.1" value="${s.mouseLookSensitivity}" />
         </label>
+
+        <div class="divider"></div>
+        <div class="row-between">
+          <span>Interactive Walkthrough</span>
+          <button class="secondary-btn" data-action="tut-restart">🎓 Replay Tutorial</button>
+        </div>
       </div>
     `;
   }
@@ -1559,6 +1729,13 @@ export class DomUiController {
       return;
     }
 
+    const tutMethodBtn = target.closest<HTMLElement>('[data-tut-method]');
+    if (tutMethodBtn?.dataset.tutMethod) {
+      const method = tutMethodBtn.dataset.tutMethod as TutorialPuttingMethod;
+      handlers.selectTutorialPuttingMethod?.(method);
+      return;
+    }
+
     const actionEl = target.closest<HTMLElement>('[data-action]');
     const action = actionEl?.dataset.action;
     if (!action) return;
@@ -1579,6 +1756,24 @@ export class DomUiController {
         return;
       case 'dismiss-banner':
         this.store.setStatusBanner(null);
+        return;
+      case 'dismiss-update-banner':
+        this.store.dismissAppUpdateBanner();
+        return;
+      case 'reload-app-update':
+        handlers.reloadAppForUpdate?.();
+        return;
+      case 'toggle-controls-guide':
+        this.store.toggleControlsGuide();
+        return;
+      case 'tut-next':
+        this.store.advanceTutorialStep();
+        return;
+      case 'tut-skip':
+        this.store.skipTutorial();
+        return;
+      case 'tut-restart':
+        this.store.restartTutorial();
         return;
       case 'toggle-menu':
         this.store.setMenuCollapsed(!state.menuCollapsed);

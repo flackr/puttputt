@@ -117,6 +117,7 @@ import { DomUiController } from './ui/dom-ui.ts';
 import { AppStore, DEFAULT_MATCH_HUD } from './ui/store.ts';
 import { ClubhouseVrBoard } from './ui/vr-panels.ts';
 import { VrScorecardPanel } from './ui/vr-scorecard.ts';
+import { VrTutorialPanel } from './ui/vr-tutorial-panel.ts';
 import { VrWristMenu } from './ui/vr-wrist-menu.ts';
 
 function detectPlatform(): PlatformKind {
@@ -125,15 +126,80 @@ function detectPlatform(): PlatformKind {
   return coarse ? 'mobile' : 'desktop';
 }
 
-function registerServiceWorker(): void {
+function registerServiceWorker(onUpdateAvailable: () => void): () => void {
   if (typeof navigator === 'undefined' || !('serviceWorker' in navigator)) {
-    return;
+    return () => {
+      if (typeof window !== 'undefined') window.location.reload();
+    };
   }
-  window.addEventListener('load', () => {
-    void navigator.serviceWorker.register('./sw.js').catch(() => {
-      // Service worker registration is optional in local HTTP dev
-    });
+  let registration: ServiceWorkerRegistration | null = null;
+  let reloadingForUpdate = false;
+  let lastUpdateCheckMs = Date.now();
+
+  navigator.serviceWorker.addEventListener('controllerchange', () => {
+    if (reloadingForUpdate) {
+      window.location.reload();
+    } else {
+      onUpdateAvailable();
+    }
   });
+
+  const watchInstalling = (worker: ServiceWorker | null): void => {
+    if (!worker) return;
+    worker.addEventListener('statechange', () => {
+      if (
+        worker.state === 'installed' &&
+        navigator.serviceWorker.controller
+      ) {
+        onUpdateAvailable();
+      }
+    });
+  };
+
+  const registerNow = (): void => {
+    void navigator.serviceWorker
+      .register('./sw.js')
+      .then((reg) => {
+        registration = reg;
+        if (reg.waiting && navigator.serviceWorker.controller) {
+          onUpdateAvailable();
+        }
+        watchInstalling(reg.installing);
+        reg.addEventListener('updatefound', () => {
+          watchInstalling(reg.installing);
+        });
+      })
+      .catch(() => {
+        // Service worker registration is optional in local HTTP dev
+      });
+  };
+
+  if (document.readyState === 'complete') {
+    registerNow();
+  } else {
+    window.addEventListener('load', registerNow, { once: true });
+  }
+
+  document.addEventListener('visibilitychange', () => {
+    if (document.visibilityState !== 'visible' || !registration) return;
+    const now = Date.now();
+    if (now - lastUpdateCheckMs < 5 * 60_000) return;
+    lastUpdateCheckMs = now;
+    void registration.update().catch(() => {});
+  });
+
+  return () => {
+    if (reloadingForUpdate) return;
+    reloadingForUpdate = true;
+    if (registration?.waiting) {
+      registration.waiting.postMessage({ type: 'SKIP_WAITING' });
+      window.setTimeout(() => {
+        window.location.reload();
+      }, 1500);
+    } else {
+      window.location.reload();
+    }
+  };
 }
 
 async function boot(): Promise<void> {
@@ -142,8 +208,6 @@ async function boot(): Promise<void> {
   if (!canvas || !uiRoot) {
     throw new Error('Missing #game-canvas or #ui-root elements');
   }
-
-  registerServiceWorker();
 
   const platform = detectPlatform();
   const initialSettings = loadSettings();
@@ -168,6 +232,10 @@ async function boot(): Promise<void> {
     platform,
     settings: initialSettings,
     pendingInviteCode: inviteCode,
+  });
+
+  const reloadAppForUpdate = registerServiceWorker(() => {
+    store.setAppUpdateAvailable(true);
   });
 
   // 1. Initialize Three.js + WebXR renderer, audio SFX, and ambient music/soundscape
@@ -648,8 +716,6 @@ async function boot(): Promise<void> {
       store.getHandlers().togglePlaceBallMode?.();
     } else if (e.code === 'Escape' && stNow.putting.placingBall) {
       store.getHandlers().togglePlaceBallMode?.();
-    } else if (e.code === 'KeyV') {
-      cameraRig.toggleAerialPreview();
     }
   });
   window.addEventListener('keyup', (e) => {
@@ -1486,6 +1552,7 @@ async function boot(): Promise<void> {
         sfx.playPutt(ev.speed);
         xrPutter.triggerImpactHaptic(ev.speed);
         mouseSwing.notifyBallStruck();
+        store.recordTutorialSignal('swing');
         touchSwing.notifyBallStruck();
         motionSwing.notifyBallStruck();
         store.updatePutting({
@@ -2171,6 +2238,12 @@ async function boot(): Promise<void> {
   sceneRenderer.scene.add(vrWristMenu.getLaserLine());
   sceneRenderer.scene.add(vrWristMenu.turnBannerGroup);
 
+  // Floating 3D VR Tutorial Panel (continues onboarding inside the headset)
+  const vrTutorialPanel = new VrTutorialPanel(store, xrControllers);
+  sceneRenderer.scene.add(vrTutorialPanel.group);
+  sceneRenderer.scene.add(vrTutorialPanel.getLaserLine());
+  sceneRenderer.scene.add(vrTutorialPanel.ballBeaconGroup);
+
   // Floating 3D VR Scorecard, Hole Summary & Course Complete Podium panel
   const vrScorecard = new VrScorecardPanel(store);
   vrScorecard.attachXrControllers(sceneRenderer.renderer);
@@ -2183,6 +2256,9 @@ async function boot(): Promise<void> {
     vrWristMenu.group,
     vrWristMenu.getLaserLine(),
     vrWristMenu.turnBannerGroup,
+    vrTutorialPanel.group,
+    vrTutorialPanel.getLaserLine(),
+    vrTutorialPanel.ballBeaconGroup,
     vrScorecard.group
   );
 
@@ -3875,14 +3951,17 @@ async function boot(): Promise<void> {
 
     nudgeAimYaw(deltaRad) {
       aimYawRad += deltaRad;
+      store.recordTutorialSignal('aim');
     },
 
     alignAimToCup() {
       alignAimToNearestCup();
+      store.recordTutorialSignal('aim');
     },
 
     toggleAerialPreview() {
       cameraRig.toggleAerialPreview();
+      store.recordTutorialSignal('overview');
     },
 
     async requestMotionSensors() {
@@ -4754,6 +4833,9 @@ async function boot(): Promise<void> {
       });
       syncPuttingDrivers(false);
       cameraRig.applyPreset(preset);
+      if (preset === 'island_overview') {
+        store.recordTutorialSignal('overview');
+      }
     },
 
     enterFreeWalk() {
@@ -4832,6 +4914,19 @@ async function boot(): Promise<void> {
 
     async refreshAudioDevices() {
       await refreshAudioDevices();
+    },
+
+    selectTutorialPuttingMethod(method) {
+      if (method === 'mobile_touch' || method === 'mobile_motion') {
+        store.getHandlers().updateSettings?.({
+          mobileSwingMode: method === 'mobile_motion' ? 'motion' : 'touch',
+        });
+      }
+      store.chooseTutorialPuttingMethod(method);
+    },
+
+    reloadAppForUpdate() {
+      reloadAppForUpdate();
     },
   });
 
@@ -4931,6 +5026,7 @@ async function boot(): Promise<void> {
   let prevTimeMs = performance.now();
   let lastArmedUi = false;
   let lastPeerSyncMs = 0;
+  let tutAimBaselineYaw: number | null = null;
 
   const sampleGround = (x: number, z: number, hintY: number): number =>
     samplePlayableSurfaceHeight(x, z, hintY, activeHole.staticTriangles);
@@ -5057,17 +5153,34 @@ async function boot(): Promise<void> {
       // and UI raycasts immediately suppress putter collisions & trigger hand-swaps!
       cameraRig.update(dt, currentState.settings);
       vrBoard.updateXrPointer(sceneRenderer.renderer);
-      vrWristMenu.update(sceneRenderer.renderer, sceneRenderer.camera, dt);
       vrScorecard.update(sceneRenderer.renderer, sceneRenderer.camera);
+      // Update VR Tutorial Panel BEFORE Floating VR Menu so it always stays in front and
+      // clickable even when the VR Menu pops up behind it!
+      vrTutorialPanel.update(
+        sceneRenderer.renderer,
+        sceneRenderer.camera,
+        localBall.position,
+        dt,
+        vrWristMenu.isMenuOpen(),
+        vrScorecard.isHovered()
+      );
+      vrWristMenu.update(
+        sceneRenderer.renderer,
+        sceneRenderer.camera,
+        dt,
+        vrTutorialPanel.isHovered()
+      );
 
       const uiBlockingTrigger =
         vrWristMenu.isPointerOverMenu() ||
         vrScorecard.isHovered() ||
-        vrBoard.isHovered();
+        vrBoard.isHovered() ||
+        vrTutorialPanel.isHovered();
       const suppressPuttCollision =
         vrWristMenu.isMenuOpen() ||
         vrScorecard.isHovered() ||
         vrBoard.isHovered() ||
+        vrTutorialPanel.isHovered() ||
         cameraRig.isXrLocomotionSuppressingPutt();
 
       const xrRes = xrPutter.update(
@@ -5094,6 +5207,7 @@ async function boot(): Promise<void> {
       if (xrRes.snapToBall) {
         snapVrRigToBallOrSpectate(xrRes.switchedHand ?? undefined);
         putterState.active = false;
+        store.recordTutorialSignal('vr_reset_ball');
       }
       if (
         xrRes.dropBallPosition &&
@@ -5120,7 +5234,11 @@ async function boot(): Promise<void> {
     ) {
       // Desktop Walk-Putting: W/S (and A/D) adjust angle at half speed; RMB drag adjusts angle;
       // Hold Q to peek up toward the hole; LMB swings left/right; free mouse-look when unarmed!
-      cameraRig.setWalkPuttLookUpHeld(puttKeys.has('KeyQ'));
+      const walkPeekHeld = puttKeys.has('KeyQ');
+      cameraRig.setWalkPuttLookUpHeld(walkPeekHeld);
+      if (walkPeekHeld) {
+        store.recordTutorialSignal('aim');
+      }
       const aimSpeed = 0.675;
       const handSign = currentState.settings.handedness === 'left' ? -1 : 1;
       if (puttKeys.has('KeyW') || puttKeys.has('ArrowUp')) {
@@ -5266,6 +5384,24 @@ async function boot(): Promise<void> {
     } else {
       putterState.active = false;
       putterState.visible = false;
+    }
+
+    // Auto-advance the Aim & Pan Overview tutorial steps on real camera/aim movement
+    if (
+      currentState.tutorial.active &&
+      currentState.tutorial.step === 'aiming'
+    ) {
+      if (tutAimBaselineYaw === null) {
+        tutAimBaselineYaw = aimYawRad;
+      } else if (Math.abs(aimYawRad - tutAimBaselineYaw) > 0.08) {
+        store.recordTutorialSignal('aim');
+        tutAimBaselineYaw = null;
+      }
+    } else {
+      tutAimBaselineYaw = null;
+    }
+    if (cameraRig.consumeOverviewInteraction()) {
+      store.recordTutorialSignal('pan_overview');
     }
 
     // 2. Test unified putter-ball impact & step deterministic 240 Hz local + remote simulations

@@ -58,6 +58,15 @@ import type { PolygonPresetId } from '../designer/shape-tools.ts';
 import type { MatchPhase } from '../game/match-controller.ts';
 import type { ScorecardRow } from '../game/scorecard.ts';
 import type { MotionPermissionState } from '../input/motion-input.ts';
+import {
+  createInitialTutorialState,
+  defaultPuttingMethodForPlatform,
+  getNextOnboardingStep,
+  saveTutorialProgress,
+  type TutorialActionSignal,
+  type TutorialPuttingMethod,
+  type TutorialState,
+} from './tutorial.ts';
 
 export interface PuttingHudState {
   active: boolean;
@@ -174,6 +183,9 @@ export interface AppUiState {
   designer: DesignerUiState;
   statusBanner: { kind: 'info' | 'error' | 'success'; text: string } | null;
   pendingInviteCode: string | null;
+  tutorial: TutorialState;
+  appUpdateAvailable: boolean;
+  appUpdateDismissed: boolean;
 }
 
 export interface UiActionHandlers {
@@ -326,6 +338,8 @@ export interface UiActionHandlers {
   playAgain(): Promise<void>;
   updateSettings(partial: Partial<UserSettings>): void;
   refreshAudioDevices(): Promise<void>;
+  selectTutorialPuttingMethod(method: TutorialPuttingMethod): void;
+  reloadAppForUpdate(): void;
 }
 
 const DEFAULT_VOICE_SNAPSHOT: SpatialVoiceSnapshot = {
@@ -463,13 +477,26 @@ export class AppStore {
       })),
     ];
 
+    const initialPlatform = initial.platform ?? 'desktop';
+    const initialSettings = initial.settings ?? { ...DEFAULT_SETTINGS };
+    const initialTutorial =
+      initial.tutorial ??
+      createInitialTutorialState(
+        initialPlatform,
+        initialSettings.mobileSwingMode,
+        storage
+      );
+
     this.state = {
       mode: 'clubhouse',
       activeTab: 'home',
       settingsSubTab: 'controls',
-      menuCollapsed: false,
+      menuCollapsed:
+        initial.menuCollapsed !== undefined
+          ? initial.menuCollapsed
+          : initialTutorial.active,
       pointerLocked: false,
-      platform: 'desktop',
+      platform: initialPlatform,
       xrSupported: false,
       inXr: false,
       fullscreenSupported: false,
@@ -484,7 +511,7 @@ export class AppStore {
       audioInputDevices: [],
       courses: mergedCourses,
       selectedSoloCourseId: mergedCourses[0].id,
-      settings: { ...DEFAULT_SETTINGS },
+      settings: initialSettings,
       putting: {
         active: false,
         strokes: 0,
@@ -509,6 +536,9 @@ export class AppStore {
       },
       statusBanner: null,
       pendingInviteCode: null,
+      tutorial: initialTutorial,
+      appUpdateAvailable: false,
+      appUpdateDismissed: false,
       ...initial,
     };
   }
@@ -550,6 +580,7 @@ export class AppStore {
 
   setMenuCollapsed(menuCollapsed: boolean): void {
     this.setState({ menuCollapsed });
+    this.evaluatePassiveTutorialAdvance();
   }
 
   setPointerLocked(pointerLocked: boolean): void {
@@ -561,11 +592,39 @@ export class AppStore {
   }
 
   setXrStatus(xrSupported: boolean, inXr: boolean): void {
+    const prevInXr = this.state.inXr;
     this.setState({
       xrSupported,
       inXr,
-      platform: inXr ? 'vr' : this.state.platform === 'vr' ? 'desktop' : this.state.platform,
+      platform: inXr
+        ? 'vr'
+        : this.state.platform === 'vr'
+          ? 'desktop'
+          : this.state.platform,
     });
+    if (inXr && !prevInXr) {
+      const cur = this.state.tutorial;
+      if (cur.active && cur.step && cur.step !== 'voice_chat') {
+        const nextStep =
+          cur.step === 'choose_method' ||
+          cur.step === 'enter_vr' ||
+          cur.step === 'enter_putting' ||
+          cur.step === 'aiming' ||
+          cur.step === 'swinging' ||
+          cur.step === 'hole_overview' ||
+          cur.step === 'pan_overview' ||
+          cur.step === 'solo' ||
+          cur.step === 'multiplayer' ||
+          cur.step === 'settings'
+            ? 'vr_swing'
+            : cur.step;
+        this.commitTutorial({
+          ...cur,
+          puttingMethod: 'vr_headset',
+          step: nextStep,
+        });
+      }
+    }
   }
 
   setFullscreenStatus(
@@ -622,6 +681,7 @@ export class AppStore {
         players: [],
       },
     });
+    this.triggerMultiplayerVoiceTipIfNeeded();
   }
 
   applyRoomSnapshot(snapshot: SyncedRoomSnapshot): void {
@@ -652,6 +712,13 @@ export class AppStore {
 
   setVoiceSnapshot(voice: SpatialVoiceSnapshot): void {
     this.setState({ voice });
+    if (
+      voice.connected &&
+      this.state.tutorial.active &&
+      this.state.tutorial.step === 'voice_chat'
+    ) {
+      this.advanceTutorialStep();
+    }
   }
 
   setSettingsSubTab(settingsSubTab: SettingsSubTab): void {
@@ -681,6 +748,206 @@ export class AppStore {
     this.setState({
       putting: { ...this.state.putting, ...partial },
     });
+    this.evaluatePassiveTutorialAdvance();
+  }
+
+  private commitTutorial(next: TutorialState): void {
+    saveTutorialProgress(next, this.storage);
+    this.setState({ tutorial: next });
+  }
+
+  chooseTutorialPuttingMethod(method: TutorialPuttingMethod): void {
+    const cur = this.state.tutorial;
+    let nextStep = cur.step;
+    if (cur.active && cur.step === 'choose_method') {
+      if (method === 'vr_headset') {
+        nextStep = this.state.inXr ? 'vr_swing' : 'enter_vr';
+      } else {
+        nextStep = 'enter_putting';
+      }
+    }
+    this.commitTutorial({
+      ...cur,
+      puttingMethod: method,
+      step: nextStep,
+    });
+    this.evaluatePassiveTutorialAdvance();
+  }
+
+  advanceTutorialStep(): void {
+    const cur = this.state.tutorial;
+    if (!cur.active || !cur.step) return;
+    if (cur.step === 'voice_chat') {
+      this.commitTutorial({
+        ...cur,
+        active: false,
+        step: null,
+        voiceTipSeen: true,
+      });
+      return;
+    }
+    const next = getNextOnboardingStep(cur.step, cur.puttingMethod);
+    if (!next) {
+      this.commitTutorial({
+        ...cur,
+        active: false,
+        step: null,
+        completed: true,
+      });
+      // If the player is already in a multiplayer room and hasn't seen the voice tip yet, show it now
+      if (this.state.activeRoom) {
+        this.triggerMultiplayerVoiceTipIfNeeded();
+      }
+      return;
+    }
+    this.commitTutorial({
+      ...cur,
+      active: true,
+      step: next,
+      controlsGuideOpenedInStep:
+        next === 'controls_guide' ? !cur.controlsGuideCollapsed : false,
+    });
+    this.evaluatePassiveTutorialAdvance();
+  }
+
+  skipTutorial(): void {
+    const cur = this.state.tutorial;
+    this.commitTutorial({
+      ...cur,
+      active: false,
+      step: null,
+      completed: true,
+      skipped: true,
+      voiceTipSeen: true,
+    });
+  }
+
+  restartTutorial(): void {
+    const cur = this.state.tutorial;
+    const inXr = this.state.inXr;
+    const method = inXr
+      ? 'vr_headset'
+      : defaultPuttingMethodForPlatform(
+          this.state.platform,
+          this.state.settings.mobileSwingMode
+        );
+    this.setState({ menuCollapsed: true });
+    this.commitTutorial({
+      ...cur,
+      active: true,
+      step: inXr ? 'vr_swing' : 'choose_method',
+      puttingMethod: method,
+      completed: false,
+      skipped: false,
+      voiceTipSeen: false,
+    });
+  }
+
+  recordTutorialSignal(signal: TutorialActionSignal): void {
+    const cur = this.state.tutorial;
+    if (!cur.active || !cur.step) return;
+    if (signal === 'aim' && cur.step === 'aiming') {
+      this.advanceTutorialStep();
+    } else if (
+      signal === 'swing' &&
+      (cur.step === 'swinging' || cur.step === 'vr_swing')
+    ) {
+      this.advanceTutorialStep();
+    } else if (signal === 'overview' && cur.step === 'hole_overview') {
+      this.advanceTutorialStep();
+    } else if (signal === 'pan_overview' && cur.step === 'pan_overview') {
+      this.advanceTutorialStep();
+    } else if (signal === 'vr_reset_ball' && cur.step === 'vr_reset_ball') {
+      this.advanceTutorialStep();
+    } else if (signal === 'vr_menu_open' && cur.step === 'vr_menu_button') {
+      this.advanceTutorialStep();
+    } else if (signal === 'vr_menu_close' && cur.step === 'vr_close_menu') {
+      this.advanceTutorialStep();
+    }
+  }
+
+  triggerMultiplayerVoiceTipIfNeeded(): void {
+    const cur = this.state.tutorial;
+    if (
+      cur.skipped ||
+      cur.voiceTipSeen ||
+      cur.active ||
+      this.state.voice.connected
+    ) {
+      return;
+    }
+    this.commitTutorial({
+      ...cur,
+      active: true,
+      step: 'voice_chat',
+    });
+  }
+
+  toggleControlsGuide(): void {
+    const cur = this.state.tutorial;
+    const nextCollapsed = !cur.controlsGuideCollapsed;
+    if (cur.active && cur.step === 'controls_guide') {
+      if (!nextCollapsed) {
+        this.commitTutorial({
+          ...cur,
+          controlsGuideCollapsed: false,
+          controlsGuideOpenedInStep: true,
+        });
+        return;
+      }
+      if (cur.controlsGuideOpenedInStep) {
+        this.commitTutorial({
+          ...cur,
+          controlsGuideCollapsed: true,
+          controlsGuideOpenedInStep: false,
+        });
+        this.advanceTutorialStep();
+        return;
+      }
+    }
+    this.commitTutorial({
+      ...cur,
+      controlsGuideCollapsed: nextCollapsed,
+    });
+  }
+
+  setAppUpdateAvailable(available: boolean): void {
+    if (this.state.appUpdateAvailable === available) return;
+    this.setState({
+      appUpdateAvailable: available,
+      appUpdateDismissed: available ? false : this.state.appUpdateDismissed,
+    });
+  }
+
+  dismissAppUpdateBanner(): void {
+    if (this.state.appUpdateDismissed) return;
+    this.setState({ appUpdateDismissed: true });
+  }
+
+  private evaluatePassiveTutorialAdvance(): void {
+    const cur = this.state.tutorial;
+    if (!cur.active || cur.step !== 'enter_putting') return;
+    const p = this.state.putting;
+    if (cur.puttingMethod === 'desktop_walk') {
+      if (p.walkMode && p.walkPutting) {
+        this.advanceTutorialStep();
+      }
+      return;
+    }
+    if (cur.puttingMethod === 'mobile_motion') {
+      if (
+        p.active &&
+        !p.walkMode &&
+        this.state.menuCollapsed &&
+        p.motionPermission === 'granted'
+      ) {
+        this.advanceTutorialStep();
+      }
+      return;
+    }
+    if (p.active && !p.walkMode && this.state.menuCollapsed) {
+      this.advanceTutorialStep();
+    }
   }
 
   updateMatch(partial: Partial<MatchHudState>): void {

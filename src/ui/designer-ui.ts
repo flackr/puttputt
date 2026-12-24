@@ -1919,14 +1919,6 @@ export function renderDesignerStudioHtml(
       <div class="divider"></div>
       ${qualityBadge}
     </aside>
-
-    <div class="roam-hint des-hint" data-key="des-hint">
-      ${
-        snap.tool === 'pick_anchor'
-          ? '📌 Click any track, shape, ground, or handle in 3D to set as Anchor Parent • Press Esc to cancel'
-          : 'Left-click: Place / Select & Drag • Right-drag: Orbit • Scroll: Zoom • WASD: Pan • Q/E: Rotate • 📍 Drop Ball to Playtest'
-      }
-    </div>
   `;
 }
 

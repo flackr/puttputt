@@ -440,6 +440,9 @@ export class CameraRigController {
   private readonly spectateTarget = new THREE.Vector3();
 
   private isPointerDragging = false;
+  private isOrbitPanning = false;
+  private overviewDragAccumPx = 0;
+  private overviewInteracted = false;
   private designerOrbitMode = false;
   private mouseLookSensitivity = 1.0;
   private lastPointerX = 0;
@@ -600,6 +603,12 @@ export class CameraRigController {
 
   getMode(): DesktopCameraMode {
     return this.mode;
+  }
+
+  consumeOverviewInteraction(): boolean {
+    if (!this.overviewInteracted) return false;
+    this.overviewInteracted = false;
+    return true;
   }
 
   /**
@@ -1594,7 +1603,7 @@ export class CameraRigController {
       this.lastPointerY = e.clientY;
       return;
     }
-    if (e.button !== 0 && e.button !== 2) return;
+    if (e.button !== 0 && e.button !== 1 && e.button !== 2) return;
 
     // In free_walk mode, clicking the canvas locks the mouse immediately for mouse-look
     if (this.mode === 'free_walk' && this.walkPutting) {
@@ -1610,6 +1619,13 @@ export class CameraRigController {
 
     if (!this.pointerLocked) {
       this.isPointerDragging = true;
+      // Right-click & drag always orbits everywhere; on desktop mouse in Hole/Island Overview,
+      // left-click & drag (or middle-drag) pans across the course, while touch drag orbits.
+      this.isOrbitPanning =
+        this.mode === 'orbit' &&
+        e.pointerType !== 'touch' &&
+        (e.button === 0 || e.button === 1);
+      this.overviewDragAccumPx = 0;
       this.lastPointerX = e.clientX;
       this.lastPointerY = e.clientY;
     }
@@ -1708,15 +1724,36 @@ export class CameraRigController {
       return;
     }
 
-    this.desiredYaw -= dx * 0.0055 * this.mouseLookSensitivity;
-    this.desiredPitch = Math.max(
-      0.08,
-      Math.min(1.32, this.desiredPitch + dy * 0.0045 * this.mouseLookSensitivity)
-    );
+    if (this.isOrbitPanning && !this.designerOrbitMode) {
+      // Left-click & drag (or middle-drag) in Hole Overview pans smoothly across the course!
+      const panScale = 0.0022 * this.desiredDistance;
+      const cosY = Math.cos(this.desiredYaw);
+      const sinY = Math.sin(this.desiredYaw);
+      this.desiredTarget.x += (-dx * cosY - dy * sinY) * panScale;
+      this.desiredTarget.z += (dx * sinY - dy * cosY) * panScale;
+      this.clampToIslandWalkable(this.desiredTarget);
+    } else {
+      this.desiredYaw -= dx * 0.0055 * this.mouseLookSensitivity;
+      this.desiredPitch = Math.max(
+        0.08,
+        Math.min(
+          1.32,
+          this.desiredPitch + dy * 0.0045 * this.mouseLookSensitivity
+        )
+      );
+    }
+
+    if (!this.designerOrbitMode && this.mode === 'orbit') {
+      this.overviewDragAccumPx += Math.hypot(dx, dy);
+      if (this.overviewDragAccumPx >= 18) {
+        this.overviewInteracted = true;
+      }
+    }
   };
 
   private readonly onPointerUp = (): void => {
     this.isPointerDragging = false;
+    this.isOrbitPanning = false;
     this.spectateDragging = false;
   };
 

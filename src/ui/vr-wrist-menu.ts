@@ -99,6 +99,7 @@ export class VrWristMenu {
   private readonly unsubscribe: () => void;
 
   private menuOpen = false;
+  private prevMenuOpen = false;
   private menuPage: FloatingMenuPage = 'main';
   private settingsSubtab: 'controls' | 'audio' = 'controls';
   private playersPageOffset = 0;
@@ -247,8 +248,25 @@ export class VrWristMenu {
     return this.menuOpen;
   }
 
+  closeMenu(): void {
+    this.menuOpen = false;
+    this.floatingMenuGroup.visible = false;
+    this.laserLine.visible = false;
+    this.pointerOverMenu = false;
+    this.hoveredButtonId = null;
+    this.prevSelectPressed = false;
+  }
+
   isPointerOverMenu(): boolean {
     return this.menuOpen && this.pointerOverMenu;
+  }
+
+  private syncMenuOpenTutorialSignal(): void {
+    if (this.menuOpen === this.prevMenuOpen) return;
+    this.prevMenuOpen = this.menuOpen;
+    this.store.recordTutorialSignal(
+      this.menuOpen ? 'vr_menu_open' : 'vr_menu_close'
+    );
   }
 
   private drawTurnBanner(text: string, accent: string): void {
@@ -308,7 +326,8 @@ export class VrWristMenu {
   update(
     renderer: THREE.WebGLRenderer,
     camera: THREE.PerspectiveCamera,
-    dt = 0.016
+    dt = 0.016,
+    suppressInteraction = false
   ): void {
     const session = renderer.xr.getSession();
     if (!renderer.xr.isPresenting || !session) {
@@ -318,6 +337,7 @@ export class VrWristMenu {
       this.turnBannerGroup.visible = false;
       this.turnBannerRemainingSec = 0;
       this.menuOpen = false;
+      this.prevMenuOpen = false;
       this.pointerOverMenu = false;
       this.prevSecondaryPressed = false;
       this.prevSelectPressed = false;
@@ -370,6 +390,7 @@ export class VrWristMenu {
     }
     this.prevSecondaryPressed = secondaryNow;
     this.floatingMenuGroup.visible = this.menuOpen;
+    this.syncMenuOpenTutorialSignal();
 
     // 3. Non-interactive Off-Hand Wrist Scorecard (visible when looking at off-hand wrist)
     if (offTracked) {
@@ -398,7 +419,7 @@ export class VrWristMenu {
     }
 
     // 4. Interactive raycast onto the Floating VR Menu (works with single or dual controllers!)
-    if (!this.menuOpen) {
+    if (!this.menuOpen || suppressInteraction) {
       this.laserLine.visible = false;
       this.pointerOverMenu = false;
       this.prevSelectPressed = false;
@@ -465,6 +486,8 @@ export class VrWristMenu {
     if (hitBtn && activeTriggerNow && !this.prevSelectPressed) {
       this.prevSelectPressed = true;
       hitBtn.onClick();
+      this.floatingMenuGroup.visible = this.menuOpen;
+      this.syncMenuOpenTutorialSignal();
       this.redrawFloatingMenu(this.store.getState());
       return;
     }
@@ -1316,6 +1339,20 @@ export class VrWristMenu {
           h.updateSettings?.({
             walkSpeed: Math.min(4.5, Number((s.walkSpeed + 0.3).toFixed(1))),
           }),
+      },
+      {
+        id: 's-replay-tut',
+        label: '🎓 Replay VR Tutorial',
+        x: 26,
+        y: 508,
+        w: 716,
+        h: 64,
+        accent: '#38bdf8',
+        onClick: () => {
+          this.menuOpen = false;
+          this.floatingMenuGroup.visible = false;
+          this.store.restartTutorial();
+        },
       },
     ];
   }

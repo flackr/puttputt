@@ -8,9 +8,38 @@ import type {
 } from '../core/types.ts';
 import {
   resolveSlidingGateSpec,
+  type MotionPath,
   type ObstacleInstance,
 } from '../course/schema.ts';
 import { applyCameraOcclusionFade } from '../scene/camera-occlusion.ts';
+import {
+  evaluateMotionPoseAt,
+  writePoseMatrix,
+  type EvaluatedMotionPose,
+} from './motion-path.ts';
+
+export interface AnimatedMotionAssemblySpec {
+  ownerId: string;
+  motion: MotionPath;
+  /** Local-space triangles (already inverse-transformed by the owner's base pose) */
+  localTriangles: PhysicsTriangle[];
+}
+
+export interface AnimatedMotionAssemblyVisual {
+  ownerId: string;
+  motion: MotionPath;
+  /** Local-space Three.js Group containing batched meshes & props of the assembly */
+  visualPivot: THREE.Group;
+  disposables: Array<{ dispose(): void }>;
+}
+
+interface MotionPhysicsEntry {
+  ownerId: string;
+  motion: MotionPath;
+  localTriangles: PhysicsTriangle[];
+  worldTriangles: PhysicsTriangle[];
+  surfaceMotion: DynamicSurfaceMotion;
+}
 
 interface BoxPart {
   // Local half-extents of dynamic collider box
@@ -152,6 +181,9 @@ function createBoxPart(
 export class MovingObstaclePhysics {
   readonly dynamicTriangles: PhysicsTriangle[] = [];
   private readonly entries: PhysicsObstacleEntry[] = [];
+  private readonly motionEntries: MotionPhysicsEntry[] = [];
+  private previewOverrides: ReadonlyMap<string, EvaluatedMotionPose> | null =
+    null;
 
   private readonly scratchCorners: THREE.Vector3[] = Array.from(
     { length: 4 },
@@ -161,8 +193,22 @@ export class MovingObstaclePhysics {
   private readonly scratchAC = new THREE.Vector3();
   private readonly scratchN = new THREE.Vector3();
   private readonly scratchPivot = new THREE.Vector3();
+  private readonly scratchPose: EvaluatedMotionPose = {
+    position: [0, 0, 0],
+    rotation: [0, 0, 0],
+    scale: [1, 1, 1],
+  };
+  private readonly scratchPoseNext: EvaluatedMotionPose = {
+    position: [0, 0, 0],
+    rotation: [0, 0, 0],
+    scale: [1, 1, 1],
+  };
+  private readonly scratchMatElems = new Float64Array(16);
 
-  constructor(obstacles: readonly ObstacleInstance[]) {
+  constructor(
+    obstacles: readonly ObstacleInstance[],
+    motionAssemblies: readonly AnimatedMotionAssemblySpec[] = []
+  ) {
     for (const obs of obstacles) {
       if (
         obs.kind !== 'rotating_windmill' &&
@@ -276,15 +322,60 @@ export class MovingObstaclePhysics {
       });
     }
 
+    for (const spec of motionAssemblies) {
+      const surfaceMotion: DynamicSurfaceMotion = {
+        pivot: [0, 0, 0],
+        linearVel: [0, 0, 0],
+        angularVel: [0, 0, 0],
+      };
+      const worldTriangles: PhysicsTriangle[] = [];
+      for (const lt of spec.localTriangles) {
+        const wt: PhysicsTriangle = {
+          a: [lt.a[0], lt.a[1], lt.a[2]],
+          b: [lt.b[0], lt.b[1], lt.b[2]],
+          c: [lt.c[0], lt.c[1], lt.c[2]],
+          normal: [lt.normal[0], lt.normal[1], lt.normal[2]],
+          material: lt.material,
+          ...(lt.smoothSeam ? { smoothSeam: true } : {}),
+          ...(lt.nonWalkable ? { nonWalkable: true } : {}),
+          ...(lt.walkableBase ? { walkableBase: true } : {}),
+          ...(lt.offCourse ? { offCourse: true } : {}),
+          ...(lt.customColor ? { customColor: lt.customColor } : {}),
+          ...(lt.customRestitution !== undefined
+            ? { customRestitution: lt.customRestitution }
+            : {}),
+          ...(lt.customFriction !== undefined
+            ? { customFriction: lt.customFriction }
+            : {}),
+          motion: surfaceMotion,
+        };
+        worldTriangles.push(wt);
+        this.dynamicTriangles.push(wt);
+      }
+      this.motionEntries.push({
+        ownerId: spec.ownerId,
+        motion: spec.motion,
+        localTriangles: spec.localTriangles,
+        worldTriangles,
+        surfaceMotion,
+      });
+    }
+
     this.update(0);
   }
 
+  setPreviewOverrides(
+    overrides: ReadonlyMap<string, EvaluatedMotionPose> | null
+  ): void {
+    this.previewOverrides = overrides;
+  }
+
   hasObstacles(): boolean {
-    return this.entries.length > 0;
+    return this.entries.length > 0 || this.motionEntries.length > 0;
   }
 
   update(elapsedSec: number): void {
-    if (this.entries.length === 0) return;
+    if (this.entries.length === 0 && this.motionEntries.length === 0) return;
 
     for (let eIdx = 0; eIdx < this.entries.length; eIdx++) {
       const entry = this.entries[eIdx];
@@ -427,6 +518,122 @@ export class MovingObstaclePhysics {
         }
       }
     }
+
+    // Update keyframe motion-path assemblies in-place (zero heap allocations!)
+    const m = this.scratchMatElems;
+    const VEL_DT = 0.002;
+    const DEG2RAD = Math.PI / 180;
+    for (let i = 0; i < this.motionEntries.length; i++) {
+      const me = this.motionEntries[i];
+      const override = this.previewOverrides?.get(me.ownerId);
+      if (override) {
+        this.scratchPose.position[0] = override.position[0];
+        this.scratchPose.position[1] = override.position[1];
+        this.scratchPose.position[2] = override.position[2];
+        this.scratchPose.rotation[0] = override.rotation[0];
+        this.scratchPose.rotation[1] = override.rotation[1];
+        this.scratchPose.rotation[2] = override.rotation[2];
+        this.scratchPose.scale[0] = override.scale[0];
+        this.scratchPose.scale[1] = override.scale[1];
+        this.scratchPose.scale[2] = override.scale[2];
+        me.surfaceMotion.linearVel[0] = 0;
+        me.surfaceMotion.linearVel[1] = 0;
+        me.surfaceMotion.linearVel[2] = 0;
+        me.surfaceMotion.angularVel[0] = 0;
+        me.surfaceMotion.angularVel[1] = 0;
+        me.surfaceMotion.angularVel[2] = 0;
+      } else {
+        evaluateMotionPoseAt(me.motion, elapsedSec, this.scratchPose);
+        evaluateMotionPoseAt(
+          me.motion,
+          elapsedSec + VEL_DT,
+          this.scratchPoseNext
+        );
+        const vx =
+          (this.scratchPoseNext.position[0] - this.scratchPose.position[0]) /
+          VEL_DT;
+        const vy =
+          (this.scratchPoseNext.position[1] - this.scratchPose.position[1]) /
+          VEL_DT;
+        const vz =
+          (this.scratchPoseNext.position[2] - this.scratchPose.position[2]) /
+          VEL_DT;
+        const vMagSq = vx * vx + vy * vy + vz * vz;
+        if (vMagSq <= 35 * 35) {
+          me.surfaceMotion.linearVel[0] = vx;
+          me.surfaceMotion.linearVel[1] = vy;
+          me.surfaceMotion.linearVel[2] = vz;
+        } else {
+          me.surfaceMotion.linearVel[0] = 0;
+          me.surfaceMotion.linearVel[1] = 0;
+          me.surfaceMotion.linearVel[2] = 0;
+        }
+        const ax =
+          ((this.scratchPoseNext.rotation[1] - this.scratchPose.rotation[1]) *
+            DEG2RAD) /
+          VEL_DT;
+        const ay =
+          ((this.scratchPoseNext.rotation[0] - this.scratchPose.rotation[0]) *
+            DEG2RAD) /
+          VEL_DT;
+        const az =
+          ((this.scratchPoseNext.rotation[2] - this.scratchPose.rotation[2]) *
+            DEG2RAD) /
+          VEL_DT;
+        const aMagSq = ax * ax + ay * ay + az * az;
+        if (aMagSq <= 40 * 40) {
+          me.surfaceMotion.angularVel[0] = ax;
+          me.surfaceMotion.angularVel[1] = ay;
+          me.surfaceMotion.angularVel[2] = az;
+        } else {
+          me.surfaceMotion.angularVel[0] = 0;
+          me.surfaceMotion.angularVel[1] = 0;
+          me.surfaceMotion.angularVel[2] = 0;
+        }
+      }
+      me.surfaceMotion.pivot[0] = this.scratchPose.position[0];
+      me.surfaceMotion.pivot[1] = this.scratchPose.position[1];
+      me.surfaceMotion.pivot[2] = this.scratchPose.position[2];
+
+      writePoseMatrix(this.scratchPose, m);
+      const localTris = me.localTriangles;
+      const worldTris = me.worldTriangles;
+      for (let tIdx = 0; tIdx < localTris.length; tIdx++) {
+        const lt = localTris[tIdx];
+        const wt = worldTris[tIdx];
+        const ax = lt.a[0], ay = lt.a[1], az = lt.a[2];
+        const bx = lt.b[0], by = lt.b[1], bz = lt.b[2];
+        const cx = lt.c[0], cy = lt.c[1], cz = lt.c[2];
+
+        const wax = m[0] * ax + m[4] * ay + m[8] * az + m[12];
+        const way = m[1] * ax + m[5] * ay + m[9] * az + m[13];
+        const waz = m[2] * ax + m[6] * ay + m[10] * az + m[14];
+
+        const wbx = m[0] * bx + m[4] * by + m[8] * bz + m[12];
+        const wby = m[1] * bx + m[5] * by + m[9] * bz + m[13];
+        const wbz = m[2] * bx + m[6] * by + m[10] * bz + m[14];
+
+        const wcx = m[0] * cx + m[4] * cy + m[8] * cz + m[12];
+        const wcy = m[1] * cx + m[5] * cy + m[9] * cz + m[13];
+        const wcz = m[2] * cx + m[6] * cy + m[10] * cz + m[14];
+
+        wt.a[0] = wax; wt.a[1] = way; wt.a[2] = waz;
+        wt.b[0] = wbx; wt.b[1] = wby; wt.b[2] = wbz;
+        wt.c[0] = wcx; wt.c[1] = wcy; wt.c[2] = wcz;
+
+        const abx = wbx - wax, aby = wby - way, abz = wbz - waz;
+        const acx = wcx - wax, acy = wcy - way, acz = wcz - waz;
+        const nx = aby * acz - abz * acy;
+        const ny = abz * acx - abx * acz;
+        const nz = abx * acy - aby * acx;
+        const nLen = Math.sqrt(nx * nx + ny * ny + nz * nz);
+        if (nLen > 1e-8) {
+          wt.normal[0] = nx / nLen;
+          wt.normal[1] = ny / nLen;
+          wt.normal[2] = nz / nLen;
+        }
+      }
+    }
   }
 }
 
@@ -442,13 +649,27 @@ export class MovingObstacleController {
   readonly physics: MovingObstaclePhysics;
   readonly dynamicTriangles: PhysicsTriangle[];
   private readonly obstacles: readonly ObstacleInstance[];
+  private readonly motionAssemblies: readonly AnimatedMotionAssemblySpec[];
+  private readonly motionVisuals: AnimatedMotionAssemblyVisual[] = [];
   private readonly entries: AnimatedObstacleVisualEntry[] = [];
   private readonly disposables: Array<{ dispose(): void }> = [];
+  private previewOverrides: ReadonlyMap<string, EvaluatedMotionPose> | null =
+    null;
+  private readonly scratchVisPose: EvaluatedMotionPose = {
+    position: [0, 0, 0],
+    rotation: [0, 0, 0],
+    scale: [1, 1, 1],
+  };
 
-  constructor(obstacles: readonly ObstacleInstance[]) {
+  constructor(
+    obstacles: readonly ObstacleInstance[],
+    motionAssemblies: readonly AnimatedMotionAssemblySpec[] = [],
+    motionVisuals: readonly AnimatedMotionAssemblyVisual[] = []
+  ) {
     this.group.name = 'moving-obstacles';
     this.obstacles = obstacles;
-    this.physics = new MovingObstaclePhysics(obstacles);
+    this.motionAssemblies = motionAssemblies;
+    this.physics = new MovingObstaclePhysics(obstacles, motionAssemblies);
     this.dynamicTriangles = this.physics.dynamicTriangles;
 
     const woodMat = applyCameraOcclusionFade(
@@ -642,12 +863,29 @@ export class MovingObstacleController {
       });
     }
 
+    for (const mv of motionVisuals) {
+      mv.visualPivot.rotation.order = 'YXZ';
+      this.group.add(mv.visualPivot);
+      this.motionVisuals.push(mv);
+      for (const d of mv.disposables) {
+        this.disposables.push(d);
+      }
+    }
+
     // Initialize world matrices & triangles at t = 0
     this.update(0);
   }
 
   hasObstacles(): boolean {
-    return this.entries.length > 0;
+    return this.entries.length > 0 || this.motionVisuals.length > 0;
+  }
+
+  setPreviewOverrides(
+    overrides: ReadonlyMap<string, EvaluatedMotionPose> | null
+  ): void {
+    this.previewOverrides = overrides;
+    this.physics.setPreviewOverrides(overrides);
+    this.update(0);
   }
 
   /**
@@ -655,14 +893,14 @@ export class MovingObstacleController {
    * geometry & timing for independent Simultaneous-mode remote putt simulations.
    */
   createPhysicsSampler(): MovingObstaclePhysics {
-    return new MovingObstaclePhysics(this.obstacles);
+    return new MovingObstaclePhysics(this.obstacles, this.motionAssemblies);
   }
 
   /**
    * Deterministic transform & dynamic collider update from synchronized match time.
    */
   update(elapsedSec: number): void {
-    if (this.entries.length === 0) return;
+    if (this.entries.length === 0 && this.motionVisuals.length === 0) return;
 
     this.physics.update(elapsedSec);
 
@@ -679,6 +917,41 @@ export class MovingObstacleController {
       } else if (entry.kind === 'rotating_sweeper') {
         entry.movingPivot.rotation.y = phase;
       }
+    }
+
+    const DEG2RAD = Math.PI / 180;
+    for (let i = 0; i < this.motionVisuals.length; i++) {
+      const mv = this.motionVisuals[i];
+      const override = this.previewOverrides?.get(mv.ownerId);
+      if (override) {
+        this.scratchVisPose.position[0] = override.position[0];
+        this.scratchVisPose.position[1] = override.position[1];
+        this.scratchVisPose.position[2] = override.position[2];
+        this.scratchVisPose.rotation[0] = override.rotation[0];
+        this.scratchVisPose.rotation[1] = override.rotation[1];
+        this.scratchVisPose.rotation[2] = override.rotation[2];
+        this.scratchVisPose.scale[0] = override.scale[0];
+        this.scratchVisPose.scale[1] = override.scale[1];
+        this.scratchVisPose.scale[2] = override.scale[2];
+      } else {
+        evaluateMotionPoseAt(mv.motion, elapsedSec, this.scratchVisPose);
+      }
+      mv.visualPivot.position.set(
+        this.scratchVisPose.position[0],
+        this.scratchVisPose.position[1],
+        this.scratchVisPose.position[2]
+      );
+      mv.visualPivot.rotation.set(
+        this.scratchVisPose.rotation[1] * DEG2RAD,
+        this.scratchVisPose.rotation[0] * DEG2RAD,
+        this.scratchVisPose.rotation[2] * DEG2RAD,
+        'YXZ'
+      );
+      mv.visualPivot.scale.set(
+        this.scratchVisPose.scale[0],
+        this.scratchVisPose.scale[1],
+        this.scratchVisPose.scale[2]
+      );
     }
   }
 

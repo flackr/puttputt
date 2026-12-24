@@ -235,6 +235,17 @@ export interface UiActionHandlers {
   designerCopySelection(): void;
   designerCopyHole(): void;
   designerPaste(): void;
+  designerAddMotionPath(): void;
+  designerRemoveMotionPath(): void;
+  designerUpdateMotionSettings(
+    ownerId: string,
+    patch: { enabled?: boolean; alternate?: boolean; phaseSec?: number }
+  ): void;
+  designerAddMotionKeyframe(ownerId: string, afterIndex?: number): void;
+  designerRemoveMotionKeyframe(ownerId: string, index: number): void;
+  designerSelectMotionKeyframe(ownerId: string, index: number): void;
+  designerSelectMotionOwner(ownerId: string): void;
+  designerToggleMotionPreview(): void;
   designerSetSculptBrush(
     deltaY: number,
     radius: number,

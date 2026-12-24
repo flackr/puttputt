@@ -12,7 +12,16 @@ import type {
   Transform3D,
   Vec3Tuple,
 } from '../core/types.ts';
-import { MovingObstacleController } from '../physics/moving-obstacles.ts';
+import {
+  hasActiveMotionPath,
+  writePoseMatrix,
+  type EvaluatedMotionPose,
+} from '../physics/motion-path.ts';
+import {
+  MovingObstacleController,
+  type AnimatedMotionAssemblySpec,
+  type AnimatedMotionAssemblyVisual,
+} from '../physics/moving-obstacles.ts';
 import { applyCameraOcclusionFade } from '../scene/camera-occlusion.ts';
 import { createMaterialLibrary, type MaterialLibrary } from '../scene/materials.ts';
 import { buildPropObject } from '../scene/props.ts';
@@ -63,6 +72,7 @@ import {
   type CupDefinition,
   type ElevationNode,
   type HoleDefinition,
+  type MotionPath,
   type ObstacleInstance,
   type PolygonSurface,
   type PropKind,
@@ -2332,16 +2342,413 @@ function cutTubePortalsFromSkirts(
   return current;
 }
 
+interface CompiledMotionRootInfo {
+  id: string;
+  motion: MotionPath;
+  basePose: EvaluatedMotionPose;
+  memberIds: Set<string>;
+}
+
+/**
+ * Finds all active keyframe motion-path roots in a hole (solids, groups, pieces,
+ * splines, polygons, obstacles, props, bumpers) and recursively collects all
+ * descendant group members AND anchored children (`anchorId`) that move with them.
+ */
+function collectHoleMotionRoots(hole: HoleDefinition): {
+  motionRoots: CompiledMotionRootInfo[];
+  animatedIds: Set<string>;
+} {
+  const candidates: Array<{
+    id: string;
+    motion: MotionPath;
+    basePose: EvaluatedMotionPose;
+  }> = [];
+
+  for (const g of hole.groups ?? []) {
+    if (hasActiveMotionPath(g.motion)) {
+      candidates.push({
+        id: g.id,
+        motion: g.motion,
+        basePose: {
+          position: [...g.position],
+          rotation: [g.yawDeg ?? 0, g.pitchDeg ?? 0, g.rollDeg ?? 0],
+          scale: [1, 1, 1],
+        },
+      });
+    }
+  }
+  for (const s of hole.solids ?? []) {
+    if (hasActiveMotionPath(s.motion)) {
+      candidates.push({
+        id: s.id,
+        motion: s.motion,
+        basePose: {
+          position: [...s.position],
+          rotation: [s.yawDeg ?? 0, s.pitchDeg ?? 0, s.rollDeg ?? 0],
+          scale: [1, 1, 1],
+        },
+      });
+    }
+  }
+  for (const p of hole.pieces) {
+    if (hasActiveMotionPath(p.motion)) {
+      candidates.push({
+        id: p.id,
+        motion: p.motion,
+        basePose: {
+          position: [...p.position],
+          rotation: [p.yawDeg ?? 0, 0, 0],
+          scale: [1, 1, 1],
+        },
+      });
+    }
+  }
+  for (const sp of hole.splines) {
+    if (hasActiveMotionPath(sp.motion) && sp.points.length > 0) {
+      candidates.push({
+        id: sp.id,
+        motion: sp.motion,
+        basePose: {
+          position: [...sp.points[0].position],
+          rotation: [0, 0, 0],
+          scale: [1, 1, 1],
+        },
+      });
+    }
+  }
+  for (const poly of hole.polygons) {
+    if (hasActiveMotionPath(poly.motion)) {
+      candidates.push({
+        id: poly.id,
+        motion: poly.motion,
+        basePose: {
+          position: [...poly.position],
+          rotation: [0, 0, 0],
+          scale: [1, 1, 1],
+        },
+      });
+    }
+  }
+  for (const obs of hole.obstacles) {
+    if (hasActiveMotionPath(obs.motion)) {
+      candidates.push({
+        id: obs.id,
+        motion: obs.motion,
+        basePose: {
+          position: [...obs.position],
+          rotation: [obs.yawDeg ?? 0, 0, 0],
+          scale: [1, 1, 1],
+        },
+      });
+    }
+  }
+  for (const pr of hole.props) {
+    if (hasActiveMotionPath(pr.motion)) {
+      candidates.push({
+        id: pr.id,
+        motion: pr.motion,
+        basePose: {
+          position: [...pr.position],
+          rotation: [pr.yawDeg ?? 0, 0, 0],
+          scale: [1, 1, 1],
+        },
+      });
+    }
+  }
+  for (const bm of hole.bumpers ?? []) {
+    if (hasActiveMotionPath(bm.motion) && bm.points.length > 0) {
+      candidates.push({
+        id: bm.id,
+        motion: bm.motion,
+        basePose: {
+          position: [...bm.points[0]],
+          rotation: [0, 0, 0],
+          scale: [1, 1, 1],
+        },
+      });
+    }
+  }
+
+  if (candidates.length === 0) {
+    return { motionRoots: [], animatedIds: new Set<string>() };
+  }
+
+  // Build parent->anchored-children adjacency map + group lookup
+  const groupById = new Map<string, NonNullable<HoleDefinition['groups']>[number]>();
+  for (const g of hole.groups ?? []) groupById.set(g.id, g);
+
+  const anchoredChildren = new Map<string, string[]>();
+  const addAnchorLink = (childId: string, parentId?: string) => {
+    if (!parentId) return;
+    let list = anchoredChildren.get(parentId);
+    if (!list) {
+      list = [];
+      anchoredChildren.set(parentId, list);
+    }
+    list.push(childId);
+  };
+  for (const g of hole.groups ?? []) addAnchorLink(g.id, g.anchorId);
+  for (const s of hole.solids ?? []) addAnchorLink(s.id, s.anchorId);
+  for (const p of hole.pieces) addAnchorLink(p.id, p.anchorId);
+  for (const sp of hole.splines) addAnchorLink(sp.id, sp.anchorId);
+  for (const poly of hole.polygons) addAnchorLink(poly.id, poly.anchorId);
+  for (const obs of hole.obstacles) addAnchorLink(obs.id, obs.anchorId);
+  for (const pr of hole.props) addAnchorLink(pr.id, pr.anchorId);
+  for (const bm of hole.bumpers ?? []) addAnchorLink(bm.id, bm.anchorId);
+
+  const expandMembers = (rootId: string): Set<string> => {
+    const members = new Set<string>();
+    const queue = [rootId];
+    while (queue.length > 0) {
+      const cur = queue.pop()!;
+      if (members.has(cur)) continue;
+      members.add(cur);
+      const grp = groupById.get(cur);
+      if (grp) {
+        for (const m of grp.memberIds) {
+          if (!members.has(m)) queue.push(m);
+        }
+      }
+      const children = anchoredChildren.get(cur);
+      if (children) {
+        for (const c of children) {
+          if (!members.has(c)) queue.push(c);
+        }
+      }
+    }
+    return members;
+  };
+
+  const expanded = candidates.map((c) => ({
+    ...c,
+    memberIds: expandMembers(c.id),
+  }));
+
+  // Keep outermost roots only (drop any motion root already owned by a parent moving root)
+  const motionRoots: CompiledMotionRootInfo[] = [];
+  const animatedIds = new Set<string>();
+  for (let i = 0; i < expanded.length; i++) {
+    const cand = expanded[i];
+    const ownedByOther = expanded.some(
+      (other, j) => j !== i && other.memberIds.has(cand.id)
+    );
+    if (ownedByOther) continue;
+    motionRoots.push(cand);
+    for (const id of cand.memberIds) animatedIds.add(id);
+  }
+
+  return { motionRoots, animatedIds };
+}
+
+function filterStaticHoleEntities(
+  hole: HoleDefinition,
+  animatedIds: ReadonlySet<string>
+): HoleDefinition {
+  return {
+    ...hole,
+    pieces: hole.pieces.filter((p) => !animatedIds.has(p.id)),
+    splines: hole.splines.filter((s) => !animatedIds.has(s.id)),
+    polygons: hole.polygons.filter((p) => !animatedIds.has(p.id)),
+    obstacles: hole.obstacles.filter((o) => !animatedIds.has(o.id)),
+    props: hole.props.filter((p) => !animatedIds.has(p.id)),
+    solids: (hole.solids ?? []).filter((s) => !animatedIds.has(s.id)),
+    bumpers: (hole.bumpers ?? []).filter((b) => !animatedIds.has(b.id)),
+  };
+}
+
+function inverseTransformTriangles(
+  triangles: readonly PhysicsTriangle[],
+  invMat: THREE.Matrix4
+): PhysicsTriangle[] {
+  const va = new THREE.Vector3();
+  const vb = new THREE.Vector3();
+  const vc = new THREE.Vector3();
+  const ab = new THREE.Vector3();
+  const ac = new THREE.Vector3();
+  const n = new THREE.Vector3();
+  const out: PhysicsTriangle[] = [];
+  for (const t of triangles) {
+    va.set(t.a[0], t.a[1], t.a[2]).applyMatrix4(invMat);
+    vb.set(t.b[0], t.b[1], t.b[2]).applyMatrix4(invMat);
+    vc.set(t.c[0], t.c[1], t.c[2]).applyMatrix4(invMat);
+    ab.subVectors(vb, va);
+    ac.subVectors(vc, va);
+    n.crossVectors(ab, ac);
+    const len = n.length();
+    if (len < 1e-8) continue;
+    n.divideScalar(len);
+    out.push({
+      ...t,
+      a: [va.x, va.y, va.z],
+      b: [vb.x, vb.y, vb.z],
+      c: [vc.x, vc.y, vc.z],
+      normal: [n.x, n.y, n.z],
+    });
+  }
+  return out;
+}
+
+function buildMotionAssemblies(
+  rawHole: HoleDefinition,
+  motionRoots: readonly CompiledMotionRootInfo[],
+  materials: MaterialLibrary
+): {
+  specs: AnimatedMotionAssemblySpec[];
+  visuals: AnimatedMotionAssemblyVisual[];
+} {
+  const specs: AnimatedMotionAssemblySpec[] = [];
+  const visuals: AnimatedMotionAssemblyVisual[] = [];
+  const baseElems = new Float64Array(16);
+
+  for (const root of motionRoots) {
+    const worldSurfTris: PhysicsTriangle[] = [];
+    const worldSkirtTris: PhysicsTriangle[] = [];
+    const propObjs: THREE.Object3D[] = [];
+
+    for (const s of rawHole.solids ?? []) {
+      if (root.memberIds.has(s.id)) {
+        worldSurfTris.push(...buildSolidTriangles(s));
+      }
+    }
+    for (const p of rawHole.pieces) {
+      if (!root.memberIds.has(p.id)) continue;
+      const built = buildModularPiece(p);
+      worldSurfTris.push(...built.surfaceTriangles);
+      worldSkirtTris.push(...built.skirtTriangles);
+    }
+    for (const sp of rawHole.splines) {
+      if (!root.memberIds.has(sp.id)) continue;
+      const built = buildSplineTrack(sp);
+      worldSurfTris.push(...built.surfaceTriangles);
+      worldSkirtTris.push(...built.skirtTriangles);
+    }
+    for (const poly of rawHole.polygons) {
+      if (!root.memberIds.has(poly.id)) continue;
+      const built = buildPolygonSurface(poly);
+      worldSurfTris.push(...built.surfaceTriangles);
+      worldSkirtTris.push(...built.skirtTriangles);
+    }
+    const memberBumpers = (rawHole.bumpers ?? []).filter((bm) =>
+      root.memberIds.has(bm.id)
+    );
+    if (memberBumpers.length > 0) {
+      buildAutoJoinedBumpers(worldSurfTris, memberBumpers);
+    }
+    for (const obs of rawHole.obstacles) {
+      if (!root.memberIds.has(obs.id)) continue;
+      appendObstacleTriangles(obs, worldSurfTris);
+    }
+    for (const prop of rawHole.props) {
+      if (!root.memberIds.has(prop.id)) continue;
+      const obj = buildPropObject(prop);
+      propObjs.push(obj);
+      const colliderMat = getPropColliderMaterial(prop.kind);
+      if (colliderMat) {
+        extractObjectColliderTriangles(obj, colliderMat, worldSurfTris);
+      }
+    }
+
+    writePoseMatrix(root.basePose, baseElems);
+    const baseMat = new THREE.Matrix4().fromArray(baseElems);
+    const invBaseMat = baseMat.clone().invert();
+
+    const localSurfTris = inverseTransformTriangles(worldSurfTris, invBaseMat);
+    const localSkirtTris = inverseTransformTriangles(worldSkirtTris, invBaseMat);
+    const localColliderTris: PhysicsTriangle[] = [
+      ...localSurfTris,
+      ...localSkirtTris.map((t) => ({ ...t, material: 'stone' as const })),
+    ];
+
+    const visualPivot = new THREE.Group();
+    visualPivot.name = `motion:${root.id}`;
+    const disposables: Array<{ dispose(): void }> = [];
+
+    // Batch local-space surface triangles cleanly into minimum draw calls
+    const buckets = new Map<SurfaceMaterialId, PhysicsTriangle[]>();
+    const coloredSolidTris: PhysicsTriangle[] = [];
+    for (const t of localSurfTris) {
+      if (t.customColor) {
+        coloredSolidTris.push(t);
+        continue;
+      }
+      let list = buckets.get(t.material);
+      if (!list) {
+        list = [];
+        buckets.set(t.material, list);
+      }
+      list.push(t);
+    }
+    for (const [matId, tris] of buckets.entries()) {
+      const uvScale = matId === 'fairway' ? 1 : matId === 'boost' ? 2 : 0;
+      const geo = buildBufferGeometryFromTriangles(
+        tris,
+        matId === 'fairway',
+        uvScale
+      );
+      disposables.push(geo);
+      const mesh = new THREE.Mesh(geo, materials.surfaces[matId]);
+      mesh.castShadow = true;
+      mesh.receiveShadow = true;
+      visualPivot.add(mesh);
+    }
+    if (coloredSolidTris.length > 0) {
+      const geo = buildColoredSolidsGeometry(coloredSolidTris);
+      disposables.push(geo);
+      const mesh = new THREE.Mesh(geo, materials.solids);
+      mesh.castShadow = true;
+      mesh.receiveShadow = true;
+      visualPivot.add(mesh);
+    }
+    if (localSkirtTris.length > 0) {
+      const geo = buildBufferGeometryFromTriangles(localSkirtTris);
+      disposables.push(geo);
+      const mesh = new THREE.Mesh(geo, materials.skirt);
+      mesh.castShadow = true;
+      mesh.receiveShadow = true;
+      visualPivot.add(mesh);
+    }
+    if (propObjs.length > 0) {
+      // Wrap world-positioned prop objects in an inverse-base container so visualPivot moves them in lockstep!
+      const propHolder = new THREE.Group();
+      propHolder.matrixAutoUpdate = false;
+      propHolder.matrix.copy(invBaseMat);
+      for (const obj of propObjs) {
+        propHolder.add(obj);
+      }
+      visualPivot.add(propHolder);
+    }
+
+    specs.push({
+      ownerId: root.id,
+      motion: root.motion,
+      localTriangles: localColliderTris,
+    });
+    visuals.push({
+      ownerId: root.id,
+      motion: root.motion,
+      visualPivot,
+      disposables,
+    });
+  }
+
+  return { specs, visuals };
+}
+
 /**
  * Compiles a HoleDefinition (whether Clubhouse, built-in course, or Course Designer)
  * into batched Three.js render meshes AND unified deterministic physics triangles.
  */
 export function compileHole(
-  hole: HoleDefinition,
+  rawHole: HoleDefinition,
   terrainColorHex = '#7c624c',
   groundColorHex?: string,
   cache?: HoleCompileCache
 ): CompiledHole {
+  const { motionRoots, animatedIds } = collectHoleMotionRoots(rawHole);
+  const hole: HoleDefinition =
+    animatedIds.size > 0
+      ? filterStaticHoleEntities(rawHole, animatedIds)
+      : rawHole;
   const materials = createMaterialLibrary(terrainColorHex, groundColorHex);
   const renderGroup = new THREE.Group();
   renderGroup.name = `hole:${hole.id}`;
@@ -4647,8 +5054,16 @@ export function compileHole(
     ...propColliderTriangles,
   ];
 
-  // Deterministic animated obstacles (rotating windmills, sliding gates, pendulums)
-  const movingObstacles = new MovingObstacleController(hole.obstacles);
+  // Deterministic animated obstacles & keyframe motion-path assemblies!
+  const { specs: motionSpecs, visuals: motionVisuals } =
+    motionRoots.length > 0
+      ? buildMotionAssemblies(rawHole, motionRoots, materials)
+      : { specs: [], visuals: [] };
+  const movingObstacles = new MovingObstacleController(
+    hole.obstacles,
+    motionSpecs,
+    motionVisuals
+  );
   renderGroup.add(movingObstacles.group);
 
   const bounds = new THREE.Box3().setFromObject(renderGroup);

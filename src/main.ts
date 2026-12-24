@@ -40,6 +40,7 @@ import {
   type GizmoActionKind,
 } from './designer/editor-state.ts';
 import { DesignerGizmos } from './designer/gizmos.ts';
+import { getEntitySelectionById } from './designer/grouping.ts';
 import { pickHoleObjectAt } from './designer/shape-tools.ts';
 import {
   SoloMatchSession,
@@ -1907,6 +1908,7 @@ async function boot(): Promise<void> {
         obstacles: hole.obstacles,
         props: hole.props,
         solids: hole.solids ?? [],
+        groups: hole.groups ?? [],
         bumpers: hole.bumpers ?? [],
         wallOpenings: hole.wallOpenings ?? [],
         elevationNodes: hole.elevationNodes ?? [],
@@ -1938,6 +1940,11 @@ async function boot(): Promise<void> {
         ],
       });
       cameraRig.focusOrbitOnViewpoint(view, true);
+    }
+    if (store.getState().mode === 'designer') {
+      activeHole.movingObstacles.setPreviewOverrides(
+        designerEngine.getMotionPreviewOverrides()
+      );
     }
     designerGizmos.rebuild(
       hole,
@@ -1974,13 +1981,17 @@ async function boot(): Promise<void> {
         publishDesignerDraftSoon(!designerDragActive);
       }
     } else {
+      activeHole.movingObstacles.setPreviewOverrides(
+        designerEngine.getMotionPreviewOverrides()
+      );
       designerGizmos.rebuild(
         designerEngine.getActiveHole(),
         snap.selection,
         snap.tool,
         !snap.playtesting,
         snap.pendingWallPointA,
-        snap.polygonInsertAnchor
+        snap.polygonInsertAnchor,
+        snap.multiSelection
       );
       store.updateDesigner({ snapshot: snap });
     }
@@ -2511,7 +2522,8 @@ async function boot(): Promise<void> {
           const isSameSoleSelection =
             curSnap.multiSelection.length <= 1 &&
             curSnap.selection?.kind === picked.selection.kind &&
-            curSnap.selection?.id === picked.selection.id;
+            curSnap.selection?.id === picked.selection.id &&
+            curSnap.selection?.subIndex === picked.selection.subIndex;
           if (e.shiftKey && !isSameSoleSelection) {
             designerEngine.toggleMultiSelect(picked.selection);
             return;
@@ -4255,6 +4267,51 @@ async function boot(): Promise<void> {
           text: `Pasted ${res.count} object(s) (press Ctrl+Z to undo).`,
         });
       }
+    },
+
+    designerAddMotionPath() {
+      if (designerEngine.addMotionPathToSelected()) {
+        store.setStatusBanner({
+          kind: 'success',
+          text: 'Added motion path! Drag Node #2 in 3D or edit its pose, duration, delay & easing in the Inspector.',
+        });
+      }
+    },
+
+    designerRemoveMotionPath() {
+      if (designerEngine.removeMotionPathFromSelected()) {
+        store.setStatusBanner({
+          kind: 'info',
+          text: 'Removed motion path (press Ctrl+Z to undo).',
+        });
+      }
+    },
+
+    designerUpdateMotionSettings(ownerId, patch) {
+      designerEngine.updateMotionPathSettings(ownerId, patch);
+    },
+
+    designerAddMotionKeyframe(ownerId, afterIndex) {
+      designerEngine.addMotionKeyframe(ownerId, afterIndex);
+    },
+
+    designerRemoveMotionKeyframe(ownerId, index) {
+      designerEngine.removeMotionKeyframe(ownerId, index);
+    },
+
+    designerSelectMotionKeyframe(ownerId, index) {
+      designerEngine.selectMotionKeyframe(ownerId, index);
+    },
+
+    designerSelectMotionOwner(ownerId) {
+      const hole = designerEngine.getActiveHole();
+      const baseSel = getEntitySelectionById(hole, ownerId);
+      designerEngine.setSelection(baseSel, false);
+    },
+
+    designerToggleMotionPreview() {
+      const cur = designerEngine.getSnapshot().motionPreviewPlaying;
+      designerEngine.setMotionPreviewPlaying(!cur);
     },
 
     designerSetSplineProfile(profile, entryHole, walkwayHub) {

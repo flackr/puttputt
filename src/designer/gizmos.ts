@@ -17,6 +17,7 @@ import {
   getGroupableIdFromSelection,
   getGroupBounds,
 } from './grouping.ts';
+import { findMotionOwnerInHole } from './motion-tools.ts';
 import { collectHoleSockets } from './piece-palette.ts';
 import {
   collectBumperSnapPoints,
@@ -179,6 +180,24 @@ export class DesignerGizmos {
     color: 0xfacc15,
     transparent: true,
     opacity: 0.96,
+    depthTest: false,
+  });
+  private readonly matMotionNode = new THREE.MeshBasicMaterial({
+    color: 0xe879f9,
+    depthTest: false,
+    transparent: true,
+    opacity: 0.96,
+  });
+  private readonly matMotionLine = new THREE.LineBasicMaterial({
+    color: 0xf0abfc,
+    transparent: true,
+    opacity: 0.95,
+    depthTest: false,
+  });
+  private readonly matMotionReturnLine = new THREE.LineBasicMaterial({
+    color: 0xa855f7,
+    transparent: true,
+    opacity: 0.52,
     depthTest: false,
   });
   private activeMultiIds = new Set<string>();
@@ -866,6 +885,16 @@ export class DesignerGizmos {
           : 1.2;
         addYawKnob(grp.position, grp.yawDeg ?? 0, span);
       }
+      return;
+    }
+
+    if (selection.kind === 'motion_node' && selection.subIndex !== undefined) {
+      const owner = findMotionOwnerInHole(hole, selection.id);
+      const kf = owner?.getMotion()?.keyframes[selection.subIndex];
+      if (kf) {
+        addElevArrow(kf.position);
+        addYawKnob(kf.position, kf.rotation[0], 0.95);
+      }
     }
   }
 
@@ -1429,6 +1458,73 @@ export class DesignerGizmos {
 
     // 8. Contextual visual parameter handles around ONLY the active selection
     if (selection) {
+      // 8a. Motion path polyline + draggable keyframe node handles when selected object (or node) has motion
+      const motionOwnerId =
+        selection.kind === 'motion_node'
+          ? selection.id
+          : getGroupableIdFromSelection(selection);
+      if (motionOwnerId) {
+        const owner = findMotionOwnerInHole(hole, motionOwnerId);
+        const motion = owner?.getMotion();
+        if (owner && motion && motion.keyframes.length >= 1) {
+          const kfs = motion.keyframes;
+          if (kfs.length >= 2) {
+            const pathPts = kfs.map(
+              (kf) =>
+                new THREE.Vector3(
+                  kf.position[0],
+                  kf.position[1] + 0.28,
+                  kf.position[2]
+                )
+            );
+            const pathGeo = new THREE.BufferGeometry().setFromPoints(pathPts);
+            this.lineGeos.push(pathGeo);
+            const pathLine = new THREE.Line(pathGeo, this.matMotionLine);
+            pathLine.renderOrder = 32;
+            this.dynamicGroup.add(pathLine);
+
+            // When looping (not alternating), show a softer return segment from last -> first
+            if (!motion.alternate) {
+              const retGeo = new THREE.BufferGeometry().setFromPoints([
+                pathPts[pathPts.length - 1].clone(),
+                pathPts[0].clone(),
+              ]);
+              this.lineGeos.push(retGeo);
+              const retLine = new THREE.Line(retGeo, this.matMotionReturnLine);
+              retLine.renderOrder = 31;
+              this.dynamicGroup.add(retLine);
+            }
+          }
+
+          for (let k = 0; k < kfs.length; k++) {
+            const kf = kfs[k];
+            // Vertical locator pin down to exact keyframe Y
+            const stemGeo = new THREE.BufferGeometry().setFromPoints([
+              new THREE.Vector3(kf.position[0], kf.position[1], kf.position[2]),
+              new THREE.Vector3(
+                kf.position[0],
+                kf.position[1] + 0.28,
+                kf.position[2]
+              ),
+            ]);
+            this.lineGeos.push(stemGeo);
+            const stem = new THREE.Line(stemGeo, this.matMotionLine);
+            stem.renderOrder = 31;
+            this.dynamicGroup.add(stem);
+
+            // Clickable & draggable keyframe handle
+            this.addHandle(
+              kf.position,
+              { kind: 'motion_node', id: owner.id, subIndex: k },
+              selection,
+              this.matMotionNode,
+              false,
+              0.28
+            );
+          }
+        }
+      }
+
       this.addContextualSelectionHandles(hole, selection);
 
       // 8b. Anchor hierarchy tether lines (cyan to parent, emerald to direct children)
@@ -2266,6 +2362,9 @@ export class DesignerGizmos {
     this.matAnchorChildLine.dispose();
     this.matAnchorParentRing.dispose();
     this.matMultiBoxLine.dispose();
+    this.matMotionNode.dispose();
+    this.matMotionLine.dispose();
+    this.matMotionReturnLine.dispose();
     this.gridHelper.geometry.dispose();
   }
 }

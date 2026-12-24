@@ -3,6 +3,7 @@ import type { Vec3Tuple } from '../core/types.ts';
 import type {
   DesignerGroup,
   HoleDefinition,
+  MotionPath,
   SolidPrimitive,
 } from '../course/schema.ts';
 import type { DesignerSelection } from './editor-state.ts';
@@ -598,6 +599,53 @@ export function pruneDeletedIdFromGroups(
   }
 }
 
+export function translateMotionPath(
+  motion: MotionPath | undefined,
+  dx: number,
+  dy: number,
+  dz: number
+): void {
+  if (!motion) return;
+  for (const kf of motion.keyframes) {
+    kf.position = [
+      round3(kf.position[0] + dx),
+      round3(kf.position[1] + dy),
+      round3(kf.position[2] + dz),
+    ];
+  }
+}
+
+function rotateMotionPathAroundPivot(
+  motion: MotionPath | undefined,
+  pivot: Vec3Tuple,
+  rDelta: [number, number, number, number, number, number, number, number, number]
+): void {
+  if (!motion) return;
+  for (const kf of motion.keyframes) {
+    kf.position = rotatePointAroundPivot(kf.position, pivot, rDelta);
+    const rCur = eulerYXZToMatrix(kf.rotation[0], kf.rotation[1], kf.rotation[2]);
+    const next = matrixToEulerYXZ(mulMat3(rDelta, rCur));
+    kf.rotation = [next.yawDeg, next.pitchDeg, next.rollDeg];
+  }
+}
+
+function scaleMotionPathAroundPivot(
+  motion: MotionPath | undefined,
+  pivot: Vec3Tuple,
+  fx: number,
+  fy: number,
+  fz: number
+): void {
+  if (!motion) return;
+  for (const kf of motion.keyframes) {
+    kf.position = [
+      round3(pivot[0] + (kf.position[0] - pivot[0]) * fx),
+      round3(pivot[1] + (kf.position[1] - pivot[1]) * fy),
+      round3(pivot[2] + (kf.position[2] - pivot[2]) * fz),
+    ];
+  }
+}
+
 export function translateEntityIds(
   hole: HoleDefinition,
   entityIds: ReadonlySet<string>,
@@ -615,6 +663,7 @@ export function translateEntityIds(
         round3(g.position[1] + dy),
         round3(g.position[2] + dz),
       ];
+      translateMotionPath(g.motion, dx, dy, dz);
     }
   }
   for (const s of hole.solids ?? []) {
@@ -624,6 +673,7 @@ export function translateEntityIds(
         round3(s.position[1] + dy),
         round3(s.position[2] + dz),
       ];
+      translateMotionPath(s.motion, dx, dy, dz);
     }
   }
   for (const p of hole.pieces) {
@@ -633,6 +683,7 @@ export function translateEntityIds(
         round3(p.position[1] + dy),
         round3(p.position[2] + dz),
       ];
+      translateMotionPath(p.motion, dx, dy, dz);
     }
   }
   for (const sp of hole.splines) {
@@ -644,6 +695,7 @@ export function translateEntityIds(
           round3(pt.position[2] + dz),
         ];
       }
+      translateMotionPath(sp.motion, dx, dy, dz);
     }
   }
   for (const poly of hole.polygons) {
@@ -653,6 +705,7 @@ export function translateEntityIds(
         round3(poly.position[1] + dy),
         round3(poly.position[2] + dz),
       ];
+      translateMotionPath(poly.motion, dx, dy, dz);
     }
   }
   for (const obs of hole.obstacles) {
@@ -676,6 +729,7 @@ export function translateEntityIds(
           round3(obs.pointB[2] + dz),
         ];
       }
+      translateMotionPath(obs.motion, dx, dy, dz);
     }
   }
   for (const prop of hole.props) {
@@ -685,6 +739,7 @@ export function translateEntityIds(
         round3(prop.position[1] + dy),
         round3(prop.position[2] + dz),
       ];
+      translateMotionPath(prop.motion, dx, dy, dz);
     }
   }
   for (const bm of hole.bumpers ?? []) {
@@ -694,6 +749,7 @@ export function translateEntityIds(
         round3(pt[1] + dy),
         round3(pt[2] + dz),
       ]);
+      translateMotionPath(bm.motion, dx, dy, dz);
     }
   }
   for (const wo of hole.wallOpenings ?? []) {
@@ -837,6 +893,7 @@ export function rotateGroupAroundPivot(
   group.yawDeg = normDeg(group.yawDeg + dYawDeg);
   group.pitchDeg = normDeg((group.pitchDeg ?? 0) + dPitchDeg);
   group.rollDeg = normDeg((group.rollDeg ?? 0) + dRollDeg);
+  rotateMotionPathAroundPivot(group.motion, pivot, rDelta);
 }
 
 /**
@@ -976,4 +1033,5 @@ export function scaleGroupAroundPivot(
     round3(Math.max(0.05, cur[1] * fy)),
     round3(Math.max(0.05, cur[2] * fz)),
   ];
+  scaleMotionPathAroundPivot(group.motion, pivot, fx, fy, fz);
 }

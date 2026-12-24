@@ -13,6 +13,7 @@ import {
   type CourseThemeId,
   type HoleDefinition,
   type HoleViewpoint,
+  type MotionEasingKind,
   type ObstacleKind,
   type PropKind,
   type SlopeProfileKind,
@@ -148,7 +149,8 @@ export interface DesignerSelection {
     | 'obstacle_point'
     | 'prop'
     | 'tee'
-    | 'cup';
+    | 'cup'
+    | 'motion_node';
   id: string;
   subIndex?: number;
 }
@@ -174,7 +176,14 @@ import {
   scaleGroupAroundPivot,
   translateEntityIds,
   translateGroup,
+  translateMotionPath,
 } from './grouping.ts';
+import {
+  createDefaultMotionPath,
+  findMotionOwnerInHole,
+  listAllMotionOwnersInHole,
+} from './motion-tools.ts';
+import type { EvaluatedMotionPose } from '../physics/motion-path.ts';
 import {
   applyQualityIssueFix,
   buildQualityReport,
@@ -224,6 +233,7 @@ export interface DesignerSnapshot {
   multiSelection: DesignerSelection[];
   activeEditGroupId: string | null;
   clipboardKind: 'objects' | 'hole' | null;
+  motionPreviewPlaying: boolean;
   playtesting: boolean;
   canUndo: boolean;
   canRedo: boolean;
@@ -293,6 +303,7 @@ export class CourseDesignerEngine {
   private selection: DesignerSelection | null = null;
   private multiSelection: DesignerSelection[] = [];
   private activeEditGroupId: string | null = null;
+  private motionPreviewPlaying = false;
   private playtesting = false;
   private revision = 1;
   private dragPieceBaseline: {
@@ -385,6 +396,7 @@ export class CourseDesignerEngine {
       multiSelection: this.multiSelection.map((s) => ({ ...s })),
       activeEditGroupId: this.activeEditGroupId,
       clipboardKind: readClipboardPayload(this.storage)?.kind ?? null,
+      motionPreviewPlaying: this.motionPreviewPlaying,
       playtesting: this.playtesting,
       canUndo: this.undoStack.length > 0,
       canRedo: this.redoStack.length > 0,
@@ -638,6 +650,9 @@ export class CourseDesignerEngine {
     }
     this.selection = effective;
     this.multiSelection = effective ? [{ ...effective }] : [];
+    if (effective?.kind === 'motion_node') {
+      this.motionPreviewPlaying = false;
+    }
     if (effective === null) {
       this.pendingWallPointA = null;
       this.polygonInsertAnchor = null;
@@ -732,6 +747,289 @@ export class CourseDesignerEngine {
     this.selection = { kind: 'group', id: grpId };
     this.multiSelection = [{ kind: 'group', id: grpId }];
     this.emit(false);
+  }
+
+  // ── Keyframe Motion Path Editing ───────────────────────────────────────────
+
+  /**
+   * Resolves the motion-capable owner ID for the current selection (works both
+   * when an entity/group is selected and when one of its motion nodes is selected).
+   */
+  getSelectedMotionOwnerId(): string | null {
+    if (!this.selection) return null;
+    if (this.selection.kind === 'motion_node') return this.selection.id;
+    return getGroupableIdFromSelection(this.selection);
+  }
+
+  /**
+   * Attaches a default 2-node motion path to the currently selected object or group
+   * and selects Node #2 so the user can immediately position or customize it.
+   */
+  addMotionPathToSelected(): boolean {
+    const ownerId = this.getSelectedMotionOwnerId();
+    if (!ownerId) return false;
+    let added = false;
+    this.mutateCourse(
+      (_, hole) => {
+        const owner = findMotionOwnerInHole(hole, ownerId);
+        if (!owner) return;
+        const existing = owner.getMotion();
+        if (existing && existing.keyframes.length > 0) {
+          this.selection = {
+            kind: 'motion_node',
+            id: owner.id,
+            subIndex: Math.min(1, existing.keyframes.length - 1),
+          };
+          this.multiSelection = [{ ...this.selection }];
+          added = true;
+          return;
+        }
+        owner.setMotion(createDefaultMotionPath(owner.basePose));
+        this.motionPreviewPlaying = false;
+        this.selection = { kind: 'motion_node', id: owner.id, subIndex: 1 };
+        this.multiSelection = [{ ...this.selection }];
+        added = true;
+      },
+      true,
+      'motion:add_path'
+    );
+    return added;
+  }
+
+  /** Removes the motion path from the selected object/group (or selected motion node's owner). */
+  removeMotionPathFromSelected(): boolean {
+    const ownerId = this.getSelectedMotionOwnerId();
+    if (!ownerId) return false;
+    let removed = false;
+    this.mutateCourse(
+      (_, hole) => {
+        const owner = findMotionOwnerInHole(hole, ownerId);
+        if (!owner || !owner.getMotion()) return;
+        owner.setMotion(undefined);
+        const baseSel = getEntitySelectionById(hole, owner.id);
+        this.selection = baseSel;
+        this.multiSelection = baseSel ? [baseSel] : [];
+        this.motionPreviewPlaying = false;
+        removed = true;
+      },
+      true,
+      'motion:remove_path'
+    );
+    return removed;
+  }
+
+  /** Updates path-level motion properties (`enabled`, `alternate`, `phaseSec`). */
+  updateMotionPathSettings(
+    ownerId: string,
+    patch: { enabled?: boolean; alternate?: boolean; phaseSec?: number }
+  ): boolean {
+    let changed = false;
+    this.mutateCourse(
+      (_, hole) => {
+        const owner = findMotionOwnerInHole(hole, ownerId);
+        const motion = owner?.getMotion();
+        if (!motion) return;
+        if (patch.enabled !== undefined) {
+          motion.enabled = patch.enabled;
+          changed = true;
+        }
+        if (patch.alternate !== undefined) {
+          motion.alternate = patch.alternate;
+          changed = true;
+        }
+        if (patch.phaseSec !== undefined && Number.isFinite(patch.phaseSec)) {
+          motion.phaseSec = Number(
+            Math.max(-300, Math.min(300, patch.phaseSec)).toFixed(2)
+          );
+          changed = true;
+        }
+      },
+      true,
+      'motion:settings'
+    );
+    return changed;
+  }
+
+  /**
+   * Appends (or inserts after `afterIndex`) a new keyframe node on `ownerId`'s motion path
+   * and selects the new node so its pose is previewed immediately.
+   */
+  addMotionKeyframe(ownerId: string, afterIndex?: number): number {
+    let newIndex = -1;
+    this.mutateCourse(
+      (_, hole) => {
+        const owner = findMotionOwnerInHole(hole, ownerId);
+        if (!owner) return;
+        let motion = owner.getMotion();
+        if (!motion) {
+          motion = createDefaultMotionPath(owner.basePose);
+          owner.setMotion(motion);
+          newIndex = motion.keyframes.length - 1;
+        } else {
+          const kfs = motion.keyframes;
+          const insertAfter =
+            afterIndex !== undefined &&
+            afterIndex >= 0 &&
+            afterIndex < kfs.length
+              ? afterIndex
+              : kfs.length - 1;
+          const prev = kfs[insertAfter];
+          const next = insertAfter + 1 < kfs.length ? kfs[insertAfter + 1] : null;
+          let pos: Vec3Tuple;
+          let rot: Vec3Tuple;
+          let scl: Vec3Tuple;
+          if (prev && next) {
+            pos = [
+              Number(((prev.position[0] + next.position[0]) * 0.5).toFixed(3)),
+              Number(((prev.position[1] + next.position[1]) * 0.5).toFixed(3)),
+              Number(((prev.position[2] + next.position[2]) * 0.5).toFixed(3)),
+            ];
+            rot = [
+              Number(((prev.rotation[0] + next.rotation[0]) * 0.5).toFixed(1)),
+              Number(((prev.rotation[1] + next.rotation[1]) * 0.5).toFixed(1)),
+              Number(((prev.rotation[2] + next.rotation[2]) * 0.5).toFixed(1)),
+            ];
+            scl = [
+              Number(((prev.scale[0] + next.scale[0]) * 0.5).toFixed(3)),
+              Number(((prev.scale[1] + next.scale[1]) * 0.5).toFixed(3)),
+              Number(((prev.scale[2] + next.scale[2]) * 0.5).toFixed(3)),
+            ];
+          } else if (prev) {
+            const beforePrev = insertAfter > 0 ? kfs[insertAfter - 1] : null;
+            const dx = beforePrev ? prev.position[0] - beforePrev.position[0] : 1.5;
+            const dy = beforePrev ? prev.position[1] - beforePrev.position[1] : 0;
+            const dz = beforePrev ? prev.position[2] - beforePrev.position[2] : 0;
+            const len = Math.hypot(dx, dy, dz);
+            const stepX = len > 0.15 ? (dx / len) * 1.5 : 1.5;
+            const stepY = len > 0.15 ? (dy / len) * 1.5 : 0;
+            const stepZ = len > 0.15 ? (dz / len) * 1.5 : 0;
+            pos = [
+              Number((prev.position[0] + stepX).toFixed(3)),
+              Number((prev.position[1] + stepY).toFixed(3)),
+              Number((prev.position[2] + stepZ).toFixed(3)),
+            ];
+            rot = [...prev.rotation];
+            scl = [...prev.scale];
+          } else {
+            pos = [...owner.basePose.position];
+            rot = [...owner.basePose.rotation];
+            scl = [...owner.basePose.scale];
+          }
+          newIndex = insertAfter + 1;
+          kfs.splice(newIndex, 0, {
+            position: pos,
+            rotation: rot,
+            scale: scl,
+            durationSec: 2,
+            delaySec: 0,
+            easing: 'ease-in-out',
+          });
+        }
+        this.motionPreviewPlaying = false;
+        this.selection = {
+          kind: 'motion_node',
+          id: owner.id,
+          subIndex: newIndex,
+        };
+        this.multiSelection = [{ ...this.selection }];
+      },
+      true,
+      'motion:add_node'
+    );
+    return newIndex;
+  }
+
+  /** Removes a keyframe node by index (or removes the whole motion path if it was the last node). */
+  removeMotionKeyframe(ownerId: string, index: number): boolean {
+    let removed = false;
+    this.mutateCourse(
+      (_, hole) => {
+        const owner = findMotionOwnerInHole(hole, ownerId);
+        const motion = owner?.getMotion();
+        if (!owner || !motion || index < 0 || index >= motion.keyframes.length) {
+          return;
+        }
+        if (motion.keyframes.length <= 1) {
+          owner.setMotion(undefined);
+          const baseSel = getEntitySelectionById(hole, owner.id);
+          this.selection = baseSel;
+          this.multiSelection = baseSel ? [baseSel] : [];
+        } else {
+          motion.keyframes.splice(index, 1);
+          const nextIdx = Math.min(index, motion.keyframes.length - 1);
+          this.selection = {
+            kind: 'motion_node',
+            id: owner.id,
+            subIndex: nextIdx,
+          };
+          this.multiSelection = [{ ...this.selection }];
+        }
+        removed = true;
+      },
+      true,
+      'motion:remove_node'
+    );
+    return removed;
+  }
+
+  /** Selects a specific keyframe node and pauses live playback so the object snaps to that node's pose. */
+  selectMotionKeyframe(ownerId: string, index: number): void {
+    const hole = this.getActiveHole();
+    const owner = findMotionOwnerInHole(hole, ownerId);
+    const motion = owner?.getMotion();
+    if (!owner || !motion || index < 0 || index >= motion.keyframes.length) {
+      return;
+    }
+    this.motionPreviewPlaying = false;
+    this.selection = { kind: 'motion_node', id: owner.id, subIndex: index };
+    this.multiSelection = [{ ...this.selection }];
+    this.emit(false);
+  }
+
+  /** Toggles live in-editor motion preview playback. */
+  setMotionPreviewPlaying(playing: boolean): void {
+    if (this.motionPreviewPlaying === playing) return;
+    this.motionPreviewPlaying = playing;
+    this.emit(false);
+  }
+
+  /**
+   * Computes Designer pose overrides for `MovingObstacleController.setPreviewOverrides(...)`:
+   *  - Returns `null` when playtesting or when `motionPreviewPlaying` is active so paths animate live.
+   *  - Otherwise freezes every motion owner at its currently selected keyframe node pose (if inspecting
+   *    one of its nodes) or at its static `basePose` so handles align cleanly with the edited object.
+   */
+  getMotionPreviewOverrides(): Map<string, EvaluatedMotionPose> | null {
+    if (this.playtesting || this.motionPreviewPlaying) {
+      return null;
+    }
+    const hole = this.getActiveHole();
+    const owners = listAllMotionOwnersInHole(hole);
+    const overrides = new Map<string, EvaluatedMotionPose>();
+    for (const owner of owners) {
+      const motion = owner.getMotion();
+      if (!motion || motion.keyframes.length === 0) continue;
+      if (
+        this.selection?.kind === 'motion_node' &&
+        this.selection.id === owner.id &&
+        this.selection.subIndex !== undefined &&
+        motion.keyframes[this.selection.subIndex]
+      ) {
+        const kf = motion.keyframes[this.selection.subIndex];
+        overrides.set(owner.id, {
+          position: [...kf.position],
+          rotation: [...kf.rotation],
+          scale: [...kf.scale],
+        });
+      } else {
+        overrides.set(owner.id, {
+          position: [...owner.basePose.position],
+          rotation: [...owner.basePose.rotation],
+          scale: [...owner.basePose.scale],
+        });
+      }
+    }
+    return overrides;
   }
 
   private makeUniqueDesignerId(prefix: string): string {
@@ -2309,11 +2607,22 @@ export class CourseDesignerEngine {
           translateGroup(hole, grp, dx, 0, dz);
           moved = true;
         }
+      } else if (sel.kind === 'motion_node' && sel.subIndex !== undefined) {
+        const owner = findMotionOwnerInHole(hole, sel.id);
+        const kf = owner?.getMotion()?.keyframes[sel.subIndex];
+        if (kf) {
+          kf.position[0] = sx;
+          kf.position[2] = sz;
+          moved = true;
+        }
       } else if (sel.kind === 'solid') {
         const solid = hole.solids?.find((s) => s.id === sel.id);
         if (solid) {
+          const dx = sx - solid.position[0];
+          const dz = sz - solid.position[2];
           solid.position[0] = sx;
           solid.position[2] = sz;
+          translateMotionPath(solid.motion, dx, 0, dz);
           moved = true;
         }
       } else if (sel.kind === 'tee') {
@@ -2398,9 +2707,13 @@ export class CourseDesignerEngine {
               ? { pieceId: p.id, snap: snapHit }
               : null;
           } else {
+            const dx = sx - p.position[0];
+            const dy = baseY - p.position[1];
+            const dz = sz - p.position[2];
             p.position[0] = sx;
             p.position[1] = baseY;
             p.position[2] = sz;
+            translateMotionPath(p.motion, dx, dy, dz);
             this.activePieceDragSnap = null;
           }
           moved = true;
@@ -2420,6 +2733,7 @@ export class CourseDesignerEngine {
             pt.position[0] = Number((pt.position[0] + dx).toFixed(3));
             pt.position[2] = Number((pt.position[2] + dz).toFixed(3));
           }
+          translateMotionPath(sp.motion, dx, 0, dz);
           moved = true;
         }
       } else if (sel.kind === 'spline_point' && sel.subIndex !== undefined) {
@@ -2489,6 +2803,7 @@ export class CourseDesignerEngine {
             p[0] = Number((p[0] + dx).toFixed(3));
             p[2] = Number((p[2] + dz).toFixed(3));
           }
+          translateMotionPath(bm.motion, dx, 0, dz);
           moved = true;
         }
       } else if (sel.kind === 'bumper_point' && sel.subIndex !== undefined) {
@@ -2536,8 +2851,11 @@ export class CourseDesignerEngine {
       } else if (sel.kind === 'polygon') {
         const poly = hole.polygons.find((x) => x.id === sel.id);
         if (poly) {
+          const dx = sx - poly.position[0];
+          const dz = sz - poly.position[2];
           poly.position[0] = sx;
           poly.position[2] = sz;
+          translateMotionPath(poly.motion, dx, 0, dz);
           moved = true;
         }
       } else if (sel.kind === 'polygon_vertex' && sel.subIndex !== undefined) {
@@ -2580,6 +2898,7 @@ export class CourseDesignerEngine {
           const dz = sz - obs.position[2];
           obs.position[0] = sx;
           obs.position[2] = sz;
+          translateMotionPath(obs.motion, dx, 0, dz);
           if (obs.pointA && obs.pointB) {
             obs.pointA[0] = Number((obs.pointA[0] + dx).toFixed(3));
             obs.pointA[2] = Number((obs.pointA[2] + dz).toFixed(3));
@@ -2619,8 +2938,11 @@ export class CourseDesignerEngine {
       } else if (sel.kind === 'prop') {
         const prop = hole.props.find((x) => x.id === sel.id);
         if (prop) {
+          const dx = sx - prop.position[0];
+          const dz = sz - prop.position[2];
           prop.position[0] = sx;
           prop.position[2] = sz;
+          translateMotionPath(prop.motion, dx, 0, dz);
           moved = true;
         }
       }
@@ -2786,10 +3108,19 @@ export class CourseDesignerEngine {
             prop.position[1] = ty;
             changed = true;
           }
+        } else if (sel.kind === 'motion_node' && sel.subIndex !== undefined) {
+          const owner = findMotionOwnerInHole(hole, sel.id);
+          const kf = owner?.getMotion()?.keyframes[sel.subIndex];
+          if (kf) {
+            kf.position[1] = ty;
+            changed = true;
+          }
         } else if (sel.kind === 'solid') {
           const solid = hole.solids?.find((x) => x.id === sel.id);
           if (solid) {
+            const dy = ty - solid.position[1];
             solid.position[1] = ty;
+            translateMotionPath(solid.motion, 0, dy, 0);
             changed = true;
           }
         } else if (sel.kind === 'group') {
@@ -2842,6 +3173,13 @@ export class CourseDesignerEngine {
               rotateGroupAroundPivot(hole, grp, dYaw, 0, 0);
               changed = true;
             }
+          }
+        } else if (sel.kind === 'motion_node' && sel.subIndex !== undefined) {
+          const owner = findMotionOwnerInHole(hole, sel.id);
+          const kf = owner?.getMotion()?.keyframes[sel.subIndex];
+          if (kf) {
+            kf.rotation[0] = computeYaw(kf.position[0], kf.position[2]);
+            changed = true;
           }
         } else if (sel.kind === 'tee') {
           hole.tee.yawDeg = computeYaw(
@@ -3962,6 +4300,55 @@ export class CourseDesignerEngine {
           }
           updated = true;
         }
+      } else if (sel.kind === 'motion_node' && sel.subIndex !== undefined) {
+        const owner = findMotionOwnerInHole(hole, sel.id);
+        const kf = owner?.getMotion()?.keyframes[sel.subIndex];
+        if (kf) {
+          const x = num('x');
+          const y = num('y');
+          const z = num('z');
+          const yawDeg = num('yawDeg');
+          const pitchDeg = num('pitchDeg');
+          const rollDeg = num('rollDeg');
+          const scaleX = num('scaleX');
+          const scaleY = num('scaleY');
+          const scaleZ = num('scaleZ');
+          const durationSec = num('durationSec');
+          const delaySec = num('delaySec');
+          const easing = str('easing');
+          if (x !== undefined) kf.position[0] = Number(x.toFixed(3));
+          if (y !== undefined) kf.position[1] = Number(y.toFixed(3));
+          if (z !== undefined) kf.position[2] = Number(z.toFixed(3));
+          if (yawDeg !== undefined) kf.rotation[0] = Number(yawDeg.toFixed(1));
+          if (pitchDeg !== undefined)
+            kf.rotation[1] = Number(pitchDeg.toFixed(1));
+          if (rollDeg !== undefined)
+            kf.rotation[2] = Number(rollDeg.toFixed(1));
+          if (scaleX !== undefined)
+            kf.scale[0] = Number(Math.max(0.05, Math.min(20, scaleX)).toFixed(3));
+          if (scaleY !== undefined)
+            kf.scale[1] = Number(Math.max(0.05, Math.min(20, scaleY)).toFixed(3));
+          if (scaleZ !== undefined)
+            kf.scale[2] = Number(Math.max(0.05, Math.min(20, scaleZ)).toFixed(3));
+          if (durationSec !== undefined)
+            kf.durationSec = Number(
+              Math.max(0, Math.min(120, durationSec)).toFixed(2)
+            );
+          if (delaySec !== undefined)
+            kf.delaySec = Number(
+              Math.max(0, Math.min(60, delaySec)).toFixed(2)
+            );
+          if (
+            easing === 'linear' ||
+            easing === 'ease' ||
+            easing === 'ease-in' ||
+            easing === 'ease-out' ||
+            easing === 'ease-in-out'
+          ) {
+            kf.easing = easing as MotionEasingKind;
+          }
+          updated = true;
+        }
       } else if (sel.kind === 'group') {
         const grp = hole.groups?.find((item) => item.id === sel.id);
         if (grp) {
@@ -4219,6 +4606,28 @@ export class CourseDesignerEngine {
         const before = hole.solids?.length ?? 0;
         hole.solids = (hole.solids ?? []).filter((s) => s.id !== sel.id);
         deleted = (hole.solids?.length ?? 0) < before;
+      } else if (sel.kind === 'motion_node' && sel.subIndex !== undefined) {
+        const owner = findMotionOwnerInHole(hole, sel.id);
+        const motion = owner?.getMotion();
+        if (owner && motion && sel.subIndex < motion.keyframes.length) {
+          if (motion.keyframes.length <= 1) {
+            owner.setMotion(undefined);
+            const baseSel = getEntitySelectionById(hole, owner.id);
+            this.selection = baseSel;
+            this.multiSelection = baseSel ? [baseSel] : [];
+          } else {
+            motion.keyframes.splice(sel.subIndex, 1);
+            const nextIdx = Math.min(sel.subIndex, motion.keyframes.length - 1);
+            this.selection = {
+              kind: 'motion_node',
+              id: owner.id,
+              subIndex: nextIdx,
+            };
+            this.multiSelection = [{ ...this.selection }];
+          }
+          deleted = true;
+          return;
+        }
       } else if (sel.kind === 'group') {
         const desc = collectGroupDescendantIds(hole, sel.id);
         const dropGroups = new Set<string>([sel.id, ...desc.childGroupIds]);

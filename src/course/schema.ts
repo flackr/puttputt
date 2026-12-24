@@ -65,6 +65,38 @@ export type ModularPieceKind =
   | 'tee_pad'
   | 'walkway_connector';
 
+export type MotionEasingKind =
+  | 'linear'
+  | 'ease'
+  | 'ease-in'
+  | 'ease-out'
+  | 'ease-in-out';
+
+export interface MotionKeyframe {
+  /** World-space position [x, y, z] at this keyframe */
+  position: Vec3Tuple;
+  /** World-space rotation [yawDeg, pitchDeg, rollDeg] at this keyframe */
+  rotation: Vec3Tuple;
+  /** Relative scale multiplier [sx, sy, sz] at this keyframe (1,1,1 = base size) */
+  scale: Vec3Tuple;
+  /** Travel duration in seconds to arrive at this keyframe */
+  durationSec: number;
+  /** Dwell pause in seconds at this keyframe before moving on */
+  delaySec: number;
+  /** Easing curve for the transition arriving at this keyframe */
+  easing: MotionEasingKind;
+}
+
+export interface MotionPath {
+  enabled?: boolean;
+  /** If true, reverses back through the keyframes after reaching the end */
+  alternate?: boolean;
+  /** Phase offset in seconds for synchronizing or offsetting copied moving objects */
+  phaseSec?: number;
+  /** Ordered keyframe nodes along the motion path (index 0 = base/start pose) */
+  keyframes: MotionKeyframe[];
+}
+
 export interface ModularPieceInstance {
   id: string;
   kind: ModularPieceKind;
@@ -115,6 +147,8 @@ export interface ModularPieceInstance {
   walkwayRailings?: boolean;
   /** Optional parent object ID this piece moves/rotates with in the Course Designer */
   anchorId?: string;
+  /** Optional keyframe motion path animating this piece (and anchored children) */
+  motion?: MotionPath;
 }
 
 export interface SplineControlPoint {
@@ -183,6 +217,8 @@ export interface SplineTrack {
   points: SplineControlPoint[];
   /** Optional parent object ID this spline moves/rotates with in the Course Designer */
   anchorId?: string;
+  /** Optional keyframe motion path animating this spline */
+  motion?: MotionPath;
 }
 
 /**
@@ -362,6 +398,8 @@ export interface PolygonSurface {
   fillElevation?: number;
   /** Optional parent object ID this polygon moves/rotates with in the Course Designer */
   anchorId?: string;
+  /** Optional keyframe motion path animating this polygon */
+  motion?: MotionPath;
 }
 
 export type ObstacleKind =
@@ -401,6 +439,8 @@ export interface ObstacleInstance {
   gateRatio?: number;
   /** Optional parent object ID this obstacle moves/rotates with in the Course Designer */
   anchorId?: string;
+  /** Optional keyframe motion path animating this obstacle */
+  motion?: MotionPath;
 }
 
 export interface ResolvedSlidingGateSpec {
@@ -493,6 +533,8 @@ export interface PropInstance {
   gltfUrl?: string;
   /** Optional parent object ID this prop moves/rotates with in the Course Designer */
   anchorId?: string;
+  /** Optional keyframe motion path animating this prop */
+  motion?: MotionPath;
 }
 
 export interface BumperPath {
@@ -506,6 +548,8 @@ export interface BumperPath {
   points: Vec3Tuple[];
   /** Optional parent object ID this bumper moves/rotates with in the Course Designer */
   anchorId?: string;
+  /** Optional keyframe motion path animating this bumper */
+  motion?: MotionPath;
 }
 
 export interface WallOpening {
@@ -570,6 +614,8 @@ export interface SolidPrimitive {
   playable?: boolean;
   /** Optional parent object ID this solid moves/rotates with in the Course Designer */
   anchorId?: string;
+  /** Optional keyframe motion path animating this solid */
+  motion?: MotionPath;
 }
 
 export interface DesignerGroup {
@@ -589,6 +635,8 @@ export interface DesignerGroup {
   memberIds: string[];
   /** Optional parent object ID this group moves/rotates with */
   anchorId?: string;
+  /** Optional keyframe motion path animating the entire group (including nested groups & anchored children) */
+  motion?: MotionPath;
 }
 
 export interface HoleDefinition {

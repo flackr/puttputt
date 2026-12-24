@@ -29,6 +29,12 @@ import {
   listDirectAnchoredChildren,
   listValidAnchorTargets,
 } from '../designer/anchors.ts';
+import { getGroupableIdFromSelection } from '../designer/grouping.ts';
+import {
+  findMotionOwnerInHole,
+  MOTION_EASING_OPTIONS,
+} from '../designer/motion-tools.ts';
+import { computeMotionCycleDuration } from '../physics/motion-path.ts';
 import type {
   BumperToolMode,
   DesignerSelection,
@@ -546,6 +552,97 @@ function renderAnchorCard(
   `;
 }
 
+function renderMotionCard(
+  hole: HoleDefinition,
+  sel: DesignerSelection,
+  motionPreviewPlaying: boolean
+): string {
+  const ownerId =
+    sel.kind === 'motion_node' ? sel.id : getGroupableIdFromSelection(sel);
+  if (!ownerId) return '';
+  const owner = findMotionOwnerInHole(hole, ownerId);
+  if (!owner) return '';
+  const motion = owner.getMotion();
+
+  if (!motion) {
+    return `
+      <div class="des-sel-card">
+        <div class="des-sel-header">
+          <strong>🎬 Motion Path</strong>
+          <button class="chip-btn chip-accent" data-action="des-motion-add-path">+ Add Motion</button>
+        </div>
+        <div class="muted small">Animate position, rotation, and scale along keyframes (moves groups &amp; anchored children together).</div>
+      </div>
+    `;
+  }
+
+  const cycleSec = computeMotionCycleDuration(motion);
+  const activeNodeIdx =
+    sel.kind === 'motion_node' && sel.id === owner.id
+      ? (sel.subIndex ?? -1)
+      : -1;
+  const kfs = motion.keyframes;
+
+  const nodeRows = kfs
+    .map((kf, idx) => {
+      const active = idx === activeNodeIdx;
+      const delayTag =
+        (kf.delaySec ?? 0) > 0.001
+          ? ` +${Number((kf.delaySec ?? 0).toFixed(1))}s`
+          : '';
+      const durTag =
+        idx === 0 && motion.alternate
+          ? `${Number((kf.delaySec ?? 0).toFixed(1))}s`
+          : `${Number((kf.durationSec ?? 0).toFixed(1))}s${delayTag}`;
+      return `
+        <button class="chip-btn ${active ? 'chip-accent' : ''}"
+          style="width:100%;justify-content:space-between;display:flex;align-items:center;padding:4px 8px;text-align:left;"
+          data-motion-select-node="${esc(owner.id)}:${idx}"
+          title="Click to inspect &amp; edit Node #${idx + 1} pose">
+          <span><strong>#${idx + 1}</strong> (${kf.position[0].toFixed(1)}, ${kf.position[1].toFixed(1)}, ${kf.position[2].toFixed(1)})</span>
+          <span class="muted small">${durTag} • ${esc(kf.easing ?? 'ease-in-out')}</span>
+        </button>
+      `;
+    })
+    .join('');
+
+  return `
+    <div class="des-sel-card">
+      <div class="des-sel-header">
+        <strong>🎬 Motion (${cycleSec.toFixed(1)}s)</strong>
+        <button class="text-btn danger-text" data-action="des-motion-remove-path">Remove</button>
+      </div>
+      <div class="des-hole-ops" style="margin-bottom:6px;">
+        <button class="chip-btn ${motionPreviewPlaying ? 'chip-live' : 'chip-accent'}" data-action="des-motion-preview">
+          ${motionPreviewPlaying ? '⏸ Pause' : '▶ Preview'}
+        </button>
+        <button class="chip-btn" data-motion-add-node="${esc(owner.id)}" data-motion-after="${activeNodeIdx >= 0 ? activeNodeIdx : kfs.length - 1}">+ Node</button>
+        ${
+          sel.kind === 'motion_node'
+            ? `<button class="chip-btn" data-motion-select-owner="${esc(owner.id)}" title="Back to base object properties">← Object</button>`
+            : ''
+        }
+      </div>
+      <label class="checkbox-row small">
+        <input type="checkbox" ${motion.enabled !== false ? 'checked' : ''} data-motion-setting="enabled" data-motion-owner="${esc(owner.id)}" />
+        <span>Enabled</span>
+      </label>
+      <label class="checkbox-row small">
+        <input type="checkbox" ${motion.alternate === true ? 'checked' : ''} data-motion-setting="alternate" data-motion-owner="${esc(owner.id)}" />
+        <span>Alternate (Reverse Back)</span>
+      </label>
+      <div class="des-num-grid" style="margin-top:4px;">
+        <label class="des-num-field">
+          <span>Phase (s)</span>
+          <input type="number" step="0.25" value="${Number((motion.phaseSec ?? 0).toFixed(2))}" data-motion-phase="${esc(owner.id)}" />
+        </label>
+      </div>
+      <div class="des-sub-title" style="margin-top:6px;">Keyframes (${kfs.length})</div>
+      <div class="stack-xs">${nodeRows}</div>
+    </div>
+  `;
+}
+
 function renderSelectionInspector(state: AppUiState): string {
   const snap = state.designer.snapshot;
   if (!snap) return '';
@@ -606,7 +703,10 @@ function renderSelectionInspector(state: AppUiState): string {
   const mainCard = renderSelectionInspectorCard(hole, sel);
   if (!mainCard) return editGroupBanner;
   const clipRow =
-    sel.kind !== 'tee' && sel.kind !== 'cup' && sel.kind !== 'hole_elevation'
+    sel.kind !== 'tee' &&
+    sel.kind !== 'cup' &&
+    sel.kind !== 'hole_elevation' &&
+    sel.kind !== 'motion_node'
       ? `<div class="des-hole-ops" style="margin-top:6px;">
            <button class="chip-btn" data-action="des-copy-sel" title="Copy selection (Ctrl+C)">📋 Copy</button>
            ${
@@ -616,7 +716,8 @@ function renderSelectionInspector(state: AppUiState): string {
            }
          </div>`
       : '';
-  return `${editGroupBanner}${mainCard}${clipRow}${renderAnchorCard(hole, sel, snap.tool === 'pick_anchor')}`;
+  const motionCard = renderMotionCard(hole, sel, snap.motionPreviewPlaying);
+  return `${editGroupBanner}${mainCard}${clipRow}${motionCard}${renderAnchorCard(hole, sel, snap.tool === 'pick_anchor')}`;
 }
 
 function renderSelectionInspectorCard(
@@ -1570,6 +1671,44 @@ function renderSelectionInspectorCard(
     `;
   }
 
+  if (sel.kind === 'motion_node' && sel.subIndex !== undefined) {
+    const owner = findMotionOwnerInHole(hole, sel.id);
+    const motion = owner?.getMotion();
+    const kf = motion?.keyframes[sel.subIndex];
+    if (!owner || !motion || !kf) return '';
+    const easingOpts = MOTION_EASING_OPTIONS.map(
+      (opt) =>
+        `<option value="${opt.id}" ${(kf.easing ?? 'ease-in-out') === opt.id ? 'selected' : ''}>${esc(opt.label)}</option>`
+    ).join('');
+    return `
+      <div class="des-sel-card">
+        <div class="des-sel-header">
+          <strong>🎬 Node #${sel.subIndex + 1} • ${esc(owner.label)}</strong>
+          <button class="text-btn danger-text" data-motion-remove-node="${esc(owner.id)}:${sel.subIndex}">Delete</button>
+        </div>
+        <div class="des-num-grid">
+          ${numField('Duration (s)', 'durationSec', kf.durationSec, 0.25)}
+          ${numField('Delay (s)', 'delaySec', kf.delaySec ?? 0, 0.25)}
+        </div>
+        <label class="des-inline-field" style="margin-top:4px;">
+          <span>Easing</span>
+          <select class="select-input compact" data-sel-str="easing">${easingOpts}</select>
+        </label>
+        <div class="des-num-grid" style="margin-top:6px;">
+          ${numField('X', 'x', kf.position[0])}
+          ${numField('Y', 'y', kf.position[1])}
+          ${numField('Z', 'z', kf.position[2])}
+          ${numField('Yaw°', 'yawDeg', kf.rotation[0], 15)}
+          ${numField('Pitch°', 'pitchDeg', kf.rotation[1], 15)}
+          ${numField('Roll°', 'rollDeg', kf.rotation[2], 15)}
+          ${numField('Scale X', 'scaleX', kf.scale[0], 0.1)}
+          ${numField('Scale Y', 'scaleY', kf.scale[1], 0.1)}
+          ${numField('Scale Z', 'scaleZ', kf.scale[2], 0.1)}
+        </div>
+      </div>
+    `;
+  }
+
   return '';
 }
 
@@ -1925,7 +2064,64 @@ export function attachDesignerEvents(
         case 'des-paste':
           handlers.designerPaste?.();
           return;
+        case 'des-motion-add-path':
+          handlers.designerAddMotionPath?.();
+          return;
+        case 'des-motion-remove-path':
+          handlers.designerRemoveMotionPath?.();
+          return;
+        case 'des-motion-preview':
+          handlers.designerToggleMotionPreview?.();
+          return;
       }
+    }
+
+    const motionSelBtn = target.closest<HTMLElement>('[data-motion-select-node]');
+    if (motionSelBtn?.dataset.motionSelectNode) {
+      const raw = motionSelBtn.dataset.motionSelectNode;
+      const sep = raw.lastIndexOf(':');
+      if (sep > 0) {
+        const ownerId = raw.slice(0, sep);
+        const idx = Number(raw.slice(sep + 1));
+        if (Number.isFinite(idx)) {
+          handlers.designerSelectMotionKeyframe?.(ownerId, idx);
+        }
+      }
+      return;
+    }
+
+    const motionAddBtn = target.closest<HTMLElement>('[data-motion-add-node]');
+    if (motionAddBtn?.dataset.motionAddNode) {
+      const afterRaw = motionAddBtn.dataset.motionAfter;
+      const afterIdx =
+        afterRaw !== undefined && afterRaw !== '' ? Number(afterRaw) : undefined;
+      handlers.designerAddMotionKeyframe?.(
+        motionAddBtn.dataset.motionAddNode,
+        Number.isFinite(afterIdx) ? afterIdx : undefined
+      );
+      return;
+    }
+
+    const motionRemBtn = target.closest<HTMLElement>('[data-motion-remove-node]');
+    if (motionRemBtn?.dataset.motionRemoveNode) {
+      const raw = motionRemBtn.dataset.motionRemoveNode;
+      const sep = raw.lastIndexOf(':');
+      if (sep > 0) {
+        const ownerId = raw.slice(0, sep);
+        const idx = Number(raw.slice(sep + 1));
+        if (Number.isFinite(idx)) {
+          handlers.designerRemoveMotionKeyframe?.(ownerId, idx);
+        }
+      }
+      return;
+    }
+
+    const motionOwnerBtn = target.closest<HTMLElement>('[data-motion-select-owner]');
+    if (motionOwnerBtn?.dataset.motionSelectOwner) {
+      handlers.designerSelectMotionOwner?.(
+        motionOwnerBtn.dataset.motionSelectOwner
+      );
+      return;
     }
 
     const openBtn = target.closest<HTMLElement>('[data-des-open]');
@@ -2169,6 +2365,28 @@ export function attachDesignerEvents(
     if (el.dataset.selAnchor !== undefined) {
       const sel = el as HTMLSelectElement;
       handlers.designerSetAnchor?.(sel.value || null);
+      return;
+    }
+
+    if (el.dataset.motionSetting && el.dataset.motionOwner) {
+      const input = el as HTMLInputElement;
+      const key = el.dataset.motionSetting;
+      if (key === 'enabled' || key === 'alternate') {
+        handlers.designerUpdateMotionSettings?.(el.dataset.motionOwner, {
+          [key]: input.checked,
+        });
+      }
+      return;
+    }
+
+    if (el.dataset.motionPhase) {
+      const input = el as HTMLInputElement;
+      const val = Number(input.value);
+      if (Number.isFinite(val)) {
+        handlers.designerUpdateMotionSettings?.(el.dataset.motionPhase, {
+          phaseSec: val,
+        });
+      }
       return;
     }
 

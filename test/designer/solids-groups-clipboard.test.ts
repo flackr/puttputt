@@ -154,10 +154,29 @@ describe('Solids, Nested Grouping & Cross-Course Copy/Paste', () => {
     engine.setSolidOptions({ shape: 'sphere', preset: 'ice', color: '#38bdf8' });
     const s3 = engine.placeSolidAt([0, 0, -2], 0, true);
 
-    // Shift+Click s1 and s2 -> create inner group
+    // Drag a single solid directly via applyGizmoDrag('move_xz') & ('move_y')
+    engine.setSelection({ kind: 'solid', id: s1 }, true);
+    expect(engine.applyGizmoDrag('move_xz', [-2.5, 0, 1.0], false, true)).toBe(true);
+    expect(engine.applyGizmoDrag('move_y', [-2.5, 0.5, 1.0], false, true)).toBe(true);
+    const draggedS1 = engine.getActiveHole().solids!.find((s) => s.id === s1)!;
+    expect(draggedS1.position[0]).toBeCloseTo(-2.5, 2);
+    expect(draggedS1.position[1]).toBeCloseTo(0.5, 2);
+    expect(draggedS1.position[2]).toBeCloseTo(1.0, 2);
+    // Reset s1 back to [-1, 0, 0] for multi-select & grouping assertions
+    engine.applyGizmoDrag('move_xz', [-1, 0, 0], false, true);
+    engine.applyGizmoDrag('move_y', [-1, 0, 0], false, true);
+
+    // Shift+Click s1 and s2 -> drag BOTH together in XZ without jumping!
     engine.setSelection({ kind: 'solid', id: s1 }, true);
     engine.toggleMultiSelect({ kind: 'solid', id: s2 });
     expect(engine.getSnapshot().multiSelection).toHaveLength(2);
+    engine.setPrimaryInMultiSelection({ kind: 'solid', id: s1 });
+    expect(engine.applyGizmoDrag('move_xz', [0, 0, 1], false, true)).toBe(true);
+    expect(engine.getActiveHole().solids!.find((s) => s.id === s1)!.position[0]).toBeCloseTo(0, 2);
+    expect(engine.getActiveHole().solids!.find((s) => s.id === s2)!.position[0]).toBeCloseTo(2, 2);
+    expect(engine.getActiveHole().solids!.find((s) => s.id === s2)!.position[2]).toBeCloseTo(1, 2);
+    // Drag back
+    engine.applyGizmoDrag('move_xz', [-1, 0, 0], false, true);
 
     const innerGroupId = engine.groupSelection('Twin Pillars');
     expect(innerGroupId).toBeTruthy();

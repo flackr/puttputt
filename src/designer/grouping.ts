@@ -5,7 +5,6 @@ import type {
   HoleDefinition,
   SolidPrimitive,
 } from '../course/schema.ts';
-import { getSolidCenter } from '../course/solid-geometry.ts';
 import type { DesignerSelection } from './editor-state.ts';
 
 function round3(n: number): number {
@@ -434,7 +433,7 @@ export function getEntityWorldAnchor(
   const grp = hole.groups?.find((g) => g.id === id);
   if (grp) return [...grp.position];
   const solid = hole.solids?.find((s) => s.id === id);
-  if (solid) return getSolidCenter(solid);
+  if (solid) return [...solid.position];
   const prop = hole.props.find((p) => p.id === id);
   if (prop) return [...prop.position];
   const piece = hole.pieces.find((p) => p.id === id);

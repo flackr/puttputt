@@ -694,6 +694,17 @@ export class CourseDesignerEngine {
     this.emit(false);
   }
 
+  setPrimaryInMultiSelection(selection: DesignerSelection): void {
+    const hole = this.getActiveHole();
+    const id = getGroupableIdFromSelection(selection);
+    const top = id ? findTopLevelGroup(hole, id, this.activeEditGroupId) : null;
+    const resolved: DesignerSelection = top
+      ? { kind: 'group', id: top.id }
+      : { ...selection };
+    this.selection = resolved;
+    this.emit(false);
+  }
+
   enterSelectedGroup(): boolean {
     if (this.selection?.kind !== 'group') return false;
     const grp = this.getActiveHole().groups?.find(
@@ -2265,7 +2276,47 @@ export class CourseDesignerEngine {
       const beforeFrame = anchorOwnerId
         ? captureAnchorFrame(hole, anchorOwnerId)
         : null;
-      if (sel.kind === 'tee') {
+      if (this.multiSelection.length > 1) {
+        const primaryId = getGroupableIdFromSelection(sel);
+        const primaryPos = primaryId
+          ? getEntityWorldAnchor(hole, primaryId)
+          : null;
+        if (primaryPos) {
+          const dx = sx - primaryPos[0];
+          const dz = sz - primaryPos[2];
+          const entityIds = new Set<string>();
+          const groupIds = new Set<string>();
+          for (const ms of this.multiSelection) {
+            const id = getGroupableIdFromSelection(ms);
+            if (!id) continue;
+            if (hole.groups?.some((g) => g.id === id)) {
+              groupIds.add(id);
+              const desc = collectGroupDescendantIds(hole, id);
+              for (const e of desc.entityIds) entityIds.add(e);
+              for (const cg of desc.childGroupIds) groupIds.add(cg);
+            } else {
+              entityIds.add(id);
+            }
+          }
+          translateEntityIds(hole, entityIds, groupIds, dx, 0, dz);
+          moved = true;
+        }
+      } else if (sel.kind === 'group') {
+        const grp = hole.groups?.find((g) => g.id === sel.id);
+        if (grp) {
+          const dx = sx - grp.position[0];
+          const dz = sz - grp.position[2];
+          translateGroup(hole, grp, dx, 0, dz);
+          moved = true;
+        }
+      } else if (sel.kind === 'solid') {
+        const solid = hole.solids?.find((s) => s.id === sel.id);
+        if (solid) {
+          solid.position[0] = sx;
+          solid.position[2] = sz;
+          moved = true;
+        }
+      } else if (sel.kind === 'tee') {
         hole.tee.position = [sx, Number(worldPos[1].toFixed(3)), sz];
         moved = true;
       } else if (sel.kind === 'cup') {

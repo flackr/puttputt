@@ -562,6 +562,21 @@ function renderSelectionInspector(state: AppUiState): string {
     : '';
 
   if (snap.multiSelection.length > 1) {
+    const itemLabels = snap.multiSelection.map((ms) => {
+      if (ms.kind === 'group') {
+        const g = hole.groups?.find((x) => x.id === ms.id);
+        return `📦 ${g?.name ?? 'Group'}`;
+      }
+      if (ms.kind === 'solid') {
+        const s = hole.solids?.find((x) => x.id === ms.id);
+        return `🧊 ${s?.shape ?? 'Solid'}`;
+      }
+      if (ms.kind === 'prop') {
+        const p = hole.props.find((x) => x.id === ms.id);
+        return `🌴 ${p?.kind ?? 'Prop'}`;
+      }
+      return ms.kind;
+    });
     return `
       ${editGroupBanner}
       <div class="des-sel-card">
@@ -569,7 +584,8 @@ function renderSelectionInspector(state: AppUiState): string {
           <strong>🧩 ${snap.multiSelection.length} Objects Selected</strong>
           <button class="text-btn danger-text" data-action="des-delete-sel">Delete All</button>
         </div>
-        <p class="muted small">Drag any selected object to move all together, or group them into a reusable hierarchy.</p>
+        <div class="muted small" style="margin-bottom:4px;">${esc(itemLabels.join(' • '))}</div>
+        <p class="muted small">Drag any highlighted object to move all together, Shift+Click to add/remove, or group them.</p>
         <div class="des-hole-ops" style="margin-top:6px;">
           <button class="chip-btn chip-accent" data-action="des-group-sel" title="Group selected objects (Ctrl+G)">📦 Group (Ctrl+G)</button>
           <button class="chip-btn" data-action="des-copy-sel" title="Copy selected objects (Ctrl+C)">📋 Copy</button>

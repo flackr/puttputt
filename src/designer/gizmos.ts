@@ -13,7 +13,7 @@ import type {
   PlacementSnapPreview,
 } from './editor-state.ts';
 import {
-  getEntityWorldAnchor,
+  getEntityWorldBounds,
   getGroupableIdFromSelection,
   getGroupBounds,
 } from './grouping.ts';
@@ -175,6 +175,13 @@ export class DesignerGizmos {
     transparent: true,
     opacity: 0.9,
   });
+  private readonly matMultiBoxLine = new THREE.LineBasicMaterial({
+    color: 0xfacc15,
+    transparent: true,
+    opacity: 0.96,
+    depthTest: false,
+  });
+  private activeMultiIds = new Set<string>();
 
   // Reusable billboarded circular "+" / "-" modifier hover preview gizmo (zero per-frame allocations!)
   private readonly ctrlPreviewGroup = new THREE.Group();
@@ -458,6 +465,13 @@ export class DesignerGizmos {
     return a.kind === b.kind && a.id === b.id && a.subIndex === b.subIndex;
   }
 
+  private isInMultiSelection(sel: DesignerSelection): boolean {
+    if (this.activeMultiIds.size <= 1) return false;
+    if (sel.subIndex !== undefined) return false;
+    const id = getGroupableIdFromSelection(sel);
+    return id !== null && this.activeMultiIds.has(id);
+  }
+
   private addHandle(
     pos: Vec3Tuple,
     selection: DesignerSelection,
@@ -466,7 +480,9 @@ export class DesignerGizmos {
     small = false,
     yOffset = 0.24
   ): void {
-    const selected = this.isSameSelection(activeSelection, selection);
+    const selected =
+      this.isSameSelection(activeSelection, selection) ||
+      this.isInMultiSelection(selection);
     const mesh = new THREE.Mesh(
       small ? this.smallSphereGeo : this.sphereGeo,
       selected ? this.matSelected : baseMat
@@ -870,6 +886,13 @@ export class DesignerGizmos {
       this.snapPreviewGroup.visible = false;
     }
     this.clearDynamic();
+    this.activeMultiIds.clear();
+    if (multiSelection && multiSelection.length > 1) {
+      for (const s of multiSelection) {
+        const id = getGroupableIdFromSelection(s);
+        if (id) this.activeMultiIds.add(id);
+      }
+    }
     if (!visible || !hole) return;
 
     // 1. Magnetic sockets on modular pieces & splines
@@ -1363,16 +1386,44 @@ export class DesignerGizmos {
       }
     }
 
-    // 7d. Multi-selection highlight rings for every Shift-selected object
+    // 7d. Bright yellow 3D wireframe bounding boxes around EVERY Shift-selected object
+    //     so multi-selection is immediately unmistakable in the 3D viewport!
     if (multiIds.size > 1) {
+      const boxEdges: Array<[number, number]> = [
+        [0, 1], [1, 2], [2, 3], [3, 0],
+        [4, 5], [5, 6], [6, 7], [7, 4],
+        [0, 4], [1, 5], [2, 6], [3, 7],
+      ];
+      const boxPts: THREE.Vector3[] = [];
       for (const id of multiIds) {
-        const anchor = getEntityWorldAnchor(hole, id);
-        if (!anchor) continue;
-        const ring = new THREE.Mesh(this.ringGeo, this.matRingSelected);
-        ring.position.set(anchor[0], anchor[1] + 0.06, anchor[2]);
-        ring.scale.setScalar(1.35);
-        ring.renderOrder = 28;
-        this.dynamicGroup.add(ring);
+        const b = getEntityWorldBounds(hole, id);
+        if (!b) continue;
+        const pad = 0.05;
+        const [x0, y0, z0] = [b.min[0] - pad, b.min[1] - 0.01, b.min[2] - pad];
+        const [x1, y1, z1] = [b.max[0] + pad, b.max[1] + pad, b.max[2] + pad];
+        const corners: Vec3Tuple[] = [
+          [x0, y0, z0],
+          [x1, y0, z0],
+          [x1, y0, z1],
+          [x0, y0, z1],
+          [x0, y1, z0],
+          [x1, y1, z0],
+          [x1, y1, z1],
+          [x0, y1, z1],
+        ];
+        for (const [a, c] of boxEdges) {
+          boxPts.push(
+            new THREE.Vector3(corners[a][0], corners[a][1], corners[a][2]),
+            new THREE.Vector3(corners[c][0], corners[c][1], corners[c][2])
+          );
+        }
+      }
+      if (boxPts.length > 0) {
+        const geo = new THREE.BufferGeometry().setFromPoints(boxPts);
+        this.lineGeos.push(geo);
+        const multiBoxes = new THREE.LineSegments(geo, this.matMultiBoxLine);
+        multiBoxes.renderOrder = 30;
+        this.dynamicGroup.add(multiBoxes);
       }
     }
 
@@ -2214,6 +2265,7 @@ export class DesignerGizmos {
     this.matAnchorParentLine.dispose();
     this.matAnchorChildLine.dispose();
     this.matAnchorParentRing.dispose();
+    this.matMultiBoxLine.dispose();
     this.gridHelper.geometry.dispose();
   }
 }

@@ -2525,6 +2525,8 @@ async function boot(): Promise<void> {
             !curSnap.multiSelection.some((m) => m.id === picked.selection.id)
           ) {
             designerEngine.setSelection(picked.selection, true);
+          } else {
+            designerEngine.setPrimaryInMultiSelection(picked.selection);
           }
           designerEngine.beginDragUndo();
           designerDragActive = true;
@@ -2571,6 +2573,8 @@ async function boot(): Promise<void> {
               !curSnap.multiSelection.some((m) => m.id === objHit.selection.id)
             ) {
               designerEngine.setSelection(objHit.selection, true);
+            } else {
+              designerEngine.setPrimaryInMultiSelection(objHit.selection);
             }
             designerEngine.beginDragUndo();
             designerDragActive = true;

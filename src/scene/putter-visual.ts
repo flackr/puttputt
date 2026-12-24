@@ -16,9 +16,17 @@ export class PutterVisual {
   constructor() {
     this.group.name = 'local-putter';
 
+    // Render putter with `transparent: true, opacity: 1, depthTest: true, depthWrite: true`
+    // and high `renderOrder` (45) so in VR the player's held putter always shows cleanly in front
+    // of depth-less HUD overlays like the VR Tutorial Panel while still depth-testing accurately
+    // against real 3D geometry (ground, ball, walls) and self-occluding with zero alpha artifacts.
     this.headMat = new THREE.MeshLambertMaterial({
       color: 0x334155,
       flatShading: true,
+      transparent: true,
+      opacity: 1,
+      depthTest: true,
+      depthWrite: true,
     });
 
     this.stripeMat = new THREE.MeshLambertMaterial({
@@ -26,17 +34,29 @@ export class PutterVisual {
       emissive: 0x0ea5e9,
       emissiveIntensity: 0.2,
       flatShading: true,
+      transparent: true,
+      opacity: 1,
+      depthTest: true,
+      depthWrite: true,
     });
 
     const shaftMat = new THREE.MeshPhongMaterial({
       color: 0xe2e8f0,
       shininess: 80,
       flatShading: true,
+      transparent: true,
+      opacity: 1,
+      depthTest: true,
+      depthWrite: true,
     });
 
     const gripMat = new THREE.MeshLambertMaterial({
       color: 0x0f172a,
       flatShading: true,
+      transparent: true,
+      opacity: 1,
+      depthTest: true,
+      depthWrite: true,
     });
 
     // Sleek putter blade/mallet head (12.4 cm wide, 4.4 cm tall, 4.4 cm deep)
@@ -45,6 +65,7 @@ export class PutterVisual {
       this.headMat
     );
     head.castShadow = true;
+    head.renderOrder = 45;
     this.group.add(head);
 
     // Bright center sweet-spot sightline on top of the putter head
@@ -53,6 +74,7 @@ export class PutterVisual {
       this.stripeMat
     );
     stripe.position.set(0, 0.021, 0);
+    stripe.renderOrder = 45;
     this.group.add(stripe);
 
     // Subtle brass/white striking face insert on front (-Z)
@@ -61,9 +83,14 @@ export class PutterVisual {
       new THREE.MeshLambertMaterial({
         color: 0xf8fafc,
         flatShading: true,
+        transparent: true,
+        opacity: 1,
+        depthTest: true,
+        depthWrite: true,
       })
     );
     faceInsert.position.set(0, 0, -0.0225);
+    faceInsert.renderOrder = 45;
     this.group.add(faceInsert);
 
     // Shaft rises cleanly along local +Y so VR hand controller grip sits directly at y = shaftLength
@@ -73,6 +100,7 @@ export class PutterVisual {
     );
     this.shaftMesh.position.set(0, 0.5, 0);
     this.shaftMesh.castShadow = true;
+    this.shaftMesh.renderOrder = 45;
     this.group.add(this.shaftMesh);
 
     this.gripMesh = new THREE.Mesh(
@@ -80,6 +108,7 @@ export class PutterVisual {
       gripMat
     );
     this.gripMesh.position.set(0, 0.78, 0);
+    this.gripMesh.renderOrder = 45;
     this.group.add(this.gripMesh);
 
     this.group.visible = false;

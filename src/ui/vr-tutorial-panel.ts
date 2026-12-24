@@ -85,6 +85,7 @@ export class VrTutorialPanel {
   private readonly ctx: CanvasRenderingContext2D;
   private readonly texture: THREE.CanvasTexture;
   private readonly laserLine: THREE.Line;
+  private readonly cursorDot: THREE.Mesh;
   private readonly beaconArrowMesh: THREE.Mesh;
   private readonly beaconRingMesh: THREE.Mesh;
   private readonly raycaster = new THREE.Raycaster();
@@ -128,7 +129,9 @@ export class VrTutorialPanel {
     this.texture.minFilter = THREE.LinearFilter;
     this.texture.anisotropy = 1;
 
-    // Render panel above world geometry (`depthTest: false`) so it is never hidden behind boards/walls
+    // Render panel above world geometry (`depthTest: false, depthWrite: false`) so it is never
+    // hidden behind boards/walls/menus while leaving the depth buffer untouched so the player's
+    // held putter (renderOrder 45) & wrist scorecard (renderOrder 44) draw cleanly IN FRONT of it!
     const bezel = new THREE.Mesh(
       new THREE.BoxGeometry(PANEL_W + 0.026, PANEL_H + 0.026, 0.012),
       new THREE.MeshBasicMaterial({
@@ -136,6 +139,7 @@ export class VrTutorialPanel {
         transparent: true,
         opacity: 0.94,
         depthTest: false,
+        depthWrite: false,
       })
     );
     bezel.position.z = -0.008;
@@ -149,6 +153,7 @@ export class VrTutorialPanel {
         transparent: true,
         toneMapped: false,
         depthTest: false,
+        depthWrite: false,
       })
     );
     this.panelMesh.renderOrder = 40;
@@ -164,12 +169,29 @@ export class VrTutorialPanel {
       new THREE.LineBasicMaterial({
         color: 0x4ade80,
         transparent: true,
-        opacity: 0.95,
+        opacity: 0.98,
         depthTest: false,
+        depthWrite: false,
       })
     );
     this.laserLine.visible = false;
-    this.laserLine.renderOrder = 42;
+    this.laserLine.frustumCulled = false;
+    this.laserLine.renderOrder = 47;
+
+    // Glowing reticle dot right on the tutorial panel surface where the laser hits
+    this.cursorDot = new THREE.Mesh(
+      new THREE.CircleGeometry(0.014, 16),
+      new THREE.MeshBasicMaterial({
+        color: 0x86efac,
+        transparent: true,
+        opacity: 0.98,
+        depthTest: false,
+        depthWrite: false,
+      })
+    );
+    this.cursorDot.visible = false;
+    this.cursorDot.renderOrder = 48;
+    this.group.add(this.cursorDot);
 
     // 3D Ball Locator Beacon (glowing ground ring + bobbing downward arrow above the ball!)
     const ringGeo = new THREE.RingGeometry(0.11, 0.19, 28);
@@ -182,6 +204,7 @@ export class VrTutorialPanel {
         transparent: true,
         opacity: 0.9,
         depthTest: false,
+        depthWrite: false,
       })
     );
     this.beaconRingMesh.position.y = 0.02;
@@ -196,6 +219,7 @@ export class VrTutorialPanel {
         transparent: true,
         opacity: 0.96,
         depthTest: false,
+        depthWrite: false,
       })
     );
     this.beaconArrowMesh.position.y = 0.58;
@@ -260,6 +284,7 @@ export class VrTutorialPanel {
       this.group.visible = false;
       this.ballBeaconGroup.visible = false;
       this.laserLine.visible = false;
+      this.cursorDot.visible = false;
       this.pointerOver = false;
       this.prevSelectPressed = false;
       this.placed = false;
@@ -358,6 +383,7 @@ export class VrTutorialPanel {
 
     if (suppressInteraction) {
       this.laserLine.visible = false;
+      this.cursorDot.visible = false;
       this.pointerOver = false;
       this.prevSelectPressed = false;
       return;
@@ -391,6 +417,12 @@ export class VrTutorialPanel {
         posAttr.setXYZ(1, hits[0].point.x, hits[0].point.y, hits[0].point.z);
         posAttr.needsUpdate = true;
         this.laserLine.visible = true;
+        this.cursorDot.position.set(
+          (hits[0].uv.x - 0.5) * PANEL_W,
+          (hits[0].uv.y - 0.5) * PANEL_H,
+          0.004
+        );
+        this.cursorDot.visible = true;
 
         const cx = hits[0].uv.x * CANVAS_W;
         const cy = (1 - hits[0].uv.y) * CANVAS_H;
@@ -407,6 +439,7 @@ export class VrTutorialPanel {
     this.pointerOver = hitAny;
     if (!hitAny) {
       this.laserLine.visible = false;
+      this.cursorDot.visible = false;
     }
 
     const nextHoverId = hitBtn?.id ?? null;
@@ -593,6 +626,8 @@ export class VrTutorialPanel {
     (this.panelMesh.material as THREE.Material).dispose();
     this.laserLine.geometry.dispose();
     (this.laserLine.material as THREE.Material).dispose();
+    this.cursorDot.geometry.dispose();
+    (this.cursorDot.material as THREE.Material).dispose();
     this.beaconRingMesh.geometry.dispose();
     (this.beaconRingMesh.material as THREE.Material).dispose();
     this.beaconArrowMesh.geometry.dispose();

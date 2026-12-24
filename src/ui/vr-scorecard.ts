@@ -142,9 +142,12 @@ export class VrScorecardPanel {
         color: 0x4ade80,
         transparent: true,
         opacity: 0.8,
+        depthTest: true,
+        depthWrite: false,
       });
       const rayLine = new THREE.Line(rayGeo, rayMat);
       rayLine.visible = false;
+      rayLine.renderOrder = 46;
       controller.add(rayLine);
       this.controllerRays.push(rayLine);
 

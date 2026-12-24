@@ -134,6 +134,7 @@ export class ClubhouseVrBoard {
   private readonly scratchDir = new THREE.Vector3();
   private readonly scratchNdc = new THREE.Vector2();
   private readonly controllerRays: THREE.Line[] = [];
+  private xrInteractionSuppressed = false;
   private readonly unsubscribe: () => void;
 
   private buttons: BoardButton[] = [];
@@ -258,15 +259,18 @@ export class ClubhouseVrBoard {
         color: 0x38bdf8,
         transparent: true,
         opacity: 0.75,
+        depthTest: true,
+        depthWrite: false,
       });
       const rayLine = new THREE.Line(rayGeo, rayMat);
       rayLine.visible = false;
+      rayLine.renderOrder = 46;
       controller.add(rayLine);
       xrRig.add(controller);
       this.controllerRays.push(rayLine);
 
       controller.addEventListener('selectstart', () => {
-        if (!this.mesh.visible) return;
+        if (!this.mesh.visible || this.xrInteractionSuppressed) return;
         const hit = this.raycastController(controller);
         if (hit && !hit.disabled) {
           hit.onClick();
@@ -353,10 +357,16 @@ export class ClubhouseVrBoard {
     return true;
   }
 
-  updateXrPointer(renderer: THREE.WebGLRenderer): void {
+  updateXrPointer(
+    renderer: THREE.WebGLRenderer,
+    suppressInteraction = false,
+    showPointerRays = this.mesh.visible
+  ): void {
     const inXr = renderer.xr.isPresenting;
+    this.xrInteractionSuppressed = suppressInteraction;
+    const raysVisible = inXr && showPointerRays;
     for (let i = 0; i < this.controllerRays.length; i++) {
-      this.controllerRays[i].visible = inXr;
+      this.controllerRays[i].visible = raysVisible;
     }
 
     if (!inXr) {
@@ -368,6 +378,10 @@ export class ClubhouseVrBoard {
     }
 
     this.wasInXr = true;
+    if (suppressInteraction) {
+      this.setHoveredButtonId(null);
+      return;
+    }
     let nextHover: string | null = null;
     if (this.mesh.visible) {
       for (let i = 0; i < this.controllerRays.length; i++) {

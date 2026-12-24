@@ -5152,10 +5152,9 @@ async function boot(): Promise<void> {
       // Update VR locomotion & VR floating menus FIRST on the same frame so joystick movement
       // and UI raycasts immediately suppress putter collisions & trigger hand-swaps!
       cameraRig.update(dt, currentState.settings);
-      vrBoard.updateXrPointer(sceneRenderer.renderer);
       vrScorecard.update(sceneRenderer.renderer, sceneRenderer.camera);
-      // Update VR Tutorial Panel BEFORE Floating VR Menu so it always stays in front and
-      // clickable even when the VR Menu pops up behind it!
+      // Update VR Tutorial Panel BEFORE Floating VR Menu & Clubhouse Board so it always stays
+      // in front and clickable without clicking through to panels behind it!
       vrTutorialPanel.update(
         sceneRenderer.renderer,
         sceneRenderer.camera,
@@ -5169,6 +5168,16 @@ async function boot(): Promise<void> {
         sceneRenderer.camera,
         dt,
         vrTutorialPanel.isHovered()
+      );
+      const anyVrPanelOpen =
+        vrBoard.mesh.visible ||
+        vrWristMenu.isMenuOpen() ||
+        vrTutorialPanel.group.visible ||
+        vrScorecard.group.visible;
+      vrBoard.updateXrPointer(
+        sceneRenderer.renderer,
+        vrTutorialPanel.isHovered() || vrWristMenu.isPointerOverMenu(),
+        anyVrPanelOpen
       );
 
       const uiBlockingTrigger =

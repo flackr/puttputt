@@ -187,10 +187,15 @@ export class VrWristMenu {
         map: this.wristTexture,
         toneMapped: false,
         side: THREE.DoubleSide,
+        transparent: true,
+        opacity: 1,
+        depthTest: true,
+        depthWrite: true,
       })
     );
     this.wristInfoMesh.position.set(0, 0.08, -0.02);
     this.wristInfoMesh.rotation.x = -0.35;
+    this.wristInfoMesh.renderOrder = 44;
     this.wristInfoGroup.add(this.wristInfoMesh);
     this.wristInfoGroup.name = 'vr-offhand-scorecard';
     this.wristInfoGroup.visible = false;
@@ -205,10 +210,12 @@ export class VrWristMenu {
       transparent: true,
       opacity: 0.9,
       depthTest: false,
+      depthWrite: false,
     });
     this.laserLine = new THREE.Line(laserGeo, laserMat);
     this.laserLine.visible = false;
-    this.laserLine.renderOrder = 30;
+    this.laserLine.frustumCulled = false;
+    this.laserLine.renderOrder = 47;
 
     // 4. Floating 3D VR gaze notification banner (turn start, host transfer, etc.)
     this.turnBannerCanvas = document.createElement('canvas');

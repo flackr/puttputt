@@ -31,6 +31,7 @@ export interface UserSettings {
   turnMode: TurnMode;
   walkSpeed: number; // m/s for smooth walk (1.5 .. 4.5)
   snapTurnDeg: number; // 30 or 45
+  rotateWithMovingPlatform: boolean;
   comfortVignette: boolean;
   shadowQuality: ShadowQuality;
   occlusionFade: boolean;
@@ -78,6 +79,7 @@ export const DEFAULT_SETTINGS: UserSettings = {
   turnMode: 'snap',
   walkSpeed: 2.6,
   snapTurnDeg: 45,
+  rotateWithMovingPlatform: false,
   comfortVignette: true,
   shadowQuality: 'high',
   occlusionFade: true,
@@ -135,6 +137,10 @@ export function sanitizeSettings(raw: unknown): UserSettings {
         ? clamp(obj.walkSpeed, 1.5, 4.5)
         : DEFAULT_SETTINGS.walkSpeed,
     snapTurnDeg: obj.snapTurnDeg === 30 ? 30 : 45,
+    rotateWithMovingPlatform:
+      typeof obj.rotateWithMovingPlatform === 'boolean'
+        ? obj.rotateWithMovingPlatform
+        : DEFAULT_SETTINGS.rotateWithMovingPlatform,
     comfortVignette:
       typeof obj.comfortVignette === 'boolean'
         ? obj.comfortVignette

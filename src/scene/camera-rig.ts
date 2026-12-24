@@ -10,11 +10,16 @@ import type {
 } from '../core/types.ts';
 import type { MagicWindowPose } from '../input/motion-input.ts';
 import type { XrControllerTracker } from '../input/xr-controllers.ts';
-import type {
-  SafeStandResult,
-  WalkableCollider,
-  WalkColliderOptions,
-  WalkStepResult,
+import {
+  computePlayerPlatformRideDelta,
+  createPlatformRideAnchor,
+  updatePlayerPlatformAnchor,
+  type PlatformRideAnchor,
+  type PlatformRideDelta,
+  type SafeStandResult,
+  type WalkableCollider,
+  type WalkColliderOptions,
+  type WalkStepResult,
 } from '../physics/walkable.ts';
 
 export type ClubhouseCameraPreset =
@@ -418,6 +423,15 @@ export class CameraRigController {
     targetFootY: 0,
     enterHover: false,
   };
+  private readonly fpRideAnchor: PlatformRideAnchor = createPlatformRideAnchor();
+  private readonly xrRideAnchor: PlatformRideAnchor = createPlatformRideAnchor();
+  private readonly scratchRideDelta: PlatformRideDelta = {
+    dx: 0,
+    dy: 0,
+    dz: 0,
+    dYaw: 0,
+    riding: false,
+  };
 
   // Putting stance / follow camera state
   private puttZoom = 1.65;
@@ -618,6 +632,8 @@ export class CameraRigController {
    */
   setWalkableCollider(collider: WalkableCollider | null): void {
     this.walkable = collider;
+    this.fpRideAnchor.ownerId = null;
+    this.xrRideAnchor.ownerId = null;
     if (collider) {
       const fpGround = collider.sampleGroundHeight(
         this.fpPos.x,
@@ -986,6 +1002,14 @@ export class CameraRigController {
     this.fpPos.set(standX, standFootY + eyeH, standZ);
     this.fpYaw = stance.stanceYaw;
     this.fpPitch = this.walkPutting ? stance.stancePitch : -0.36;
+    updatePlayerPlatformAnchor(
+      standX,
+      standFootY,
+      standZ,
+      this.fpHovering,
+      this.walkable,
+      this.fpRideAnchor
+    );
     if (this.walkPutting) {
       this.walkPuttRelYaw = 0;
       this.walkPuttRelPitch = 0;
@@ -1045,6 +1069,14 @@ export class CameraRigController {
     this.fpPos.set(safeX, safeY + EYE_HEIGHT, safeZ);
     this.fpYaw = desiredWorldYaw;
     this.fpPitch = -0.18;
+    updatePlayerPlatformAnchor(
+      safeX,
+      safeY,
+      safeZ,
+      this.fpHovering,
+      this.walkable,
+      this.fpRideAnchor
+    );
     this.syncDesktopCamera();
   }
 
@@ -1144,6 +1176,14 @@ export class CameraRigController {
     this.xrRig.position.set(standX - worldOffX, standY, standZ - worldOffZ);
     this.targetXrFootY = standY;
     this.xrRig.updateMatrixWorld(true);
+    updatePlayerPlatformAnchor(
+      standX,
+      standY,
+      standZ,
+      hover,
+      this.walkable,
+      this.xrRideAnchor
+    );
   }
 
   /**
@@ -1869,6 +1909,39 @@ export class CameraRigController {
     this.snapTurnCooldown = Math.max(0, this.snapTurnCooldown - dt);
     this.xrLocomotionCooldown = Math.max(0, this.xrLocomotionCooldown - dt);
 
+    // Carry standing VR player smoothly with any moving platform beneath their feet
+    if (!this.xrHovering && this.walkable && this.xrRideAnchor.ownerId) {
+      this.xrRig.updateMatrixWorld(true);
+      this.camera.getWorldPosition(this.scratchWorldPos);
+      const ride = computePlayerPlatformRideDelta(
+        this.scratchWorldPos.x,
+        this.xrRig.position.y,
+        this.scratchWorldPos.z,
+        this.xrRideAnchor,
+        this.walkable,
+        settings.rotateWithMovingPlatform,
+        this.scratchRideDelta
+      );
+      if (ride.riding) {
+        this.xrRig.position.x += ride.dx;
+        this.xrRig.position.y += ride.dy;
+        this.xrRig.position.z += ride.dz;
+        this.targetXrFootY += ride.dy;
+        if (Math.abs(ride.dYaw) > 1e-6) {
+          const hx = this.scratchWorldPos.x + ride.dx;
+          const hz = this.scratchWorldPos.z + ride.dz;
+          const ox = this.xrRig.position.x - hx;
+          const oz = this.xrRig.position.z - hz;
+          const c = Math.cos(ride.dYaw);
+          const s = Math.sin(ride.dYaw);
+          this.xrRig.position.x = hx + ox * c + oz * s;
+          this.xrRig.position.z = hz - ox * s + oz * c;
+          this.xrRig.rotation.y += ride.dYaw;
+        }
+        this.xrRig.updateMatrixWorld(true);
+      }
+    }
+
     // Single-controller friendly controller-directed locomotion:
     // - Pushing forward/back on EITHER joystick moves in the direction that
     //   controller/joystick is pointing (not head gaze!)
@@ -2258,6 +2331,22 @@ export class CameraRigController {
         this.teleportTargetRing.visible = false;
       }
     }
+
+    // Refresh moving-platform anchor at the player's post-locomotion world foot position
+    if (this.walkable) {
+      this.xrRig.updateMatrixWorld(true);
+      this.camera.getWorldPosition(this.scratchWorldPos);
+      updatePlayerPlatformAnchor(
+        this.scratchWorldPos.x,
+        this.xrRig.position.y,
+        this.scratchWorldPos.z,
+        this.xrHovering,
+        this.walkable,
+        this.xrRideAnchor
+      );
+    } else {
+      this.xrRideAnchor.ownerId = null;
+    }
   }
 
   update(dt: number, settings: UserSettings): void {
@@ -2300,6 +2389,7 @@ export class CameraRigController {
       // Pressing Space lifts the player into Hover/Fly mode for inspecting tall mesas/cliffs
       if (spaceHeld && !this.fpHovering) {
         this.fpHovering = true;
+        this.fpRideAnchor.ownerId = null;
       }
 
       if (this.fpHovering) {
@@ -2343,6 +2433,29 @@ export class CameraRigController {
         return;
       }
 
+      // Carry standing Walk-Mode player smoothly with any moving platform beneath their feet
+      if (this.walkable && this.fpRideAnchor.ownerId) {
+        const ride = computePlayerPlatformRideDelta(
+          this.fpPos.x,
+          this.fpFootY,
+          this.fpPos.z,
+          this.fpRideAnchor,
+          this.walkable,
+          settings.rotateWithMovingPlatform,
+          this.scratchRideDelta
+        );
+        if (ride.riding) {
+          this.fpPos.x += ride.dx;
+          this.fpPos.z += ride.dz;
+          this.fpFootY += ride.dy;
+          this.targetFpFootY += ride.dy;
+          this.fpPos.y = this.fpFootY + EYE_HEIGHT;
+          if (Math.abs(ride.dYaw) > 1e-6) {
+            this.fpYaw += ride.dYaw;
+          }
+        }
+      }
+
       if (fwd !== 0 || strafe !== 0) {
         const len = Math.hypot(fwd, strafe);
         const nf = fwd / len;
@@ -2376,8 +2489,17 @@ export class CameraRigController {
         const vDamp = 1 - Math.exp(-18 * dt);
         this.fpFootY += (this.targetFpFootY - this.fpFootY) * vDamp;
         this.fpPos.y = this.fpFootY + EYE_HEIGHT;
+        updatePlayerPlatformAnchor(
+          this.fpPos.x,
+          this.fpFootY,
+          this.fpPos.z,
+          false,
+          this.walkable,
+          this.fpRideAnchor
+        );
       } else {
         this.fpPos.y = EYE_HEIGHT;
+        this.fpRideAnchor.ownerId = null;
       }
       this.syncDesktopCamera();
       return;

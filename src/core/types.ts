@@ -41,12 +41,20 @@ export type ScoringMode = 'strokes' | 'ranked';
 export type SpatialVoiceMode = 'spatial' | 'global';
 
 export interface DynamicSurfaceMotion {
+  /** Stable identifier of the moving obstacle or MotionPath assembly */
+  ownerId?: string;
   /** World-space linear velocity (m/s) of the moving obstacle body/pivot */
   linearVel: Vec3Tuple;
   /** World-space rotation pivot point (used with `angularVel x (contact - pivot)`) */
   pivot: Vec3Tuple;
   /** World-space angular velocity vector (rad/s) */
   angularVel: Vec3Tuple;
+  /** Current 4x4 column-major world transform of this moving body (16 floats, updated in-place) */
+  worldMatrix?: Float64Array;
+  /** Inverse of `worldMatrix` (16 floats, updated in-place) for world<->local surface anchoring */
+  invWorldMatrix?: Float64Array;
+  /** Current world-space horizontal yaw angle (rad, +CCW around +Y) extracted from `worldMatrix` */
+  yawRad?: number;
 }
 
 export interface PhysicsTriangle {

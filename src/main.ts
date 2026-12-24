@@ -377,9 +377,9 @@ async function boot(): Promise<void> {
     clubhouseCourse.environment,
     activeHole.bounds
   );
-  cameraRig.setWalkableCollider(
-    new WalkableCollider(activeHole.staticTriangles)
-  );
+  const initialWalkable = new WalkableCollider(activeHole.staticTriangles);
+  initialWalkable.setDynamicTriangles(activeHole.movingObstacles.dynamicTriangles);
+  cameraRig.setWalkableCollider(initialWalkable);
 
   let aimYawRad = computeAimYawToward(
     localBall.position,
@@ -1741,9 +1741,9 @@ async function boot(): Promise<void> {
     physics.setDynamicTriangles(activeHole.movingObstacles.dynamicTriangles);
     localBall = physics.spawnBall(LOCAL_BALL_ID, activeHole.tee.position);
     configurePuttSimForActiveHole(holeDef, course);
-    cameraRig.setWalkableCollider(
-      new WalkableCollider(activeHole.staticTriangles)
-    );
+    const nextWalkable = new WalkableCollider(activeHole.staticTriangles);
+    nextWalkable.setDynamicTriangles(activeHole.movingObstacles.dynamicTriangles);
+    cameraRig.setWalkableCollider(nextWalkable);
     attachPhysicsEvents();
     designerPhysicsDirty = false;
   };
@@ -5054,6 +5054,7 @@ async function boot(): Promise<void> {
       activeHole.movingObstacles.hasObstacles()
     ) {
       activeHole.movingObstacles.update(liveObstacleSec);
+      physics.syncRidingBalls();
     }
 
     const followBallSetting = currentState.settings.followBall;
@@ -5418,7 +5419,7 @@ async function boot(): Promise<void> {
       // Ensure placed resting peer balls are initialized cleanly in PhysicsWorld right before strike
       syncPlacedRemoteBallsIntoPhysics();
       puttSim.saveUnifiedPreStrikeCheckpoint(liveObstacleSec);
-      physics.applyPutterStrike(LOCAL_BALL_ID, putterState);
+      physics.applyPutterStrike(LOCAL_BALL_ID, putterState, presenting);
     }
     puttSim.step(dt, liveObstacleSec, fixedLoop);
     flushPendingLocalCommitIfSettled();

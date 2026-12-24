@@ -1,6 +1,133 @@
 import { detHypot2 } from '../core/det-math.ts';
-import type { PhysicsTriangle, Vec3Tuple } from '../core/types.ts';
+import type {
+  DynamicSurfaceMotion,
+  PhysicsTriangle,
+  Vec3Tuple,
+} from '../core/types.ts';
 import { TriangleBVH, closestPointOnTriangle } from './bvh.ts';
+import { transformPointByMatrix4 } from './moving-obstacles.ts';
+
+export interface GroundSurfaceSample {
+  y: number | null;
+  motion: DynamicSurfaceMotion | null;
+}
+
+export interface PlatformRideAnchor {
+  ownerId: string | null;
+  localPos: Vec3Tuple;
+  prevYawRad: number;
+}
+
+export interface PlatformRideDelta {
+  dx: number;
+  dy: number;
+  dz: number;
+  dYaw: number;
+  riding: boolean;
+}
+
+export function createPlatformRideAnchor(): PlatformRideAnchor {
+  return {
+    ownerId: null,
+    localPos: [0, 0, 0],
+    prevYawRad: 0,
+  };
+}
+
+function wrapDeltaRad(rad: number): number {
+  let a = rad;
+  while (a > Math.PI) a -= Math.PI * 2;
+  while (a < -Math.PI) a += Math.PI * 2;
+  return a;
+}
+
+const SCRATCH_RIDE_WORLD: Vec3Tuple = [0, 0, 0];
+const SCRATCH_RIDE_SURFACE: GroundSurfaceSample = { y: null, motion: null };
+
+/**
+ * Computes the per-frame rigid displacement `(dx, dy, dz)` and optional yaw delta
+ * `dYaw` for a standing player anchored to a moving platform.
+ * When `rotateWithPlatform` is `false`, the player's position still orbits smoothly
+ * with rotating platforms while their facing yaw stays steady for comfort.
+ */
+export function computePlayerPlatformRideDelta(
+  footX: number,
+  footY: number,
+  footZ: number,
+  anchor: PlatformRideAnchor,
+  walkable: WalkableCollider | null,
+  rotateWithPlatform: boolean,
+  out: PlatformRideDelta
+): PlatformRideDelta {
+  out.dx = 0;
+  out.dy = 0;
+  out.dz = 0;
+  out.dYaw = 0;
+  out.riding = false;
+  if (!walkable || !anchor.ownerId) {
+    return out;
+  }
+  const motion = walkable.getDynamicMotion(anchor.ownerId);
+  if (!motion || !motion.worldMatrix) {
+    anchor.ownerId = null;
+    return out;
+  }
+  transformPointByMatrix4(
+    motion.worldMatrix,
+    anchor.localPos[0],
+    anchor.localPos[1],
+    anchor.localPos[2],
+    SCRATCH_RIDE_WORLD
+  );
+  out.dx = SCRATCH_RIDE_WORLD[0] - footX;
+  out.dy = SCRATCH_RIDE_WORLD[1] - footY;
+  out.dz = SCRATCH_RIDE_WORLD[2] - footZ;
+  const curYaw = motion.yawRad ?? 0;
+  const rawDYaw = wrapDeltaRad(curYaw - anchor.prevYawRad);
+  anchor.prevYawRad = curYaw;
+  out.dYaw = rotateWithPlatform ? rawDYaw : 0;
+  out.riding = true;
+  return out;
+}
+
+/**
+ * Refreshes the player's moving-platform anchor from their post-walk foot position.
+ * Call after player walk/teleport/hover updates each frame.
+ */
+export function updatePlayerPlatformAnchor(
+  footX: number,
+  footY: number,
+  footZ: number,
+  hovering: boolean,
+  walkable: WalkableCollider | null,
+  anchor: PlatformRideAnchor
+): void {
+  if (hovering || !walkable) {
+    anchor.ownerId = null;
+    return;
+  }
+  walkable.sampleGroundSurface(footX, footZ, footY, 0.48, SCRATCH_RIDE_SURFACE);
+  const m = SCRATCH_RIDE_SURFACE.motion;
+  if (
+    SCRATCH_RIDE_SURFACE.y !== null &&
+    m &&
+    m.ownerId &&
+    m.invWorldMatrix &&
+    Math.abs(SCRATCH_RIDE_SURFACE.y - footY) <= 0.48
+  ) {
+    anchor.ownerId = m.ownerId;
+    transformPointByMatrix4(
+      m.invWorldMatrix,
+      footX,
+      SCRATCH_RIDE_SURFACE.y,
+      footZ,
+      anchor.localPos
+    );
+    anchor.prevYawRad = m.yawRad ?? 0;
+  } else {
+    anchor.ownerId = null;
+  }
+}
 
 export interface WalkStepResult {
   x: number;
@@ -72,24 +199,46 @@ const FOOT_OFFSETS: ReadonlyArray<readonly [number, number]> = [
 export class WalkableCollider {
   private readonly bvh: TriangleBVH;
   private readonly triangles: readonly PhysicsTriangle[];
+  private dynamicTriangles: readonly PhysicsTriangle[] = [];
+  private readonly dynamicMotionById = new Map<string, DynamicSurfaceMotion>();
   private readonly scratchIndices: number[] = [];
   private readonly scratchClosest: Vec3Tuple = [0, 0, 0];
+  private readonly scratchSingleSurface: GroundSurfaceSample = {
+    y: null,
+    motion: null,
+  };
+  private readonly scratchGroundSurface: GroundSurfaceSample = {
+    y: null,
+    motion: null,
+  };
 
   constructor(triangles: readonly PhysicsTriangle[], existingBvh?: TriangleBVH) {
     this.triangles = triangles;
     this.bvh = existingBvh ?? new TriangleBVH(triangles);
   }
 
-  /**
-   * Samples the highest walkable surface (`normal.y >= 0.45`) at `(x, z)` that
-   * does not exceed `currentFootY + maxStepUp` (so roofs overhead are ignored).
-   */
-  sampleSinglePointHeight(
+  setDynamicTriangles(triangles: readonly PhysicsTriangle[]): void {
+    this.dynamicTriangles = triangles;
+    this.dynamicMotionById.clear();
+    for (let i = 0; i < triangles.length; i++) {
+      const m = triangles[i].motion;
+      if (m && m.ownerId && !this.dynamicMotionById.has(m.ownerId)) {
+        this.dynamicMotionById.set(m.ownerId, m);
+      }
+    }
+  }
+
+  getDynamicMotion(ownerId: string): DynamicSurfaceMotion | undefined {
+    return this.dynamicMotionById.get(ownerId);
+  }
+
+  private sampleSinglePointSurface(
     x: number,
     z: number,
     currentFootY: number,
-    maxStepUp = DEFAULT_MAX_STEP_UP
-  ): number | null {
+    maxStepUp: number,
+    out: GroundSurfaceSample
+  ): GroundSurfaceSample {
     const maxY = currentFootY + maxStepUp;
     const minY = currentFootY - 4.5;
     this.scratchIndices.length = 0;
@@ -105,9 +254,15 @@ export class WalkableCollider {
 
     let bestY = -Infinity;
     let found = false;
+    let bestMotion: DynamicSurfaceMotion | null = null;
 
-    for (let i = 0; i < this.scratchIndices.length; i++) {
-      const tri = this.triangles[this.scratchIndices[i]];
+    const totalCount =
+      this.scratchIndices.length + this.dynamicTriangles.length;
+    for (let i = 0; i < totalCount; i++) {
+      const tri =
+        i < this.scratchIndices.length
+          ? this.triangles[this.scratchIndices[i]]
+          : this.dynamicTriangles[i - this.scratchIndices.length];
       if (tri.nonWalkable) continue;
       if (tri.normal[1] < 0.45 && !tri.walkableBase) continue;
 
@@ -130,11 +285,75 @@ export class WalkableCollider {
         if (y <= maxY && y >= minY && y > bestY) {
           bestY = y;
           found = true;
+          bestMotion = tri.motion ?? null;
         }
       }
     }
 
-    return found ? bestY : null;
+    out.y = found ? bestY : null;
+    out.motion = found ? bestMotion : null;
+    return out;
+  }
+
+  /**
+   * Samples the highest walkable surface (`normal.y >= 0.45`) at `(x, z)` that
+   * does not exceed `currentFootY + maxStepUp` (so roofs overhead are ignored).
+   */
+  sampleSinglePointHeight(
+    x: number,
+    z: number,
+    currentFootY: number,
+    maxStepUp = DEFAULT_MAX_STEP_UP
+  ): number | null {
+    return this.sampleSinglePointSurface(
+      x,
+      z,
+      currentFootY,
+      maxStepUp,
+      this.scratchSingleSurface
+    ).y;
+  }
+
+  /**
+   * Samples walkable foot height AND supporting dynamic surface motion (if any)
+   * over a small 8 cm foot disk.
+   */
+  sampleGroundSurface(
+    x: number,
+    z: number,
+    currentFootY: number,
+    maxStepUp = DEFAULT_MAX_STEP_UP,
+    out: GroundSurfaceSample = this.scratchGroundSurface
+  ): GroundSurfaceSample {
+    const center = this.sampleSinglePointSurface(
+      x,
+      z,
+      currentFootY,
+      maxStepUp,
+      this.scratchSingleSurface
+    );
+    let bestY = center.y ?? -Infinity;
+    let found = center.y !== null;
+    let bestMotion: DynamicSurfaceMotion | null = center.motion;
+
+    for (let k = 1; k < FOOT_OFFSETS.length; k++) {
+      const sample = this.sampleSinglePointSurface(
+        x + FOOT_OFFSETS[k][0],
+        z + FOOT_OFFSETS[k][1],
+        currentFootY,
+        maxStepUp,
+        this.scratchSingleSurface
+      );
+      if (sample.y !== null && (!found || sample.y > bestY)) {
+        bestY = sample.y;
+        found = true;
+        bestMotion = sample.motion;
+      }
+    }
+
+    out.y = found ? bestY : null;
+    out.motion = found ? bestMotion : null;
+    return out;
   }
 
   /**
@@ -148,26 +367,13 @@ export class WalkableCollider {
     currentFootY: number,
     maxStepUp = DEFAULT_MAX_STEP_UP
   ): number | null {
-    // Prefer exact center first; fall back to foot perimeter only if center is
-    // over a cup cutout or tiny gap, OR if stepping up onto a solid surface.
-    const centerY = this.sampleSinglePointHeight(x, z, currentFootY, maxStepUp);
-    let bestY = centerY ?? -Infinity;
-    let found = centerY !== null;
-
-    for (let k = 1; k < FOOT_OFFSETS.length; k++) {
-      const sy = this.sampleSinglePointHeight(
-        x + FOOT_OFFSETS[k][0],
-        z + FOOT_OFFSETS[k][1],
-        currentFootY,
-        maxStepUp
-      );
-      if (sy !== null && (!found || sy > bestY)) {
-        bestY = sy;
-        found = true;
-      }
-    }
-
-    return found ? bestY : null;
+    return this.sampleGroundSurface(
+      x,
+      z,
+      currentFootY,
+      maxStepUp,
+      this.scratchGroundSurface
+    ).y;
   }
 
   /**
@@ -212,8 +418,13 @@ export class WalkableCollider {
         this.scratchIndices
       );
 
-      for (let i = 0; i < this.scratchIndices.length; i++) {
-        const tri = this.triangles[this.scratchIndices[i]];
+      const totalObs =
+        this.scratchIndices.length + this.dynamicTriangles.length;
+      for (let i = 0; i < totalObs; i++) {
+        const tri =
+          i < this.scratchIndices.length
+            ? this.triangles[this.scratchIndices[i]]
+            : this.dynamicTriangles[i - this.scratchIndices.length];
         // Ignore flat floors and overhead roofs; collide with steep obstacle walls
         if (Math.abs(tri.normal[1]) > 0.65) continue;
 
@@ -326,8 +537,13 @@ export class WalkableCollider {
     const checkY1 = footY + Math.min(bodyHeight * 0.62, 1.02);
     const checkY2 = footY + Math.max(0.6, bodyHeight - 0.14);
 
-    for (let i = 0; i < this.scratchIndices.length; i++) {
-      const tri = this.triangles[this.scratchIndices[i]];
+    const totalCheck =
+      this.scratchIndices.length + this.dynamicTriangles.length;
+    for (let i = 0; i < totalCheck; i++) {
+      const tri =
+        i < this.scratchIndices.length
+          ? this.triangles[this.scratchIndices[i]]
+          : this.dynamicTriangles[i - this.scratchIndices.length];
       const isSteep = Math.abs(tri.normal[1]) <= 0.72;
       const minY = isSteep ? footY + 0.32 : footY + 0.44;
       const radSq = isSteep ? wallRadSq : slabRadSq;

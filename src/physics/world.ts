@@ -1,9 +1,14 @@
 import { detExp, detHypot2, detHypot3 } from '../core/det-math.ts';
 import type {
+  DynamicSurfaceMotion,
   PhysicsTriangle,
   SurfaceMaterialId,
   Vec3Tuple,
 } from '../core/types.ts';
+import {
+  computeDynamicSurfaceVelocity,
+  transformPointByMatrix4,
+} from './moving-obstacles.ts';
 import {
   BALL_OVERLAP_IGNORE_EPS,
   BALL_SEPARATION_EPS,
@@ -84,6 +89,16 @@ export interface BallState {
   waterDriftTimer: number;
   /** Brief cooldown preventing duplicate splash events on the same water contact */
   splashCooldown: number;
+  /** Moving surface ownerId this resting ball is anchored to (null on static ground or while rolling) */
+  ridingOwnerId: string | null;
+  /** Ball center position in the riding surface's local coordinates */
+  ridingLocalPos: Vec3Tuple;
+  /** Surface normal in the riding surface's local coordinates (for tilt wake-up) */
+  ridingLocalNormal: Vec3Tuple;
+  /** Moving surface ownerId for `lastSafePosition` so OOB resets follow a moving platform */
+  lastSafeRidingOwnerId: string | null;
+  /** `lastSafePosition` stored in the moving platform's local coordinates */
+  lastSafeRidingLocalPos: Vec3Tuple;
   /** Cumulative active boost duration (sec) used during the current shot; fades to 0% so balls always settle */
   boostTimeUsed: number;
   strikeCooldown: number;
@@ -142,6 +157,11 @@ export interface BallSnapshot {
   waterRestTimer: number;
   waterDriftTimer: number;
   splashCooldown: number;
+  ridingOwnerId: string | null;
+  ridingLocalPos: Vec3Tuple;
+  ridingLocalNormal: Vec3Tuple;
+  lastSafeRidingOwnerId: string | null;
+  lastSafeRidingLocalPos: Vec3Tuple;
   boostTimeUsed: number;
   strikeCooldown: number;
   rimSoundCooldown: number;
@@ -176,11 +196,16 @@ interface BallStepAcc {
   bestGroundPriority: number;
   bestGroundNy: number;
   groundCustomFriction: number | undefined;
+  groundMotion: DynamicSurfaceMotion | undefined;
+  groundVelX: number;
+  groundVelY: number;
+  groundVelZ: number;
   maxBounceSpeed: number;
   bounceMaterial: SurfaceMaterialId;
   hitHazard: boolean;
   hitWaterHazard: boolean;
   hitDynamicObstacle: boolean;
+  hitDynamicSideObstacle: boolean;
   touchedWater: boolean;
   waterFlowX: number;
   waterFlowY: number;
@@ -197,11 +222,16 @@ function createBallStepAcc(): BallStepAcc {
     bestGroundPriority: -1,
     bestGroundNy: 0,
     groundCustomFriction: undefined,
+    groundMotion: undefined,
+    groundVelX: 0,
+    groundVelY: 0,
+    groundVelZ: 0,
     maxBounceSpeed: 0,
     bounceMaterial: 'fairway',
     hitHazard: false,
     hitWaterHazard: false,
     hitDynamicObstacle: false,
+    hitDynamicSideObstacle: false,
     touchedWater: false,
     waterFlowX: 0,
     waterFlowY: 0,
@@ -229,6 +259,9 @@ function isPlayableGreenMaterial(material: SurfaceMaterialId): boolean {
 export class PhysicsWorld {
   private readonly bvh: TriangleBVH;
   private dynamicTriangles: readonly PhysicsTriangle[] = [];
+  private readonly dynamicMotionById = new Map<string, DynamicSurfaceMotion>();
+  private readonly scratchSurfaceVel: Vec3Tuple = [0, 0, 0];
+  private readonly scratchRidingPos: Vec3Tuple = [0, 0, 0];
   private readonly cups: readonly PhysicsCupTarget[];
   private readonly oobMinY: number;
   private readonly waterLevel: number | undefined;
@@ -361,6 +394,23 @@ export class PhysicsWorld {
         waterRestTimer: b.waterRestTimer,
         waterDriftTimer: b.waterDriftTimer,
         splashCooldown: b.splashCooldown,
+        ridingOwnerId: b.ridingOwnerId,
+        ridingLocalPos: [
+          b.ridingLocalPos[0],
+          b.ridingLocalPos[1],
+          b.ridingLocalPos[2],
+        ],
+        ridingLocalNormal: [
+          b.ridingLocalNormal[0],
+          b.ridingLocalNormal[1],
+          b.ridingLocalNormal[2],
+        ],
+        lastSafeRidingOwnerId: b.lastSafeRidingOwnerId,
+        lastSafeRidingLocalPos: [
+          b.lastSafeRidingLocalPos[0],
+          b.lastSafeRidingLocalPos[1],
+          b.lastSafeRidingLocalPos[2],
+        ],
         boostTimeUsed: b.boostTimeUsed,
         strikeCooldown: b.strikeCooldown,
         rimSoundCooldown: b.rimSoundCooldown,
@@ -419,6 +469,17 @@ export class PhysicsWorld {
       b.waterRestTimer = sb.waterRestTimer;
       b.waterDriftTimer = sb.waterDriftTimer;
       b.splashCooldown = sb.splashCooldown;
+      b.ridingOwnerId = sb.ridingOwnerId;
+      b.ridingLocalPos[0] = sb.ridingLocalPos[0];
+      b.ridingLocalPos[1] = sb.ridingLocalPos[1];
+      b.ridingLocalPos[2] = sb.ridingLocalPos[2];
+      b.ridingLocalNormal[0] = sb.ridingLocalNormal[0];
+      b.ridingLocalNormal[1] = sb.ridingLocalNormal[1];
+      b.ridingLocalNormal[2] = sb.ridingLocalNormal[2];
+      b.lastSafeRidingOwnerId = sb.lastSafeRidingOwnerId;
+      b.lastSafeRidingLocalPos[0] = sb.lastSafeRidingLocalPos[0];
+      b.lastSafeRidingLocalPos[1] = sb.lastSafeRidingLocalPos[1];
+      b.lastSafeRidingLocalPos[2] = sb.lastSafeRidingLocalPos[2];
       b.boostTimeUsed = sb.boostTimeUsed;
       b.strikeCooldown = sb.strikeCooldown;
       b.rimSoundCooldown = sb.rimSoundCooldown;
@@ -467,12 +528,18 @@ export class PhysicsWorld {
       waterRestTimer: 0,
       waterDriftTimer: 0,
       splashCooldown: 0,
+      ridingOwnerId: null,
+      ridingLocalPos: [0, 0, 0],
+      ridingLocalNormal: [0, 1, 0],
+      lastSafeRidingOwnerId: null,
+      lastSafeRidingLocalPos: [0, 0, 0],
       boostTimeUsed: 0,
       strikeCooldown: 0,
       rimSoundCooldown: 0,
       strokes: 0,
     };
     this.balls.set(id, ball);
+    this.anchorBallToSupportingDynamicSurface(ball);
     return ball;
   }
 
@@ -513,12 +580,15 @@ export class PhysicsWorld {
     ball.waterRestTimer = 0;
     ball.waterDriftTimer = 0;
     ball.splashCooldown = 0;
+    ball.ridingOwnerId = null;
+    ball.lastSafeRidingOwnerId = null;
     ball.boostTimeUsed = 0;
     ball.strikeCooldown = 0.2;
     ball.rimSoundCooldown = 0;
     if (resetStrokes) {
       ball.strokes = 0;
     }
+    this.anchorBallToSupportingDynamicSurface(ball);
   }
 
   /**
@@ -558,6 +628,7 @@ export class PhysicsWorld {
     ball.waterRestTimer = 0;
     ball.waterDriftTimer = 0;
     ball.splashCooldown = 0;
+    ball.ridingOwnerId = null;
     ball.boostTimeUsed = 0;
     ball.strikeCooldown = 0.25;
     ball.rimSoundCooldown = 0;
@@ -618,6 +689,7 @@ export class PhysicsWorld {
     ball.inWater = false;
     ball.waterRestTimer = 0;
     ball.waterDriftTimer = 0;
+    ball.ridingOwnerId = null;
     ball.boostTimeUsed = 0;
     ball.strikeCooldown = 0.28;
     ball.rimSoundCooldown = 0;
@@ -695,17 +767,252 @@ export class PhysicsWorld {
     ball.inWater = false;
     ball.waterRestTimer = 0;
     ball.waterDriftTimer = 0;
+    ball.ridingOwnerId = null;
+    ball.lastSafeRidingOwnerId = null;
     ball.boostTimeUsed = 0;
     ball.strikeCooldown = 0;
     ball.rimSoundCooldown = 0;
     if (typeof strokeCount === 'number') {
       ball.strokes = strokeCount;
     }
+    if (!sunk) {
+      this.anchorBallToSupportingDynamicSurface(ball);
+    }
     return ball;
+  }
+
+  private anchorBallToSupportingDynamicSurface(ball: BallState): void {
+    if (this.dynamicTriangles.length === 0 || !ball.atRest || ball.sunk) {
+      return;
+    }
+    const bx = ball.position[0];
+    const by = ball.position[1];
+    const bz = ball.position[2];
+    const maxDist = BALL_RADIUS + 0.035;
+    let bestDistSq = maxDist * maxDist;
+    let bestTri: PhysicsTriangle | null = null;
+    for (let i = 0; i < this.dynamicTriangles.length; i++) {
+      const tri = this.dynamicTriangles[i];
+      if (!tri.motion?.ownerId || !tri.motion.invWorldMatrix) continue;
+      if (tri.normal[1] <= 0.45 || tri.material === 'water') continue;
+      closestPointOnTriangle(
+        bx,
+        by,
+        bz,
+        tri.a,
+        tri.b,
+        tri.c,
+        this.scratchClosest
+      );
+      const dx = bx - this.scratchClosest[0];
+      const dy = by - this.scratchClosest[1];
+      const dz = bz - this.scratchClosest[2];
+      if (dy < -0.01) continue;
+      const dSq = dx * dx + dy * dy + dz * dz;
+      if (dSq <= bestDistSq) {
+        bestDistSq = dSq;
+        bestTri = tri;
+      }
+    }
+    const gm = bestTri?.motion;
+    const ownerId = gm?.ownerId;
+    const im = gm?.invWorldMatrix;
+    if (!bestTri || !gm || !ownerId || !im) return;
+    ball.ridingOwnerId = ownerId;
+    transformPointByMatrix4(im, bx, by, bz, ball.ridingLocalPos);
+    const nx = bestTri.normal[0];
+    const ny = bestTri.normal[1];
+    const nz = bestTri.normal[2];
+    const lnx = im[0] * nx + im[4] * ny + im[8] * nz;
+    const lny = im[1] * nx + im[5] * ny + im[9] * nz;
+    const lnz = im[2] * nx + im[6] * ny + im[10] * nz;
+    const lnLen = detHypot3(lnx, lny, lnz);
+    if (lnLen > 1e-6) {
+      ball.ridingLocalNormal[0] = lnx / lnLen;
+      ball.ridingLocalNormal[1] = lny / lnLen;
+      ball.ridingLocalNormal[2] = lnz / lnLen;
+    } else {
+      ball.ridingLocalNormal[0] = 0;
+      ball.ridingLocalNormal[1] = 1;
+      ball.ridingLocalNormal[2] = 0;
+    }
+    ball.groundNormal[0] = nx;
+    ball.groundNormal[1] = ny;
+    ball.groundNormal[2] = nz;
+    ball.groundMaterial = bestTri.material;
+    ball.groundOffCourse =
+      Boolean(bestTri.offCourse) || !isPlayableGreenMaterial(bestTri.material);
+    if (!ball.groundOffCourse) {
+      ball.lastSafeRidingOwnerId = ownerId;
+      ball.lastSafeRidingLocalPos[0] = ball.ridingLocalPos[0];
+      ball.lastSafeRidingLocalPos[1] = ball.ridingLocalPos[1];
+      ball.lastSafeRidingLocalPos[2] = ball.ridingLocalPos[2];
+    }
   }
 
   setDynamicTriangles(triangles: readonly PhysicsTriangle[]): void {
     this.dynamicTriangles = triangles;
+    this.dynamicMotionById.clear();
+    for (let i = 0; i < triangles.length; i++) {
+      const m = triangles[i].motion;
+      if (m && m.ownerId && !this.dynamicMotionById.has(m.ownerId)) {
+        this.dynamicMotionById.set(m.ownerId, m);
+      }
+    }
+    for (const ball of this.balls.values()) {
+      if (ball.atRest && !ball.sunk && !ball.ridingOwnerId) {
+        this.anchorBallToSupportingDynamicSurface(ball);
+      }
+    }
+  }
+
+  /**
+   * Synchronizes every resting ball anchored to a moving surface with the
+   * surface's current world transform, keeps moving `lastSafePosition` anchors
+   * fresh, wakes balls if their supporting surface tilts steeper than
+   * `staticSlopeThreshold`, and wakes any resting ball hit by a moving obstacle.
+   */
+  syncRidingBalls(): void {
+    if (this.dynamicMotionById.size === 0 && this.dynamicTriangles.length === 0) {
+      return;
+    }
+
+    for (const ball of this.balls.values()) {
+      if (ball.sunk || !ball.inPlay) continue;
+
+      // 1. Keep lastSafePosition synced if the last safe lie was on a moving platform
+      if (ball.lastSafeRidingOwnerId) {
+        const safeMotion = this.dynamicMotionById.get(ball.lastSafeRidingOwnerId);
+        if (safeMotion && safeMotion.worldMatrix) {
+          transformPointByMatrix4(
+            safeMotion.worldMatrix,
+            ball.lastSafeRidingLocalPos[0],
+            ball.lastSafeRidingLocalPos[1],
+            ball.lastSafeRidingLocalPos[2],
+            ball.lastSafePosition
+          );
+        }
+      }
+
+      if (!ball.atRest) continue;
+
+      // 2. Move resting ball with its anchored moving platform
+      if (ball.ridingOwnerId) {
+        const motion = this.dynamicMotionById.get(ball.ridingOwnerId);
+        if (motion && motion.worldMatrix) {
+          const wm = motion.worldMatrix;
+          transformPointByMatrix4(
+            wm,
+            ball.ridingLocalPos[0],
+            ball.ridingLocalPos[1],
+            ball.ridingLocalPos[2],
+            this.scratchRidingPos
+          );
+          ball.position[0] = this.scratchRidingPos[0];
+          ball.position[1] = this.scratchRidingPos[1];
+          ball.position[2] = this.scratchRidingPos[2];
+          ball.stuckAnchorPos[0] = ball.position[0];
+          ball.stuckAnchorPos[1] = ball.position[1];
+          ball.stuckAnchorPos[2] = ball.position[2];
+
+          // Rotate stored local normal into world space to detect tilting ramps/seesaws
+          const lnx = ball.ridingLocalNormal[0];
+          const lny = ball.ridingLocalNormal[1];
+          const lnz = ball.ridingLocalNormal[2];
+          const wnx = wm[0] * lnx + wm[4] * lny + wm[8] * lnz;
+          const wny = wm[1] * lnx + wm[5] * lny + wm[9] * lnz;
+          const wnz = wm[2] * lnx + wm[6] * lny + wm[10] * lnz;
+          const nLen = detHypot3(wnx, wny, wnz);
+          if (nLen > 1e-6) {
+            ball.groundNormal[0] = wnx / nLen;
+            ball.groundNormal[1] = wny / nLen;
+            ball.groundNormal[2] = wnz / nLen;
+          }
+          const props = SURFACE_PHYSICS[ball.groundMaterial];
+          const slopeSin = detHypot2(ball.groundNormal[0], ball.groundNormal[2]);
+          if (
+            ball.groundNormal[1] <= 0.45 ||
+            slopeSin >= props.staticSlopeThreshold
+          ) {
+            // Surface tilted past static friction threshold — wake ball with platform velocity!
+            computeDynamicSurfaceVelocity(
+              motion,
+              ball.position[0],
+              ball.position[1],
+              ball.position[2],
+              this.scratchSurfaceVel
+            );
+            ball.velocity[0] = this.scratchSurfaceVel[0];
+            ball.velocity[1] = this.scratchSurfaceVel[1];
+            ball.velocity[2] = this.scratchSurfaceVel[2];
+            ball.atRest = false;
+            ball.ridingOwnerId = null;
+            ball.sleepTimer = 0;
+            ball.slowSettleTimer = 0;
+            continue;
+          }
+        } else {
+          // Supporting dynamic surface no longer exists — wake ball so gravity applies
+          ball.atRest = false;
+          ball.ridingOwnerId = null;
+          ball.grounded = false;
+          continue;
+        }
+      }
+
+      // 3. Wake resting ball if any OTHER moving obstacle sweeps into it!
+      if (this.dynamicTriangles.length > 0) {
+        const bx = ball.position[0];
+        const by = ball.position[1];
+        const bz = ball.position[2];
+        const wakeRadSq = (BALL_RADIUS - 0.0005) * (BALL_RADIUS - 0.0005);
+        for (let d = 0; d < this.dynamicTriangles.length; d++) {
+          const tri = this.dynamicTriangles[d];
+          if (
+            ball.ridingOwnerId &&
+            tri.motion?.ownerId === ball.ridingOwnerId
+          ) {
+            continue;
+          }
+          closestPointOnTriangle(
+            bx,
+            by,
+            bz,
+            tri.a,
+            tri.b,
+            tri.c,
+            this.scratchClosest
+          );
+          const dx = bx - this.scratchClosest[0];
+          const dy = by - this.scratchClosest[1];
+          const dz = bz - this.scratchClosest[2];
+          if (dx * dx + dy * dy + dz * dz < wakeRadSq) {
+            if (ball.ridingOwnerId) {
+              const ridingMotion = this.dynamicMotionById.get(
+                ball.ridingOwnerId
+              );
+              if (ridingMotion) {
+                computeDynamicSurfaceVelocity(
+                  ridingMotion,
+                  bx,
+                  by,
+                  bz,
+                  this.scratchSurfaceVel
+                );
+                ball.velocity[0] = this.scratchSurfaceVel[0];
+                ball.velocity[1] = this.scratchSurfaceVel[1];
+                ball.velocity[2] = this.scratchSurfaceVel[2];
+              }
+            }
+            ball.atRest = false;
+            ball.ridingOwnerId = null;
+            ball.sleepTimer = 0;
+            ball.slowSettleTimer = 0;
+            break;
+          }
+        }
+      }
+    }
   }
 
   removeBall(id: string): void {
@@ -862,11 +1169,16 @@ export class PhysicsWorld {
       ball.lastSafePosition[0] = ball.position[0];
       ball.lastSafePosition[1] = ball.position[1];
       ball.lastSafePosition[2] = ball.position[2];
+      ball.lastSafeRidingOwnerId = ball.ridingOwnerId;
+      ball.lastSafeRidingLocalPos[0] = ball.ridingLocalPos[0];
+      ball.lastSafeRidingLocalPos[1] = ball.ridingLocalPos[1];
+      ball.lastSafeRidingLocalPos[2] = ball.ridingLocalPos[2];
     }
     ball.velocity[0] = velocity[0];
     ball.velocity[1] = velocity[1];
     ball.velocity[2] = velocity[2];
     ball.atRest = false;
+    ball.ridingOwnerId = null;
     ball.oobOffCourse = false;
     ball.inPlay = true;
     ball.sleepTimer = 0;
@@ -889,26 +1201,94 @@ export class PhysicsWorld {
 
   /**
    * Tests a physical putter head sweep against a specific player's ball.
+   * Pass `putterVelocityIncludesSurface = true` for VR (where controller world
+   * velocity already includes the moving platform's velocity via `xrRig`) and
+   * `false` for Desktop/Mobile (where swing velocity is authored relative to the ball).
    */
-  applyPutterStrike(ballId: string, putter: PutterHeadState): boolean {
+  applyPutterStrike(
+    ballId: string,
+    putter: PutterHeadState,
+    putterVelocityIncludesSurface = false
+  ): boolean {
     const ball = this.balls.get(ballId);
     if (!ball) return false;
 
     const prevSafeX = ball.position[0];
     const prevSafeY = ball.position[1];
     const prevSafeZ = ball.position[2];
+    const prevRidingOwnerId = ball.ridingOwnerId;
+    const prevRidingLocalX = ball.ridingLocalPos[0];
+    const prevRidingLocalY = ball.ridingLocalPos[1];
+    const prevRidingLocalZ = ball.ridingLocalPos[2];
     const wasOnGreen =
       !ball.groundOffCourse && isPlayableGreenMaterial(ball.groundMaterial);
 
-    const result = resolvePutterImpact(putter, ball, false);
-    if (!result || !result.struck) return false;
+    let svx = 0;
+    let svy = 0;
+    let svz = 0;
+    if (prevRidingOwnerId) {
+      const ridingMotion = this.dynamicMotionById.get(prevRidingOwnerId);
+      if (ridingMotion) {
+        computeDynamicSurfaceVelocity(
+          ridingMotion,
+          prevSafeX,
+          prevSafeY,
+          prevSafeZ,
+          this.scratchSurfaceVel
+        );
+        svx = this.scratchSurfaceVel[0];
+        svy = this.scratchSurfaceVel[1];
+        svz = this.scratchSurfaceVel[2];
+      }
+    }
 
+    const origVx = ball.velocity[0];
+    const origVy = ball.velocity[1];
+    const origVz = ball.velocity[2];
+    if (putterVelocityIncludesSurface && prevRidingOwnerId) {
+      ball.velocity[0] = svx;
+      ball.velocity[1] = svy;
+      ball.velocity[2] = svz;
+    }
+
+    const result = resolvePutterImpact(putter, ball, false);
+    if (!result || !result.struck) {
+      if (putterVelocityIncludesSurface && prevRidingOwnerId) {
+        ball.velocity[0] = origVx;
+        ball.velocity[1] = origVy;
+        ball.velocity[2] = origVz;
+      }
+      return false;
+    }
+
+    if (!putterVelocityIncludesSurface && prevRidingOwnerId) {
+      ball.velocity[0] += svx;
+      ball.velocity[1] += svy;
+      ball.velocity[2] += svz;
+      const spd = detHypot3(
+        ball.velocity[0],
+        ball.velocity[1],
+        ball.velocity[2]
+      );
+      if (spd > MAX_BALL_SPEED) {
+        const s = MAX_BALL_SPEED / spd;
+        ball.velocity[0] *= s;
+        ball.velocity[1] *= s;
+        ball.velocity[2] *= s;
+      }
+    }
+
+    ball.ridingOwnerId = null;
     ball.oobOffCourse = false;
     ball.inPlay = true;
     if (wasOnGreen) {
       ball.lastSafePosition[0] = prevSafeX;
       ball.lastSafePosition[1] = prevSafeY;
       ball.lastSafePosition[2] = prevSafeZ;
+      ball.lastSafeRidingOwnerId = prevRidingOwnerId;
+      ball.lastSafeRidingLocalPos[0] = prevRidingLocalX;
+      ball.lastSafeRidingLocalPos[1] = prevRidingLocalY;
+      ball.lastSafeRidingLocalPos[2] = prevRidingLocalZ;
     }
     ball.strokes++;
     ball.sleepTimer = 0;
@@ -941,6 +1321,8 @@ export class PhysicsWorld {
    * to the single earliest collision first so fast shots can never tunnel through a ball.
    */
   step(dt: number): void {
+    this.syncRidingBalls();
+
     for (const ball of this.balls.values()) {
       if (ball.strikeCooldown > 0) {
         ball.strikeCooldown = Math.max(0, ball.strikeCooldown - dt);
@@ -974,11 +1356,16 @@ export class PhysicsWorld {
     acc.bestGroundPriority = -1;
     acc.bestGroundNy = 0;
     acc.groundCustomFriction = undefined;
+    acc.groundMotion = undefined;
+    acc.groundVelX = 0;
+    acc.groundVelY = 0;
+    acc.groundVelZ = 0;
     acc.maxBounceSpeed = 0;
     acc.bounceMaterial = 'fairway';
     acc.hitHazard = false;
     acc.hitWaterHazard = false;
     acc.hitDynamicObstacle = false;
+    acc.hitDynamicSideObstacle = false;
     acc.touchedWater = false;
     acc.waterFlowX = 0;
     acc.waterFlowY = 0;
@@ -1025,7 +1412,11 @@ export class PhysicsWorld {
     nz: number,
     material: SurfaceMaterialId,
     offCourse = false,
-    customFriction?: number
+    customFriction?: number,
+    motion?: DynamicSurfaceMotion,
+    ovx = 0,
+    ovy = 0,
+    ovz = 0
   ): void {
     if (ny <= 0.45) return;
     const playable = !offCourse && isPlayableGreenMaterial(material);
@@ -1048,6 +1439,10 @@ export class PhysicsWorld {
       ball.groundMaterial = material;
       ball.groundOffCourse = !playable;
       acc.groundCustomFriction = customFriction;
+      acc.groundMotion = motion;
+      acc.groundVelX = ovx;
+      acc.groundVelY = ovy;
+      acc.groundVelZ = ovz;
     }
   }
 
@@ -1066,6 +1461,9 @@ export class PhysicsWorld {
   ): void {
     if (isDynamicHit) {
       acc.hitDynamicObstacle = true;
+      if (ny <= 0.45) {
+        acc.hitDynamicSideObstacle = true;
+      }
     }
     const props = SURFACE_PHYSICS[tri.material];
     if (props.isHazard) {
@@ -1220,7 +1618,11 @@ export class PhysicsWorld {
         nz,
         tri.material,
         Boolean(tri.offCourse),
-        tri.customFriction
+        tri.customFriction,
+        tri.motion,
+        ovx,
+        ovy,
+        ovz
       );
     }
   }
@@ -1474,6 +1876,30 @@ export class PhysicsWorld {
           const ballB = this.scratchBallList[bestBallBIdx];
           const aWasAtRest = ballA.atRest;
           const bWasAtRest = ballB.atRest;
+          if (aWasAtRest && ballA.ridingOwnerId) {
+            const mA = this.dynamicMotionById.get(ballA.ridingOwnerId);
+            if (mA) {
+              computeDynamicSurfaceVelocity(
+                mA,
+                ballA.position[0],
+                ballA.position[1],
+                ballA.position[2],
+                ballA.velocity
+              );
+            }
+          }
+          if (bWasAtRest && ballB.ridingOwnerId) {
+            const mB = this.dynamicMotionById.get(ballB.ridingOwnerId);
+            if (mB) {
+              computeDynamicSurfaceVelocity(
+                mB,
+                ballB.position[0],
+                ballB.position[1],
+                ballB.position[2],
+                ballB.velocity
+              );
+            }
+          }
           const collided = resolveSweptBallPairCollision(
             ballA,
             ballB,
@@ -1482,16 +1908,29 @@ export class PhysicsWorld {
           );
           if (collided) {
             if (aWasAtRest) {
+              ballA.ridingOwnerId = null;
               ballA.sleepTimer = 0;
               ballA.slowSettleTimer = 0;
               ballA.stuckTimer = 0;
               ballA.grounded = false;
             }
             if (bWasAtRest) {
+              ballB.ridingOwnerId = null;
               ballB.sleepTimer = 0;
               ballB.slowSettleTimer = 0;
               ballB.stuckTimer = 0;
               ballB.grounded = false;
+            }
+          } else {
+            if (aWasAtRest && ballA.ridingOwnerId) {
+              ballA.velocity[0] = 0;
+              ballA.velocity[1] = 0;
+              ballA.velocity[2] = 0;
+            }
+            if (bWasAtRest && ballB.ridingOwnerId) {
+              ballB.velocity[0] = 0;
+              ballB.velocity[1] = 0;
+              ballB.velocity[2] = 0;
             }
           }
         }
@@ -1599,6 +2038,7 @@ export class PhysicsWorld {
       ball.lastSafePosition[0] = prev[0];
       ball.lastSafePosition[1] = prev[1];
       ball.lastSafePosition[2] = prev[2];
+      ball.lastSafeRidingOwnerId = null;
     }
     this.resetBallOob(ball, 'manual');
     return true;
@@ -1608,6 +2048,30 @@ export class PhysicsWorld {
     ball: BallState,
     reason: 'fall' | 'water' | 'hazard' | 'off_green' | 'manual'
   ): void {
+    if (ball.lastSafeRidingOwnerId) {
+      const safeMotion = this.dynamicMotionById.get(ball.lastSafeRidingOwnerId);
+      if (safeMotion && safeMotion.worldMatrix) {
+        transformPointByMatrix4(
+          safeMotion.worldMatrix,
+          ball.lastSafeRidingLocalPos[0],
+          ball.lastSafeRidingLocalPos[1],
+          ball.lastSafeRidingLocalPos[2],
+          ball.lastSafePosition
+        );
+        ball.ridingOwnerId = ball.lastSafeRidingOwnerId;
+        ball.ridingLocalPos[0] = ball.lastSafeRidingLocalPos[0];
+        ball.ridingLocalPos[1] = ball.lastSafeRidingLocalPos[1];
+        ball.ridingLocalPos[2] = ball.lastSafeRidingLocalPos[2];
+        ball.ridingLocalNormal[0] = 0;
+        ball.ridingLocalNormal[1] = 1;
+        ball.ridingLocalNormal[2] = 0;
+      } else {
+        ball.ridingOwnerId = null;
+        ball.lastSafeRidingOwnerId = null;
+      }
+    } else {
+      ball.ridingOwnerId = null;
+    }
     ball.position[0] = ball.lastSafePosition[0];
     ball.position[1] = ball.lastSafePosition[1];
     ball.position[2] = ball.lastSafePosition[2];
@@ -1819,6 +2283,9 @@ export class PhysicsWorld {
 
         if (isDynamicTri) {
           acc.hitDynamicObstacle = true;
+          if (ny <= 0.45) {
+            acc.hitDynamicSideObstacle = true;
+          }
         }
 
         if (tri.smoothSeam && (tri.normal[1] > 0.5 || tri.normal[1] < 0.25) && alignWithFace > 0.55) {
@@ -1911,7 +2378,11 @@ export class PhysicsWorld {
             nz,
             tri.material,
             Boolean(tri.offCourse),
-            tri.customFriction
+            tri.customFriction,
+            tri.motion,
+            ovx,
+            ovy,
+            ovz
           );
         }
       }
@@ -2033,18 +2504,24 @@ export class PhysicsWorld {
       ball.waterDriftTimer = 0;
     }
 
-    // 5. Rolling friction & sleep detection when grounded
+    // 5. Rolling friction & sleep detection when grounded (in supporting surface's frame!)
     if (ball.grounded && !inCup && ball.groundMaterial !== 'water') {
       const props = SURFACE_PHYSICS[ball.groundMaterial];
       const nx = ball.groundNormal[0];
       const ny = ball.groundNormal[1];
       const nz = ball.groundNormal[2];
 
-      const vn =
-        ball.velocity[0] * nx + ball.velocity[1] * ny + ball.velocity[2] * nz;
-      const tvx = ball.velocity[0] - vn * nx;
-      const tvy = ball.velocity[1] - vn * ny;
-      const tvz = ball.velocity[2] - vn * nz;
+      const gvx = acc.groundVelX;
+      const gvy = acc.groundVelY;
+      const gvz = acc.groundVelZ;
+      const rvx = ball.velocity[0] - gvx;
+      const rvy = ball.velocity[1] - gvy;
+      const rvz = ball.velocity[2] - gvz;
+
+      const rvn = rvx * nx + rvy * ny + rvz * nz;
+      const tvx = rvx - rvn * nx;
+      const tvy = rvy - rvn * ny;
+      const tvz = rvz - rvn * nz;
       const tSpeed = detHypot3(tvx, tvy, tvz);
 
       if (tSpeed > 1e-6) {
@@ -2074,39 +2551,39 @@ export class PhysicsWorld {
           const dragDelta = frictionDecel * (1 - decay);
           const nextSpeed = Math.max(0, tSpeed + accelDelta - dragDelta);
           const ratio = nextSpeed / tSpeed;
-          ball.velocity[0] = tvx * ratio + vn * nx;
-          ball.velocity[1] = tvy * ratio + vn * ny;
-          ball.velocity[2] = tvz * ratio + vn * nz;
+          ball.velocity[0] = gvx + tvx * ratio + rvn * nx;
+          ball.velocity[1] = gvy + tvy * ratio + rvn * ny;
+          ball.velocity[2] = gvz + tvz * ratio + rvn * nz;
         } else {
           const nextSpeed = Math.max(0, tSpeed - frictionDecel);
           const ratio = nextSpeed / tSpeed;
-          ball.velocity[0] = tvx * ratio + vn * nx;
-          ball.velocity[1] = tvy * ratio + vn * ny;
-          ball.velocity[2] = tvz * ratio + vn * nz;
+          ball.velocity[0] = gvx + tvx * ratio + rvn * nx;
+          ball.velocity[1] = gvy + tvy * ratio + rvn * ny;
+          ball.velocity[2] = gvz + tvz * ratio + rvn * nz;
         }
       }
 
-      // Two-tier sleep detection:
-      // 1. Quick crisp rest on flat/gentle greens (0.24 s below 0.018 m/s)
+      // Two-tier sleep detection (relative to supporting surface velocity!):
+      // 1. Quick crisp rest on flat/gentle greens (0.24 s below 0.018 m/s relative to surface)
       // 2. Subtle-creep / valley-oscillation settle (1.0 s below 0.055 m/s even on slopes)
-      // Never accumulate sleep while actively contacted/pushed by a moving obstacle or
-      // while the ball's actual position is still translating across the green!
+      // Never accumulate sleep while actively struck by a vertical moving obstacle (gate/sweeper),
+      // while allowing balls on walkable moving platforms to settle cleanly once stationary relative to them!
       const slopeSin = detHypot2(nx, nz);
-      const currSpeed = detHypot3(
-        ball.velocity[0],
-        ball.velocity[1],
-        ball.velocity[2]
+      const currRelSpeed = detHypot3(
+        ball.velocity[0] - gvx,
+        ball.velocity[1] - gvy,
+        ball.velocity[2] - gvz
       );
-      const actualSpeed =
+      const actualRelSpeed =
         detHypot3(
-          ball.position[0] - prevPosX,
-          ball.position[1] - prevPosY,
-          ball.position[2] - prevPosZ
+          ball.position[0] - prevPosX - gvx * dt,
+          ball.position[1] - prevPosY - gvy * dt,
+          ball.position[2] - prevPosZ - gvz * dt
         ) / Math.max(1e-6, dt);
-      const effectiveSpeed = Math.max(currSpeed, actualSpeed);
+      const effectiveSpeed = Math.max(currRelSpeed, actualRelSpeed);
 
       if (
-        !acc.hitDynamicObstacle &&
+        !acc.hitDynamicSideObstacle &&
         effectiveSpeed < SLEEP_SPEED_THRESHOLD &&
         slopeSin < props.staticSlopeThreshold
       ) {
@@ -2115,7 +2592,10 @@ export class PhysicsWorld {
         ball.sleepTimer = 0;
       }
 
-      if (!acc.hitDynamicObstacle && effectiveSpeed < SLOW_SETTLE_SPEED_THRESHOLD) {
+      if (
+        !acc.hitDynamicSideObstacle &&
+        effectiveSpeed < SLOW_SETTLE_SPEED_THRESHOLD
+      ) {
         ball.slowSettleTimer += dt;
       } else {
         ball.slowSettleTimer = 0;
@@ -2158,6 +2638,41 @@ export class PhysicsWorld {
         ball.lastSafePosition[0] = ball.position[0];
         ball.lastSafePosition[1] = ball.position[1];
         ball.lastSafePosition[2] = ball.position[2];
+
+        // Anchor resting ball to its supporting moving surface (if any) so it rides smoothly!
+        const gm = acc.groundMotion;
+        if (gm && gm.ownerId && gm.invWorldMatrix) {
+          ball.ridingOwnerId = gm.ownerId;
+          transformPointByMatrix4(
+            gm.invWorldMatrix,
+            ball.position[0],
+            ball.position[1],
+            ball.position[2],
+            ball.ridingLocalPos
+          );
+          const im = gm.invWorldMatrix;
+          const lnx = im[0] * nx + im[4] * ny + im[8] * nz;
+          const lny = im[1] * nx + im[5] * ny + im[9] * nz;
+          const lnz = im[2] * nx + im[6] * ny + im[10] * nz;
+          const lnLen = detHypot3(lnx, lny, lnz);
+          if (lnLen > 1e-6) {
+            ball.ridingLocalNormal[0] = lnx / lnLen;
+            ball.ridingLocalNormal[1] = lny / lnLen;
+            ball.ridingLocalNormal[2] = lnz / lnLen;
+          } else {
+            ball.ridingLocalNormal[0] = 0;
+            ball.ridingLocalNormal[1] = 1;
+            ball.ridingLocalNormal[2] = 0;
+          }
+          ball.lastSafeRidingOwnerId = gm.ownerId;
+          ball.lastSafeRidingLocalPos[0] = ball.ridingLocalPos[0];
+          ball.lastSafeRidingLocalPos[1] = ball.ridingLocalPos[1];
+          ball.lastSafeRidingLocalPos[2] = ball.ridingLocalPos[2];
+        } else {
+          ball.ridingOwnerId = null;
+          ball.lastSafeRidingOwnerId = null;
+        }
+
         this.emit({
           type: 'rest',
           ballId: ball.id,

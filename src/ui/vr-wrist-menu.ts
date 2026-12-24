@@ -1348,11 +1348,24 @@ export class VrWristMenu {
           }),
       },
       {
-        id: 's-replay-tut',
-        label: '🎓 Replay VR Tutorial',
+        id: 's-rotate-platform',
+        label: `Platform Turn: ${s.rotateWithMovingPlatform ? 'ON' : 'OFF'}`,
         x: 26,
         y: 508,
-        w: 716,
+        w: 348,
+        h: 64,
+        accent: s.rotateWithMovingPlatform ? '#22c55e' : '#64748b',
+        onClick: () =>
+          h.updateSettings?.({
+            rotateWithMovingPlatform: !s.rotateWithMovingPlatform,
+          }),
+      },
+      {
+        id: 's-replay-tut',
+        label: '🎓 Replay VR Tutorial',
+        x: 394,
+        y: 508,
+        w: 348,
         h: 64,
         accent: '#38bdf8',
         onClick: () => {
@@ -1456,6 +1469,7 @@ export class VrWristMenu {
       state.voice.receiveOnly ? '1' : '0',
       state.voice.muted ? '1' : '0',
       state.voice.spatialMode,
+      state.settings.rotateWithMovingPlatform ? '1' : '0',
       remotePlayers
         .map((p) => `${p.clientId}:${Math.round(p.volume * 100)}:${p.muted ? 1 : 0}:${p.speaking ? 1 : 0}`)
         .join(','),

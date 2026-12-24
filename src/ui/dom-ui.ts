@@ -1490,6 +1490,11 @@ export class DomUiController {
           <span>VR: Hold Grip button to putt (hides club when released)</span>
         </label>
 
+        <label class="checkbox-row">
+          <input id="setting-rotate-platform" type="checkbox" ${s.rotateWithMovingPlatform ? 'checked' : ''} />
+          <span>Rotate view with rotating platforms (off by default for comfort)</span>
+        </label>
+
         <label class="field-row">
           <span>Mobile Swing Mode</span>
           <select id="setting-mobile-swing" class="select-input">
@@ -2222,6 +2227,11 @@ export class DomUiController {
           locomotionMode: (el as HTMLSelectElement).value as
             | 'smooth_walk'
             | 'teleport',
+        });
+        return;
+      case 'setting-rotate-platform':
+        handlers.updateSettings?.({
+          rotateWithMovingPlatform: (el as HTMLInputElement).checked,
         });
         return;
       case 'setting-turn':

@@ -172,6 +172,121 @@ function createBoxPart(
 }
 
 /**
+ * Inverts a column-major 4x4 affine matrix (`m[3]=m[7]=m[11]=0, m[15]=1`) into `out`
+ * with zero heap allocations. Returns false if degenerate (zero scale).
+ */
+export function invertAffineMatrix4(
+  m: ArrayLike<number>,
+  out: Float64Array
+): boolean {
+  const m0 = m[0],
+    m1 = m[1],
+    m2 = m[2];
+  const m4 = m[4],
+    m5 = m[5],
+    m6 = m[6];
+  const m8 = m[8],
+    m9 = m[9],
+    m10 = m[10];
+  const m12 = m[12],
+    m13 = m[13],
+    m14 = m[14];
+
+  const c00 = m5 * m10 - m6 * m9;
+  const c10 = m8 * m6 - m4 * m10;
+  const c20 = m4 * m9 - m8 * m5;
+  const det = m0 * c00 + m1 * c10 + m2 * c20;
+  if (Math.abs(det) < 1e-12) {
+    return false;
+  }
+  const invDet = 1 / det;
+
+  const o0 = c00 * invDet;
+  const o1 = (m9 * m2 - m1 * m10) * invDet;
+  const o2 = (m1 * m6 - m5 * m2) * invDet;
+
+  const o4 = c10 * invDet;
+  const o5 = (m0 * m10 - m8 * m2) * invDet;
+  const o6 = (m4 * m2 - m0 * m6) * invDet;
+
+  const o8 = c20 * invDet;
+  const o9 = (m8 * m1 - m0 * m9) * invDet;
+  const o10 = (m0 * m5 - m4 * m1) * invDet;
+
+  out[0] = o0;
+  out[1] = o1;
+  out[2] = o2;
+  out[3] = 0;
+  out[4] = o4;
+  out[5] = o5;
+  out[6] = o6;
+  out[7] = 0;
+  out[8] = o8;
+  out[9] = o9;
+  out[10] = o10;
+  out[11] = 0;
+  out[12] = -(o0 * m12 + o4 * m13 + o8 * m14);
+  out[13] = -(o1 * m12 + o5 * m13 + o9 * m14);
+  out[14] = -(o2 * m12 + o6 * m13 + o10 * m14);
+  out[15] = 1;
+  return true;
+}
+
+/** Transforms a 3D point by a column-major 4x4 affine matrix, writing into `out`. */
+export function transformPointByMatrix4(
+  m: ArrayLike<number>,
+  x: number,
+  y: number,
+  z: number,
+  out: Vec3Tuple
+): void {
+  out[0] = m[0] * x + m[4] * y + m[8] * z + m[12];
+  out[1] = m[1] * x + m[5] * y + m[9] * z + m[13];
+  out[2] = m[2] * x + m[6] * y + m[10] * z + m[14];
+}
+
+/** Extracts horizontal yaw around +Y (`0` = -Z, +CCW) from a column-major 4x4 matrix. */
+export function extractMatrixYawRad(m: ArrayLike<number>): number {
+  const sx = m[8];
+  const cz = m[10];
+  if (sx * sx + cz * cz > 1e-8) {
+    return Math.atan2(sx, cz);
+  }
+  return Math.atan2(-m[2], m[0]);
+}
+
+/** Computes rigid surface velocity `linearVel + angularVel x (point - pivot)` into `out`. */
+export function computeDynamicSurfaceVelocity(
+  motion: DynamicSurfaceMotion,
+  px: number,
+  py: number,
+  pz: number,
+  out: Vec3Tuple
+): void {
+  const rx = px - motion.pivot[0];
+  const ry = py - motion.pivot[1];
+  const rz = pz - motion.pivot[2];
+  out[0] =
+    motion.linearVel[0] +
+    (motion.angularVel[1] * rz - motion.angularVel[2] * ry);
+  out[1] =
+    motion.linearVel[1] +
+    (motion.angularVel[2] * rx - motion.angularVel[0] * rz);
+  out[2] =
+    motion.linearVel[2] +
+    (motion.angularVel[0] * ry - motion.angularVel[1] * rx);
+}
+
+function makeIdentityMat64(): Float64Array {
+  const arr = new Float64Array(16);
+  arr[0] = 1;
+  arr[5] = 1;
+  arr[10] = 1;
+  arr[15] = 1;
+  return arr;
+}
+
+/**
  * Pure headless deterministic collider evaluator for animated obstacles
  * (`rotating_windmill`, `sliding_gate`, `pendulum_blocker`).
  * Creates ZERO Three.js meshes/materials and allocates ZERO objects per `update()`,
@@ -295,9 +410,13 @@ export class MovingObstaclePhysics {
       }
 
       const motion: DynamicSurfaceMotion = {
+        ownerId: obs.id || `obs-${this.entries.length}`,
         linearVel: [0, 0, 0],
         pivot: [0, 0, 0],
         angularVel: [0, 0, 0],
+        worldMatrix: makeIdentityMat64(),
+        invWorldMatrix: makeIdentityMat64(),
+        yawRad: 0,
       };
 
       for (const part of parts) {
@@ -324,9 +443,13 @@ export class MovingObstaclePhysics {
 
     for (const spec of motionAssemblies) {
       const surfaceMotion: DynamicSurfaceMotion = {
+        ownerId: spec.ownerId,
         pivot: [0, 0, 0],
         linearVel: [0, 0, 0],
         angularVel: [0, 0, 0],
+        worldMatrix: makeIdentityMat64(),
+        invWorldMatrix: makeIdentityMat64(),
+        yawRad: 0,
       };
       const worldTriangles: PhysicsTriangle[] = [];
       for (const lt of spec.localTriangles) {
@@ -478,6 +601,14 @@ export class MovingObstaclePhysics {
       }
 
       entry.worldMat.multiplyMatrices(entry.rootMat, entry.pivotMat);
+      if (entry.motion.worldMatrix && entry.motion.invWorldMatrix) {
+        const elems = entry.worldMat.elements;
+        for (let k = 0; k < 16; k++) {
+          entry.motion.worldMatrix[k] = elems[k];
+        }
+        invertAffineMatrix4(entry.motion.worldMatrix, entry.motion.invWorldMatrix);
+        entry.motion.yawRad = extractMatrixYawRad(entry.motion.worldMatrix);
+      }
 
       for (let pIdx = 0; pIdx < entry.parts.length; pIdx++) {
         const part = entry.parts[pIdx];
@@ -596,6 +727,16 @@ export class MovingObstaclePhysics {
       me.surfaceMotion.pivot[2] = this.scratchPose.position[2];
 
       writePoseMatrix(this.scratchPose, m);
+      if (me.surfaceMotion.worldMatrix && me.surfaceMotion.invWorldMatrix) {
+        me.surfaceMotion.worldMatrix.set(m);
+        invertAffineMatrix4(
+          me.surfaceMotion.worldMatrix,
+          me.surfaceMotion.invWorldMatrix
+        );
+        me.surfaceMotion.yawRad = extractMatrixYawRad(
+          me.surfaceMotion.worldMatrix
+        );
+      }
       const localTris = me.localTriangles;
       const worldTris = me.worldTriangles;
       for (let tIdx = 0; tIdx < localTris.length; tIdx++) {

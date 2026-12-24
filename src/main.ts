@@ -4100,12 +4100,12 @@ async function boot(): Promise<void> {
       designerEngine.setPropKind(kind);
     },
 
-    designerSetSplineProfile(profile, entryHole) {
+    designerSetSplineProfile(profile, entryHole, walkwayHub) {
       designerEngine.setPlaytesting(false);
       store.updatePutting({ active: false, placingBall: false });
       syncPuttingDrivers(false);
       cameraRig.setDesignerOrbitMode(true);
-      designerEngine.setSplineProfile(profile, entryHole);
+      designerEngine.setSplineProfile(profile, entryHole, walkwayHub);
     },
 
     designerSetSculptBrush(deltaY, radius, affectGreen, affectIsland) {

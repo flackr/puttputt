@@ -22,10 +22,15 @@ import {
   buildAutoJoinedBumpers,
   buildPolygonSurface,
   buildSplineTrack,
+  buildWalkwayConnectorGeometry,
   computePipeMouthSpan,
   evalElevationForTarget,
   samplePolygonPerimeter,
   triangulatePolygonXZ,
+  type WalkwayConnectorPortal,
+  type WalkwayConnectorRegion,
+  type WalkwayEndpointRay,
+  type WalkwayMiterJoin,
 } from './freeform-geometry.ts';
 import {
   applyCurbCutouts,
@@ -1493,8 +1498,17 @@ function emitClipPolyTriangles(
   return added;
 }
 
+function isFlushDirtOverlay(poly: PolygonSurface): boolean {
+  if (isPondPolygon(poly)) return false;
+  if (poly.surface !== 'dirt') return false;
+  if ((poly.thickness ?? 0) > 0.001) return false;
+  if (poly.elevationNodes && poly.elevationNodes.length > 0) return false;
+  return true;
+}
+
 function isFlushSurfaceOverlay(poly: PolygonSurface): boolean {
   if (isPondPolygon(poly)) return false;
+  if (isFlushDirtOverlay(poly)) return true;
   if (
     poly.surface !== 'sand' &&
     poly.surface !== 'ice' &&
@@ -1544,14 +1558,16 @@ export function imprintConvexRegionsIntoTriangles(
   const out: PhysicsTriangle[] = [];
   let imprintedCount = 0;
 
+  const allowTerrainTargets = targetMaterial === 'dirt';
   for (const tri of triangles) {
-    if (
-      tri.normal[1] < 0.35 ||
-      (tri.material !== 'fairway' &&
-        tri.material !== 'sand' &&
-        tri.material !== 'ice' &&
-        tri.material !== 'boost')
-    ) {
+    const canImprintMat =
+      tri.material === 'fairway' ||
+      tri.material === 'sand' ||
+      tri.material === 'ice' ||
+      tri.material === 'boost' ||
+      (allowTerrainTargets &&
+        (tri.material === 'rough' || tri.material === 'dirt'));
+    if (tri.normal[1] < 0.35 || !canImprintMat) {
       out.push(tri);
       continue;
     }
@@ -1570,7 +1586,12 @@ export function imprintConvexRegionsIntoTriangles(
     const midZ = (tri.a[2] + tri.b[2] + tri.c[2]) / 3;
     const sculptY =
       elevationNodes.length > 0
-        ? evalElevationForTarget(midX, midZ, elevationNodes, 'green')
+        ? evalElevationForTarget(
+            midX,
+            midZ,
+            elevationNodes,
+            tri.material === 'rough' ? 'island' : 'green'
+          )
         : 0;
 
     // Match against the interpolated 3D elevation of any overlapping region so flush
@@ -2538,9 +2559,17 @@ export function compileHole(
 
   const ownerSurfaceMeta = new Map<string, OwnerSurfaceMeta>();
   const pitchedPieceIds = new Set<string>();
+  const walkwayConnectorPieces: HoleDefinition['pieces'][number][] = [];
 
   for (const piece of hole.pieces) {
     const built = getOrBuildPiece(piece);
+    sockets.push(...built.sockets);
+    if (piece.kind === 'walkway_connector') {
+      // Compile pedestrian walkway connectors after sculpted terrain, dirt paths & greens
+      // so auto-railings & support pillars sample real terrain and neighboring walkways!
+      walkwayConnectorPieces.push(piece);
+      continue;
+    }
     ownerTriangles.set(piece.id, cloneTriList(built.surfaceTriangles));
     ownerSkirts.set(piece.id, cloneTriList(built.skirtTriangles));
     ownerSurfaceMeta.set(piece.id, {
@@ -2550,7 +2579,6 @@ export function compileHole(
       bumperWidth: piece.bumperWidth ?? 0.08,
       bumperHeight: piece.bumperHeight ?? 0.12,
     });
-    sockets.push(...built.sockets);
     for (const seg of cloneCurbList(built.curbSegments)) {
       seg.ownerId = piece.id;
       allCurbSegments.push(seg);
@@ -2904,6 +2932,14 @@ export function compileHole(
   for (const poly of hole.polygons) {
     if (isPondPolygon(poly)) continue;
     if (isFlushSurfaceOverlay(poly)) {
+      if (isFlushDirtOverlay(poly)) {
+        // Cultivated flush dirt shapes still emit their optional rock-wall / curb borders!
+        const builtDirt = getOrBuildPolygon(poly, false);
+        for (const seg of cloneCurbList(builtDirt.curbSegments)) {
+          seg.ownerId = poly.id;
+          allCurbSegments.push(seg);
+        }
+      }
       flushOverlays.push(poly);
       continue;
     }
@@ -2955,6 +2991,7 @@ export function compileHole(
       }
     };
     for (const piece of hole.pieces) {
+      if (piece.kind === 'walkway_connector') continue;
       checkNear(piece.id, JSON.stringify(piece));
     }
     for (const sp of hole.splines) {
@@ -3118,7 +3155,9 @@ export function compileHole(
   };
 
   for (const piece of hole.pieces) {
-    if (piece.kind === 'green_pad') continue;
+    if (piece.kind === 'green_pad' || piece.kind === 'walkway_connector') {
+      continue;
+    }
     const midLeftBankRad = getPieceLeftBankRad(piece);
     const initStartRad =
       piece.startBankDeg !== undefined
@@ -3538,11 +3577,229 @@ export function compileHole(
     skirtTriangles.push(...skirts);
   }
 
-  // Apply explicit two-point perimeter wall openings (from Course Designer Remove Wall tool)
-  const finalCurbs =
+  // Automatically open rock-wall / bumper doorways wherever a pedestrian walkway spline
+  // or square walkway connector meets or crosses a shape/green perimeter border!
+  // Uses a strictly local, non-destructive oriented-box segment cutter so doorways NEVER
+  // wrap around polygon corners and repeated overlapping doorways are 100% idempotent.
+  interface WalkwayDoorwayCut {
+    pA: Vec3Tuple;
+    pB: Vec3Tuple;
+    maxDist: number;
+    ownerId?: string;
+  }
+  const walkwayDoorwayCuts: WalkwayDoorwayCut[] = [];
+  if (walkwayConnectorPieces.length > 0 || walkwaySplines.length > 0) {
+    // 1. Walkway connector 4 outer edge spans
+    for (const wc of walkwayConnectorPieces) {
+      const w = Math.max(0.5, wc.width ?? 1.35);
+      const l = Math.max(0.5, wc.length ?? w);
+      const hw = w * 0.5;
+      const hl = l * 0.5;
+      const yawRad = (wc.yawDeg * Math.PI) / 180;
+      const cosY = detCos(yawRad);
+      const sinY = detSin(yawRad);
+      const [ox, oy, oz] = wc.position;
+      const toW = (lx: number, lz: number): Vec3Tuple => [
+        ox + lx * cosY + lz * sinY,
+        oy,
+        oz - lx * sinY + lz * cosY,
+      ];
+      const pad = 0.04;
+      walkwayDoorwayCuts.push(
+        { pA: toW(-hw - pad, -hl), pB: toW(hw + pad, -hl), maxDist: 0.24 },
+        { pA: toW(hw, -hl - pad), pB: toW(hw, hl + pad), maxDist: 0.24 },
+        { pA: toW(hw + pad, hl), pB: toW(-hw - pad, hl), maxDist: 0.24 },
+        { pA: toW(-hw, hl + pad), pB: toW(-hw, -hl - pad), maxDist: 0.24 }
+      );
+    }
+
+    // 2. Walkway spline start/end doorways + mid-span curb crossings
+    const segIntersect2D = (
+      ax: number,
+      az: number,
+      bx: number,
+      bz: number,
+      cx: number,
+      cz: number,
+      dx: number,
+      dz: number
+    ): { t: number; u: number; x: number; z: number } | null => {
+      const rx = bx - ax;
+      const rz = bz - az;
+      const sx = dx - cx;
+      const sz = dz - cz;
+      const denom = rx * sz - rz * sx;
+      if (Math.abs(denom) < 1e-7) return null;
+      const qpx = cx - ax;
+      const qpz = cz - az;
+      const t = (qpx * sz - qpz * sx) / denom;
+      const u = (qpx * rz - qpz * rx) / denom;
+      if (t < -0.02 || t > 1.02 || u < -0.02 || u > 1.02) return null;
+      return { t, u, x: ax + rx * t, z: az + rz * t };
+    };
+
+    for (const wsp of walkwaySplines) {
+      if (wsp.points.length < 2) continue;
+      const addEndpointDoorway = (
+        pt: (typeof wsp.points)[number],
+        other: (typeof wsp.points)[number]
+      ) => {
+        const dx = other.position[0] - pt.position[0];
+        const dz = other.position[2] - pt.position[2];
+        const len = detHypot(dx, dz) || 1;
+        const rx = -dz / len;
+        const rz = dx / len;
+        const hw = Math.max(0.42, pt.width * 0.5) + 0.08;
+        walkwayDoorwayCuts.push({
+          pA: [pt.position[0] - rx * hw, pt.position[1], pt.position[2] - rz * hw],
+          pB: [pt.position[0] + rx * hw, pt.position[1], pt.position[2] + rz * hw],
+          maxDist: 0.26,
+        });
+      };
+      if (!wsp.closed) {
+        addEndpointDoorway(wsp.points[0], wsp.points[1]);
+        addEndpointDoorway(
+          wsp.points[wsp.points.length - 1],
+          wsp.points[wsp.points.length - 2]
+        );
+      }
+
+      const segCount = wsp.closed ? wsp.points.length : wsp.points.length - 1;
+      for (let i = 0; i < segCount; i++) {
+        const p0 = wsp.points[i];
+        const p1 = wsp.points[(i + 1) % wsp.points.length];
+        const halfW = Math.max(0.42, (p0.width + p1.width) * 0.25) + 0.1;
+        for (const curb of mergedCurbs) {
+          const hit = segIntersect2D(
+            p0.position[0],
+            p0.position[2],
+            p1.position[0],
+            p1.position[2],
+            curb.p0[0],
+            curb.p0[2],
+            curb.p1[0],
+            curb.p1[2]
+          );
+          if (!hit) continue;
+          const wy = p0.position[1] + (p1.position[1] - p0.position[1]) * hit.t;
+          const cy = curb.p0[1] + (curb.p1[1] - curb.p0[1]) * hit.u;
+          if (Math.abs(wy - cy) > 0.5) continue;
+          const cdx = curb.p1[0] - curb.p0[0];
+          const cdz = curb.p1[2] - curb.p0[2];
+          const clen = detHypot(cdx, cdz);
+          if (clen < 1e-4) continue;
+          const tx = cdx / clen;
+          const tz = cdz / clen;
+          walkwayDoorwayCuts.push({
+            pA: [hit.x - tx * halfW, cy, hit.z - tz * halfW],
+            pB: [hit.x + tx * halfW, cy, hit.z + tz * halfW],
+            maxDist: 0.24,
+            ownerId: curb.ownerId,
+          });
+        }
+      }
+    }
+  }
+
+  const cutCurbsByDoorways = (
+    curbs: readonly CurbSegment[],
+    cuts: readonly WalkwayDoorwayCut[]
+  ): CurbSegment[] => {
+    if (cuts.length === 0) return [...curbs];
+    let current = [...curbs];
+    const lerpPt = (seg: CurbSegment, t: number): Vec3Tuple => [
+      seg.p0[0] + (seg.p1[0] - seg.p0[0]) * t,
+      seg.p0[1] + (seg.p1[1] - seg.p0[1]) * t,
+      seg.p0[2] + (seg.p1[2] - seg.p0[2]) * t,
+    ];
+
+    for (const cut of cuts) {
+      const dx = cut.pB[0] - cut.pA[0];
+      const dz = cut.pB[2] - cut.pA[2];
+      const spanLen = detHypot(dx, dz);
+      if (spanLen < 0.04) continue;
+      const ux = dx / spanLen;
+      const uz = dz / spanLen;
+      const nx = -uz;
+      const nz = ux;
+      const midX = (cut.pA[0] + cut.pB[0]) * 0.5;
+      const midY = (cut.pA[1] + cut.pB[1]) * 0.5;
+      const midZ = (cut.pA[2] + cut.pB[2]) * 0.5;
+      const halfSpan = spanLen * 0.5;
+
+      const next: CurbSegment[] = [];
+      for (const seg of current) {
+        if (cut.ownerId && seg.ownerId !== cut.ownerId) {
+          next.push(seg);
+          continue;
+        }
+        const segY = (seg.p0[1] + seg.p1[1]) * 0.5;
+        if (Math.abs(segY - midY) > 0.55) {
+          next.push(seg);
+          continue;
+        }
+        // Extra clearance for rock_wall boulders so stones flank the doorway cleanly
+        const rockPad =
+          seg.borderStyle === 'rock_wall' ? Math.max(0.08, seg.height * 0.65) : 0;
+        const effHalfSpan = halfSpan + rockPad;
+        const effMaxDist = cut.maxDist + rockPad * 0.4;
+
+        // Clip segment parameter t in [0, 1] against oriented doorway rectangle in local (u, n) coords
+        const u0 = (seg.p0[0] - midX) * ux + (seg.p0[2] - midZ) * uz;
+        const n0 = (seg.p0[0] - midX) * nx + (seg.p0[2] - midZ) * nz;
+        const u1 = (seg.p1[0] - midX) * ux + (seg.p1[2] - midZ) * uz;
+        const n1 = (seg.p1[0] - midX) * nx + (seg.p1[2] - midZ) * nz;
+
+        let tLo = 0;
+        let tHi = 1;
+        const clipRange = (v0: number, v1: number, limit: number): boolean => {
+          const dv = v1 - v0;
+          if (Math.abs(dv) < 1e-8) {
+            return Math.abs(v0) <= limit;
+          }
+          const a = (-limit - v0) / dv;
+          const b = (limit - v0) / dv;
+          const lo = Math.min(a, b);
+          const hi = Math.max(a, b);
+          if (lo > tLo) tLo = lo;
+          if (hi < tHi) tHi = hi;
+          return tLo <= tHi;
+        };
+
+        if (
+          clipRange(u0, u1, effHalfSpan) &&
+          clipRange(n0, n1, effMaxDist) &&
+          tHi - tLo > 1e-4
+        ) {
+          if (tLo > 0.005) {
+            next.push({
+              ...seg,
+              p0: [...seg.p0],
+              p1: lerpPt(seg, tLo),
+            });
+          }
+          if (tHi < 0.995) {
+            next.push({
+              ...seg,
+              p0: lerpPt(seg, tHi),
+              p1: [...seg.p1],
+            });
+          }
+        } else {
+          next.push(seg);
+        }
+      }
+      current = next;
+    }
+    return current;
+  };
+
+  // Apply explicit two-point perimeter wall openings, then surgical automatic walkway doorways
+  const afterManualOpenings =
     hole.wallOpenings && hole.wallOpenings.length > 0
       ? applyWallOpenings(mergedCurbs, hole.wallOpenings)
       : mergedCurbs;
+  const finalCurbs = cutCurbsByDoorways(afterManualOpenings, walkwayDoorwayCuts);
 
   // Stitch & miter ALL touching curbs across pieces, splines, and polygons into
   // continuous watertight rails with zero corner notches or doorway overlaps!
@@ -3613,14 +3870,16 @@ export function compileHole(
       }
       let bestSurfY: number | null = null;
       let bestSurfDY = Infinity;
+      const allowDirtTerrain = overlay.surface === 'dirt';
       for (const tri of workTriangles) {
-        if (
-          tri.normal[1] < 0.35 ||
-          (tri.material !== 'fairway' &&
-            tri.material !== 'sand' &&
-            tri.material !== 'ice' &&
-            tri.material !== 'boost')
-        ) {
+        const validMat =
+          tri.material === 'fairway' ||
+          tri.material === 'sand' ||
+          tri.material === 'ice' ||
+          tri.material === 'boost' ||
+          (allowDirtTerrain &&
+            (tri.material === 'rough' || tri.material === 'dirt'));
+        if (tri.normal[1] < 0.35 || !validMat) {
           continue;
         }
         const tMinX = Math.min(tri.a[0], tri.b[0], tri.c[0]);
@@ -3668,13 +3927,15 @@ export function compileHole(
     }
   }
 
-  // 5b. Compile terrain-aware pedestrian Walkway splines (automatic ground paths & landings,
-  //     stairs on steep grades, side railings, decorative ground borders, and ground-seated supports!)
-  if (walkwaySplines.length > 0) {
+  // 5b. Compile terrain-aware pedestrian Walkway Connectors & Walkway Splines (automatic ground
+  //     paths & landings, stairs on steep grades, auto side railings, decorative ground borders,
+  //     and ground-seated supports!)
+  if (walkwaySplines.length > 0 || walkwayConnectorPieces.length > 0) {
     const groundTris = workTriangles.filter(
       (t) =>
         t.normal[1] >= 0.45 &&
         (t.material === 'rough' ||
+          t.material === 'dirt' ||
           t.material === 'fairway' ||
           t.material === 'sand' ||
           t.material === 'ice' ||
@@ -3682,13 +3943,134 @@ export function compileHole(
     );
     const walkwaySampler = createSpatialGroundSampler(groundTris, 2.0);
     const sampleGroundY = walkwaySampler.sampleHighestBelow;
-
     const fallbackFloorY = (hole.oobMinY ?? -4.5) - 0.5;
+
+    // Collect portals, endpoint rays & centerline segments from all connectors & walkway splines
+    const connectorPortals: WalkwayConnectorPortal[] = [];
+    const allWalkwayPortals: WalkwayConnectorPortal[] = [];
+    const walkwaySegments: Array<{ a: Vec3Tuple; b: Vec3Tuple; halfW: number }> = [];
+    const walkwayEndpointRays: WalkwayEndpointRay[] = [];
+
+    for (const wc of walkwayConnectorPieces) {
+      const builtMeta = getOrBuildPiece(wc);
+      for (const s of builtMeta.sockets) {
+        if (
+          s.name !== 'north' &&
+          s.name !== 'south' &&
+          s.name !== 'east' &&
+          s.name !== 'west'
+        ) {
+          continue;
+        }
+        const yawRad = (s.yawDeg * Math.PI) / 180;
+        const portal: WalkwayConnectorPortal = {
+          ownerId: wc.id,
+          side: s.name,
+          position: [...s.position],
+          outDir: [-detSin(yawRad), -detCos(yawRad)],
+          width: s.width,
+        };
+        connectorPortals.push(portal);
+        allWalkwayPortals.push(portal);
+      }
+    }
+
+    for (const wsp of walkwaySplines) {
+      if (wsp.points.length < 2) continue;
+      if (!wsp.closed) {
+        const p0 = wsp.points[0];
+        const p1 = wsp.points[1];
+        const dx0 = p0.position[0] - p1.position[0];
+        const dz0 = p0.position[2] - p1.position[2];
+        const l0 = detHypot(dx0, dz0) || 1;
+        allWalkwayPortals.push({
+          ownerId: wsp.id,
+          side: 'start',
+          position: [...p0.position],
+          outDir: [dx0 / l0, dz0 / l0],
+          width: p0.width,
+        });
+        walkwayEndpointRays.push({
+          ownerId: wsp.id,
+          end: 'start',
+          position: [...p0.position],
+          outDir: [dx0 / l0, dz0 / l0],
+          width: p0.width,
+        });
+        const pLast = wsp.points[wsp.points.length - 1];
+        const pPrev = wsp.points[wsp.points.length - 2];
+        const dx1 = pLast.position[0] - pPrev.position[0];
+        const dz1 = pLast.position[2] - pPrev.position[2];
+        const l1 = detHypot(dx1, dz1) || 1;
+        allWalkwayPortals.push({
+          ownerId: wsp.id,
+          side: 'end',
+          position: [...pLast.position],
+          outDir: [dx1 / l1, dz1 / l1],
+          width: pLast.width,
+        });
+        walkwayEndpointRays.push({
+          ownerId: wsp.id,
+          end: 'end',
+          position: [...pLast.position],
+          outDir: [dx1 / l1, dz1 / l1],
+          width: pLast.width,
+        });
+      }
+      const segCount = wsp.closed ? wsp.points.length : wsp.points.length - 1;
+      for (let i = 0; i < segCount; i++) {
+        const a = wsp.points[i];
+        const b = wsp.points[(i + 1) % wsp.points.length];
+        walkwaySegments.push({
+          a: [...a.position],
+          b: [...b.position],
+          halfW: Math.max(0.42, (a.width + b.width) * 0.25),
+        });
+      }
+    }
+
+    // Build all square walkway connectors first, recording their resolved deckY,
+    // auto-extended footprints, and exact mitered walkway joins!
+    const resolvedDeckYById = new Map<string, number>();
+    const connectorRegions: WalkwayConnectorRegion[] = [];
+    const miterJoinsBySpline = new Map<
+      string,
+      { start?: WalkwayMiterJoin; end?: WalkwayMiterJoin }
+    >();
+    for (const wc of walkwayConnectorPieces) {
+      const built = buildWalkwayConnectorGeometry(wc, {
+        sampleGroundY,
+        defaultSupportFloorY: fallbackFloorY,
+        portals: allWalkwayPortals,
+        walkwaySegments,
+        walkwayEndpointRays,
+      });
+      resolvedDeckYById.set(wc.id, built.deckY);
+      connectorRegions.push(built.region);
+      for (const mj of built.miterJoins) {
+        let entry = miterJoinsBySpline.get(mj.splineId);
+        if (!entry) {
+          entry = {};
+          miterJoinsBySpline.set(mj.splineId, entry);
+        }
+        if (mj.end === 'start' && !entry.start) entry.start = mj;
+        if (mj.end === 'end' && !entry.end) entry.end = mj;
+      }
+      workTriangles.push(...built.surfaceTriangles);
+    }
+    for (const p of connectorPortals) {
+      const dy = resolvedDeckYById.get(p.ownerId);
+      if (dy !== undefined) p.position[1] = dy;
+    }
+
     for (const wsp of walkwaySplines) {
       const built = buildSplineTrack(wsp, {
         deferCurbs: true,
         sampleGroundY,
         defaultSupportFloorY: fallbackFloorY,
+        walkwayConnectorPortals: connectorPortals,
+        walkwayConnectors: connectorRegions,
+        walkwayMiterJoins: miterJoinsBySpline.get(wsp.id),
       });
       workTriangles.push(...built.surfaceTriangles);
       skirtTriangles.push(...built.skirtTriangles);

@@ -59,6 +59,7 @@ const TOOL_BUTTONS: Array<{ id: DesignerToolMode; icon: string; label: string }>
 
 const POLYGON_PRESETS: Array<{ id: PolygonPresetId; label: string }> = [
   { id: 'fairway_green', label: 'Fairway Green' },
+  { id: 'dirt_path', label: '🪨 Dirt Path' },
   { id: 'sand_overlay', label: 'Sand (Flush)' },
   { id: 'ice_overlay', label: 'Ice (Flush)' },
   { id: 'boost_overlay', label: 'Boost (Flush)' },
@@ -212,24 +213,37 @@ function renderSubPalette(state: AppUiState): string {
   if (snap.tool === 'place_spline') {
     const profileChips = SPLINE_PROFILES.map((p) => {
       const active =
-        snap.splineProfile === p.id && !(p.id === 'tube' && snap.splineEntryHole);
+        snap.splineProfile === p.id &&
+        !(p.id === 'tube' && snap.splineEntryHole) &&
+        !(p.id === 'walkway' && snap.splineWalkwayHub);
       return `<button class="des-sub-btn ${active ? 'active' : ''}" data-des-spline-profile="${p.id}">${esc(p.label)}</button>`;
     }).join('');
     const pipeHoleActive = snap.splineProfile === 'tube' && snap.splineEntryHole;
+    const walkwayHubActive =
+      snap.splineProfile === 'walkway' && snap.splineWalkwayHub;
     return `
       <div class="des-sub-section">
-        <div class="des-sub-title">3D Splines, Pipes &amp; Cliffs</div>
+        <div class="des-sub-title">3D Paths, Walkways &amp; Rivers</div>
         <div class="des-chip-grid">
           ${profileChips}
+          <button class="des-sub-btn ${walkwayHubActive ? 'active' : ''}" data-des-spline-profile="walkway" data-des-spline-hub="1">🪜 Walkway Hub</button>
           <button class="des-sub-btn ${pipeHoleActive ? 'active' : ''}" data-des-spline-profile="tube" data-des-spline-hole="1">🕳 Pipe Hole</button>
         </div>
         <label class="checkbox-row small">
           <input id="des-socket-snap" type="checkbox" ${snap.socketSnap ? 'checked' : ''} />
           <span>🧲 Snap to Sockets &amp; Walls</span>
         </label>
-        <button class="secondary-btn compact-btn" data-action="des-clear-sel">+ Start New Spline</button>
+        ${
+          walkwayHubActive
+            ? ''
+            : '<button class="secondary-btn compact-btn" data-action="des-clear-sel">+ Start New Spline</button>'
+        }
         <p class="muted small">
-          Click to place &amp; extend 3D control points. Use <strong>Half-Pipe</strong> (green/ice/stone), <strong>Pipe / Tube</strong>, <strong>Pipe Hole</strong> (cuts a floor hole straight into a pipe!), or <strong>Cliff Ledge</strong>!
+          ${
+            walkwayHubActive
+              ? 'Click near any cliff/shape edge or walkway to snap a 4-way <strong>Walkway Hub</strong> with auto-open railings for cliff landings, 90° turns, T-junctions &amp; 4-way hubs!'
+              : 'Click to place &amp; extend 3D control points. Use <strong>Half-Pipe</strong>, <strong>Pipe / Tube</strong>, <strong>Pipe Hole</strong>, <strong>Walkway</strong>, <strong>Walkway Hub</strong>, or <strong>River</strong>!'
+          }
         </p>
       </div>
     `;
@@ -546,6 +560,71 @@ function renderSelectionInspectorCard(
   if (sel.kind === 'piece') {
     const p = hole.pieces.find((item) => item.id === sel.id);
     if (!p) return '';
+    if (p.kind === 'walkway_connector') {
+      const railMode = (flag: boolean | undefined): 'auto' | 'on' | 'off' =>
+        flag === undefined ? 'auto' : flag ? 'on' : 'off';
+      const railSelect = (label: string, key: string, flag: boolean | undefined): string => {
+        const val = railMode(flag);
+        return `
+          <label class="des-inline-field">
+            <span>${label}</span>
+            <select class="select-input compact" data-sel-str="${key}">
+              <option value="auto" ${val === 'auto' ? 'selected' : ''}>Auto</option>
+              <option value="on" ${val === 'on' ? 'selected' : ''}>Railing</option>
+              <option value="off" ${val === 'off' ? 'selected' : ''}>Open</option>
+            </select>
+          </label>
+        `;
+      };
+      const w = p.width ?? 1.35;
+      const l = p.length ?? w;
+      return `
+        <div class="des-sel-card">
+          <div class="des-sel-header">
+            <strong>🪜 Walkway Hub (4-Way)</strong>
+            <button class="text-btn danger-text" data-action="des-delete-sel">Delete</button>
+          </div>
+          <div class="des-num-grid">
+            ${numField('X', 'x', p.position[0])}
+            ${numField('Y', 'y', p.position[1])}
+            ${numField('Z', 'z', p.position[2])}
+            ${numField('Yaw°', 'yawDeg', p.yawDeg, 15)}
+            ${numField('Wid', 'width', w, 0.1)}
+            ${numField('Len', 'length', l, 0.1)}
+          </div>
+          <label class="des-inline-field">
+            <span>Deck</span>
+            <select class="select-input compact" data-sel-str="surface">
+              <option value="wood_bumper" ${(p.surface ?? 'wood_bumper') === 'wood_bumper' ? 'selected' : ''}>Wood Boardwalk</option>
+              <option value="stone" ${p.surface === 'stone' ? 'selected' : ''}>Stone Platform</option>
+              <option value="dirt" ${p.surface === 'dirt' ? 'selected' : ''}>Dirt</option>
+              <option value="sand" ${p.surface === 'sand' ? 'selected' : ''}>Sand</option>
+            </select>
+          </label>
+          <label class="des-inline-field">
+            <span>Railings</span>
+            <select class="select-input compact" data-sel-str="bumperMaterial">
+              <option value="wood_bumper" ${(p.bumperMaterial ?? 'wood_bumper') === 'wood_bumper' ? 'selected' : ''}>Wood</option>
+              <option value="stone" ${p.bumperMaterial === 'stone' ? 'selected' : ''}>Stone</option>
+            </select>
+          </label>
+          <div class="des-check-grid">
+            ${checkField('Supports', 'walkwaySupports', p.walkwaySupports !== false)}
+            ${checkField('Auto Railings', 'walkwayRailings', p.walkwayRailings !== false)}
+          </div>
+          <details class="des-advanced" data-key="adv-walkway-hub-sides">
+            <summary>Per-Side Railing Overrides (N / S / E / W)</summary>
+            ${railSelect('North (-Z)', 'railNorth', p.bumperFront)}
+            ${railSelect('South (+Z)', 'railSouth', p.bumperBack)}
+            ${railSelect('East (+X)', 'railEast', p.bumperRight)}
+            ${railSelect('West (-X)', 'railWest', p.bumperLeft)}
+          </details>
+          <p class="muted small">
+            4-way docking hub: snaps to cliff/shape edges &amp; walkways; railings auto-open on connected sides!
+          </p>
+        </div>
+      `;
+    }
     const isPad = p.kind === 'green_pad';
     const rawAngle = p.angleDeg ?? (p.kind === 'curve' ? 90 : 0);
     const rawEntryAngle = p.entryAngleDeg ?? 0;
@@ -756,6 +835,7 @@ function renderSelectionInspectorCard(
             <option value="fairway" ${(sp.surface ?? 'fairway') === 'fairway' ? 'selected' : ''}>Green Fairway</option>
             <option value="water" ${sp.surface === 'water' ? 'selected' : ''}>Water (River)</option>
             <option value="wood_bumper" ${sp.surface === 'wood_bumper' ? 'selected' : ''}>Wood Boardwalk</option>
+            <option value="dirt" ${sp.surface === 'dirt' ? 'selected' : ''}>Dirt Path</option>
             <option value="stone" ${sp.surface === 'stone' ? 'selected' : ''}>Stone Path</option>
             <option value="sand" ${sp.surface === 'sand' ? 'selected' : ''}>Sand Path</option>
             <option value="ice" ${sp.surface === 'ice' ? 'selected' : ''}>Glacier Ice</option>
@@ -990,17 +1070,19 @@ function renderSelectionInspectorCard(
           <label class="des-inline-field">
             <span>Surface</span>
             <select class="select-input compact" data-sel-str="surface">
-              ${(['fairway', 'wood_bumper', 'water', 'sand', 'ice', 'boost', 'rough'] as const)
+              ${(['fairway', 'dirt', 'wood_bumper', 'water', 'sand', 'ice', 'boost', 'rough'] as const)
                 .map(
                   (m) =>
                     `<option value="${m}" ${poly.surface === m ? 'selected' : ''}>${
                       m === 'water'
                         ? 'Water (Pond)'
-                        : m === 'wood_bumper'
-                          ? 'Wood (Fast / OOB)'
-                          : m === 'ice' && (poly.recessionDepth ?? 0) > 0.01
-                            ? 'Ice (Frozen Pond)'
-                            : m
+                        : m === 'dirt'
+                          ? 'Dirt Path (OOB)'
+                          : m === 'wood_bumper'
+                            ? 'Wood (Fast / OOB)'
+                            : m === 'ice' && (poly.recessionDepth ?? 0) > 0.01
+                              ? 'Ice (Frozen Pond)'
+                              : m
                     }</option>`
                 )
                 .join('')}
@@ -1636,7 +1718,8 @@ export function attachDesignerEvents(
     if (splineProfBtn?.dataset.desSplineProfile) {
       handlers.designerSetSplineProfile?.(
         splineProfBtn.dataset.desSplineProfile as SplineProfileKind,
-        splineProfBtn.dataset.desSplineHole === '1'
+        splineProfBtn.dataset.desSplineHole === '1',
+        splineProfBtn.dataset.desSplineHub === '1'
       );
       return;
     }

@@ -62,7 +62,8 @@ export type ModularPieceKind =
   | 'hill'
   | 'green_pad'
   | 'bridge'
-  | 'tee_pad';
+  | 'tee_pad'
+  | 'walkway_connector';
 
 export interface ModularPieceInstance {
   id: string;
@@ -108,6 +109,10 @@ export interface ModularPieceInstance {
   thickness?: number;
   /** Whether to generate a solid underside bottom face across the bottom of the skirt (default: true) */
   bottomCap?: boolean;
+  /** For `walkway_connector`: automatically generate ground-seated support pillars under overhanging corners (default: true) */
+  walkwaySupports?: boolean;
+  /** For `walkway_connector`: automatically generate waist-high pedestrian railings on exposed unconnected sides (default: true) */
+  walkwayRailings?: boolean;
   /** Optional parent object ID this piece moves/rotates with in the Course Designer */
   anchorId?: string;
 }
@@ -689,6 +694,7 @@ export interface ValidationResult {
 const VALID_SURFACES = new Set<string>([
   'fairway',
   'rough',
+  'dirt',
   'sand',
   'ice',
   'wood_bumper',

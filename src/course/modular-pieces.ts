@@ -18,6 +18,8 @@ export interface PieceSocket {
   /** Optional vertical pitch angle in degrees at this socket (0 = horizontal, +45 = climbing, 180 = inverted). */
   pitchDeg?: number;
   width: number;
+  /** True for pedestrian walkway connector / walkway spline attachment sockets. */
+  walkway?: boolean;
 }
 
 export interface CurbSegment {
@@ -1748,6 +1750,69 @@ export function buildModularPiece(
       yawDeg: piece.yawDeg,
       width: radius * 2,
     });
+  } else if (piece.kind === 'walkway_connector') {
+    const w = Math.max(0.5, piece.width ?? 1.35);
+    const l = Math.max(0.5, piece.length ?? w);
+    const hw = w * 0.5;
+    const hl = l * 0.5;
+    const normYaw = (deg: number): number => ((deg % 360) + 360) % 360;
+
+    sockets.push(
+      {
+        name: 'north',
+        position: W([0, 0, -hl]),
+        yawDeg: normYaw(piece.yawDeg),
+        width: w,
+        walkway: true,
+      },
+      {
+        name: 'south',
+        position: W([0, 0, hl]),
+        yawDeg: normYaw(piece.yawDeg + 180),
+        width: w,
+        walkway: true,
+      },
+      {
+        name: 'west',
+        position: W([-hw, 0, 0]),
+        yawDeg: normYaw(piece.yawDeg + 90),
+        width: l,
+        walkway: true,
+      },
+      {
+        name: 'east',
+        position: W([hw, 0, 0]),
+        yawDeg: normYaw(piece.yawDeg - 90),
+        width: l,
+        walkway: true,
+      }
+    );
+
+    if (!options?.deferCurbs) {
+      // Standalone fallback deck slab (when compiled through compileHole, step 5b
+      // builds the full terrain-aware auto-railing + ground-seated support geometry!)
+      const deckMat: SurfaceMaterialId = piece.surface ?? 'wood_bumper';
+      const railMat: SurfaceMaterialId = piece.bumperMaterial ?? 'wood_bumper';
+      const deckThick = 0.14;
+      const cNW = W([-hw, 0, -hl]);
+      const cNE = W([hw, 0, -hl]);
+      const cSE = W([hw, 0, hl]);
+      const cSW = W([-hw, 0, hl]);
+      const bNW: Vec3Tuple = [cNW[0], cNW[1] - deckThick, cNW[2]];
+      const bNE: Vec3Tuple = [cNE[0], cNE[1] - deckThick, cNE[2]];
+      const bSE: Vec3Tuple = [cSE[0], cSE[1] - deckThick, cSE[2]];
+      const bSW: Vec3Tuple = [cSW[0], cSW[1] - deckThick, cSW[2]];
+      const startIdx = surfaceTriangles.length;
+      pushQuad(surfaceTriangles, cNW, cSW, cSE, cNE, deckMat, true);
+      pushQuad(surfaceTriangles, bNW, bNE, bSE, bSW, railMat, false);
+      pushQuad(surfaceTriangles, cNE, bNE, bNW, cNW, railMat, false);
+      pushQuad(surfaceTriangles, cSW, bSW, bSE, cSE, railMat, false);
+      pushQuad(surfaceTriangles, cNW, bNW, bSW, cSW, railMat, false);
+      pushQuad(surfaceTriangles, cSE, bSE, bNE, cNE, railMat, false);
+      for (let i = startIdx; i < surfaceTriangles.length; i++) {
+        surfaceTriangles[i].offCourse = true;
+      }
+    }
   }
 
   if (!options?.deferCurbs) {

@@ -1031,7 +1031,11 @@ export class PhysicsWorld {
       // ball resting right against a wood bumper on a banked ramp stays ON the green!
       // (Sand/ice/boost are imprinted directly into the fairway mesh so they never overlap.)
       const playable = !offCourse && isPlayableGreenMaterial(material);
-      const priority = playable ? 2 : material === 'rough' ? 1 : 0;
+      const priority = playable
+        ? 2
+        : material === 'rough' || material === 'dirt'
+          ? 1
+          : 0;
       if (
         !ball.grounded ||
         priority > bestGroundPriority ||

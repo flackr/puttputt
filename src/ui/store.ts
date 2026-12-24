@@ -208,7 +208,8 @@ export interface UiActionHandlers {
   designerSetPiecePreset(preset: PiecePresetId): void;
   designerSetSplineProfile(
     profile: SplineProfileKind,
-    entryHole?: boolean
+    entryHole?: boolean,
+    walkwayHub?: boolean
   ): void;
   designerSetPolygonPreset(preset: PolygonPresetId): void;
   designerSetPolygonDrawOptions(opts: {

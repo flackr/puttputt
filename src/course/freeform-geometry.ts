@@ -23,6 +23,7 @@ import {
   resolveSplinePointFillAngleDeg,
   type BumperPath,
   type ElevationNode,
+  type ModularPieceInstance,
   type PolygonBorderStyle,
   type PolygonSurface,
   type SplineControlPoint,
@@ -348,11 +349,55 @@ export interface PipeMouthJoinSpec {
   wallNormal: [number, number];
 }
 
+export interface WalkwayConnectorPortal {
+  ownerId: string;
+  side: 'north' | 'south' | 'east' | 'west' | 'start' | 'end';
+  position: Vec3Tuple;
+  outDir: [number, number];
+  width: number;
+}
+
+export interface WalkwayConnectorRegion {
+  id: string;
+  /** World-space center [x, resolvedDeckY, z] */
+  center: Vec3Tuple;
+  cosY: number;
+  sinY: number;
+  hw: number;
+  hl: number;
+  /** Local bounding box extents including any cliff/shape auto-extension */
+  xMin: number;
+  xMax: number;
+  zMin: number;
+  zMax: number;
+}
+
+export interface WalkwayMiterJoin {
+  splineId: string;
+  end: 'start' | 'end';
+  connectorId: string;
+  /** First mitered mating corner on the connector edge (at connector deckY) */
+  ptA: Vec3Tuple;
+  /** Second mitered mating corner on the connector edge (at connector deckY) */
+  ptB: Vec3Tuple;
+  /** Connector deck elevation */
+  deckY: number;
+}
+
 export interface SplineBuildOptions extends CurbBuildOptions {
   /** Optional terrain height sampler returning the highest ground surface <= maxY at (x, z) */
   sampleGroundY?: (x: number, z: number, maxY: number) => number | null;
   /** Fallback floor Y for elevated walkway support pilings over open water (default: -3.6) */
   defaultSupportFloorY?: number;
+  /** Optional walkway connector sockets so walkway spline ends dock flush without duplicate bridges */
+  walkwayConnectorPortals?: readonly WalkwayConnectorPortal[];
+  /** Optional walkway connector footprints (including cliff auto-extensions) for walkway auto-extend & overlap cut-back */
+  walkwayConnectors?: readonly WalkwayConnectorRegion[];
+  /** Optional exact mitered connector joins for walkway start/end */
+  walkwayMiterJoins?: {
+    start?: WalkwayMiterJoin;
+    end?: WalkwayMiterJoin;
+  };
   /** Optional mating-wall specs for `'shaped'` pipe mouths computed by junction solver */
   pipeMouthJoins?: {
     start?: PipeMouthJoinSpec;
@@ -647,9 +692,200 @@ export function buildSplineTrack(
     const groundBorder = track.walkwayGroundBorder ?? 'rock_wall';
     const sampleGroundY = options?.sampleGroundY;
     const fallbackFloorY = options?.defaultSupportFloorY ?? -3.6;
+    const connectorPortals = options?.walkwayConnectorPortals ?? [];
+    const walkwayConnectors = options?.walkwayConnectors ?? [];
+    const miterStart = !closed ? options?.walkwayMiterJoins?.start : undefined;
+    const miterEnd = !closed ? options?.walkwayMiterJoins?.end : undefined;
 
-    const n = frames.length;
-    const quadCount = closed ? n : n - 1;
+    const toConnLocal = (
+      conn: WalkwayConnectorRegion,
+      x: number,
+      z: number
+    ): [number, number] => {
+      const dx = x - conn.center[0];
+      const dz = z - conn.center[2];
+      return [
+        dx * conn.cosY - dz * conn.sinY,
+        dx * conn.sinY + dz * conn.cosY,
+      ];
+    };
+
+    const fromConnLocal = (
+      conn: WalkwayConnectorRegion,
+      lx: number,
+      lz: number,
+      y: number
+    ): Vec3Tuple => [
+      conn.center[0] + lx * conn.cosY + lz * conn.sinY,
+      y,
+      conn.center[2] - lx * conn.sinY + lz * conn.cosY,
+    ];
+
+    const rayHitConnector2D = (
+      conn: WalkwayConnectorRegion,
+      pos: Vec3Tuple,
+      dirX: number,
+      dirZ: number,
+      maxDist: number
+    ): { inside: boolean; tHit: number } | null => {
+      if (Math.abs(pos[1] - conn.center[1]) > 0.48) return null;
+      const [ox, oz] = toConnLocal(conn, pos[0], pos[2]);
+      if (
+        ox >= conn.xMin - 0.01 &&
+        ox <= conn.xMax + 0.01 &&
+        oz >= conn.zMin - 0.01 &&
+        oz <= conn.zMax + 0.01
+      ) {
+        return { inside: true, tHit: 0 };
+      }
+      const vx = dirX * conn.cosY - dirZ * conn.sinY;
+      const vz = dirX * conn.sinY + dirZ * conn.cosY;
+      let tEnter = 0;
+      let tExit = maxDist;
+      const slab = (o: number, v: number, lo: number, hi: number): boolean => {
+        if (Math.abs(v) < 1e-7) {
+          return o >= lo && o <= hi;
+        }
+        let a = (lo - o) / v;
+        let b = (hi - o) / v;
+        if (a > b) {
+          const tmp = a;
+          a = b;
+          b = tmp;
+        }
+        if (a > tEnter) tEnter = a;
+        if (b < tExit) tExit = b;
+        return tEnter <= tExit;
+      };
+      if (
+        slab(ox, vx, conn.xMin, conn.xMax) &&
+        slab(oz, vz, conn.zMin, conn.zMax) &&
+        tExit >= 0 &&
+        tEnter <= maxDist
+      ) {
+        return { inside: false, tHit: Math.max(0, tEnter) };
+      }
+      return null;
+    };
+
+    // Auto-extend open walkway endpoints so short or angled ends reach cleanly into
+    // any nearby (or auto-extended!) walkway connector (when not already handled by an
+    // exact miter join); the overlap cut-back pass trims edges onto the connector's face!
+    let startConnectedToConnector = Boolean(miterStart);
+    let endConnectedToConnector = Boolean(miterEnd);
+    const activeFrames: SampledFrame[] = [...frames];
+    if (!closed && activeFrames.length >= 2 && walkwayConnectors.length > 0) {
+      if (!miterStart) {
+        const f0 = activeFrames[0];
+        const f1 = activeFrames[1];
+        const sdx = f0.pos[0] - f1.pos[0];
+        const sdz = f0.pos[2] - f1.pos[2];
+        const slen = detHypot(sdx, sdz) || 1;
+        const sDirX = sdx / slen;
+        const sDirZ = sdz / slen;
+        let bestStartHit: {
+          conn: WalkwayConnectorRegion;
+          inside: boolean;
+          tHit: number;
+        } | null = null;
+        for (const conn of walkwayConnectors) {
+          const hit = rayHitConnector2D(conn, f0.pos, sDirX, sDirZ, 1.85);
+          if (
+            hit &&
+            (!bestStartHit ||
+              (hit.inside && !bestStartHit.inside) ||
+              hit.tHit < bestStartHit.tHit)
+          ) {
+            bestStartHit = { conn, ...hit };
+          }
+        }
+        if (bestStartHit) {
+          startConnectedToConnector = true;
+          if (!bestStartHit.inside) {
+            const pushDist =
+              bestStartHit.tHit + Math.max(0.45, f0.width * 0.65);
+            activeFrames.unshift({
+              ...f0,
+              pos: [
+                f0.pos[0] + sDirX * pushDist,
+                bestStartHit.conn.center[1],
+                f0.pos[2] + sDirZ * pushDist,
+              ],
+              right: [...f0.right],
+            });
+          }
+        }
+      }
+
+      if (!miterEnd) {
+        const fLast = activeFrames[activeFrames.length - 1];
+        const fPrev = activeFrames[activeFrames.length - 2];
+        const edx = fLast.pos[0] - fPrev.pos[0];
+        const edz = fLast.pos[2] - fPrev.pos[2];
+        const elen = detHypot(edx, edz) || 1;
+        const eDirX = edx / elen;
+        const eDirZ = edz / elen;
+        let bestEndHit: {
+          conn: WalkwayConnectorRegion;
+          inside: boolean;
+          tHit: number;
+        } | null = null;
+        for (const conn of walkwayConnectors) {
+          const hit = rayHitConnector2D(conn, fLast.pos, eDirX, eDirZ, 1.85);
+          if (
+            hit &&
+            (!bestEndHit ||
+              (hit.inside && !bestEndHit.inside) ||
+              hit.tHit < bestEndHit.tHit)
+          ) {
+            bestEndHit = { conn, ...hit };
+          }
+        }
+        if (bestEndHit) {
+          endConnectedToConnector = true;
+          if (!bestEndHit.inside) {
+            const pushDist =
+              bestEndHit.tHit + Math.max(0.45, fLast.width * 0.65);
+            activeFrames.push({
+              ...fLast,
+              pos: [
+                fLast.pos[0] + eDirX * pushDist,
+                bestEndHit.conn.center[1],
+                fLast.pos[2] + eDirZ * pushDist,
+              ],
+              right: [...fLast.right],
+            });
+          }
+        }
+      }
+    }
+
+    const findMatchingConnectorPortal = (
+      pos: Vec3Tuple
+    ): WalkwayConnectorPortal | null => {
+      let best: WalkwayConnectorPortal | null = null;
+      let bestDist = 0.42;
+      for (const p of connectorPortals) {
+        if (Math.abs(p.position[1] - pos[1]) > 0.35) continue;
+        const d = detHypot(p.position[0] - pos[0], p.position[2] - pos[2]);
+        if (d <= bestDist) {
+          bestDist = d;
+          best = p;
+        }
+      }
+      return best;
+    };
+
+    const startPortal =
+      !closed && activeFrames.length >= 2
+        ? findMatchingConnectorPortal(activeFrames[0].pos)
+        : null;
+    const endPortal =
+      !closed && activeFrames.length >= 2
+        ? findMatchingConnectorPortal(activeFrames[activeFrames.length - 1].pos)
+        : null;
+
+    const n = activeFrames.length;
     const groundYs: Array<number | null> = new Array(n);
     const isGround: boolean[] = new Array(n);
     const edgeGroundL: Array<number | null> = new Array(n);
@@ -665,7 +901,7 @@ export function buildSplineTrack(
     // ground drops away on either side (or between segments), elevate it into a
     // level platform bridge spanning cleanly across the gap!
     for (let k = 0; k < n; k++) {
-      const f = frames[k];
+      const f = activeFrames[k];
       const baseHw = Math.max(0.42, f.width * 0.5);
       const lx = f.pos[0] - f.right[0] * baseHw;
       const lz = f.pos[2] - f.right[2] * baseHw;
@@ -751,9 +987,13 @@ export function buildSplineTrack(
     };
 
     for (let k = 0; k < n; k++) {
-      const f = frames[k];
+      const f = activeFrames[k];
       const baseHw = Math.max(0.42, f.width * 0.5);
+      const isPortalEnd =
+        (!closed && k === 0 && (startPortal !== null || startConnectedToConnector)) ||
+        (!closed && k === n - 1 && (endPortal !== null || endConnectedToConnector));
       const wantsFlare =
+        !isPortalEnd &&
         isGround[k] &&
         ((k > 0 && !isGround[k - 1]) ||
           (k + 1 < n && !isGround[k + 1]) ||
@@ -783,7 +1023,22 @@ export function buildSplineTrack(
       let rx = f.pos[0] + f.right[0] * hw;
       let rz = f.pos[2] + f.right[2] * hw;
 
-      if (isGround[k]) {
+      if (isPortalEnd) {
+        const portal = k === 0 ? startPortal : endPortal;
+        const deckY = portal ? portal.position[1] : f.pos[1];
+        wCenterY[k] = deckY;
+        // Preserve cliff-trim state from the adjacent frame so a cliff-hugging walkway
+        // never sprouts a stray railing on its cliff-side edge right at a connector!
+        const adj = k === 0 ? Math.min(n - 1, 1) : Math.max(0, n - 2);
+        if (isTrimGround(edgeGroundL[k], deckY) || isTrimGround(edgeGroundL[adj], deckY)) {
+          trimmedLeft[k] = true;
+        }
+        if (isTrimGround(edgeGroundR[k], deckY) || isTrimGround(edgeGroundR[adj], deckY)) {
+          trimmedRight[k] = true;
+        }
+        wLeft[k] = [lx, deckY, lz];
+        wRight[k] = [rx, deckY, rz];
+      } else if (isGround[k]) {
         const cGround = groundYs[k] ?? f.pos[1];
         const lRaw = sampleGroundY
           ? sampleGroundY(lx, lz, f.pos[1] + 0.4)
@@ -841,6 +1096,117 @@ export function buildSplineTrack(
       }
     }
 
+    // Apply exact mitered walkway-to-connector joins (extending the outer side & cutting
+    // back the overlapping inner side right to the connector's exact miter corners!)
+    let miterStartConnId: string | null = null;
+    let miterEndConnId: string | null = null;
+    if (miterStart && activeFrames.length >= 2) {
+      const f0 = activeFrames[0];
+      const f1 = activeFrames[1];
+      const fdx = f1.pos[0] - f0.pos[0];
+      const fdz = f1.pos[2] - f0.pos[2];
+      const flen = detHypot(fdx, fdz) || 1;
+      const walkFwdX = fdx / flen;
+      const walkFwdZ = fdz / flen;
+      const abX = miterStart.ptB[0] - miterStart.ptA[0];
+      const abZ = miterStart.ptB[2] - miterStart.ptA[2];
+      const aIsLeft = abX * f0.right[0] + abZ * f0.right[2] >= 0;
+      const leftPt: Vec3Tuple = aIsLeft ? [...miterStart.ptA] : [...miterStart.ptB];
+      const rightPt: Vec3Tuple = aIsLeft ? [...miterStart.ptB] : [...miterStart.ptA];
+      leftPt[1] = miterStart.deckY;
+      rightPt[1] = miterStart.deckY;
+
+      let kKeep = 0;
+      while (kKeep < activeFrames.length - 1) {
+        const dL =
+          (wLeft[kKeep][0] - leftPt[0]) * walkFwdX +
+          (wLeft[kKeep][2] - leftPt[2]) * walkFwdZ;
+        const dR =
+          (wRight[kKeep][0] - rightPt[0]) * walkFwdX +
+          (wRight[kKeep][2] - rightPt[2]) * walkFwdZ;
+        if (dL > 0.04 && dR > 0.04) break;
+        kKeep++;
+      }
+
+      const midPos: Vec3Tuple = [
+        (leftPt[0] + rightPt[0]) * 0.5,
+        miterStart.deckY,
+        (leftPt[2] + rightPt[2]) * 0.5,
+      ];
+      const miterFrame: SampledFrame = {
+        ...activeFrames[0],
+        pos: midPos,
+        right: [...activeFrames[0].right],
+      };
+      activeFrames.splice(0, kKeep, miterFrame);
+      wLeft.splice(0, kKeep, leftPt);
+      wRight.splice(0, kKeep, rightPt);
+      wCenterY.splice(0, kKeep, miterStart.deckY);
+      groundYs.splice(0, kKeep, groundYs[0]);
+      isGround.splice(0, kKeep, isGround[kKeep] ?? false);
+      edgeGroundL.splice(0, kKeep, edgeGroundL[kKeep] ?? null);
+      edgeGroundR.splice(0, kKeep, edgeGroundR[kKeep] ?? null);
+      trimmedLeft.splice(0, kKeep, trimmedLeft[kKeep] ?? false);
+      trimmedRight.splice(0, kKeep, trimmedRight[kKeep] ?? false);
+      miterStartConnId = miterStart.connectorId;
+    }
+
+    if (miterEnd && activeFrames.length >= 2) {
+      const last = activeFrames.length - 1;
+      const fLast = activeFrames[last];
+      const fPrev = activeFrames[last - 1];
+      const fdx = fPrev.pos[0] - fLast.pos[0];
+      const fdz = fPrev.pos[2] - fLast.pos[2];
+      const flen = detHypot(fdx, fdz) || 1;
+      const walkBackX = fdx / flen;
+      const walkBackZ = fdz / flen;
+      const abX = miterEnd.ptB[0] - miterEnd.ptA[0];
+      const abZ = miterEnd.ptB[2] - miterEnd.ptA[2];
+      const aIsLeft = abX * fLast.right[0] + abZ * fLast.right[2] >= 0;
+      const leftPt: Vec3Tuple = aIsLeft ? [...miterEnd.ptA] : [...miterEnd.ptB];
+      const rightPt: Vec3Tuple = aIsLeft ? [...miterEnd.ptB] : [...miterEnd.ptA];
+      leftPt[1] = miterEnd.deckY;
+      rightPt[1] = miterEnd.deckY;
+
+      let kKeep = last;
+      while (kKeep > 0) {
+        const dL =
+          (wLeft[kKeep][0] - leftPt[0]) * walkBackX +
+          (wLeft[kKeep][2] - leftPt[2]) * walkBackZ;
+        const dR =
+          (wRight[kKeep][0] - rightPt[0]) * walkBackX +
+          (wRight[kKeep][2] - rightPt[2]) * walkBackZ;
+        if (dL > 0.04 && dR > 0.04) break;
+        kKeep--;
+      }
+
+      const dropCount = activeFrames.length - 1 - kKeep;
+      const midPos: Vec3Tuple = [
+        (leftPt[0] + rightPt[0]) * 0.5,
+        miterEnd.deckY,
+        (leftPt[2] + rightPt[2]) * 0.5,
+      ];
+      const miterFrame: SampledFrame = {
+        ...activeFrames[last],
+        pos: midPos,
+        right: [...activeFrames[last].right],
+      };
+      activeFrames.splice(kKeep + 1, dropCount, miterFrame);
+      wLeft.splice(kKeep + 1, dropCount, leftPt);
+      wRight.splice(kKeep + 1, dropCount, rightPt);
+      wCenterY.splice(kKeep + 1, dropCount, miterEnd.deckY);
+      groundYs.splice(kKeep + 1, dropCount, groundYs[kKeep]);
+      isGround.splice(kKeep + 1, dropCount, isGround[kKeep] ?? false);
+      edgeGroundL.splice(kKeep + 1, dropCount, edgeGroundL[kKeep] ?? null);
+      edgeGroundR.splice(kKeep + 1, dropCount, edgeGroundR[kKeep] ?? null);
+      trimmedLeft.splice(kKeep + 1, dropCount, trimmedLeft[kKeep] ?? false);
+      trimmedRight.splice(kKeep + 1, dropCount, trimmedRight[kKeep] ?? false);
+      miterEndConnId = miterEnd.connectorId;
+    }
+
+    const effN = activeFrames.length;
+    const effQuadCount = closed ? effN : effN - 1;
+
     // Track cumulative horizontal distance for evenly spaced baluster posts & support piers
     let distSincePost = 999;
     let distSinceSupport = 999;
@@ -861,10 +1227,10 @@ export function buildSplineTrack(
     const skipStartLeftRail = new Set<number>();
     const skipStartRightRail = new Set<number>();
 
-    if (!closed && sampleGroundY && n >= 2) {
+    if (!closed && sampleGroundY && effN >= 2) {
       const checkEndpoint = (endIdx: number, dirSign: -1 | 1): void => {
         if (isGround[endIdx]) return;
-        const f = frames[endIdx];
+        const f = activeFrames[endIdx];
         const endY = wCenterY[endIdx];
         // Only extend a docking bridge when the open end center is still over air
         // (i.e. has not yet landed solidly onto the cliff edge!).
@@ -927,21 +1293,21 @@ export function buildSplineTrack(
                 hitY: g,
               });
               // Leave railing open along the docked doorway near this endpoint
-              const doorwaySeg = endIdx === 0 ? 0 : Math.max(0, quadCount - 1);
+              const doorwaySeg = endIdx === 0 ? 0 : Math.max(0, effQuadCount - 1);
               if (side < 0) skipStartLeftRail.add(doorwaySeg);
               else skipStartRightRail.add(doorwaySeg);
               // Also check adjacent segment if segments are short
               const segLen = detHypot(
-                frames[Math.min(n - 1, doorwaySeg + 1)].pos[0] -
-                  frames[doorwaySeg].pos[0],
-                frames[Math.min(n - 1, doorwaySeg + 1)].pos[2] -
-                  frames[doorwaySeg].pos[2]
+                activeFrames[Math.min(effN - 1, doorwaySeg + 1)].pos[0] -
+                  activeFrames[doorwaySeg].pos[0],
+                activeFrames[Math.min(effN - 1, doorwaySeg + 1)].pos[2] -
+                  activeFrames[doorwaySeg].pos[2]
               );
               if (segLen < 0.75) {
                 const neighborSeg =
                   endIdx === 0
-                    ? Math.min(quadCount - 1, 1)
-                    : Math.max(0, quadCount - 2);
+                    ? Math.min(effQuadCount - 1, 1)
+                    : Math.max(0, effQuadCount - 2);
                 if (side < 0) skipStartLeftRail.add(neighborSeg);
                 else skipStartRightRail.add(neighborSeg);
               }
@@ -951,8 +1317,8 @@ export function buildSplineTrack(
         }
       };
 
-      checkEndpoint(0, -1);
-      checkEndpoint(n - 1, 1);
+      if (!startPortal && !startConnectedToConnector) checkEndpoint(0, -1);
+      if (!endPortal && !endConnectedToConnector) checkEndpoint(effN - 1, 1);
     }
 
     const emitSolidPlatformSlab = (
@@ -979,290 +1345,519 @@ export function buildSplineTrack(
       }
     };
 
-    for (let i = 0; i < quadCount; i++) {
-      const j = (i + 1) % n;
-      const f = frames[i];
-      const l0 = wLeft[i];
-      const r0 = wRight[i];
-      const l1 = wLeft[j];
-      const r1 = wRight[j];
-      const segRun = detHypot(
-        frames[j].pos[0] - f.pos[0],
-        frames[j].pos[2] - f.pos[2]
-      );
-      if (segRun < 1e-4) continue;
+    interface WalkwaySubSpan {
+      l0: Vec3Tuple;
+      r0: Vec3Tuple;
+      y0: number;
+      l1: Vec3Tuple;
+      r1: Vec3Tuple;
+      y1: number;
+      cutStart: boolean;
+      cutEnd: boolean;
+    }
 
-      // Also verify interior samples across the full width between frame i and frame j:
-      // if ground does not extend across the full width BETWEEN segments, build a
-      // solid elevated platform deck bridging that segment!
-      let segGround = isGround[i] && isGround[j];
-      if (segGround && sampleGroundY) {
-        for (const t of [0.25, 0.5, 0.75]) {
-          const midX = f.pos[0] + (frames[j].pos[0] - f.pos[0]) * t;
-          const midZ = f.pos[2] + (frames[j].pos[2] - f.pos[2]) * t;
-          const midY = wCenterY[i] + (wCenterY[j] - wCenterY[i]) * t;
-          const mLx = l0[0] + (l1[0] - l0[0]) * t;
-          const mLz = l0[2] + (l1[2] - l0[2]) * t;
-          const mRx = r0[0] + (r1[0] - r0[0]) * t;
-          const mRz = r0[2] + (r1[2] - r0[2]) * t;
-          const mC = sampleGroundY(midX, midZ, midY + 0.35);
-          const mL = sampleGroundY(mLx, mLz, midY + 0.35);
-          const mR = sampleGroundY(mRx, mRz, midY + 0.35);
+    type BoxFace = 'xMin' | 'xMax' | 'zMin' | 'zMax';
+
+    const clipSegmentAgainstConnectors = (
+      segL0: Vec3Tuple,
+      segR0: Vec3Tuple,
+      segY0: number,
+      segL1: Vec3Tuple,
+      segR1: Vec3Tuple,
+      segY1: number,
+      skipConnIds?: ReadonlySet<string>
+    ): WalkwaySubSpan[] => {
+      let current: WalkwaySubSpan[] = [
+        {
+          l0: segL0,
+          r0: segR0,
+          y0: segY0,
+          l1: segL1,
+          r1: segR1,
+          y1: segY1,
+          cutStart: false,
+          cutEnd: false,
+        },
+      ];
+      if (walkwayConnectors.length === 0) return current;
+
+      for (const conn of walkwayConnectors) {
+        if (skipConnIds?.has(conn.id)) continue;
+        const cy = conn.center[1];
+        const nextSpans: WalkwaySubSpan[] = [];
+        for (const sp of current) {
           if (
-            !isMatchingGround(mC, midY) ||
-            !isMatchingGround(mL, midY) ||
-            !isMatchingGround(mR, midY) ||
-            Math.abs(mL - mC) > 0.28 ||
-            Math.abs(mR - mC) > 0.28
+            Math.min(sp.y0, sp.y1) > cy + 0.55 ||
+            Math.max(sp.y0, sp.y1) < cy - 0.55
           ) {
-            segGround = false;
-            break;
+            nextSpans.push(sp);
+            continue;
+          }
+          const m0x = (sp.l0[0] + sp.r0[0]) * 0.5;
+          const m0z = (sp.l0[2] + sp.r0[2]) * 0.5;
+          const m1x = (sp.l1[0] + sp.r1[0]) * 0.5;
+          const m1z = (sp.l1[2] + sp.r1[2]) * 0.5;
+          const [ax, az] = toConnLocal(conn, m0x, m0z);
+          const [bx, bz] = toConnLocal(conn, m1x, m1z);
+
+          let tIn = 0;
+          let tOut = 1;
+          let faceIn: BoxFace = 'xMin';
+          let faceOut: BoxFace = 'xMax';
+          let hit = true;
+
+          const clipAxis = (
+            a: number,
+            b: number,
+            lo: number,
+            hi: number,
+            loFace: BoxFace,
+            hiFace: BoxFace
+          ): boolean => {
+            const d = b - a;
+            if (Math.abs(d) < 1e-8) {
+              return a >= lo && a <= hi;
+            }
+            const tLo = (lo - a) / d;
+            const tHi = (hi - a) / d;
+            const tNear = d > 0 ? tLo : tHi;
+            const tFar = d > 0 ? tHi : tLo;
+            const nearFace = d > 0 ? loFace : hiFace;
+            const farFace = d > 0 ? hiFace : loFace;
+            if (tNear > tIn) {
+              tIn = tNear;
+              faceIn = nearFace;
+            }
+            if (tFar < tOut) {
+              tOut = tFar;
+              faceOut = farFace;
+            }
+            return tIn <= tOut;
+          };
+
+          hit =
+            clipAxis(ax, bx, conn.xMin, conn.xMax, 'xMin', 'xMax') &&
+            clipAxis(az, bz, conn.zMin, conn.zMax, 'zMin', 'zMax');
+
+          if (!hit || tOut <= 1e-4 || tIn >= 1 - 1e-4) {
+            nextSpans.push(sp);
+            continue;
+          }
+
+          if (tIn <= 0.004 && tOut >= 0.996) {
+            // Entire sub-span is inside this connector footprint -> cut away completely!
+            continue;
+          }
+
+          // Snap left/right edge lines individually onto the exact connector face plane
+          // so both straight AND angled joins meet flush with zero wedge gaps or overlap!
+          const snapEdgeToFace = (
+            p0: Vec3Tuple,
+            p1: Vec3Tuple,
+            face: BoxFace,
+            fallbackT: number
+          ): Vec3Tuple => {
+            const [e0x, e0z] = toConnLocal(conn, p0[0], p0[2]);
+            const [e1x, e1z] = toConnLocal(conn, p1[0], p1[2]);
+            let lx: number;
+            let lz: number;
+            if (face === 'xMin' || face === 'xMax') {
+              const targetX = face === 'xMin' ? conn.xMin : conn.xMax;
+              const dx = e1x - e0x;
+              const rawT = Math.abs(dx) > 1e-4 ? (targetX - e0x) / dx : fallbackT;
+              const clampedT = Math.max(
+                fallbackT - 0.9,
+                Math.min(fallbackT + 0.9, rawT)
+              );
+              lx = targetX;
+              lz = Math.max(
+                conn.zMin - 0.02,
+                Math.min(conn.zMax + 0.02, e0z + (e1z - e0z) * clampedT)
+              );
+            } else {
+              const targetZ = face === 'zMin' ? conn.zMin : conn.zMax;
+              const dz = e1z - e0z;
+              const rawT = Math.abs(dz) > 1e-4 ? (targetZ - e0z) / dz : fallbackT;
+              const clampedT = Math.max(
+                fallbackT - 0.9,
+                Math.min(fallbackT + 0.9, rawT)
+              );
+              lz = targetZ;
+              lx = Math.max(
+                conn.xMin - 0.02,
+                Math.min(conn.xMax + 0.02, e0x + (e1x - e0x) * clampedT)
+              );
+            }
+            return fromConnLocal(conn, lx, lz, cy);
+          };
+
+          if (tIn > 0.004) {
+            nextSpans.push({
+              l0: sp.l0,
+              r0: sp.r0,
+              y0: sp.y0,
+              l1: snapEdgeToFace(sp.l0, sp.l1, faceIn, tIn),
+              r1: snapEdgeToFace(sp.r0, sp.r1, faceIn, tIn),
+              y1: cy,
+              cutStart: sp.cutStart,
+              cutEnd: true,
+            });
+          }
+          if (tOut < 0.996) {
+            nextSpans.push({
+              l0: snapEdgeToFace(sp.l0, sp.l1, faceOut, tOut),
+              r0: snapEdgeToFace(sp.r0, sp.r1, faceOut, tOut),
+              y0: cy,
+              l1: sp.l1,
+              r1: sp.r1,
+              y1: sp.y1,
+              cutStart: true,
+              cutEnd: sp.cutEnd,
+            });
           }
         }
+        current = nextSpans;
+        if (current.length === 0) break;
       }
 
-      if (segGround) {
-        // Ground-level path & landing: flush draped path ribbon + subtle chamfered edges
-        pushQuad(surfaceTriangles, l0, r0, r1, l1, deckMat, true);
-        // Thin beveled skirts down into terrain so sloped hillsides never show air gaps
-        const l0b: Vec3Tuple = [l0[0], l0[1] - 0.05, l0[2]];
-        const l1b: Vec3Tuple = [l1[0], l1[1] - 0.05, l1[2]];
-        const r0b: Vec3Tuple = [r0[0], r0[1] - 0.05, r0[2]];
-        const r1b: Vec3Tuple = [r1[0], r1[1] - 0.05, r1[2]];
-        pushQuad(surfaceTriangles, l1, l1b, l0b, l0, railMat, false);
-        pushQuad(surfaceTriangles, r0, r0b, r1b, r1, railMat, false);
+      return current;
+    };
 
-        // Decorative low ground border (easy to step across!) when selected
-        if (groundBorder !== 'none') {
-          const borderStartIdx = surfaceTriangles.length;
-          const isRock = groundBorder === 'rock_wall';
-          const borderMat: SurfaceMaterialId = isRock ? 'stone' : railMat;
-          const borderHalfW = isRock ? 0.085 : 0.042;
-          const borderHalfH = isRock
-            ? 0.08 + 0.018 * detSin(i * 2.1 + 0.3)
-            : 0.05;
-          if (f.leftBumper) {
-            pushBeam3D(
-              surfaceTriangles,
-              [l0[0], l0[1] + borderHalfH * 0.85, l0[2]],
-              [l1[0], l1[1] + borderHalfH * 0.85, l1[2]],
-              borderHalfW,
-              borderHalfH,
-              borderMat
-            );
-          }
-          if (f.rightBumper) {
-            pushBeam3D(
-              surfaceTriangles,
-              [r0[0], r0[1] + borderHalfH * 0.85, r0[2]],
-              [r1[0], r1[1] + borderHalfH * 0.85, r1[2]],
-              borderHalfW,
-              borderHalfH,
-              borderMat
-            );
-          }
-          for (let k = borderStartIdx; k < surfaceTriangles.length; k++) {
-            surfaceTriangles[k].nonWalkable = true;
-          }
-        }
+    for (let i = 0; i < effQuadCount; i++) {
+      const j = (i + 1) % effN;
+      const f = activeFrames[i];
+      const rawL0 = wLeft[i];
+      const rawR0 = wRight[i];
+      const rawL1 = wLeft[j];
+      const rawR1 = wRight[j];
+      const rawSegRun = detHypot(
+        activeFrames[j].pos[0] - f.pos[0],
+        activeFrames[j].pos[2] - f.pos[2]
+      );
+      if (rawSegRun < 1e-4) continue;
+
+      const skipConns = new Set<string>();
+      if (miterStartConnId && i <= 2) skipConns.add(miterStartConnId);
+      if (miterEndConnId && i >= effQuadCount - 3) skipConns.add(miterEndConnId);
+
+      const subSpans = clipSegmentAgainstConnectors(
+        rawL0,
+        rawR0,
+        wCenterY[i],
+        rawL1,
+        rawR1,
+        wCenterY[j],
+        skipConns.size > 0 ? skipConns : undefined
+      );
+      if (subSpans.length === 0) {
         distSincePost = 999;
         distSinceSupport = 999;
         continue;
       }
 
-      // Elevated span: automatic stair treads on steep grades OR solid bridge deck slab!
-      const dy = wCenterY[j] - wCenterY[i];
-      const grade = Math.abs(dy) / Math.max(0.05, segRun);
-      const makeStairs = useStairs && grade > 0.16 && Math.abs(dy) > 0.035;
+      for (const sp of subSpans) {
+        const l0 = sp.l0;
+        const r0 = sp.r0;
+        const l1 = sp.l1;
+        const r1 = sp.r1;
+        const c0X = (l0[0] + r0[0]) * 0.5;
+        const c0Z = (l0[2] + r0[2]) * 0.5;
+        const c1X = (l1[0] + r1[0]) * 0.5;
+        const c1Z = (l1[2] + r1[2]) * 0.5;
+        const segRun = detHypot(c1X - c0X, c1Z - c0Z);
+        if (segRun < 0.015) continue;
 
-      if (makeStairs) {
-        const nSteps = Math.max(1, Math.min(8, Math.round(Math.abs(dy) / 0.17)));
-        for (let s = 0; s < nSteps; s++) {
-          const t0 = s / nSteps;
-          const t1 = (s + 1) / nSteps;
-          const lerpP = (a: Vec3Tuple, b: Vec3Tuple, t: number, y: number): Vec3Tuple => [
-            a[0] + (b[0] - a[0]) * t,
-            y,
-            a[2] + (b[2] - a[2]) * t,
-          ];
-          const yLow = wCenterY[i] + dy * (dy > 0 ? t0 : t1);
-          const yTread = wCenterY[i] + dy * (dy > 0 ? t1 : t0);
-          const ySoffit = Math.min(yLow, yTread) - deckThick;
-          const aL = lerpP(l0, l1, t0, yTread);
-          const aR = lerpP(r0, r1, t0, yTread);
-          const bL = lerpP(l0, l1, t1, yTread);
-          const bR = lerpP(r0, r1, t1, yTread);
-          const aLb = lerpP(l0, l1, t0, ySoffit);
-          const aRb = lerpP(r0, r1, t0, ySoffit);
-          const bLb = lerpP(l0, l1, t1, ySoffit);
-          const bRb = lerpP(r0, r1, t1, ySoffit);
-
-          // Dead-level walkable stair tread (+Y)
-          pushQuad(surfaceTriangles, aL, aR, bR, bL, deckMat, false);
-
-          // Crisp vertical front & back risers extending all the way down to ySoffit
-          // (correct outward winding for BOTH uphill & downhill staircases so zero faces vanish!)
-          pushQuad(surfaceTriangles, aL, aLb, aRb, aR, railMat, false);
-          pushQuad(surfaceTriangles, bR, bRb, bLb, bL, railMat, false);
-
-          // Solid side cheek fascia & underside soffit under each step
-          pushQuad(surfaceTriangles, bL, bLb, aLb, aL, railMat, false);
-          pushQuad(surfaceTriangles, aR, aRb, bRb, bR, railMat, false);
-          pushQuad(surfaceTriangles, aLb, bLb, bRb, aRb, railMat, false);
-        }
-      } else {
-        // Solid elevated bridge/boardwalk deck slab (top + sides + underside + closed ends)
-        const capStart = !closed && i === 0;
-        const capEnd = !closed && i === quadCount - 1;
-        emitSolidPlatformSlab(l0, r0, r1, l1, capStart, capEnd);
-      }
-
-      // Pedestrian waist-high side railings (top handrail + mid-bar + baluster posts),
-      // leaving docked cliff-landing doorways AND flush cliff-trimmed edges open!
-      if (useRailings) {
-        const railStartIdx = surfaceTriangles.length;
-        const leftOnCliff =
-          (trimmedLeft[i] && trimmedLeft[j]) ||
-          (!makeStairs &&
-            isMatchingGround(edgeGroundL[i], wCenterY[i]) &&
-            isMatchingGround(edgeGroundL[j], wCenterY[j]));
-        const rightOnCliff =
-          (trimmedRight[i] && trimmedRight[j]) ||
-          (!makeStairs &&
-            isMatchingGround(edgeGroundR[i], wCenterY[i]) &&
-            isMatchingGround(edgeGroundR[j], wCenterY[j]));
-        const allowLeftRail =
-          f.leftBumper && !skipStartLeftRail.has(i) && !leftOnCliff;
-        const allowRightRail =
-          f.rightBumper && !skipStartRightRail.has(i) && !rightOnCliff;
-        if (allowLeftRail) {
-          pushBeam3D(
-            surfaceTriangles,
-            [l0[0], l0[1] + railTopH, l0[2]],
-            [l1[0], l1[1] + railTopH, l1[2]],
-            0.036,
-            0.032,
-            railMat
-          );
-          pushBeam3D(
-            surfaceTriangles,
-            [l0[0], l0[1] + railMidH, l0[2]],
-            [l1[0], l1[1] + railMidH, l1[2]],
-            0.024,
-            0.022,
-            railMat
-          );
-        }
-        if (allowRightRail) {
-          pushBeam3D(
-            surfaceTriangles,
-            [r0[0], r0[1] + railTopH, r0[2]],
-            [r1[0], r1[1] + railTopH, r1[2]],
-            0.036,
-            0.032,
-            railMat
-          );
-          pushBeam3D(
-            surfaceTriangles,
-            [r0[0], r0[1] + railMidH, r0[2]],
-            [r1[0], r1[1] + railMidH, r1[2]],
-            0.024,
-            0.022,
-            railMat
-          );
+        // Also verify interior samples across the full width between sub-span ends:
+        // if ground does not extend across the full width BETWEEN segments (or if grade is
+        // steep enough for real stairs!), build a solid elevated platform / stairs!
+        const segRise = Math.abs(sp.y1 - sp.y0);
+        const segGrade = segRise / Math.max(1e-4, segRun);
+        let segGround =
+          isGround[i] &&
+          isGround[j] &&
+          !(useStairs && segGrade > 0.2 && segRise > 0.065);
+        if (segGround && sampleGroundY) {
+          for (const t of [0.25, 0.5, 0.75]) {
+            const midX = c0X + (c1X - c0X) * t;
+            const midZ = c0Z + (c1Z - c0Z) * t;
+            const midY = sp.y0 + (sp.y1 - sp.y0) * t;
+            const mLx = l0[0] + (l1[0] - l0[0]) * t;
+            const mLz = l0[2] + (l1[2] - l0[2]) * t;
+            const mRx = r0[0] + (r1[0] - r0[0]) * t;
+            const mRz = r0[2] + (r1[2] - r0[2]) * t;
+            const mC = sampleGroundY(midX, midZ, midY + 0.35);
+            const mL = sampleGroundY(mLx, mLz, midY + 0.35);
+            const mR = sampleGroundY(mRx, mRz, midY + 0.35);
+            if (
+              !isMatchingGround(mC, midY) ||
+              !isMatchingGround(mL, midY) ||
+              !isMatchingGround(mR, midY) ||
+              Math.abs(mL - mC) > 0.28 ||
+              Math.abs(mR - mC) > 0.28
+            ) {
+              segGround = false;
+              break;
+            }
+          }
         }
 
-        const isSpanEnd =
-          (!closed && i === quadCount - 1) || (j < n && isGround[j]);
-        if (distSincePost >= 1.25 || isSpanEnd) {
-          const postL = isSpanEnd ? l1 : l0;
-          const postR = isSpanEnd ? r1 : r0;
+        if (segGround) {
+          // Ground-level path & landing: flush draped path ribbon + subtle chamfered edges
+          pushQuad(surfaceTriangles, l0, r0, r1, l1, deckMat, true);
+          // Thin beveled skirts down into terrain so sloped hillsides never show air gaps
+          const l0b: Vec3Tuple = [l0[0], l0[1] - 0.05, l0[2]];
+          const l1b: Vec3Tuple = [l1[0], l1[1] - 0.05, l1[2]];
+          const r0b: Vec3Tuple = [r0[0], r0[1] - 0.05, r0[2]];
+          const r1b: Vec3Tuple = [r1[0], r1[1] - 0.05, r1[2]];
+          pushQuad(surfaceTriangles, l1, l1b, l0b, l0, railMat, false);
+          pushQuad(surfaceTriangles, r0, r0b, r1b, r1, railMat, false);
+
+          // Decorative low ground border (easy to step across!) when selected
+          if (groundBorder !== 'none') {
+            const borderStartIdx = surfaceTriangles.length;
+            const isRock = groundBorder === 'rock_wall';
+            const borderMat: SurfaceMaterialId = isRock ? 'stone' : railMat;
+            const borderHalfW = isRock ? 0.085 : 0.042;
+            const borderHalfH = isRock
+              ? 0.08 + 0.018 * detSin(i * 2.1 + 0.3)
+              : 0.05;
+            if (f.leftBumper) {
+              pushBeam3D(
+                surfaceTriangles,
+                [l0[0], l0[1] + borderHalfH * 0.85, l0[2]],
+                [l1[0], l1[1] + borderHalfH * 0.85, l1[2]],
+                borderHalfW,
+                borderHalfH,
+                borderMat
+              );
+            }
+            if (f.rightBumper) {
+              pushBeam3D(
+                surfaceTriangles,
+                [r0[0], r0[1] + borderHalfH * 0.85, r0[2]],
+                [r1[0], r1[1] + borderHalfH * 0.85, r1[2]],
+                borderHalfW,
+                borderHalfH,
+                borderMat
+              );
+            }
+            for (let k = borderStartIdx; k < surfaceTriangles.length; k++) {
+              surfaceTriangles[k].nonWalkable = true;
+            }
+          }
+          distSincePost = 999;
+          distSinceSupport = 999;
+          continue;
+        }
+
+        // Elevated span: automatic stair treads on steep grades OR solid bridge deck slab!
+        const dy = sp.y1 - sp.y0;
+        const grade = Math.abs(dy) / Math.max(0.05, segRun);
+        const makeStairs = useStairs && grade > 0.16 && Math.abs(dy) > 0.035;
+
+        if (makeStairs) {
+          const nSteps = Math.max(1, Math.min(8, Math.round(Math.abs(dy) / 0.17)));
+          for (let s = 0; s < nSteps; s++) {
+            const t0 = s / nSteps;
+            const t1 = (s + 1) / nSteps;
+            const lerpP = (a: Vec3Tuple, b: Vec3Tuple, t: number, y: number): Vec3Tuple => [
+              a[0] + (b[0] - a[0]) * t,
+              y,
+              a[2] + (b[2] - a[2]) * t,
+            ];
+            const yLow = sp.y0 + dy * (dy > 0 ? t0 : t1);
+            const yTread = sp.y0 + dy * (dy > 0 ? t1 : t0);
+            const ySoffit = Math.min(yLow, yTread) - deckThick;
+            const aL = lerpP(l0, l1, t0, yTread);
+            const aR = lerpP(r0, r1, t0, yTread);
+            const bL = lerpP(l0, l1, t1, yTread);
+            const bR = lerpP(r0, r1, t1, yTread);
+            const aLb = lerpP(l0, l1, t0, ySoffit);
+            const aRb = lerpP(r0, r1, t0, ySoffit);
+            const bLb = lerpP(l0, l1, t1, ySoffit);
+            const bRb = lerpP(r0, r1, t1, ySoffit);
+
+            // Dead-level walkable stair tread (+Y)
+            pushQuad(surfaceTriangles, aL, aR, bR, bL, deckMat, false);
+
+            // Crisp vertical front & back risers extending all the way down to ySoffit
+            pushQuad(surfaceTriangles, aL, aLb, aRb, aR, railMat, false);
+            pushQuad(surfaceTriangles, bR, bRb, bLb, bL, railMat, false);
+
+            // Solid side cheek fascia & underside soffit under each step
+            pushQuad(surfaceTriangles, bL, bLb, aLb, aL, railMat, false);
+            pushQuad(surfaceTriangles, aR, aRb, bRb, bR, railMat, false);
+            pushQuad(surfaceTriangles, aLb, bLb, bRb, aRb, railMat, false);
+          }
+        } else {
+          // Solid elevated bridge/boardwalk deck slab (omit end cap where flush-joined to a connector!)
+          const capStart =
+            !closed && i === 0 && !sp.cutStart && !miterStartConnId;
+          const capEnd =
+            !closed && i === effQuadCount - 1 && !sp.cutEnd && !miterEndConnId;
+          emitSolidPlatformSlab(l0, r0, r1, l1, capStart, capEnd);
+        }
+
+        // Pedestrian waist-high side railings (top handrail + mid-bar + baluster posts),
+        // leaving docked cliff-landing doorways AND flush cliff-trimmed edges open!
+        if (useRailings) {
+          const railStartIdx = surfaceTriangles.length;
+          const leftOnCliff =
+            (trimmedLeft[i] && trimmedLeft[j]) ||
+            (!makeStairs &&
+              isMatchingGround(edgeGroundL[i], sp.y0) &&
+              isMatchingGround(edgeGroundL[j], sp.y1));
+          const rightOnCliff =
+            (trimmedRight[i] && trimmedRight[j]) ||
+            (!makeStairs &&
+              isMatchingGround(edgeGroundR[i], sp.y0) &&
+              isMatchingGround(edgeGroundR[j], sp.y1));
+          const allowLeftRail =
+            f.leftBumper && !skipStartLeftRail.has(i) && !leftOnCliff;
+          const allowRightRail =
+            f.rightBumper && !skipStartRightRail.has(i) && !rightOnCliff;
           if (allowLeftRail) {
-            pushVerticalPost(
+            pushBeam3D(
               surfaceTriangles,
-              postL[0],
-              postL[1] - deckThick * 0.5,
-              postL[1] + railTopH + 0.04,
-              postL[2],
+              [l0[0], l0[1] + railTopH, l0[2]],
+              [l1[0], l1[1] + railTopH, l1[2]],
               0.036,
+              0.032,
+              railMat
+            );
+            pushBeam3D(
+              surfaceTriangles,
+              [l0[0], l0[1] + railMidH, l0[2]],
+              [l1[0], l1[1] + railMidH, l1[2]],
+              0.024,
+              0.022,
               railMat
             );
           }
           if (allowRightRail) {
-            pushVerticalPost(
+            pushBeam3D(
               surfaceTriangles,
-              postR[0],
-              postR[1] - deckThick * 0.5,
-              postR[1] + railTopH + 0.04,
-              postR[2],
+              [r0[0], r0[1] + railTopH, r0[2]],
+              [r1[0], r1[1] + railTopH, r1[2]],
               0.036,
+              0.032,
               railMat
             );
-          }
-          distSincePost = 0;
-        }
-        for (let k = railStartIdx; k < surfaceTriangles.length; k++) {
-          surfaceTriangles[k].nonWalkable = true;
-        }
-      }
-
-      // Sturdy paired support pillars down to the ground (or sea bed over water),
-      // omitting piers that would bury into a cliff rock face on a trimmed edge
-      if (useSupports && distSinceSupport >= 2.45) {
-        const inset = 0.14;
-        const pLx = l0[0] + (r0[0] - l0[0]) * inset;
-        const pLz = l0[2] + (r0[2] - l0[2]) * inset;
-        const pRx = r0[0] + (l0[0] - r0[0]) * inset;
-        const pRz = r0[2] + (l0[2] - r0[2]) * inset;
-        const topY = wCenterY[i] - deckThick + 0.02;
-        const gL = sampleGroundY
-          ? sampleGroundY(pLx, pLz, topY - 0.05)
-          : null;
-        const gR = sampleGroundY
-          ? sampleGroundY(pRx, pRz, topY - 0.05)
-          : null;
-        const botL = (gL ?? fallbackFloorY) - 0.25;
-        const botR = (gR ?? fallbackFloorY) - 0.25;
-        const needL = !trimmedLeft[i] && topY - botL > 0.35;
-        const needR = !trimmedRight[i] && topY - botR > 0.35;
-        if (needL || needR) {
-          if (needL) {
-            pushVerticalPost(
+            pushBeam3D(
               surfaceTriangles,
-              pLx,
-              botL,
-              topY,
-              pLz,
-              0.068,
+              [r0[0], r0[1] + railMidH, r0[2]],
+              [r1[0], r1[1] + railMidH, r1[2]],
+              0.024,
+              0.022,
               railMat
             );
           }
-          if (needR) {
-            pushVerticalPost(
-              surfaceTriangles,
-              pRx,
-              botR,
-              topY,
-              pRz,
-              0.068,
-              railMat
-            );
-          }
-          // Cross-beam tie right under the deck connecting piers (or anchoring back to cliff)
-          pushBeam3D(
-            surfaceTriangles,
-            [pLx, topY - 0.08, pLz],
-            [pRx, topY - 0.08, pRz],
-            0.055,
-            0.055,
-            railMat
-          );
-          distSinceSupport = 0;
-        }
-      }
 
-      distSincePost += segRun;
-      distSinceSupport += segRun;
+          const isMiterStartSeg = i === 0 && Boolean(miterStartConnId);
+          const isMiterEndSeg =
+            i === effQuadCount - 1 && Boolean(miterEndConnId);
+          const isSpanEnd =
+            (!closed && i === effQuadCount - 1 && !isMiterEndSeg) ||
+            (j < effN && isGround[j]) ||
+            sp.cutEnd;
+          if (
+            (distSincePost >= 1.25 && !sp.cutStart && !isMiterStartSeg) ||
+            isSpanEnd
+          ) {
+            const postL = isSpanEnd ? l1 : l0;
+            const postR = isSpanEnd ? r1 : r0;
+            if (allowLeftRail) {
+              pushVerticalPost(
+                surfaceTriangles,
+                postL[0],
+                postL[1] - deckThick * 0.5,
+                postL[1] + railTopH + 0.04,
+                postL[2],
+                0.036,
+                railMat
+              );
+            }
+            if (allowRightRail) {
+              pushVerticalPost(
+                surfaceTriangles,
+                postR[0],
+                postR[1] - deckThick * 0.5,
+                postR[1] + railTopH + 0.04,
+                postR[2],
+                0.036,
+                railMat
+              );
+            }
+            distSincePost = 0;
+          }
+          for (let k = railStartIdx; k < surfaceTriangles.length; k++) {
+            surfaceTriangles[k].nonWalkable = true;
+          }
+        }
+
+        // Sturdy paired support pillars down to the ground (or sea bed over water),
+        // omitting piers that would bury into a cliff rock face or collide with a connector edge
+        if (
+          useSupports &&
+          !sp.cutStart &&
+          !(i === 0 && Boolean(miterStartConnId)) &&
+          distSinceSupport >= 2.45
+        ) {
+          const inset = 0.14;
+          const pLx = l0[0] + (r0[0] - l0[0]) * inset;
+          const pLz = l0[2] + (r0[2] - l0[2]) * inset;
+          const pRx = r0[0] + (l0[0] - r0[0]) * inset;
+          const pRz = r0[2] + (l0[2] - r0[2]) * inset;
+          const topY = sp.y0 - deckThick + 0.02;
+          const gL = sampleGroundY
+            ? sampleGroundY(pLx, pLz, topY - 0.05)
+            : null;
+          const gR = sampleGroundY
+            ? sampleGroundY(pRx, pRz, topY - 0.05)
+            : null;
+          const botL = (gL ?? fallbackFloorY) - 0.25;
+          const botR = (gR ?? fallbackFloorY) - 0.25;
+          const needL = !trimmedLeft[i] && topY - botL > 0.35;
+          const needR = !trimmedRight[i] && topY - botR > 0.35;
+          if (needL || needR) {
+            if (needL) {
+              pushVerticalPost(
+                surfaceTriangles,
+                pLx,
+                botL,
+                topY,
+                pLz,
+                0.068,
+                railMat
+              );
+            }
+            if (needR) {
+              pushVerticalPost(
+                surfaceTriangles,
+                pRx,
+                botR,
+                topY,
+                pRz,
+                0.068,
+                railMat
+              );
+            }
+            // Cross-beam tie right under the deck connecting piers (or anchoring back to cliff)
+            pushBeam3D(
+              surfaceTriangles,
+              [pLx, topY - 0.08, pLz],
+              [pRx, topY - 0.08, pRz],
+              0.055,
+              0.055,
+              railMat
+            );
+            distSinceSupport = 0;
+          }
+        }
+
+        distSincePost += segRun;
+        distSinceSupport += segRun;
+      }
     }
 
     // Emit automatic contour-fitted cliff-docking landing platforms extending from
@@ -1401,7 +1996,7 @@ export function buildSplineTrack(
     };
 
     for (const dock of endpointDocks) {
-      const f = frames[dock.endIdx];
+      const f = activeFrames[dock.endIdx];
       const targetY = dock.hitY + 0.014;
       const eL = wLeft[dock.endIdx];
       const eR = wRight[dock.endIdx];
@@ -4492,4 +5087,809 @@ export function buildAutoJoinedBumpers(
   }
 
   return { joinedChainCount };
+}
+
+export interface WalkwayEndpointRay {
+  ownerId: string;
+  end: 'start' | 'end';
+  position: Vec3Tuple;
+  outDir: [number, number];
+  width: number;
+}
+
+export interface WalkwayConnectorBuildOptions {
+  /** Terrain height sampler returning the highest ground surface <= maxY at (x, z) */
+  sampleGroundY?: (x: number, z: number, maxY: number) => number | null;
+  /** Fallback floor Y for support pilings over open water (default: -3.6) */
+  defaultSupportFloorY?: number;
+  /** Adjacent walkway connector sockets and walkway spline endpoint portals */
+  portals?: readonly WalkwayConnectorPortal[];
+  /** Sampled walkway spline centerline segments for mid-span walkway intersections */
+  walkwaySegments?: ReadonlyArray<{ a: Vec3Tuple; b: Vec3Tuple; halfW: number }>;
+  /** Open walkway spline endpoint rays that may auto-extend onto this connector */
+  walkwayEndpointRays?: readonly WalkwayEndpointRay[];
+}
+
+export interface BuiltWalkwayConnectorGeometry {
+  surfaceTriangles: PhysicsTriangle[];
+  openSides: Array<'north' | 'south' | 'east' | 'west'>;
+  deckY: number;
+  region: WalkwayConnectorRegion;
+  miterJoins: WalkwayMiterJoin[];
+}
+
+/**
+ * Builds a terrain-aware square pedestrian Walkway Connector (`kind: 'walkway_connector'`)
+ * with matching timber deck, contour-fitted cliff/shape auto-extension aprons, exact
+ * mitered corner extension & cut-back for angled walkway joins, automatic waist-high
+ * railings on exposed edges, and ground-seated support pillars + cross-braces.
+ */
+export function buildWalkwayConnectorGeometry(
+  piece: ModularPieceInstance,
+  options: WalkwayConnectorBuildOptions = {}
+): BuiltWalkwayConnectorGeometry {
+  const surfaceTriangles: PhysicsTriangle[] = [];
+  const deckMat: SurfaceMaterialId = piece.surface ?? 'wood_bumper';
+  const railMat: SurfaceMaterialId = piece.bumperMaterial ?? 'wood_bumper';
+  const useSupports = piece.walkwaySupports !== false;
+  const useRailings = piece.walkwayRailings !== false;
+  const sampleGroundY = options.sampleGroundY;
+  const fallbackFloorY = options.defaultSupportFloorY ?? -3.6;
+  const portals = options.portals ?? [];
+  const walkwaySegments = options.walkwaySegments ?? [];
+  const walkwayEndpointRays = options.walkwayEndpointRays ?? [];
+
+  const width = Math.max(0.5, piece.width ?? 1.35);
+  const length = Math.max(0.5, piece.length ?? width);
+  const hw = width * 0.5;
+  const hl = length * 0.5;
+  const deckThick = 0.14;
+  const railTopH = 0.88;
+  const railMidH = 0.48;
+
+  const yawRad = (piece.yawDeg * Math.PI) / 180;
+  const cosY = detCos(yawRad);
+  const sinY = detSin(yawRad);
+  const [ox, rawY, oz] = piece.position;
+
+  // Lift by +1.4 cm ONLY if resting dead-flush on flat terrain at the center to prevent z-fighting
+  let deckY = rawY;
+  if (sampleGroundY) {
+    const centerG = sampleGroundY(ox, oz, rawY + 0.04);
+    if (centerG !== null && Math.abs(centerG - rawY) <= 0.015) {
+      deckY = centerG + 0.014;
+    }
+  }
+
+  const toWorld = (lx: number, ly: number, lz: number): Vec3Tuple => [
+    ox + lx * cosY + lz * sinY,
+    deckY + ly,
+    oz - lx * sinY + lz * cosY,
+  ];
+  const toWorldDir = (lx: number, lz: number): [number, number] => [
+    lx * cosY + lz * sinY,
+    -lx * sinY + lz * cosY,
+  ];
+
+  // Initial 4 corners in top deck plane (may be miter-adjusted below for angled walkway joins!)
+  const corners: Vec3Tuple[] = [
+    toWorld(-hw, 0, -hl), // 0: NW
+    toWorld(hw, 0, -hl), // 1: NE
+    toWorld(hw, 0, hl), // 2: SE
+    toWorld(-hw, 0, hl), // 3: SW
+  ];
+  const cornerNeedsPost = [false, false, false, false];
+
+  type SideName = 'north' | 'south' | 'east' | 'west';
+
+  interface SideDef {
+    name: SideName;
+    cA: number;
+    cB: number;
+    mid: Vec3Tuple;
+    out: [number, number];
+    span: number;
+    perpSpan: number;
+    override: boolean | undefined;
+  }
+
+  const sides: SideDef[] = [
+    {
+      name: 'north',
+      cA: 0,
+      cB: 1,
+      mid: toWorld(0, 0, -hl),
+      out: toWorldDir(0, -1),
+      span: width,
+      perpSpan: length,
+      override: piece.bumperFront,
+    },
+    {
+      name: 'east',
+      cA: 1,
+      cB: 2,
+      mid: toWorld(hw, 0, 0),
+      out: toWorldDir(1, 0),
+      span: length,
+      perpSpan: width,
+      override: piece.bumperRight,
+    },
+    {
+      name: 'south',
+      cA: 2,
+      cB: 3,
+      mid: toWorld(0, 0, hl),
+      out: toWorldDir(0, 1),
+      span: width,
+      perpSpan: length,
+      override: piece.bumperBack,
+    },
+    {
+      name: 'west',
+      cA: 3,
+      cB: 0,
+      mid: toWorld(-hw, 0, 0),
+      out: toWorldDir(-1, 0),
+      span: length,
+      perpSpan: width,
+      override: piece.bumperLeft,
+    },
+  ];
+
+  const distPointToSegXZ = (
+    px: number,
+    pz: number,
+    a: Vec3Tuple,
+    b: Vec3Tuple
+  ): { dist: number; y: number; t: number } => {
+    const abx = b[0] - a[0];
+    const abz = b[2] - a[2];
+    const lenSq = abx * abx + abz * abz;
+    const t =
+      lenSq > 1e-8
+        ? Math.max(0, Math.min(1, ((px - a[0]) * abx + (pz - a[2]) * abz) / lenSq))
+        : 0;
+    const cx = a[0] + abx * t;
+    const cz = a[2] + abz * t;
+    const cy = a[1] + (b[1] - a[1]) * t;
+    return { dist: detHypot(px - cx, pz - cz), y: cy, t };
+  };
+
+  const segIntersectsSideXZ = (
+    a: Vec3Tuple,
+    b: Vec3Tuple,
+    pA: Vec3Tuple,
+    pB: Vec3Tuple,
+    strictInterior = false
+  ): boolean => {
+    const rx = b[0] - a[0];
+    const rz = b[2] - a[2];
+    const sx = pB[0] - pA[0];
+    const sz = pB[2] - pA[2];
+    const denom = rx * sz - rz * sx;
+    if (Math.abs(denom) > 1e-6) {
+      const qpx = pA[0] - a[0];
+      const qpz = pA[2] - a[2];
+      const t = (qpx * sz - qpz * sx) / denom;
+      const u = (qpx * rz - qpz * rx) / denom;
+      const tMin = strictInterior ? 0.02 : -0.05;
+      const tMax = strictInterior ? 0.98 : 1.05;
+      if (t >= tMin && t <= tMax && u >= -0.08 && u <= 1.08) {
+        const hitY = a[1] + (b[1] - a[1]) * Math.max(0, Math.min(1, t));
+        if (Math.abs(hitY - deckY) <= 0.45) return true;
+      }
+    }
+    return false;
+  };
+
+  // Match each open walkway endpoint ray to AT MOST ONE entry side of the connector
+  // (requiring the ray to enter INTO the side: dot(ray.outDir, side.out) < -0.15,
+  // so an angled ray starting on South can NEVER falsely hit and open the East face!).
+  const matchedRayBySide: Array<WalkwayEndpointRay | null> = [
+    null,
+    null,
+    null,
+    null,
+  ];
+  const matchedRayIds = new Set<string>();
+  for (const ray of walkwayEndpointRays) {
+    if (Math.abs(ray.position[1] - deckY) > 0.48) continue;
+    let bestSide = -1;
+    let bestScore = Infinity;
+    for (let si = 0; si < sides.length; si++) {
+      const s = sides[si];
+      const dotInto = ray.outDir[0] * s.out[0] + ray.outDir[1] * s.out[1];
+      if (dotInto >= -0.15) continue;
+      const pA = corners[s.cA];
+      const pB = corners[s.cB];
+
+      // 1. Direct touch/snap right onto this side
+      const prox = distPointToSegXZ(ray.position[0], ray.position[2], pA, pB);
+      if (prox.dist <= 0.32 && prox.t >= -0.05 && prox.t <= 1.05) {
+        if (prox.dist < bestScore) {
+          bestScore = prox.dist;
+          bestSide = si;
+        }
+        continue;
+      }
+
+      // 2. Approaching ray hitting this entry side within 1.85 m
+      const sx = pB[0] - pA[0];
+      const sz = pB[2] - pA[2];
+      const denom = ray.outDir[0] * sz - ray.outDir[1] * sx;
+      if (Math.abs(denom) < 1e-6) continue;
+      const qpx = pA[0] - ray.position[0];
+      const qpz = pA[2] - ray.position[2];
+      const t = (qpx * sz - qpz * sx) / denom;
+      const u = (qpx * ray.outDir[1] - qpz * ray.outDir[0]) / denom;
+      if (t >= -0.05 && t <= 1.85 && u >= -0.1 && u <= 1.1) {
+        const score = Math.max(0, t) + 0.01;
+        if (score < bestScore) {
+          bestScore = score;
+          bestSide = si;
+        }
+      }
+    }
+    if (bestSide >= 0 && !matchedRayBySide[bestSide]) {
+      matchedRayBySide[bestSide] = ray;
+      matchedRayIds.add(`${ray.ownerId}:${ray.end}`);
+    }
+  }
+
+  const rayHitsFlankXZ = (
+    ray: WalkwayEndpointRay,
+    pA: Vec3Tuple,
+    pB: Vec3Tuple,
+    flankOut: [number, number],
+    maxDist: number
+  ): boolean => {
+    if (matchedRayIds.has(`${ray.ownerId}:${ray.end}`)) return false;
+    if (Math.abs(ray.position[1] - deckY) > 0.48) return false;
+    const dotInto = ray.outDir[0] * flankOut[0] + ray.outDir[1] * flankOut[1];
+    if (dotInto >= -0.15) return false;
+    const sx = pB[0] - pA[0];
+    const sz = pB[2] - pA[2];
+    const denom = ray.outDir[0] * sz - ray.outDir[1] * sx;
+    if (Math.abs(denom) < 1e-6) return false;
+    const qpx = pA[0] - ray.position[0];
+    const qpz = pA[2] - ray.position[2];
+    const t = (qpx * sz - qpz * sx) / denom;
+    const u = (qpx * ray.outDir[1] - qpz * ray.outDir[0]) / denom;
+    return t >= -0.1 && t <= maxDist && u >= -0.1 && u <= 1.1;
+  };
+
+  interface AutoExtendApron {
+    sideIdx: number;
+    pA: Vec3Tuple;
+    pB: Vec3Tuple;
+    farA: Vec3Tuple;
+    farB: Vec3Tuple;
+    reachA: number;
+    reachB: number;
+    maxReach: number;
+    nearPts: Vec3Tuple[];
+    farPts: Vec3Tuple[];
+    out: [number, number];
+  }
+
+  const extBySide: Record<SideName, number> = {
+    north: 0,
+    south: 0,
+    east: 0,
+    west: 0,
+  };
+  const sideAutoConnected = [false, false, false, false];
+  const sideGroundConnected = [false, false, false, false];
+  const aprons: AutoExtendApron[] = [];
+
+  for (let si = 0; si < sides.length; si++) {
+    const s = sides[si];
+    const pA = corners[s.cA];
+    const pB = corners[s.cB];
+
+    // 1. Matched approaching/snapped walkway endpoint ray
+    if (matchedRayBySide[si]) {
+      sideAutoConnected[si] = true;
+      continue;
+    }
+
+    // 2. Adjacent walkway connector portal (or direct spline portal passed by callers)
+    let hasHubPortal = false;
+    for (const p of portals) {
+      if (p.ownerId === piece.id) continue;
+      if (Math.abs(p.position[1] - deckY) > 0.36) continue;
+      const d = detHypot(p.position[0] - s.mid[0], p.position[2] - s.mid[2]);
+      if (d <= 0.44) {
+        const dot = p.outDir[0] * s.out[0] + p.outDir[1] * s.out[1];
+        const maxDot = p.side === 'start' || p.side === 'end' ? -0.15 : 0.25;
+        if (dot <= maxDot) {
+          hasHubPortal = true;
+          break;
+        }
+      }
+    }
+    if (hasHubPortal) {
+      sideAutoConnected[si] = true;
+      continue;
+    }
+
+    // 3. Pass-through walkway centerline strictly crossing this side
+    let hasPassThrough = false;
+    for (const seg of walkwaySegments) {
+      if (segIntersectsSideXZ(seg.a, seg.b, pA, pB, true)) {
+        hasPassThrough = true;
+        break;
+      }
+    }
+    if (hasPassThrough) {
+      sideAutoConnected[si] = true;
+      continue;
+    }
+
+    // 4. Terrain / cliff contour along this side (auto-docking up to 1.45 m!)
+    if (sampleGroundY && s.override !== true) {
+      const strips = 4;
+      const maxSearch = 1.45;
+      const nearPts: Vec3Tuple[] = [];
+      const rawReaches: Array<number | null> = [];
+      const rawYs: number[] = [];
+      let hitCount = 0;
+      let centerHit = false;
+
+      for (let k = 0; k <= strips; k++) {
+        const u = k / strips;
+        const nx = pA[0] + (pB[0] - pA[0]) * u;
+        const nz = pA[2] + (pB[2] - pA[2]) * u;
+        nearPts.push([nx, deckY, nz]);
+
+        const g0 = sampleGroundY(nx, nz, deckY + 0.38);
+        if (g0 !== null && deckY - g0 <= 0.34 && deckY - g0 >= -0.36) {
+          rawReaches.push(0.04);
+          rawYs.push(deckY);
+          hitCount++;
+          if (k === strips / 2) centerHit = true;
+          continue;
+        }
+
+        let hitD = -1;
+        let hitG = deckY;
+        const step = 0.12;
+        for (let d = step; d <= maxSearch; d += step) {
+          const g = sampleGroundY(
+            nx + s.out[0] * d,
+            nz + s.out[1] * d,
+            deckY + 0.38
+          );
+          if (g !== null && deckY - g <= 0.34 && deckY - g >= -0.36) {
+            hitD = d;
+            hitG = g;
+            break;
+          }
+        }
+        if (hitD > 0) {
+          let lo = Math.max(0, hitD - step);
+          let hi = hitD;
+          for (let iter = 0; iter < 6; iter++) {
+            const mid = (lo + hi) * 0.5;
+            const g = sampleGroundY(
+              nx + s.out[0] * mid,
+              nz + s.out[1] * mid,
+              deckY + 0.38
+            );
+            if (g !== null && deckY - g <= 0.34 && deckY - g >= -0.36) {
+              hi = mid;
+              hitG = g;
+            } else {
+              lo = mid;
+            }
+          }
+          rawReaches.push(hi + 0.04);
+          rawYs.push(hitG + 0.014);
+          hitCount++;
+          if (k === strips / 2) centerHit = true;
+        } else {
+          rawReaches.push(null);
+          rawYs.push(deckY);
+        }
+      }
+
+      if (centerHit || hitCount >= 2) {
+        sideAutoConnected[si] = true;
+        sideGroundConnected[si] = true;
+        const reaches = rawReaches.map((r, idx) => {
+          if (r !== null) return r;
+          let best = 0.04;
+          let bestDist = Infinity;
+          for (let m = 0; m < rawReaches.length; m++) {
+            if (rawReaches[m] !== null && Math.abs(m - idx) < bestDist) {
+              bestDist = Math.abs(m - idx);
+              best = rawReaches[m]!;
+            }
+          }
+          return best;
+        });
+        const maxReach = Math.max(...reaches);
+
+        if (maxReach > 0.08) {
+          const farPts: Vec3Tuple[] = nearPts.map((np, k) => [
+            np[0] + s.out[0] * reaches[k],
+            rawYs[k],
+            np[2] + s.out[1] * reaches[k],
+          ]);
+          extBySide[s.name] = Math.max(0, maxReach - 0.04);
+          aprons.push({
+            sideIdx: si,
+            pA,
+            pB,
+            farA: farPts[0],
+            farB: farPts[strips],
+            reachA: reaches[0],
+            reachB: reaches[strips],
+            maxReach,
+            nearPts,
+            farPts,
+            out: s.out,
+          });
+        }
+      }
+    }
+  }
+
+  // Exact 2D miter corner extension & cut-back for every connected walkway endpoint!
+  // On the obtuse/outer side, both the connector side rail and walkway extend to meet at
+  // their exact line-line intersection; on the acute/inner side, both are cut back cleanly!
+  const miterJoins: WalkwayMiterJoin[] = [];
+  const lineLineShiftAlong = (
+    p: Vec3Tuple,
+    dirP: [number, number],
+    qX: number,
+    qZ: number,
+    dirQ: [number, number]
+  ): number | null => {
+    const denom = dirP[0] * dirQ[1] - dirP[1] * dirQ[0];
+    if (Math.abs(denom) < 1e-4) return 0;
+    const rx = qX - p[0];
+    const rz = qZ - p[2];
+    return (rx * dirQ[1] - rz * dirQ[0]) / denom;
+  };
+
+  for (let si = 0; si < sides.length; si++) {
+    const ray = matchedRayBySide[si];
+    if (!ray) continue;
+    const s = sides[si];
+    if (s.override === true) continue;
+
+    const prevSideIdx = (si + 3) % 4;
+    const nextSideIdx = (si + 1) % 4;
+    const walkOut: [number, number] = [-ray.outDir[0], -ray.outDir[1]];
+    const walkRight: [number, number] = [-walkOut[1], walkOut[0]];
+    const walkHalfW = Math.max(0.42, ray.width * 0.5);
+
+    const pA = corners[s.cA];
+    const pB = corners[s.cB];
+    const aOffX = pA[0] - s.mid[0];
+    const aOffZ = pA[2] - s.mid[2];
+    const signA = aOffX * walkRight[0] + aOffZ * walkRight[1] >= 0 ? 1 : -1;
+    const signB = -signA;
+
+    const eAx = ray.position[0] + walkRight[0] * (signA * walkHalfW);
+    const eAz = ray.position[2] + walkRight[1] * (signA * walkHalfW);
+    const eBx = ray.position[0] + walkRight[0] * (signB * walkHalfW);
+    const eBz = ray.position[2] + walkRight[1] * (signB * walkHalfW);
+
+    const rawShiftA = lineLineShiftAlong(pA, s.out, eAx, eAz, walkOut) ?? 0;
+    const rawShiftB = lineLineShiftAlong(pB, s.out, eBx, eBz, walkOut) ?? 0;
+
+    // Only extend/trim along closed adjacent railing sides (never cut back past an
+    // adjacent open doorway or cliff edge!)
+    const prevClosed =
+      !sideAutoConnected[prevSideIdx] && sides[prevSideIdx].override !== false;
+    const nextClosed =
+      !sideAutoConnected[nextSideIdx] && sides[nextSideIdx].override !== false;
+    const minShiftA = prevClosed ? -(s.perpSpan - 0.18) : 0;
+    const minShiftB = nextClosed ? -(s.perpSpan - 0.18) : 0;
+    const maxShiftA = prevClosed ? 1.45 : 0;
+    const maxShiftB = nextClosed ? 1.45 : 0;
+
+    const shiftA = Math.max(minShiftA, Math.min(maxShiftA, rawShiftA));
+    const shiftB = Math.max(minShiftB, Math.min(maxShiftB, rawShiftB));
+
+    corners[s.cA] = [
+      pA[0] + s.out[0] * shiftA,
+      deckY,
+      pA[2] + s.out[1] * shiftA,
+    ];
+    corners[s.cB] = [
+      pB[0] + s.out[0] * shiftB,
+      deckY,
+      pB[2] + s.out[1] * shiftB,
+    ];
+
+    miterJoins.push({
+      splineId: ray.ownerId,
+      end: ray.end,
+      connectorId: piece.id,
+      ptA: [...corners[s.cA]],
+      ptB: [...corners[s.cB]],
+      deckY,
+    });
+  }
+
+  // Emit solid deck slab using the FINAL mitered 4 corners (zero overlap, zero gap!)
+  const [cNW, cNE, cSE, cSW] = corners;
+  const bNW: Vec3Tuple = [cNW[0], cNW[1] - deckThick, cNW[2]];
+  const bNE: Vec3Tuple = [cNE[0], cNE[1] - deckThick, cNE[2]];
+  const bSE: Vec3Tuple = [cSE[0], cSE[1] - deckThick, cSE[2]];
+  const bSW: Vec3Tuple = [cSW[0], cSW[1] - deckThick, cSW[2]];
+  pushQuad(surfaceTriangles, cNW, cSW, cSE, cNE, deckMat, true);
+  pushQuad(surfaceTriangles, bNW, bNE, bSE, bSW, railMat, false);
+  pushQuad(surfaceTriangles, cNE, bNE, bNW, cNW, railMat, false);
+  pushQuad(surfaceTriangles, cSW, bSW, bSE, cSE, railMat, false);
+  pushQuad(surfaceTriangles, cNW, bNW, bSW, cSW, railMat, false);
+  pushQuad(surfaceTriangles, cSE, bSE, bNE, cNE, railMat, false);
+
+  // Emit any contour-fitted cliff auto-extension aprons
+  for (const ap of aprons) {
+    const strips = ap.nearPts.length - 1;
+    const dx1 = ap.pB[0] - ap.pA[0];
+    const dz1 = ap.pB[2] - ap.pA[2];
+    const flip = dz1 * ap.out[0] - dx1 * ap.out[1] < 0;
+    for (let k = 0; k < strips; k++) {
+      const aL = ap.nearPts[k];
+      const aR = ap.nearPts[k + 1];
+      const bR = ap.farPts[k + 1];
+      const bL = ap.farPts[k];
+      const aLb: Vec3Tuple = [aL[0], aL[1] - deckThick, aL[2]];
+      const aRb: Vec3Tuple = [aR[0], aR[1] - deckThick, aR[2]];
+      const bRb: Vec3Tuple = [bR[0], bR[1] - deckThick, bR[2]];
+      const bLb: Vec3Tuple = [bL[0], bL[1] - deckThick, bL[2]];
+      if (!flip) {
+        pushQuad(surfaceTriangles, aL, aR, bR, bL, deckMat, true);
+        pushQuad(surfaceTriangles, aLb, bLb, bRb, aRb, railMat, false);
+        pushQuad(surfaceTriangles, bR, bRb, bLb, bL, railMat, false);
+        if (k === 0) pushQuad(surfaceTriangles, bL, bLb, aLb, aL, railMat, false);
+        if (k === strips - 1) pushQuad(surfaceTriangles, aR, aRb, bRb, bR, railMat, false);
+      } else {
+        pushQuad(surfaceTriangles, aR, aL, bL, bR, deckMat, true);
+        pushQuad(surfaceTriangles, aRb, bRb, bLb, aLb, railMat, false);
+        pushQuad(surfaceTriangles, bL, bLb, bRb, bR, railMat, false);
+        if (k === 0) pushQuad(surfaceTriangles, aL, aLb, bLb, bL, railMat, false);
+        if (k === strips - 1) pushQuad(surfaceTriangles, bR, bRb, aRb, aR, railMat, false);
+      }
+    }
+  }
+
+  const region: WalkwayConnectorRegion = {
+    id: piece.id,
+    center: [ox, deckY, oz],
+    cosY,
+    sinY,
+    hw,
+    hl,
+    xMin: -(hw + extBySide.west),
+    xMax: hw + extBySide.east,
+    zMin: -(hl + extBySide.north),
+    zMax: hl + extBySide.south,
+  };
+
+  const openSides: SideName[] = [];
+  const sideHasRail = [false, false, false, false];
+  const railStartIdx = surfaceTriangles.length;
+
+  for (let si = 0; si < sides.length; si++) {
+    const s = sides[si];
+    const autoOpen = sideAutoConnected[si];
+    const hasRail =
+      useRailings && (s.override !== undefined ? s.override : !autoOpen);
+    sideHasRail[si] = hasRail;
+    if (!hasRail) {
+      openSides.push(s.name);
+      continue;
+    }
+
+    const pA = corners[s.cA];
+    const pB = corners[s.cB];
+    cornerNeedsPost[s.cA] = true;
+    cornerNeedsPost[s.cB] = true;
+
+    pushBeam3D(
+      surfaceTriangles,
+      [pA[0], pA[1] + railTopH, pA[2]],
+      [pB[0], pB[1] + railTopH, pB[2]],
+      0.036,
+      0.032,
+      railMat
+    );
+    pushBeam3D(
+      surfaceTriangles,
+      [pA[0], pA[1] + railMidH, pA[2]],
+      [pB[0], pB[1] + railMidH, pB[2]],
+      0.024,
+      0.022,
+      railMat
+    );
+
+    const railLen = detHypot(pB[0] - pA[0], pB[2] - pA[2]);
+    if (railLen > 1.85) {
+      const midX = (pA[0] + pB[0]) * 0.5;
+      const midZ = (pA[2] + pB[2]) * 0.5;
+      pushVerticalPost(
+        surfaceTriangles,
+        midX,
+        deckY - deckThick * 0.5,
+        deckY + railTopH + 0.04,
+        midZ,
+        0.036,
+        railMat
+      );
+    }
+  }
+
+  // Emit matching railings along overhanging flanks of any auto-extended cliff apron
+  // (leaving the flank open if a walkway spline connects directly into that flank!)
+  if (useRailings && aprons.length > 0) {
+    for (const ap of aprons) {
+      const prevSideIdx = (ap.sideIdx + 3) % 4;
+      const nextSideIdx = (ap.sideIdx + 1) % 4;
+      const prevOut = sides[prevSideIdx].out;
+      const nextOut = sides[nextSideIdx].out;
+      const flankAHit =
+        walkwaySegments.some((seg) =>
+          segIntersectsSideXZ(seg.a, seg.b, ap.pA, ap.farA, false)
+        ) ||
+        walkwayEndpointRays.some((ray) =>
+          rayHitsFlankXZ(ray, ap.pA, ap.farA, prevOut, 1.85)
+        );
+      const flankBHit =
+        walkwaySegments.some((seg) =>
+          segIntersectsSideXZ(seg.a, seg.b, ap.pB, ap.farB, false)
+        ) ||
+        walkwayEndpointRays.some((ray) =>
+          rayHitsFlankXZ(ray, ap.pB, ap.farB, nextOut, 1.85)
+        );
+
+      if (ap.reachA > 0.14 && sideHasRail[prevSideIdx] && !flankAHit) {
+        pushBeam3D(
+          surfaceTriangles,
+          [ap.pA[0], ap.pA[1] + railTopH, ap.pA[2]],
+          [ap.farA[0], ap.farA[1] + railTopH, ap.farA[2]],
+          0.036,
+          0.032,
+          railMat
+        );
+        pushBeam3D(
+          surfaceTriangles,
+          [ap.pA[0], ap.pA[1] + railMidH, ap.pA[2]],
+          [ap.farA[0], ap.farA[1] + railMidH, ap.farA[2]],
+          0.024,
+          0.022,
+          railMat
+        );
+        pushVerticalPost(
+          surfaceTriangles,
+          ap.farA[0],
+          ap.farA[1] - deckThick * 0.5,
+          ap.farA[1] + railTopH + 0.04,
+          ap.farA[2],
+          0.036,
+          railMat
+        );
+      }
+      if (ap.reachB > 0.14 && sideHasRail[nextSideIdx] && !flankBHit) {
+        pushBeam3D(
+          surfaceTriangles,
+          [ap.pB[0], ap.pB[1] + railTopH, ap.pB[2]],
+          [ap.farB[0], ap.farB[1] + railTopH, ap.farB[2]],
+          0.036,
+          0.032,
+          railMat
+        );
+        pushBeam3D(
+          surfaceTriangles,
+          [ap.pB[0], ap.pB[1] + railMidH, ap.pB[2]],
+          [ap.farB[0], ap.farB[1] + railMidH, ap.farB[2]],
+          0.024,
+          0.022,
+          railMat
+        );
+        pushVerticalPost(
+          surfaceTriangles,
+          ap.farB[0],
+          ap.farB[1] - deckThick * 0.5,
+          ap.farB[1] + railTopH + 0.04,
+          ap.farB[2],
+          0.036,
+          railMat
+        );
+      }
+    }
+  }
+
+  for (let i = 0; i < 4; i++) {
+    if (!cornerNeedsPost[i]) continue;
+    const c = corners[i];
+    pushVerticalPost(
+      surfaceTriangles,
+      c[0],
+      deckY - deckThick * 0.5,
+      deckY + railTopH + 0.04,
+      c[2],
+      0.038,
+      railMat
+    );
+  }
+
+  for (let k = railStartIdx; k < surfaceTriangles.length; k++) {
+    surfaceTriangles[k].nonWalkable = true;
+  }
+
+  // Sturdy ground-seated support pillars under overhanging corners (inset cleanly from
+  // the mitered deck corners, omitting corners seated directly against a cliff/ground rim!)
+  if (useSupports) {
+    const centX = (corners[0][0] + corners[1][0] + corners[2][0] + corners[3][0]) * 0.25;
+    const centZ = (corners[0][2] + corners[1][2] + corners[2][2] + corners[3][2]) * 0.25;
+    const inset = Math.min(0.18, hw * 0.35, hl * 0.35);
+    const pierPts: Vec3Tuple[] = corners.map((c) => {
+      const dx = centX - c[0];
+      const dz = centZ - c[2];
+      const d = detHypot(dx, dz) || 1;
+      return [c[0] + (dx / d) * inset, deckY, c[2] + (dz / d) * inset];
+    });
+    const cornerOnCliffRim = [
+      sideGroundConnected[0] || sideGroundConnected[3],
+      sideGroundConnected[0] || sideGroundConnected[1],
+      sideGroundConnected[1] || sideGroundConnected[2],
+      sideGroundConnected[2] || sideGroundConnected[3],
+    ];
+    const topY = deckY - deckThick + 0.02;
+    const hasPier = [false, false, false, false];
+
+    for (let i = 0; i < 4; i++) {
+      if (cornerOnCliffRim[i]) continue;
+      const p = pierPts[i];
+      const gTop = sampleGroundY ? sampleGroundY(p[0], p[2], deckY + 0.3) : null;
+      if (gTop !== null && deckY - gTop <= 0.26 && deckY - gTop >= -0.45) {
+        continue;
+      }
+      const gBelow = sampleGroundY ? sampleGroundY(p[0], p[2], topY - 0.05) : null;
+      const botY = (gBelow ?? fallbackFloorY) - 0.25;
+      if (topY - botY > 0.3) {
+        pushVerticalPost(
+          surfaceTriangles,
+          p[0],
+          botY,
+          topY,
+          p[2],
+          0.068,
+          railMat
+        );
+        hasPier[i] = true;
+      }
+    }
+
+    const pairs: Array<[number, number]> = [
+      [0, 1],
+      [1, 2],
+      [2, 3],
+      [3, 0],
+    ];
+    for (const [ia, ib] of pairs) {
+      if (hasPier[ia] && hasPier[ib]) {
+        pushBeam3D(
+          surfaceTriangles,
+          [pierPts[ia][0], topY - 0.08, pierPts[ia][2]],
+          [pierPts[ib][0], topY - 0.08, pierPts[ib][2]],
+          0.052,
+          0.052,
+          railMat
+        );
+      }
+    }
+  }
+
+  for (const tri of surfaceTriangles) {
+    tri.offCourse = true;
+  }
+
+  return { surfaceTriangles, openSides, deckY, region, miterJoins };
 }

@@ -10,6 +10,7 @@ export interface Transform3D {
 export type SurfaceMaterialId =
   | 'fairway'
   | 'rough'
+  | 'dirt'
   | 'sand'
   | 'ice'
   | 'wood_bumper'

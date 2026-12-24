@@ -32,6 +32,7 @@ import type { DesignerSelection } from './editor-state.ts';
 
 export type PolygonPresetId =
   | 'fairway_green'
+  | 'dirt_path'
   | 'sand_overlay'
   | 'ice_overlay'
   | 'boost_overlay'
@@ -432,6 +433,27 @@ export function createPolygonAt(
     };
   }
 
+  if (preset === 'dirt_path') {
+    return {
+      id,
+      position: [x, y, z],
+      surface: 'dirt',
+      thickness: 0,
+      borderStyle: 'rock_wall',
+      bumperMaterial: 'stone',
+      bumperHeight: 0.16,
+      vertices: [
+        { x: -1.6, z: 1.2, bumperToNext: true },
+        { x: 1.6, z: 1.2, bumperToNext: true },
+        { x: 1.8, z: 0.0, bumperToNext: true },
+        { x: 1.6, z: -1.2, bumperToNext: true },
+        { x: -1.6, z: -1.2, bumperToNext: true },
+        { x: -1.8, z: 0.0, bumperToNext: true },
+      ],
+      elevationNodes: [],
+    };
+  }
+
   if (preset === 'island_lawn') {
     return {
       id,
@@ -478,19 +500,22 @@ export function createDrawnPolygonStart(
     preset === 'sand_overlay' ||
     preset === 'ice_overlay' ||
     preset === 'boost_overlay';
+  const isDirtPath = preset === 'dirt_path';
   const isPond = preset === 'pond' || preset === 'frozen_pond';
   const surface: SurfaceMaterialId =
-    preset === 'sand_overlay'
-      ? 'sand'
-      : preset === 'ice_overlay' || preset === 'frozen_pond'
-        ? 'ice'
-        : preset === 'pond'
-          ? 'water'
-          : preset === 'boost_overlay'
-            ? 'boost'
-            : preset === 'island_lawn' || preset === 'cliff_mesa'
-              ? 'rough'
-              : 'fairway';
+    preset === 'dirt_path'
+      ? 'dirt'
+      : preset === 'sand_overlay'
+        ? 'sand'
+        : preset === 'ice_overlay' || preset === 'frozen_pond'
+          ? 'ice'
+          : preset === 'pond'
+            ? 'water'
+            : preset === 'boost_overlay'
+              ? 'boost'
+              : preset === 'island_lawn' || preset === 'cliff_mesa'
+                ? 'rough'
+                : 'fairway';
 
   const startY =
     preset === 'island_lawn'
@@ -505,6 +530,13 @@ export function createDrawnPolygonStart(
     id,
     position: [x, startY, z],
     surface,
+    ...(isDirtPath
+      ? {
+          borderStyle: 'rock_wall' as const,
+          bumperMaterial: 'stone' as const,
+          bumperHeight: 0.16,
+        }
+      : {}),
     ...(isPond
       ? {
           recessionDepth: 0.55,
@@ -514,21 +546,22 @@ export function createDrawnPolygonStart(
               : ('terrain' as const),
         }
       : {}),
-    thickness: isOverlay
-      ? 0
-      : isPond
-        ? 0.55
-        : preset === 'cliff_mesa'
-          ? startY + 4.2
-          : preset === 'island_lawn'
-            ? 2.75
-            : 0.28,
+    thickness:
+      isOverlay || isDirtPath
+        ? 0
+        : isPond
+          ? 0.55
+          : preset === 'cliff_mesa'
+            ? startY + 4.2
+            : preset === 'island_lawn'
+              ? 2.75
+              : 0.28,
     subdivisionSpacing: surface === 'fairway' ? 0.45 : undefined,
     vertices: [
       {
         x: 0,
         z: 0,
-        bumperToNext: surface === 'fairway',
+        bumperToNext: surface === 'fairway' || isDirtPath,
       },
     ],
     elevationNodes: [],

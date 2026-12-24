@@ -9,6 +9,7 @@ export interface SurfacePaletteEntry {
 export const SURFACE_PALETTE: Record<SurfaceMaterialId, SurfacePaletteEntry> = {
   fairway: { color: 0x46b864 },
   rough: { color: 0x2d8a4e },
+  dirt: { color: 0x9b7653 },
   sand: { color: 0xe9cf96 },
   ice: { color: 0xb8efff },
   wood_bumper: { color: 0xb67b4b },

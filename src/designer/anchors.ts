@@ -137,9 +137,11 @@ export function listAnchorableObjects(
     const typeName =
       p.kind === 'green_pad'
         ? 'Green Pad'
-        : Math.abs(rawAngle) > 0.5
-          ? 'Curved Track'
-          : 'Track';
+        : p.kind === 'walkway_connector'
+          ? 'Walkway Hub'
+          : Math.abs(rawAngle) > 0.5
+            ? 'Curved Track'
+            : 'Track';
     out.push({
       id: p.id,
       kind: 'piece',
@@ -395,7 +397,7 @@ export function captureAnchorFrame(
       position: [...piece.position],
       yawDeg: piece.yawDeg,
     };
-    if (piece.kind !== 'green_pad') {
+    if (piece.kind !== 'green_pad' && piece.kind !== 'walkway_connector') {
       const built = buildModularPiece(piece, { deferCurbs: true });
       const exitSock = built.sockets.find((s) => s.name === 'exit');
       if (exitSock) {

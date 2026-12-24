@@ -47,6 +47,7 @@ import {
   applyPieceDragSnap,
   createPieceFromPreset,
   findBestDragSnapForPiece,
+  findNearestShapeEdgeTarget,
   findNearestSocket,
   findNearestWallTarget,
   snapPieceToSocket,
@@ -160,6 +161,7 @@ export interface DesignerSnapshot {
   piecePreset: PiecePresetId;
   splineProfile: SplineProfileKind;
   splineEntryHole: boolean;
+  splineWalkwayHub: boolean;
   polygonPreset: PolygonPresetId;
   polygonDrawMode: 'draw' | 'preset';
   polygonCurveEdge: boolean;
@@ -222,6 +224,7 @@ export class CourseDesignerEngine {
   private piecePreset: PiecePresetId = 'straight';
   private splineProfile: SplineProfileKind = 'flat';
   private splineEntryHole = false;
+  private splineWalkwayHub = false;
   private polygonPreset: PolygonPresetId = 'fairway_green';
   private polygonDrawMode: 'draw' | 'preset' = 'draw';
   private polygonCurveEdge = false;
@@ -299,6 +302,7 @@ export class CourseDesignerEngine {
       piecePreset: this.piecePreset,
       splineProfile: this.splineProfile,
       splineEntryHole: this.splineEntryHole,
+      splineWalkwayHub: this.splineWalkwayHub,
       polygonPreset: this.polygonPreset,
       polygonDrawMode: this.polygonDrawMode,
       polygonCurveEdge: this.polygonCurveEdge,
@@ -511,9 +515,14 @@ export class CourseDesignerEngine {
     this.emit(false);
   }
 
-  setSplineProfile(profile: SplineProfileKind, entryHole = false): void {
+  setSplineProfile(
+    profile: SplineProfileKind,
+    entryHole = false,
+    walkwayHub = false
+  ): void {
     this.splineProfile = profile;
     this.splineEntryHole = isPipeSplineProfile(profile) && entryHole;
+    this.splineWalkwayHub = profile === 'walkway' && walkwayHub;
     this.tool = 'place_spline';
     this.emit(false);
   }
@@ -752,13 +761,18 @@ export class CourseDesignerEngine {
     const hole = this.getActiveHole();
 
     if (this.tool === 'place_piece') {
-      const sy = this.resolvePlayablePlacementY(hole, worldPos);
+      const isWalkwayHub = this.piecePreset === 'walkway_connector';
+      const sy = isWalkwayHub
+        ? Number(worldPos[1].toFixed(3))
+        : this.resolvePlayablePlacementY(hole, worldPos);
       const match = findNearestSocket(
         hole,
         [worldPos[0], worldPos[2]],
         0.85,
         undefined,
-        sy
+        sy,
+        0.75,
+        isWalkwayHub ? 'walkway' : 'track'
       );
       if (match) {
         const s = match.socket;
@@ -774,8 +788,26 @@ export class CourseDesignerEngine {
           position: [...s.position],
           yawDeg,
           pitchDeg,
-          width: s.width || 2.0,
+          width: s.width || (isWalkwayHub ? 1.35 : 2.0),
         };
+      }
+      if (isWalkwayHub) {
+        const shapeEdge = findNearestShapeEdgeTarget(
+          hole,
+          [worldPos[0], worldPos[2]],
+          0.75,
+          undefined,
+          sy
+        );
+        if (shapeEdge) {
+          return {
+            kind: 'wall',
+            position: [...shapeEdge.position],
+            yawDeg: shapeEdge.yawDeg,
+            pitchDeg: 0,
+            width: 1.35,
+          };
+        }
       }
       const wall = findNearestWallTarget(
         hole,
@@ -790,18 +822,21 @@ export class CourseDesignerEngine {
           position: [...wall.position],
           yawDeg: wall.yawDeg,
           pitchDeg: 0,
-          width: 2.0,
+          width: isWalkwayHub ? 1.35 : 2.0,
         };
       }
       return null;
     }
 
     if (this.tool === 'place_spline') {
+      const isWalkwayHub = this.splineWalkwayHub;
+      const isWalkway = this.splineProfile === 'walkway' || isWalkwayHub;
       const sy =
-        this.splineProfile === 'walkway' || this.splineProfile === 'river'
+        isWalkway || this.splineProfile === 'river'
           ? Number(worldPos[1].toFixed(3))
           : this.resolvePlayablePlacementY(hole, worldPos);
       const excludeId =
+        !isWalkwayHub &&
         this.selection &&
         (this.selection.kind === 'spline' ||
           this.selection.kind === 'spline_point')
@@ -812,7 +847,9 @@ export class CourseDesignerEngine {
         [worldPos[0], worldPos[2]],
         0.85,
         excludeId,
-        sy
+        sy,
+        0.75,
+        isWalkway ? 'walkway' : 'track'
       );
       if (match) {
         const s = match.socket;
@@ -823,8 +860,26 @@ export class CourseDesignerEngine {
           position: [...s.position],
           yawDeg,
           pitchDeg: 0,
-          width: s.width || 1.85,
+          width: s.width || (isWalkwayHub ? 1.35 : isWalkway ? 1.15 : 1.85),
         };
+      }
+      if (isWalkway) {
+        const shapeEdge = findNearestShapeEdgeTarget(
+          hole,
+          [worldPos[0], worldPos[2]],
+          0.75,
+          excludeId,
+          sy
+        );
+        if (shapeEdge) {
+          return {
+            kind: 'wall',
+            position: [...shapeEdge.position],
+            yawDeg: shapeEdge.yawDeg,
+            pitchDeg: 0,
+            width: isWalkwayHub ? 1.35 : 1.15,
+          };
+        }
       }
       const wall = findNearestWallTarget(
         hole,
@@ -839,7 +894,7 @@ export class CourseDesignerEngine {
           position: [...wall.position],
           yawDeg: wall.yawDeg,
           pitchDeg: 0,
-          width: 1.85,
+          width: isWalkwayHub ? 1.35 : isWalkway ? 1.15 : 1.85,
         };
       }
       return null;
@@ -1133,15 +1188,20 @@ export class CourseDesignerEngine {
   placeModularPieceAt(
     worldPos: Vec3Tuple,
     yawDeg = 0,
-    suppressSnap = false
+    suppressSnap = false,
+    presetOverride?: PiecePresetId
   ): string {
     let createdId = '';
+    const presetToPlace = presetOverride ?? this.piecePreset;
     this.mutateCourse((_, hole) => {
+      const isWalkwayHub = presetToPlace === 'walkway_connector';
       const sx = this.snapScalar(worldPos[0]);
       const sz = this.snapScalar(worldPos[2]);
-      const sy = this.resolvePlayablePlacementY(hole, worldPos);
+      const sy = isWalkwayHub
+        ? Number(worldPos[1].toFixed(3))
+        : this.resolvePlayablePlacementY(hole, worldPos);
       const piece = createPieceFromPreset(
-        this.piecePreset,
+        presetToPlace,
         [sx, sy, sz],
         yawDeg
       );
@@ -1153,11 +1213,37 @@ export class CourseDesignerEngine {
           [worldPos[0], worldPos[2]],
           0.85,
           undefined,
-          sy
+          sy,
+          0.75,
+          isWalkwayHub ? 'walkway' : 'track'
         );
         if (match) {
           snapPieceToSocket(piece, match, hole);
           snappedOwnerId = match.pieceId;
+        } else if (isWalkwayHub) {
+          const shapeEdge = findNearestShapeEdgeTarget(
+            hole,
+            [worldPos[0], worldPos[2]],
+            0.75,
+            undefined,
+            sy
+          );
+          if (shapeEdge) {
+            snapPieceToWall(piece, shapeEdge);
+            snappedOwnerId = shapeEdge.ownerId;
+          } else {
+            const wall = findNearestWallTarget(
+              hole,
+              [worldPos[0], worldPos[2]],
+              0.6,
+              undefined,
+              sy
+            );
+            if (wall) {
+              snapPieceToWall(piece, wall);
+              snappedOwnerId = wall.ownerId;
+            }
+          }
         } else {
           const wall = findNearestWallTarget(
             hole,
@@ -1192,6 +1278,14 @@ export class CourseDesignerEngine {
     worldPos: Vec3Tuple,
     suppressSnap = false
   ): string {
+    if (this.splineWalkwayHub) {
+      return this.placeModularPieceAt(
+        worldPos,
+        0,
+        suppressSnap,
+        'walkway_connector'
+      );
+    }
     let splineId = '';
     this.mutateCourse((_, hole) => {
       const pt: Vec3Tuple = [
@@ -1209,6 +1303,7 @@ export class CourseDesignerEngine {
       ) {
         const sp = hole.splines.find((s) => s.id === this.selection!.id);
         if (sp) {
+          const isWalkwaySp = sp.profile === 'walkway';
           const idx = appendSplineControlPoint(sp, pt);
           if (this.socketSnap && !suppressSnap) {
             const match = findNearestSocket(
@@ -1216,10 +1311,34 @@ export class CourseDesignerEngine {
               [worldPos[0], worldPos[2]],
               0.85,
               sp.id,
-              pt[1]
+              pt[1],
+              0.75,
+              isWalkwaySp ? 'walkway' : 'track'
             );
             if (match) {
               snapSplinePointToSocket(sp, idx, match, hole);
+            } else if (isWalkwaySp) {
+              const shapeEdge = findNearestShapeEdgeTarget(
+                hole,
+                [worldPos[0], worldPos[2]],
+                0.75,
+                sp.id,
+                pt[1]
+              );
+              if (shapeEdge) {
+                snapSplinePointToWall(sp, idx, shapeEdge);
+              } else {
+                const wall = findNearestWallTarget(
+                  hole,
+                  [worldPos[0], worldPos[2]],
+                  0.6,
+                  sp.id,
+                  pt[1]
+                );
+                if (wall) {
+                  snapSplinePointToWall(sp, idx, wall);
+                }
+              }
             } else {
               const wall = findNearestWallTarget(
                 hole,
@@ -1247,19 +1366,45 @@ export class CourseDesignerEngine {
         this.socketSnap &&
         !suppressSnap &&
         !this.splineEntryHole &&
-        this.splineProfile !== 'walkway' &&
         this.splineProfile !== 'river'
       ) {
+        const isWalkway = this.splineProfile === 'walkway';
         const match = findNearestSocket(
           hole,
           [worldPos[0], worldPos[2]],
           0.85,
           undefined,
-          pt[1]
+          pt[1],
+          0.75,
+          isWalkway ? 'walkway' : 'track'
         );
         if (match) {
           snapSplineStartToSocket(created, match, hole);
           snappedOwnerId = match.pieceId;
+        } else if (isWalkway) {
+          const shapeEdge = findNearestShapeEdgeTarget(
+            hole,
+            [worldPos[0], worldPos[2]],
+            0.75,
+            undefined,
+            pt[1]
+          );
+          if (shapeEdge) {
+            snapSplineStartToWall(created, shapeEdge);
+            snappedOwnerId = shapeEdge.ownerId;
+          } else {
+            const wall = findNearestWallTarget(
+              hole,
+              [worldPos[0], worldPos[2]],
+              0.6,
+              undefined,
+              pt[1]
+            );
+            if (wall) {
+              snapSplineStartToWall(created, wall);
+              snappedOwnerId = wall.ownerId;
+            }
+          }
         } else {
           const wall = findNearestWallTarget(
             hole,
@@ -1452,6 +1597,7 @@ export class CourseDesignerEngine {
       this.snapScalar(worldPos[2]),
     ];
     const isFlushPreset =
+      this.polygonPreset === 'dirt_path' ||
       this.polygonPreset === 'sand_overlay' ||
       this.polygonPreset === 'ice_overlay' ||
       this.polygonPreset === 'boost_overlay';
@@ -1470,19 +1616,21 @@ export class CourseDesignerEngine {
     if (this.polygonDrawMode === 'draw') {
       const holeNow = this.getActiveHole();
       const targetSurface: SurfaceMaterialId =
-        this.polygonPreset === 'sand_overlay'
-          ? 'sand'
-          : this.polygonPreset === 'ice_overlay' ||
-              this.polygonPreset === 'frozen_pond'
-            ? 'ice'
-            : this.polygonPreset === 'pond'
-              ? 'water'
-              : this.polygonPreset === 'boost_overlay'
-                ? 'boost'
-                : this.polygonPreset === 'island_lawn' ||
-                    this.polygonPreset === 'cliff_mesa'
-                  ? 'rough'
-                  : 'fairway';
+        this.polygonPreset === 'dirt_path'
+          ? 'dirt'
+          : this.polygonPreset === 'sand_overlay'
+            ? 'sand'
+            : this.polygonPreset === 'ice_overlay' ||
+                this.polygonPreset === 'frozen_pond'
+              ? 'ice'
+              : this.polygonPreset === 'pond'
+                ? 'water'
+                : this.polygonPreset === 'boost_overlay'
+                  ? 'boost'
+                  : this.polygonPreset === 'island_lawn' ||
+                      this.polygonPreset === 'cliff_mesa'
+                    ? 'rough'
+                    : 'fairway';
       let anchoredPoly = this.polygonInsertAnchor
         ? holeNow.polygons.find(
             (p) => p.id === this.polygonInsertAnchor!.polyId
@@ -1871,6 +2019,7 @@ export class CourseDesignerEngine {
         const pt = sp?.points[sel.subIndex];
         if (sp && pt) {
           const isEnd = sel.subIndex === 0 || sel.subIndex === sp.points.length - 1;
+          const isWalkwaySp = sp.profile === 'walkway';
           const sock =
             isEnd && this.socketSnap
               ? findNearestSocket(
@@ -1878,27 +2027,43 @@ export class CourseDesignerEngine {
                   [worldPos[0], worldPos[2]],
                   0.75,
                   sp.id,
-                  pt.position[1]
+                  pt.position[1],
+                  0.75,
+                  isWalkwaySp ? 'walkway' : 'track'
                 )
               : null;
           if (sock) {
             snapSplinePointToSocket(sp, sel.subIndex, sock, hole);
           } else {
-            const wall =
-              isEnd && this.socketSnap
-                ? findNearestWallTarget(
+            const shapeEdge =
+              isEnd && this.socketSnap && isWalkwaySp
+                ? findNearestShapeEdgeTarget(
                     hole,
                     [worldPos[0], worldPos[2]],
-                    0.55,
+                    0.65,
                     sp.id,
                     pt.position[1]
                   )
                 : null;
-            if (wall) {
-              snapSplinePointToWall(sp, sel.subIndex, wall);
+            if (shapeEdge) {
+              snapSplinePointToWall(sp, sel.subIndex, shapeEdge);
             } else {
-              pt.position[0] = sx;
-              pt.position[2] = sz;
+              const wall =
+                isEnd && this.socketSnap
+                  ? findNearestWallTarget(
+                      hole,
+                      [worldPos[0], worldPos[2]],
+                      0.55,
+                      sp.id,
+                      pt.position[1]
+                    )
+                  : null;
+              if (wall) {
+                snapSplinePointToWall(sp, sel.subIndex, wall);
+              } else {
+                pt.position[0] = sx;
+                pt.position[2] = sz;
+              }
             }
           }
           moved = true;
@@ -2229,7 +2394,9 @@ export class CourseDesignerEngine {
 
       if (sel.kind === 'piece') {
         const p = hole.pieces.find((x) => x.id === sel.id);
-        if (!p || p.kind === 'green_pad') return;
+        if (!p || p.kind === 'green_pad' || p.kind === 'walkway_connector') {
+          return;
+        }
         const yawRad = (p.yawDeg * Math.PI) / 180;
         const cosY = Math.cos(yawRad);
         const sinY = Math.sin(yawRad);
@@ -2605,6 +2772,33 @@ export class CourseDesignerEngine {
           }
           if (surface !== undefined) {
             p.surface = surface as typeof p.surface;
+          }
+          const bumperMaterial = str('bumperMaterial');
+          if (bumperMaterial !== undefined) {
+            p.bumperMaterial = bumperMaterial as typeof p.bumperMaterial;
+          }
+          const walkwaySupports = bool('walkwaySupports');
+          if (walkwaySupports !== undefined) {
+            p.walkwaySupports = walkwaySupports;
+          }
+          const walkwayRailings = bool('walkwayRailings');
+          if (walkwayRailings !== undefined) {
+            p.walkwayRailings = walkwayRailings;
+          }
+          for (const [key, field] of [
+            ['railNorth', 'bumperFront'],
+            ['railSouth', 'bumperBack'],
+            ['railEast', 'bumperRight'],
+            ['railWest', 'bumperLeft'],
+          ] as const) {
+            const mode = str(key);
+            if (mode === 'auto') {
+              delete p[field];
+            } else if (mode === 'on') {
+              p[field] = true;
+            } else if (mode === 'off') {
+              p[field] = false;
+            }
           }
           for (const flag of [
             'bumperLeft',

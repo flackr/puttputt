@@ -499,7 +499,7 @@ export class DesignerGizmos {
       if (!p) return;
       addElevArrow(p.position);
       addYawKnob(p.position, p.yawDeg, 1.1);
-      if (p.kind !== 'green_pad') {
+      if (p.kind !== 'green_pad' && p.kind !== 'walkway_connector') {
         const built = buildModularPiece(p, { deferCurbs: true });
         const exitSocket = built.sockets.find((s) => s.name === 'exit');
         if (exitSocket) {

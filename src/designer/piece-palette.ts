@@ -2,6 +2,7 @@ import type { Vec3Tuple } from '../core/types.ts';
 import {
   buildPolygonSurface,
   buildSplineTrack,
+  samplePolygonPerimeter,
 } from '../course/freeform-geometry.ts';
 import {
   buildModularPiece,
@@ -13,6 +14,7 @@ import type {
   ModularPieceInstance,
   SplineTrack,
 } from '../course/schema.ts';
+import { isPondPolygon } from '../course/water-builder.ts';
 
 export type PiecePresetId =
   | 'straight'
@@ -28,7 +30,8 @@ export type PiecePresetId =
   | 'bridge'
   | 'green_octagon'
   | 'green_circle'
-  | 'tee_pad';
+  | 'tee_pad'
+  | 'walkway_connector';
 
 export interface PiecePresetMeta {
   id: PiecePresetId;
@@ -288,6 +291,22 @@ export const PIECE_PRESETS: readonly PiecePresetMeta[] = [
       bumperRight: true,
     }),
   },
+  {
+    id: 'walkway_connector',
+    label: 'Walkway Hub (4-Way)',
+    shortLabel: '🪜 Hub',
+    create: (id, pos, yawDeg) => ({
+      id,
+      kind: 'walkway_connector',
+      position: [...pos],
+      yawDeg,
+      width: 1.35,
+      surface: 'wood_bumper',
+      bumperMaterial: 'wood_bumper',
+      walkwaySupports: true,
+      walkwayRailings: true,
+    }),
+  },
 ];
 
 /**
@@ -331,6 +350,8 @@ export function collectHoleSockets(
 
   for (const sp of hole.splines) {
     if (sp.closed || sp.points.length < 2) continue;
+    if (sp.profile === 'river') continue;
+    const isWalkway = sp.profile === 'walkway';
     const first = sp.points[0];
     const second = sp.points[1];
     const prev = sp.points[sp.points.length - 2];
@@ -348,6 +369,7 @@ export function collectHoleSockets(
           second.position[2] - first.position[2]
         ),
         width: first.width,
+        ...(isWalkway ? { walkway: true } : {}),
       },
     });
 
@@ -363,6 +385,7 @@ export function collectHoleSockets(
           last.position[2] - prev.position[2]
         ),
         width: last.width,
+        ...(isWalkway ? { walkway: true } : {}),
       },
     });
   }
@@ -370,10 +393,28 @@ export function collectHoleSockets(
   return out;
 }
 
+export type SocketFilterMode = 'track' | 'walkway' | 'all';
+
+function isAttachableSocketName(name: string, mode: SocketFilterMode): boolean {
+  if (mode === 'walkway') {
+    return (
+      name === 'north' ||
+      name === 'south' ||
+      name === 'east' ||
+      name === 'west' ||
+      name === 'entry' ||
+      name === 'exit'
+    );
+  }
+  if (mode === 'all') {
+    return name !== 'center';
+  }
+  return name === 'exit' || name === 'entry';
+}
+
 /**
- * Finds the nearest modular or spline `exit` / `entry` socket within `snapRadius`
- * so newly stamped pieces and splines magnetically align flush with stitched curbs
- * and automatically remove walls between joined segments.
+ * Finds the nearest modular or spline attachment socket within `snapRadius`
+ * so newly stamped pieces, walkways, and splines magnetically align flush.
  */
 export function findNearestSocket(
   hole: HoleDefinition,
@@ -381,7 +422,8 @@ export function findNearestSocket(
   snapRadius = 1.25,
   excludeId?: string,
   targetY?: number,
-  maxDeltaY = 0.75
+  maxDeltaY = 0.75,
+  mode: SocketFilterMode = 'track'
 ): SocketMatch | null {
   const all = collectHoleSockets(hole);
   let best: SocketMatch | null = null;
@@ -389,7 +431,10 @@ export function findNearestSocket(
 
   for (const item of all) {
     if (excludeId && item.pieceId === excludeId) continue;
-    if (item.socket.name !== 'exit' && item.socket.name !== 'entry') continue;
+    const isWalk = Boolean(item.socket.walkway);
+    if (mode === 'track' && isWalk) continue;
+    if (mode === 'walkway' && !isWalk) continue;
+    if (!isAttachableSocketName(item.socket.name, mode)) continue;
     const dx = item.socket.position[0] - targetXZ[0];
     const dz = item.socket.position[2] - targetXZ[1];
     const distXZ = Math.hypot(dx, dz);
@@ -398,8 +443,8 @@ export function findNearestSocket(
       targetY !== undefined ? Math.abs(item.socket.position[1] - targetY) : 0;
     if (targetY !== undefined && dy > maxDeltaY) continue;
     const dist3D = Math.hypot(distXZ, dy);
-    // Slightly prefer exit sockets over entry sockets when equidistant
-    const bias = item.socket.name === 'exit' ? 0 : 0.05;
+    // Slightly prefer exit / connector side sockets over entry sockets when equidistant
+    const bias = item.socket.name === 'entry' ? 0.05 : 0;
     if (dist3D + bias < bestScore) {
       bestScore = dist3D + bias;
       best = {
@@ -463,6 +508,19 @@ export function snapPieceToSocket(
   const yawRad = (yawDeg * Math.PI) / 180;
   const fwdX = -Math.sin(yawRad);
   const fwdZ = -Math.cos(yawRad);
+
+  if (piece.kind === 'walkway_connector') {
+    const w = Math.max(0.5, piece.width ?? 1.35);
+    const l = Math.max(0.5, piece.length ?? w);
+    const halfL = l * 0.5;
+    piece.yawDeg = yawDeg;
+    piece.position = [
+      Number((s.position[0] + fwdX * halfL).toFixed(4)),
+      Number(s.position[1].toFixed(4)),
+      Number((s.position[2] + fwdZ * halfL).toFixed(4)),
+    ];
+    return;
+  }
 
   if (piece.kind === 'green_pad' && (piece.shape ?? 'octagon') === 'octagon') {
     const w = s.width || 2.0;
@@ -536,9 +594,49 @@ export function snapSplineStartToSocket(
   const fwdZ = -Math.cos(yawRad);
   const rightX = Math.cos(yawRad);
   const rightZ = -Math.sin(yawRad);
-  const w = s.width || 2.0;
+  const isWalkway = spline.profile === 'walkway';
+  const w = isWalkway
+    ? Number(Math.max(0.85, Math.min(1.6, s.width || 1.15)).toFixed(2))
+    : s.width || 2.0;
 
   const [sx, sy, sz] = s.position;
+  if (isWalkway) {
+    spline.points = [
+      {
+        position: [Number(sx.toFixed(4)), Number(sy.toFixed(4)), Number(sz.toFixed(4))],
+        width: w,
+        bankDeg: 0,
+        leftBumper: true,
+        rightBumper: true,
+      },
+      {
+        position: [
+          Number((sx + fwdX * 1.8).toFixed(4)),
+          Number(sy.toFixed(4)),
+          Number((sz + fwdZ * 1.8).toFixed(4)),
+        ],
+        width: w,
+        bankDeg: 0,
+        leftBumper: true,
+        rightBumper: true,
+      },
+      {
+        position: [
+          Number((sx + fwdX * 3.6).toFixed(4)),
+          Number(sy.toFixed(4)),
+          Number((sz + fwdZ * 3.6).toFixed(4)),
+        ],
+        width: w,
+        bankDeg: 0,
+        leftBumper: true,
+        rightBumper: true,
+      },
+    ];
+    spline.startCapBumper = false;
+    spline.endCapBumper = false;
+    return;
+  }
+
   spline.points = [
     {
       position: [Number(sx.toFixed(4)), Number(sy.toFixed(4)), Number(sz.toFixed(4))],
@@ -685,6 +783,88 @@ export function findNearestWallTarget(
 }
 
 /**
+ * Finds the nearest perimeter edge point on ANY non-pond polygon shape (including
+ * borderless `island_lawn`, `cliff_mesa`, cultivated `dirt` paths, and `fairway` greens)
+ * with strictly outward-facing normal `outDir` so square walkway connectors and walkway
+ * splines can snap cleanly onto cliff edges, dirt plazas, and green sides!
+ */
+export function findNearestShapeEdgeTarget(
+  hole: HoleDefinition,
+  targetXZ: [number, number],
+  snapRadius = 0.95,
+  excludeId?: string,
+  targetY?: number,
+  maxDeltaY = 0.85
+): WallEdgeMatch | null {
+  let best: WallEdgeMatch | null = null;
+  let bestDist = snapRadius;
+
+  for (const poly of hole.polygons) {
+    if (excludeId && poly.id === excludeId) continue;
+    if (isPondPolygon(poly)) continue;
+    const sampled = samplePolygonPerimeter(poly);
+    const n = sampled.length;
+    if (n < 3) continue;
+
+    // Signed area in XZ plane determines winding so outward normal always points OUTSIDE the shape
+    let area2 = 0;
+    for (let i = 0; i < n; i++) {
+      const a = sampled[i];
+      const b = sampled[(i + 1) % n];
+      area2 += a.x * b.z - b.x * a.z;
+    }
+    const outSign = area2 >= 0 ? 1 : -1;
+    const [ox, oy, oz] = poly.position;
+
+    for (let i = 0; i < n; i++) {
+      const a = sampled[i];
+      const b = sampled[(i + 1) % n];
+      const ax = ox + a.x;
+      const ay = oy + a.y;
+      const az = oz + a.z;
+      const bx = ox + b.x;
+      const by = oy + b.y;
+      const bz = oz + b.z;
+      const dx = bx - ax;
+      const dz = bz - az;
+      const lenSq = dx * dx + dz * dz;
+      if (lenSq < 1e-6) continue;
+      const t = Math.max(
+        0,
+        Math.min(1, ((targetXZ[0] - ax) * dx + (targetXZ[1] - az) * dz) / lenSq)
+      );
+      const qx = ax + t * dx;
+      const qy = ay + t * (by - ay);
+      const qz = az + t * dz;
+      const dXZ = Math.hypot(targetXZ[0] - qx, targetXZ[1] - qz);
+      if (dXZ > snapRadius) continue;
+      const dy = targetY !== undefined ? Math.abs(qy - targetY) : 0;
+      if (targetY !== undefined && dy > maxDeltaY) continue;
+      const d = Math.hypot(dXZ, dy);
+      if (d <= bestDist) {
+        const len = Math.sqrt(lenSq);
+        const outX = (outSign * dz) / len;
+        const outZ = (-outSign * dx) / len;
+        bestDist = d;
+        best = {
+          ownerId: poly.id,
+          position: [
+            Number(qx.toFixed(4)),
+            Number(qy.toFixed(4)),
+            Number(qz.toFixed(4)),
+          ],
+          outDir: [outX, outZ],
+          yawDeg: headingToYawDeg(outX, outZ),
+          distance: d,
+        };
+      }
+    }
+  }
+
+  return best;
+}
+
+/**
  * Snaps a modular piece flush onto a point along another segment's wall, heading
  * outward from the wall with an open entry so `resolveHoleJunctions` cuts the exact
  * doorway and stitches the mitered corners cleanly!
@@ -697,6 +877,19 @@ export function snapPieceToWall(
   const yawRad = (yawDeg * Math.PI) / 180;
   const fwdX = -Math.sin(yawRad);
   const fwdZ = -Math.cos(yawRad);
+
+  if (piece.kind === 'walkway_connector') {
+    const w = Math.max(0.5, piece.width ?? 1.35);
+    const l = Math.max(0.5, piece.length ?? w);
+    const halfL = l * 0.5;
+    piece.yawDeg = yawDeg;
+    piece.position = [
+      Number((wall.position[0] + fwdX * halfL).toFixed(4)),
+      Number(wall.position[1].toFixed(4)),
+      Number((wall.position[2] + fwdZ * halfL).toFixed(4)),
+    ];
+    return;
+  }
 
   if (piece.kind === 'green_pad' && (piece.shape ?? 'octagon') === 'octagon') {
     const w = 2.0;
@@ -731,7 +924,44 @@ export function snapSplineStartToWall(
   const [fwdX, fwdZ] = wall.outDir;
   const rightX = -fwdZ;
   const rightZ = fwdX;
-  const w = 1.9;
+  const isWalkway = spline.profile === 'walkway';
+  const w = isWalkway ? 1.15 : 1.9;
+  if (isWalkway) {
+    spline.points = [
+      {
+        position: [sx, sy, sz],
+        width: w,
+        bankDeg: 0,
+        leftBumper: true,
+        rightBumper: true,
+      },
+      {
+        position: [
+          Number((sx + fwdX * 1.8).toFixed(4)),
+          sy,
+          Number((sz + fwdZ * 1.8).toFixed(4)),
+        ],
+        width: w,
+        bankDeg: 0,
+        leftBumper: true,
+        rightBumper: true,
+      },
+      {
+        position: [
+          Number((sx + fwdX * 3.6).toFixed(4)),
+          sy,
+          Number((sz + fwdZ * 3.6).toFixed(4)),
+        ],
+        width: w,
+        bankDeg: 0,
+        leftBumper: true,
+        rightBumper: true,
+      },
+    ];
+    spline.startCapBumper = false;
+    spline.endCapBumper = false;
+    return;
+  }
   spline.points = [
     {
       position: [sx, sy, sz],
@@ -819,12 +1049,98 @@ export function findBestDragSnapForPiece(
   snapRadius = 0.7,
   maxDeltaY = 0.85
 ): PieceDragSnapResult | null {
-  const allTargets = collectHoleSockets(hole).filter(
-    (item) =>
-      !excludeIds.has(item.pieceId) &&
+  const isWalkwayConnector = candidate.kind === 'walkway_connector';
+  const allTargets = collectHoleSockets(hole).filter((item) => {
+    if (excludeIds.has(item.pieceId)) return false;
+    if (isWalkwayConnector) {
+      return (
+        Boolean(item.socket.walkway) &&
+        isAttachableSocketName(item.socket.name, 'walkway')
+      );
+    }
+    return (
+      !item.socket.walkway &&
       (item.socket.name === 'exit' || item.socket.name === 'entry')
-  );
+    );
+  });
   const built = buildModularPiece(candidate, { deferCurbs: true });
+
+  if (isWalkwayConnector) {
+    const w = Math.max(0.5, candidate.width ?? 1.35);
+    const l = Math.max(0.5, candidate.length ?? w);
+    const halfL = l * 0.5;
+    let bestWalkSock: { match: SocketMatch; score: number } | null = null;
+    for (const target of allTargets) {
+      const s = target.socket;
+      const outYaw = s.name === 'entry' ? (s.yawDeg + 180) % 360 : s.yawDeg;
+      const outRad = (outYaw * Math.PI) / 180;
+      const expectedCx = s.position[0] + -Math.sin(outRad) * halfL;
+      const expectedCz = s.position[2] + -Math.cos(outRad) * halfL;
+      const distXZ = Math.hypot(
+        candidate.position[0] - expectedCx,
+        candidate.position[2] - expectedCz
+      );
+      if (distXZ > snapRadius + 0.15) continue;
+      const dy = Math.abs(candidate.position[1] - s.position[1]);
+      if (dy > maxDeltaY) continue;
+      const dist3D = Math.hypot(distXZ, dy);
+      if (!bestWalkSock || dist3D < bestWalkSock.score) {
+        bestWalkSock = {
+          match: {
+            sourceKind: target.sourceKind,
+            pieceId: target.pieceId,
+            socket: s,
+            distance: dist3D,
+          },
+          score: dist3D,
+        };
+      }
+    }
+    if (bestWalkSock) {
+      return { kind: 'socket', pieceEnd: 'entry', match: bestWalkSock.match };
+    }
+
+    const sideSockets = built.sockets.filter(
+      (s) =>
+        s.name === 'north' ||
+        s.name === 'south' ||
+        s.name === 'east' ||
+        s.name === 'west'
+    );
+    let bestEdge: WallEdgeMatch | null = null;
+    for (const ss of sideSockets) {
+      const shapeEdge = findNearestShapeEdgeTarget(
+        hole,
+        [ss.position[0], ss.position[2]],
+        0.55,
+        candidate.id,
+        ss.position[1],
+        maxDeltaY
+      );
+      if (shapeEdge && !excludeIds.has(shapeEdge.ownerId)) {
+        if (!bestEdge || shapeEdge.distance < bestEdge.distance) {
+          bestEdge = shapeEdge;
+        }
+      }
+      const wall = findNearestWallTarget(
+        hole,
+        [ss.position[0], ss.position[2]],
+        0.45,
+        candidate.id,
+        ss.position[1],
+        maxDeltaY
+      );
+      if (wall && !excludeIds.has(wall.ownerId)) {
+        if (!bestEdge || wall.distance < bestEdge.distance) {
+          bestEdge = wall;
+        }
+      }
+    }
+    if (bestEdge) {
+      return { kind: 'wall', pieceEnd: 'entry', wall: bestEdge };
+    }
+    return null;
+  }
 
   let bestSocket: {
     pieceEnd: 'entry' | 'exit';
@@ -992,6 +1308,10 @@ export function applyPieceDragSnap(
   }
 
   const s = snap.match.socket;
+  if (piece.kind === 'walkway_connector') {
+    snapPieceToSocket(piece, snap.match, hole);
+    return;
+  }
   if (piece.kind === 'green_pad') {
     const yawDeg = s.name === 'entry' ? (s.yawDeg + 180) % 360 : s.yawDeg;
     const yawRad = (yawDeg * Math.PI) / 180;

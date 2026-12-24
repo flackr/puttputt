@@ -176,18 +176,15 @@ export function createInitialTutorialState(
   const puttingMethod =
     persisted.puttingMethod ??
     defaultPuttingMethodForPlatform(platform, mobileSwingMode);
-  const shouldStartOnboarding = !persisted.completed && !persisted.skipped;
   // Default hidden (collapsed) so the viewport stays clean, especially on mobile;
   // the onboarding tutorial teaches players how to open and hide it anytime.
   const controlsGuideCollapsed = persisted.controlsGuideCollapsed ?? true;
 
+  // Start inactive so first-time users land cleanly on the open Clubhouse menu,
+  // where a prominent "Start Interactive Tutorial" card invites them to opt in.
   return {
-    active: shouldStartOnboarding,
-    step: shouldStartOnboarding
-      ? platform === 'vr'
-        ? 'vr_swing'
-        : 'choose_method'
-      : null,
+    active: false,
+    step: null,
     puttingMethod,
     completed: persisted.completed,
     skipped: persisted.skipped,

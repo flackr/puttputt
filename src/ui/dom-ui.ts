@@ -1020,10 +1020,23 @@ export class DomUiController {
           : 'Connect to Lobby to play courses with spatial voice chat.'
         : 'Offline Mode — Solo play & Course Designer ready anytime.';
 
+    const showFeaturedTutorial =
+      !state.tutorial.completed && !state.tutorial.skipped;
+
     return `
       <div class="section">
         <h1 class="panel-title">Welcome to the Clubhouse</h1>
         <p class="muted">${roomSummary}</p>
+        ${
+          showFeaturedTutorial
+            ? `
+        <button class="action-card tutorial-home-cta" data-action="tut-restart">
+          <strong>🎓 Start Interactive Tutorial</strong>
+          <span>New here? Learn putting, camera views &amp; controls in 1 minute</span>
+        </button>
+        `
+            : ''
+        }
         ${this.renderBallColorPicker(state.settings.ballColor)}
         <div class="card-grid">
           <button class="action-card accent-green" data-action="goto-solo">
@@ -1043,10 +1056,16 @@ export class DomUiController {
             <span>Putt live into all 3 recessed cups right now!</span>
           </button>
         </div>
+        ${
+          showFeaturedTutorial
+            ? ''
+            : `
         <div class="row-between">
           <span class="muted small">Need a quick walkthrough of controls &amp; modes?</span>
           <button class="text-btn" data-action="tut-restart">🎓 Replay Tutorial</button>
         </div>
+        `
+        }
       </div>
     `;
   }

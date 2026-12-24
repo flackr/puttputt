@@ -550,28 +550,47 @@ export class ClubhouseVrBoard {
           primary: true,
           onClick: () => handlers.startSoloCourse?.(soloCourse.id),
         },
-        // Right side: quick clubhouse actions + ball color
+        // Right side: quick clubhouse actions + tutorial launcher + ball color
         {
           id: 'btn-reset-tee',
-          label: 'Reset Practice Ball',
-          sublabel: 'Return ball to Clubhouse tee',
+          label: 'Reset Ball',
+          sublabel: 'Return to tee',
           x: 786,
           y: 320,
-          w: 452,
+          w: 220,
           h: 86,
           accent: '#38bdf8',
           onClick: () => handlers.resetBallToTee?.(),
         },
         {
           id: 'btn-designer',
-          label: 'Course Designer',
-          sublabel: 'Build custom courses (best in 2D)',
+          label: 'Designer',
+          sublabel: 'Best in 2D',
+          x: 1018,
+          y: 320,
+          w: 220,
+          h: 86,
+          accent: '#f59e0b',
+          onClick: () => handlers.enterCourseDesigner?.(),
+        },
+        {
+          id: 'btn-tutorial',
+          label:
+            state.tutorial.completed || state.tutorial.skipped
+              ? '🎓 Replay Tutorial'
+              : state.inXr
+                ? '🎓 Start VR Tutorial'
+                : '🎓 Start Interactive Tutorial',
+          sublabel: state.inXr
+            ? 'Guided putting, snap-to-ball & VR menu tour'
+            : 'Quick guided walkthrough of controls & modes',
           x: 786,
           y: 418,
           w: 452,
           h: 86,
-          accent: '#f59e0b',
-          onClick: () => handlers.enterCourseDesigner?.(),
+          accent: '#38bdf8',
+          primary: !state.tutorial.completed && !state.tutorial.skipped,
+          onClick: () => this.store.restartTutorial(),
         }
       );
 
@@ -1182,6 +1201,8 @@ export class ClubhouseVrBoard {
       state.voice.lastError ?? '',
       state.statusBanner?.kind ?? '',
       state.statusBanner?.text ?? '',
+      state.tutorial.completed ? '1' : '0',
+      state.tutorial.skipped ? '1' : '0',
       this.hoveredButtonId ?? '',
       this.imageLoadVersion,
     ].join('|');

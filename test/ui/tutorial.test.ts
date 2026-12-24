@@ -17,11 +17,17 @@ function createMemoryStorage(): StorageLike {
 }
 
 describe('Interactive Tutorial, Bottom-Left Controls Guide, and SW Update Banner', () => {
-  it('starts with menu closed and tutorial centered, then walks desktop users through every step including overview panning', () => {
+  it('starts with the Clubhouse menu open and tutorial inactive until started, then walks desktop users through every step', () => {
     const storage = createMemoryStorage();
     const store = new AppStore({ platform: 'desktop' }, storage);
 
-    // 1. Starts on choose_method, centered, with menu collapsed so tutorial isn't over the menu
+    // 1. Starts with Clubhouse menu open and tutorial inactive (opt-in from Home CTA)
+    expect(store.getState().menuCollapsed).toBe(false);
+    expect(store.getState().tutorial.active).toBe(false);
+    expect(store.getState().tutorial.step).toBeNull();
+
+    // Starting the tutorial closes the menu and opens choose_method centered
+    store.restartTutorial();
     expect(store.getState().menuCollapsed).toBe(true);
     expect(store.getState().tutorial.active).toBe(true);
     expect(store.getState().tutorial.step).toBe('choose_method');
@@ -135,6 +141,7 @@ describe('Interactive Tutorial, Bottom-Left Controls Guide, and SW Update Banner
   it('guides VR players from the 2D VR button into VR and through controller reset, menu, and Lobby sign-in note', () => {
     const storage = createMemoryStorage();
     const store = new AppStore({ platform: 'desktop', xrSupported: true }, storage);
+    store.restartTutorial();
 
     // Step 1 shows VR Headset option when WebXR is supported
     const step1 = getTutorialStepView(store.getState());
@@ -186,6 +193,7 @@ describe('Interactive Tutorial, Bottom-Left Controls Guide, and SW Update Banner
   it('instructs mobile Magic Window users to tap Enable Phone Motion Sensors before advancing to aiming', () => {
     const storage = createMemoryStorage();
     const store = new AppStore({ platform: 'mobile' }, storage);
+    store.restartTutorial();
 
     store.chooseTutorialPuttingMethod('mobile_motion');
     expect(store.getState().tutorial.step).toBe('enter_putting');
@@ -207,6 +215,7 @@ describe('Interactive Tutorial, Bottom-Left Controls Guide, and SW Update Banner
   it('requires Walk Mode + addressing the ball (E) when Walk Mode is chosen on desktop', () => {
     const storage = createMemoryStorage();
     const store = new AppStore({ platform: 'desktop' }, storage);
+    store.restartTutorial();
 
     store.chooseTutorialPuttingMethod('desktop_walk');
     expect(store.getState().tutorial.step).toBe('enter_putting');
@@ -223,11 +232,6 @@ describe('Interactive Tutorial, Bottom-Left Controls Guide, and SW Update Banner
     const storage = createMemoryStorage();
     const store = new AppStore({ platform: 'desktop' }, storage);
 
-    // Complete main onboarding first (9 advances after choose_method)
-    store.chooseTutorialPuttingMethod('desktop_classic');
-    for (let i = 0; i < 9; i++) {
-      store.advanceTutorialStep();
-    }
     expect(store.getState().tutorial.active).toBe(false);
     expect(store.getState().tutorial.voiceTipSeen).toBe(false);
 
@@ -274,9 +278,13 @@ describe('Interactive Tutorial, Bottom-Left Controls Guide, and SW Update Banner
     const storage = createMemoryStorage();
     const store = new AppStore({ platform: 'mobile' }, storage);
 
+    expect(store.getState().tutorial.active).toBe(false);
+    expect(store.getState().menuCollapsed).toBe(false);
+    expect(store.getState().tutorial.controlsGuideCollapsed).toBe(true);
+
+    store.restartTutorial();
     expect(store.getState().tutorial.active).toBe(true);
     expect(store.getState().menuCollapsed).toBe(true);
-    expect(store.getState().tutorial.controlsGuideCollapsed).toBe(true);
 
     store.skipTutorial();
     expect(store.getState().tutorial.active).toBe(false);

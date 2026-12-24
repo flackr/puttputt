@@ -232,7 +232,140 @@ describe('Hybrid 3D Course Designer engine, snapping, craft checks & storage', (
     expect(
       report.warnings.some((w) => w.includes('pinched/inverted turf triangle'))
     ).toBe(true);
+    const pinchIssue = report.issues.find((i) => i.kind === 'pinched_turf');
+    expect(pinchIssue).toBeDefined();
+    expect(pinchIssue!.canFix).toBe(true);
+    expect(pinchIssue!.position).toBeDefined();
+    expect(pinchIssue!.highlightTriangles?.length).toBeGreaterThan(0);
+    expect(pinchIssue!.selection?.kind).toBe('spline_point');
+    expect(pinchIssue!.selection?.id).toBe('tight-pinch');
     compiled.dispose();
+
+    // Auto-fix widens the tight bend in a single undoable step
+    const beforePts = JSON.stringify(engine.getActiveHole().splines[0].points);
+    const fixRes = engine.fixQualityIssue(pinchIssue!);
+    expect(fixRes.fixed).toBe(true);
+    expect(engine.getSnapshot().canUndo).toBe(true);
+
+    const compiledFixed = compileHole(
+      engine.getActiveHole(),
+      course.environment.terrainColor
+    );
+    const fixedReport = engine.runQualityCheck(compiledFixed);
+    expect(fixedReport.invertedPlayableTris).toBe(0);
+    expect(fixedReport.issues.filter((i) => i.kind === 'pinched_turf')).toHaveLength(0);
+    compiledFixed.dispose();
+
+    // Undo restores the exact original spline control points
+    expect(engine.undo()).toBe(true);
+    expect(JSON.stringify(engine.getActiveHole().splines[0].points)).toBe(beforePts);
+  });
+
+  it('locates and undoably fixes self-intersecting polygons and schema errors', () => {
+    const course = createNewCustomCourse('Polygon & Schema AutoFix');
+    // Self-intersecting bowtie fairway polygon -> inverted turf triangles
+    course.holes[0].polygons.push({
+      id: 'bowtie-green',
+      position: [4, 0, -2],
+      surface: 'fairway',
+      thickness: 0.25,
+      vertices: [
+        { x: -1.5, z: 1.5 },
+        { x: 1.5, z: -1.5 },
+        { x: 1.5, z: 1.5 },
+        { x: -1.5, z: -1.5 },
+      ],
+    });
+    // Out-of-range par & piece skew
+    course.holes[0].par = 25;
+    course.holes[0].pieces.push({
+      id: 'bad-skew-piece',
+      kind: 'straight',
+      position: [-4, 0, 0],
+      yawDeg: 0,
+      length: 3,
+      width: 1.8,
+      skew: 99,
+    });
+
+    const engine = new CourseDesignerEngine(course, createMemoryStorage());
+    const compiled = compileHole(
+      engine.getActiveHole(),
+      course.environment.terrainColor
+    );
+    const report = engine.runQualityCheck(compiled);
+    compiled.dispose();
+
+    const polyIssue = report.issues.find(
+      (i) => i.kind === 'pinched_turf' && i.entityId === 'bowtie-green'
+    );
+    expect(polyIssue).toBeDefined();
+    expect(polyIssue!.selection?.kind).toBe('polygon_vertex');
+    expect(polyIssue!.canFix).toBe(true);
+
+    const parIssue = report.issues.find((i) => i.kind === 'invalid_par');
+    expect(parIssue).toBeDefined();
+    const pieceIssue = report.issues.find(
+      (i) => i.kind === 'invalid_piece_param' && i.entityId === 'bad-skew-piece'
+    );
+    expect(pieceIssue).toBeDefined();
+
+    // Fix polygon pinch -> bowtie-green issue resolves immediately
+    expect(engine.fixQualityIssue(polyIssue!).fixed).toBe(true);
+    const compiledPolyFixed = compileHole(
+      engine.getActiveHole(),
+      course.environment.terrainColor
+    );
+    expect(
+      engine
+        .runQualityCheck(compiledPolyFixed)
+        .issues.some((i) => i.entityId === 'bowtie-green')
+    ).toBe(false);
+    compiledPolyFixed.dispose();
+
+    // Fix schema errors -> course becomes valid
+    expect(engine.fixQualityIssue(parIssue!).fixed).toBe(true);
+    expect(engine.fixQualityIssue(pieceIssue!).fixed).toBe(true);
+    expect(engine.getActiveHole().par).toBe(10);
+    expect(
+      engine.getActiveHole().pieces.find((p) => p.id === 'bad-skew-piece')?.skew
+    ).toBe(24);
+    expect(engine.runQualityCheck().valid).toBe(true);
+
+    // Extreme skew (24 m over 3 m length) also flags a pinched-piece warning that Fix resolves!
+    const compiledSkew = compileHole(
+      engine.getActiveHole(),
+      course.environment.terrainColor
+    );
+    const skewPinchIssue = engine
+      .runQualityCheck(compiledSkew)
+      .issues.find(
+        (i) => i.kind === 'pinched_turf' && i.entityId === 'bad-skew-piece'
+      );
+    compiledSkew.dispose();
+    expect(skewPinchIssue).toBeDefined();
+    expect(engine.fixQualityIssue(skewPinchIssue!).fixed).toBe(true);
+
+    const compiledAllFixed = compileHole(
+      engine.getActiveHole(),
+      course.environment.terrainColor
+    );
+    const finalReport = engine.runQualityCheck(compiledAllFixed);
+    expect(finalReport.valid).toBe(true);
+    expect(finalReport.invertedPlayableTris).toBe(0);
+    compiledAllFixed.dispose();
+
+    // Undo reverts each fix cleanly in reverse order
+    expect(engine.undo()).toBe(true);
+    expect(
+      engine.getActiveHole().pieces.find((p) => p.id === 'bad-skew-piece')?.skew
+    ).toBe(24);
+    expect(engine.undo()).toBe(true);
+    expect(
+      engine.getActiveHole().pieces.find((p) => p.id === 'bad-skew-piece')?.skew
+    ).toBe(99);
+    expect(engine.undo()).toBe(true);
+    expect(engine.getActiveHole().par).toBe(25);
   });
 
   it('saves, lists, loads, deletes, and exports/imports .puttputt.json custom courses', () => {

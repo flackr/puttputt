@@ -1930,6 +1930,9 @@ async function boot(): Promise<void> {
     } else {
       const quality = designerEngine.runQualityCheck(activeHole);
       store.updateDesigner({ snapshot: snap, quality });
+      if (quality.issues.length === 0) {
+        designerGizmos.setIssueHighlight(null);
+      }
     }
   };
 
@@ -4221,6 +4224,80 @@ async function boot(): Promise<void> {
         kind: 'info',
         text: 'Cleared featured view — hole will use the auto-framed default view.',
       });
+    },
+
+    designerLocateIssue(issueId) {
+      const quality = store.getState().designer.quality;
+      const issue = quality?.issues.find((i) => i.id === issueId);
+      if (!issue) return;
+
+      const snap = designerEngine.getSnapshot();
+      if (
+        issue.holeIndex !== undefined &&
+        issue.holeIndex !== snap.activeHoleIndex
+      ) {
+        designerEngine.setActiveHoleIndex(issue.holeIndex);
+      }
+      if (snap.tool !== 'select') {
+        designerEngine.setTool('select');
+      }
+      if (issue.selection) {
+        designerEngine.setSelection(issue.selection);
+      }
+
+      const focusPos =
+        issue.position ??
+        (designerEngine.getActiveHole().tee?.position
+          ? ([...designerEngine.getActiveHole().tee.position] as Vec3Tuple)
+          : ([0, 0, 0] as Vec3Tuple));
+      cameraRig.focusOrbitOn(focusPos, 5.2, 0.78);
+      designerGizmos.setIssueHighlight({
+        position: focusPos,
+        triangles: issue.highlightTriangles,
+        severity: issue.severity,
+      });
+
+      store.setStatusBanner({
+        kind: issue.severity === 'error' ? 'error' : 'info',
+        text: `${issue.message} Drag the highlighted handle or click Fix (undoable).`,
+      });
+    },
+
+    designerFixIssue(issueId) {
+      const quality = store.getState().designer.quality;
+      const issue = quality?.issues.find((i) => i.id === issueId);
+      if (!issue) return;
+
+      const res = designerEngine.fixQualityIssue(issue);
+      const nextQuality = designerEngine.runQualityCheck(activeHole);
+      store.updateDesigner({ quality: nextQuality });
+
+      const remainingSame = nextQuality.issues.find((i) => i.id === issue.id);
+      if (remainingSame) {
+        designerGizmos.setIssueHighlight({
+          position: remainingSame.position,
+          triangles: remainingSame.highlightTriangles,
+          severity: remainingSame.severity,
+        });
+      } else {
+        designerGizmos.setIssueHighlight(null);
+      }
+
+      if (res.focusPosition) {
+        cameraRig.focusOrbitOn(res.focusPosition, 5.8, 0.76);
+      }
+
+      if (res.fixed) {
+        store.setStatusBanner({
+          kind: 'success',
+          text: `${res.summary}. Press Undo (Ctrl+Z) to revert.`,
+        });
+      } else {
+        store.setStatusBanner({
+          kind: 'info',
+          text: res.summary,
+        });
+      }
     },
 
     designerUpdateSelected(patch) {

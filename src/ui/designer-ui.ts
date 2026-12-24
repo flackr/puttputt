@@ -1473,11 +1473,46 @@ export function renderDesignerStudioHtml(
   const kb = quality ? (quality.payloadBytes / 1024).toFixed(1) : '0.0';
   const maxKb = quality ? Math.round(quality.maxPayloadBytes / 1024) : 128;
   const qualityBadge = quality
-    ? quality.errors.length > 0
-      ? `<div class="des-quality err">⚠ ${esc(quality.errors[0])}</div>`
-      : quality.warnings.length > 0
-        ? `<div class="des-quality warn">⚠ ${esc(quality.warnings[0])}</div>`
-        : `<div class="des-quality ok">✓ Watertight & Ready • ${kb}/${maxKb} KB</div>`
+    ? quality.issues.length > 0
+      ? `<div class="des-quality-list">${quality.issues
+          .slice(0, 4)
+          .map((issue) => {
+            const canLocate = Boolean(
+              issue.position ||
+                issue.selection ||
+                issue.holeIndex !== undefined
+            );
+            const cls = issue.severity === 'error' ? 'err' : 'warn';
+            return `<div class="des-quality ${cls}">
+              <div class="des-quality-msg">⚠ ${esc(issue.message)}</div>
+              ${
+                canLocate || issue.canFix
+                  ? `<div class="des-quality-actions">
+                      ${
+                        canLocate
+                          ? `<button class="chip-btn des-quality-btn" data-action="des-locate-issue" data-issue-id="${esc(issue.id)}" title="Focus camera &amp; highlight problematic geometry">🎯 Locate</button>`
+                          : ''
+                      }
+                      ${
+                        issue.canFix
+                          ? `<button class="chip-btn des-quality-btn" data-action="des-fix-issue" data-issue-id="${esc(issue.id)}" title="${esc(issue.fixLabel ?? 'Auto-fix issue (undoable)')}">🔧 Fix</button>`
+                          : ''
+                      }
+                    </div>`
+                  : ''
+              }
+            </div>`;
+          })
+          .join('')}${
+          quality.issues.length > 4
+            ? `<div class="muted small">+${quality.issues.length - 4} more issue(s)</div>`
+            : ''
+        }</div>`
+      : quality.errors.length > 0
+        ? `<div class="des-quality err">⚠ ${esc(quality.errors[0])}</div>`
+        : quality.warnings.length > 0
+          ? `<div class="des-quality warn">⚠ ${esc(quality.warnings[0])}</div>`
+          : `<div class="des-quality ok">✓ Watertight & Ready • ${kb}/${maxKb} KB</div>`
     : '';
 
   const themeOpts = Object.entries(COURSE_THEMES)
@@ -1672,6 +1707,16 @@ export function attachDesignerEvents(
           return;
         case 'des-clear-view':
           handlers.designerClearFeaturedView?.();
+          return;
+        case 'des-locate-issue':
+          if (actionEl.dataset.issueId) {
+            handlers.designerLocateIssue?.(actionEl.dataset.issueId);
+          }
+          return;
+        case 'des-fix-issue':
+          if (actionEl.dataset.issueId) {
+            handlers.designerFixIssue?.(actionEl.dataset.issueId);
+          }
           return;
       }
     }

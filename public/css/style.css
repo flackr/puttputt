@@ -1616,11 +1616,34 @@ select optgroup {
   font-size: 12px;
 }
 
+.des-quality-list {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
 .des-quality {
   padding: 7px 9px;
   border-radius: 9px;
   font-size: 11px;
   font-weight: 600;
+}
+
+.des-quality-msg {
+  line-height: 1.35;
+}
+
+.des-quality-actions {
+  display: flex;
+  gap: 6px;
+  margin-top: 6px;
+}
+
+.des-quality-btn {
+  flex: 1;
+  padding: 3px 6px;
+  font-size: 10.5px;
+  justify-content: center;
 }
 
 .des-quality.ok {

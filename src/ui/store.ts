@@ -256,6 +256,8 @@ export interface UiActionHandlers {
     pitchDeg?: number;
   }): void;
   designerClearFeaturedView(): void;
+  designerLocateIssue(issueId: string): void;
+  designerFixIssue(issueId: string): void;
   designerUpdateSelected(patch: Record<string, number | boolean | string | null>): void;
   designerSetAnchor(parentId: string | null): void;
   designerStartPickAnchor(): void;

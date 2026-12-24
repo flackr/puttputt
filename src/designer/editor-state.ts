@@ -9,7 +9,6 @@ import {
   isPipeSplineProfile,
   resolveFeaturedHoleIndex,
   resolveSlidingGateSpec,
-  validateCourseDefinition,
   type CourseDefinition,
   type CourseThemeId,
   type HoleDefinition,
@@ -26,7 +25,6 @@ import {
   cloneCourse,
   createNewCustomCourse,
   createStarterHole,
-  estimateCoursePayloadBytes,
   loadDesignerDraft,
   saveDesignerDraft,
 } from '../course/storage.ts';
@@ -145,10 +143,21 @@ export interface DesignerSelection {
   subIndex?: number;
 }
 
+import {
+  applyQualityIssueFix,
+  buildQualityReport,
+  type HoleQualityIssue,
+  type HoleQualityIssueKind,
+  type QualityFixResult,
+} from './quality-fixer.ts';
+
+export type { HoleQualityIssue, HoleQualityIssueKind, QualityFixResult };
+
 export interface HoleQualityReport {
   valid: boolean;
   errors: string[];
   warnings: string[];
+  issues: HoleQualityIssue[];
   payloadBytes: number;
   maxPayloadBytes: number;
   invertedPlayableTris: number;
@@ -3877,46 +3886,53 @@ export class CourseDesignerEngine {
 
   /**
    * Runs full schema + craft quality checks on the current course & compiled hole
-   * (tee, cup, non-pinching upward playable normals, Lobby payload size budget).
+   * (tee, cup, non-pinching upward playable normals, Lobby payload size budget)
+   * and returns actionable 3D locate/fix descriptors for each issue.
    */
   runQualityCheck(compiled?: CompiledHole | null): HoleQualityReport {
-    const schemaRes = validateCourseDefinition(this.course);
-    const errors = [...schemaRes.errors];
-    const warnings = [...schemaRes.warnings];
-    const payloadBytes = estimateCoursePayloadBytes(this.course);
+    return buildQualityReport(
+      this.course,
+      this.activeHoleIndex,
+      MAX_LOBBY_COURSE_BYTES,
+      compiled
+    );
+  }
 
-    if (payloadBytes > MAX_LOBBY_COURSE_BYTES) {
-      warnings.push(
-        `Course JSON (${(payloadBytes / 1024).toFixed(1)} KB) exceeds 128 KB Lobby sync budget.`
-      );
+  /**
+   * Applies an undoable auto-fix for a reported quality issue. If the fix
+   * produces no change, the undo history is left untouched.
+   */
+  fixQualityIssue(issue: HoleQualityIssue): QualityFixResult {
+    const targetHoleIdx = issue.holeIndex ?? this.activeHoleIndex;
+    if (
+      targetHoleIdx >= 0 &&
+      targetHoleIdx < this.course.holes.length &&
+      targetHoleIdx !== this.activeHoleIndex
+    ) {
+      this.setActiveHoleIndex(targetHoleIdx);
     }
 
-    let invertedPlayableTris = 0;
-    if (compiled) {
-      for (const tri of compiled.staticTriangles) {
-        if (
-          (tri.material === 'fairway' ||
-            tri.material === 'rough' ||
-            tri.material === 'sand') &&
-          tri.normal[1] <= 0.2
-        ) {
-          invertedPlayableTris++;
+    const trialCourse = cloneCourse(this.course);
+    const trialRes = applyQualityIssueFix(
+      trialCourse,
+      this.activeHoleIndex,
+      issue
+    );
+    if (!trialRes.fixed) {
+      return trialRes;
+    }
+
+    let result: QualityFixResult = trialRes;
+    this.mutateCourse(
+      (course) => {
+        result = applyQualityIssueFix(course, this.activeHoleIndex, issue);
+        if (result.selection !== undefined) {
+          this.selection = result.selection;
         }
-      }
-      if (invertedPlayableTris > 0) {
-        warnings.push(
-          `${invertedPlayableTris} pinched/inverted turf triangle(s) detected — widen tight spline turns or adjust polygon vertices.`
-        );
-      }
-    }
-
-    return {
-      valid: errors.length === 0,
-      errors,
-      warnings,
-      payloadBytes,
-      maxPayloadBytes: MAX_LOBBY_COURSE_BYTES,
-      invertedPlayableTris,
-    };
+      },
+      true,
+      `auto_fix:${issue.kind}`
+    );
+    return result;
   }
 }

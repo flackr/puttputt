@@ -238,6 +238,46 @@ export class DesignerGizmos {
     opacity: 0.94,
   });
 
+  // Reusable 3D quality-issue highlight overlay (glowing offending triangles + beacon)
+  private readonly issueHighlightGroup = new THREE.Group();
+  private readonly issueTriFillGeo = new THREE.BufferGeometry();
+  private readonly issueTriWireGeo = new THREE.BufferGeometry();
+  private readonly issueBeaconGroup = new THREE.Group();
+  private readonly issueRingGeo = new THREE.RingGeometry(0.28, 0.42, 24);
+  private readonly issuePinGeo = new THREE.CylinderGeometry(0.03, 0.03, 0.9, 8);
+  private readonly issueDiamondGeo = new THREE.OctahedronGeometry(0.2, 0);
+  private readonly matIssueFillWarn = new THREE.MeshBasicMaterial({
+    color: 0xf59e0b,
+    side: THREE.DoubleSide,
+    depthTest: false,
+    transparent: true,
+    opacity: 0.42,
+  });
+  private readonly matIssueFillErr = new THREE.MeshBasicMaterial({
+    color: 0xef4444,
+    side: THREE.DoubleSide,
+    depthTest: false,
+    transparent: true,
+    opacity: 0.46,
+  });
+  private readonly matIssueWireWarn = new THREE.LineBasicMaterial({
+    color: 0xfde047,
+    depthTest: false,
+    transparent: true,
+    opacity: 0.98,
+  });
+  private readonly matIssueWireErr = new THREE.LineBasicMaterial({
+    color: 0xfca5a5,
+    depthTest: false,
+    transparent: true,
+    opacity: 0.98,
+  });
+  private readonly issueTriFillMesh: THREE.Mesh;
+  private readonly issueTriWireMesh: THREE.LineSegments;
+  private readonly issueRingMesh: THREE.Mesh;
+  private readonly issuePinMesh: THREE.Mesh;
+  private readonly issueDiamondMesh: THREE.Mesh;
+
   private readonly raycaster = new THREE.Raycaster();
   private readonly scratchNdc = new THREE.Vector2();
   private readonly scratchPlane = new THREE.Plane(new THREE.Vector3(0, 1, 0), 0);
@@ -342,6 +382,56 @@ export class DesignerGizmos {
     );
     this.snapPreviewGroup.visible = false;
     this.group.add(this.snapPreviewGroup);
+
+    // Build reusable quality-issue highlight overlay (offending triangles + vertical beacon)
+    this.issueRingGeo.rotateX(-Math.PI / 2);
+    this.issueTriFillMesh = new THREE.Mesh(
+      this.issueTriFillGeo,
+      this.matIssueFillWarn
+    );
+    this.issueTriFillMesh.renderOrder = 44;
+    this.issueTriFillMesh.frustumCulled = false;
+
+    this.issueTriWireMesh = new THREE.LineSegments(
+      this.issueTriWireGeo,
+      this.matIssueWireWarn
+    );
+    this.issueTriWireMesh.renderOrder = 45;
+    this.issueTriWireMesh.frustumCulled = false;
+
+    this.issueRingMesh = new THREE.Mesh(
+      this.issueRingGeo,
+      this.matIssueFillErr
+    );
+    this.issueRingMesh.position.y = 0.04;
+    this.issueRingMesh.renderOrder = 45;
+
+    this.issuePinMesh = new THREE.Mesh(
+      this.issuePinGeo,
+      this.matIssueFillErr
+    );
+    this.issuePinMesh.position.y = 0.48;
+    this.issuePinMesh.renderOrder = 45;
+
+    this.issueDiamondMesh = new THREE.Mesh(
+      this.issueDiamondGeo,
+      this.matIssueFillErr
+    );
+    this.issueDiamondMesh.position.y = 1.02;
+    this.issueDiamondMesh.renderOrder = 46;
+
+    this.issueBeaconGroup.add(
+      this.issueRingMesh,
+      this.issuePinMesh,
+      this.issueDiamondMesh
+    );
+    this.issueHighlightGroup.add(
+      this.issueTriFillMesh,
+      this.issueTriWireMesh,
+      this.issueBeaconGroup
+    );
+    this.issueHighlightGroup.visible = false;
+    this.group.add(this.issueHighlightGroup);
   }
 
   private clearDynamic(): void {
@@ -1852,8 +1942,111 @@ export class DesignerGizmos {
     this.snapPreviewGroup.visible = true;
   }
 
+  /**
+   * Highlights a located quality issue in 3D with a high-contrast beacon and
+   * translucent + wireframe overlay on any offending triangles (or hides when null).
+   */
+  setIssueHighlight(
+    highlight: {
+      position?: Vec3Tuple;
+      triangles?: Array<[Vec3Tuple, Vec3Tuple, Vec3Tuple]>;
+      severity: 'error' | 'warning';
+    } | null
+  ): void {
+    if (!highlight || (!highlight.position && !highlight.triangles?.length)) {
+      this.issueHighlightGroup.visible = false;
+      return;
+    }
+
+    const isErr = highlight.severity === 'error';
+    const fillMat = isErr ? this.matIssueFillErr : this.matIssueFillWarn;
+    const wireMat = isErr ? this.matIssueWireErr : this.matIssueWireWarn;
+    this.issueTriFillMesh.material = fillMat;
+    this.issueTriWireMesh.material = wireMat;
+    this.issueRingMesh.material = fillMat;
+    this.issuePinMesh.material = fillMat;
+    this.issueDiamondMesh.material = fillMat;
+
+    const tris = highlight.triangles ?? [];
+    if (tris.length > 0) {
+      const fillVerts = new Float32Array(tris.length * 9);
+      const wireVerts = new Float32Array(tris.length * 18);
+      for (let i = 0; i < tris.length; i++) {
+        const [a, b, c] = tris[i];
+        const f = i * 9;
+        fillVerts[f] = a[0];
+        fillVerts[f + 1] = a[1] + 0.015;
+        fillVerts[f + 2] = a[2];
+        fillVerts[f + 3] = b[0];
+        fillVerts[f + 4] = b[1] + 0.015;
+        fillVerts[f + 5] = b[2];
+        fillVerts[f + 6] = c[0];
+        fillVerts[f + 7] = c[1] + 0.015;
+        fillVerts[f + 8] = c[2];
+
+        const w = i * 18;
+        // Edge a->b
+        wireVerts[w] = a[0];
+        wireVerts[w + 1] = a[1] + 0.02;
+        wireVerts[w + 2] = a[2];
+        wireVerts[w + 3] = b[0];
+        wireVerts[w + 4] = b[1] + 0.02;
+        wireVerts[w + 5] = b[2];
+        // Edge b->c
+        wireVerts[w + 6] = b[0];
+        wireVerts[w + 7] = b[1] + 0.02;
+        wireVerts[w + 8] = b[2];
+        wireVerts[w + 9] = c[0];
+        wireVerts[w + 10] = c[1] + 0.02;
+        wireVerts[w + 11] = c[2];
+        // Edge c->a
+        wireVerts[w + 12] = c[0];
+        wireVerts[w + 13] = c[1] + 0.02;
+        wireVerts[w + 14] = c[2];
+        wireVerts[w + 15] = a[0];
+        wireVerts[w + 16] = a[1] + 0.02;
+        wireVerts[w + 17] = a[2];
+      }
+      this.issueTriFillGeo.setAttribute(
+        'position',
+        new THREE.BufferAttribute(fillVerts, 3)
+      );
+      this.issueTriWireGeo.setAttribute(
+        'position',
+        new THREE.BufferAttribute(wireVerts, 3)
+      );
+      this.issueTriFillMesh.visible = true;
+      this.issueTriWireMesh.visible = true;
+    } else {
+      this.issueTriFillMesh.visible = false;
+      this.issueTriWireMesh.visible = false;
+    }
+
+    if (highlight.position) {
+      this.issueBeaconGroup.position.set(
+        highlight.position[0],
+        highlight.position[1],
+        highlight.position[2]
+      );
+      this.issueBeaconGroup.visible = true;
+    } else {
+      this.issueBeaconGroup.visible = false;
+    }
+
+    this.issueHighlightGroup.visible = true;
+  }
+
   dispose(): void {
     this.clearDynamic();
+    this.issueTriFillGeo.dispose();
+    this.issueTriWireGeo.dispose();
+    this.issueRingGeo.dispose();
+    this.issuePinGeo.dispose();
+    this.issueDiamondGeo.dispose();
+    this.matIssueFillWarn.dispose();
+    this.matIssueFillErr.dispose();
+    this.matIssueWireWarn.dispose();
+    this.matIssueWireErr.dispose();
     this.ctrlDiscGeo.dispose();
     this.ctrlBorderGeo.dispose();
     this.ctrlPlusHGeo.dispose();

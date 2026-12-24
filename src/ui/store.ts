@@ -184,6 +184,7 @@ export interface AppUiState {
   statusBanner: { kind: 'info' | 'error' | 'success'; text: string } | null;
   pendingInviteCode: string | null;
   tutorial: TutorialState;
+  tutorialLeaveRoomPrompt: boolean;
   appUpdateAvailable: boolean;
   appUpdateDismissed: boolean;
 }
@@ -537,6 +538,7 @@ export class AppStore {
       statusBanner: null,
       pendingInviteCode: null,
       tutorial: initialTutorial,
+      tutorialLeaveRoomPrompt: false,
       appUpdateAvailable: false,
       appUpdateDismissed: false,
       ...initial,
@@ -575,7 +577,12 @@ export class AppStore {
   }
 
   setActiveTab(activeTab: MenuTab): void {
-    this.setState({ activeTab, menuCollapsed: false });
+    const resolvedTab: MenuTab =
+      this.state.activeRoom &&
+      (activeTab === 'home' || activeTab === 'solo' || activeTab === 'designer')
+        ? 'multiplayer'
+        : activeTab;
+    this.setState({ activeTab: resolvedTab, menuCollapsed: false });
   }
 
   setMenuCollapsed(menuCollapsed: boolean): void {
@@ -662,12 +669,21 @@ export class AppStore {
     if (!meta) {
       this.setState({
         activeRoom: null,
+        tutorialLeaveRoomPrompt: false,
         voice: { ...DEFAULT_VOICE_SNAPSHOT },
       });
       return;
     }
     const isHost = meta.isHost ?? meta.isBroadcaster;
+    const nextTab: MenuTab =
+      this.state.activeTab === 'home' ||
+      this.state.activeTab === 'solo' ||
+      this.state.activeTab === 'designer'
+        ? 'multiplayer'
+        : this.state.activeTab;
     this.setState({
+      activeTab: nextTab,
+      tutorialLeaveRoomPrompt: false,
       activeRoom: {
         ...meta,
         isHost,
@@ -822,7 +838,7 @@ export class AppStore {
     });
   }
 
-  restartTutorial(): void {
+  private startTutorialNow(): void {
     const cur = this.state.tutorial;
     const inXr = this.state.inXr;
     const method = inXr
@@ -831,7 +847,7 @@ export class AppStore {
           this.state.platform,
           this.state.settings.mobileSwingMode
         );
-    this.setState({ menuCollapsed: true });
+    this.setState({ menuCollapsed: true, tutorialLeaveRoomPrompt: false });
     this.commitTutorial({
       ...cur,
       active: true,
@@ -841,6 +857,29 @@ export class AppStore {
       skipped: false,
       voiceTipSeen: false,
     });
+  }
+
+  restartTutorial(): void {
+    if (this.state.activeRoom) {
+      this.setState({ tutorialLeaveRoomPrompt: true });
+      return;
+    }
+    this.startTutorialNow();
+  }
+
+  cancelTutorialLeaveRoomPrompt(): void {
+    if (!this.state.tutorialLeaveRoomPrompt) return;
+    this.setState({ tutorialLeaveRoomPrompt: false });
+  }
+
+  async confirmLeaveRoomForTutorial(): Promise<void> {
+    this.setState({ tutorialLeaveRoomPrompt: false });
+    if (this.state.activeRoom) {
+      await this.handlers.leaveRoom?.();
+    }
+    if (!this.state.activeRoom) {
+      this.startTutorialNow();
+    }
   }
 
   recordTutorialSignal(signal: TutorialActionSignal): void {

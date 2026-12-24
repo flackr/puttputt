@@ -301,6 +301,9 @@ describe('Interactive Tutorial, Bottom-Left Controls Guide, and SW Update Banner
     });
     expect(store.getState().tutorial.active).toBe(false);
 
+    // Leave room before testing Replay directly
+    store.setActiveRoomMeta(null);
+
     // Replay closes the menu and restarts at choose_method
     store.setMenuCollapsed(false);
     store.restartTutorial();
@@ -347,5 +350,78 @@ describe('Interactive Tutorial, Bottom-Left Controls Guide, and SW Update Banner
 
     store.dismissAppUpdateBanner();
     expect(store.getState().appUpdateDismissed).toBe(true);
+  });
+
+  it('hides Clubhouse/Solo/Designer tabs while connected to a room and confirms leaving before starting the tutorial', async () => {
+    const storage = createMemoryStorage();
+    const store = new AppStore({ platform: 'desktop' }, storage);
+
+    let leaveCalls = 0;
+    store.bindHandlers({
+      leaveRoom: async () => {
+        leaveCalls += 1;
+        store.setActiveRoomMeta(null);
+      },
+    });
+
+    // Starts on Clubhouse tab when not in a room
+    expect(store.getState().activeTab).toBe('home');
+
+    // Connecting to a room automatically switches away from Clubhouse/Solo/Designer to Room ('multiplayer')
+    store.setActiveRoomMeta({
+      id: 42,
+      name: 'Friday Golf',
+      code: 'GOLF42',
+      visibility: 'public',
+      isBroadcaster: true,
+      localClientId: 'c1',
+    });
+    expect(store.getState().activeTab).toBe('multiplayer');
+
+    // While in a room, Clubhouse/Solo/Designer tabs clamp to 'multiplayer', while Settings remains accessible
+    store.setActiveTab('home');
+    expect(store.getState().activeTab).toBe('multiplayer');
+    store.setActiveTab('solo');
+    expect(store.getState().activeTab).toBe('multiplayer');
+    store.setActiveTab('designer');
+    expect(store.getState().activeTab).toBe('multiplayer');
+    store.setActiveTab('settings');
+    expect(store.getState().activeTab).toBe('settings');
+
+    // Dismiss the one-time voice tip shown when joining a room
+    expect(store.getState().tutorial.step).toBe('voice_chat');
+    store.advanceTutorialStep();
+    expect(store.getState().tutorial.active).toBe(false);
+
+    // Trying to start the tutorial while in a room opens the leave-room confirmation instead of starting immediately
+    store.restartTutorial();
+    expect(store.getState().tutorialLeaveRoomPrompt).toBe(true);
+    expect(store.getState().tutorial.active).toBe(false);
+    expect(leaveCalls).toBe(0);
+
+    // Canceling closes the prompt without leaving the room or starting the tutorial
+    store.cancelTutorialLeaveRoomPrompt();
+    expect(store.getState().tutorialLeaveRoomPrompt).toBe(false);
+    expect(store.getState().activeRoom).not.toBeNull();
+    expect(store.getState().tutorial.active).toBe(false);
+
+    // Confirming leaves the room and auto-launches the tutorial
+    store.restartTutorial();
+    expect(store.getState().tutorialLeaveRoomPrompt).toBe(true);
+    await store.confirmLeaveRoomForTutorial();
+    expect(leaveCalls).toBe(1);
+    expect(store.getState().activeRoom).toBeNull();
+    expect(store.getState().tutorialLeaveRoomPrompt).toBe(false);
+    expect(store.getState().tutorial.active).toBe(true);
+    expect(store.getState().tutorial.step).toBe('choose_method');
+    expect(store.getState().menuCollapsed).toBe(true);
+
+    // After leaving the room, Clubhouse/Solo/Designer tabs work normally again
+    store.setActiveTab('solo');
+    expect(store.getState().activeTab).toBe('solo');
+    store.setActiveTab('designer');
+    expect(store.getState().activeTab).toBe('designer');
+    store.setActiveTab('home');
+    expect(store.getState().activeTab).toBe('home');
   });
 });

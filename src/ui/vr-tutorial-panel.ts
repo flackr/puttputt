@@ -279,8 +279,11 @@ export class VrTutorialPanel {
     suppressInteraction = false
   ): void {
     const state = this.store.getState();
-    const view = getTutorialStepView(state);
-    if (!renderer.xr.isPresenting || !view) {
+    const showLeavePrompt = Boolean(
+      state.tutorialLeaveRoomPrompt && state.activeRoom
+    );
+    const view = showLeavePrompt ? null : getTutorialStepView(state);
+    if (!renderer.xr.isPresenting || (!view && !showLeavePrompt)) {
       this.group.visible = false;
       this.ballBeaconGroup.visible = false;
       this.laserLine.visible = false;
@@ -312,7 +315,8 @@ export class VrTutorialPanel {
     // never get stuck behind an open menu; on vr_close_menu and voice_chat shift gently above so
     // both the tutorial and the VR Menu's buttons remain visible and accessible.
     const liftAboveMenu =
-      view.step === 'voice_chat' || view.step === 'vr_close_menu';
+      view !== null &&
+      (view.step === 'voice_chat' || view.step === 'vr_close_menu');
     const baseHeightOffset = vrMenuOpen
       ? liftAboveMenu
         ? 0.48
@@ -350,7 +354,8 @@ export class VrTutorialPanel {
 
     // Show glowing 3D Ball Locator Beacon + live directional hint during ball-finding steps!
     const showBallGuide =
-      view.step === 'vr_swing' || view.step === 'vr_reset_ball';
+      view !== null &&
+      (view.step === 'vr_swing' || view.step === 'vr_reset_ball');
     if (showBallGuide) {
       this.beaconBobSec += dt;
       this.ballBeaconGroup.visible = true;
@@ -456,8 +461,100 @@ export class VrTutorialPanel {
   }
 
   private redraw(state: AppUiState): void {
+    if (!state.inXr) return;
+    if (state.tutorialLeaveRoomPrompt && state.activeRoom) {
+      const sig = `leave-room-prompt|${state.activeRoom.name}|${this.hoveredButtonId ?? ''}`;
+      if (sig === this.lastSignature) return;
+      this.lastSignature = sig;
+
+      const ctx = this.ctx;
+      this.buttons = [];
+      ctx.clearRect(0, 0, CANVAS_W, CANVAS_H);
+      drawRoundRect(ctx, 6, 6, CANVAS_W - 12, CANVAS_H - 12, 24);
+      ctx.fillStyle = 'rgba(8, 25, 22, 0.96)';
+      ctx.fill();
+      ctx.lineWidth = 4;
+      ctx.strokeStyle = 'rgba(245, 158, 11, 0.85)';
+      ctx.stroke();
+
+      drawRoundRect(ctx, 28, 22, 240, 38, 19);
+      ctx.fillStyle = 'rgba(245, 158, 11, 0.22)';
+      ctx.fill();
+      ctx.fillStyle = '#fde68a';
+      ctx.font = 'bold 19px system-ui, -apple-system, sans-serif';
+      ctx.textAlign = 'center';
+      ctx.textBaseline = 'middle';
+      ctx.fillText('MULTIPLAYER ROOM', 148, 42);
+
+      ctx.fillStyle = '#f8fafc';
+      ctx.font = 'bold 34px system-ui, -apple-system, sans-serif';
+      ctx.textAlign = 'left';
+      ctx.textBaseline = 'top';
+      ctx.fillText('🎓 Leave Room for Tutorial?', 28, 92);
+
+      ctx.fillStyle = '#cbd5e1';
+      ctx.font = '23px system-ui, -apple-system, sans-serif';
+      const bodyLines = wrapLines(
+        ctx,
+        `You can't do the tutorial while connected to "${state.activeRoom.name}". Would you like to leave the room and start the tutorial?`,
+        CANVAS_W - 56
+      );
+      let yCursor = 152;
+      for (const line of bodyLines.slice(0, 5)) {
+        ctx.fillText(line, 28, yCursor);
+        yCursor += 32;
+      }
+
+      const btnY = CANVAS_H - 86;
+      this.buttons.push(
+        {
+          id: 'cancel-leave',
+          label: 'Stay in Room',
+          x: 28,
+          y: btnY,
+          w: 280,
+          h: 58,
+          fill: 'rgba(255, 255, 255, 0.14)',
+          textColor: '#f8fafc',
+          onClick: () => this.store.cancelTutorialLeaveRoomPrompt(),
+        },
+        {
+          id: 'confirm-leave',
+          label: 'Leave & Start Tutorial',
+          x: CANVAS_W - 368,
+          y: btnY,
+          w: 340,
+          h: 58,
+          fill: '#22c55e',
+          textColor: '#052e16',
+          onClick: () => {
+            void this.store.confirmLeaveRoomForTutorial();
+          },
+        }
+      );
+
+      for (const b of this.buttons) {
+        const hovered = this.hoveredButtonId === b.id;
+        drawRoundRect(ctx, b.x, b.y, b.w, b.h, 14);
+        ctx.fillStyle = b.fill;
+        ctx.fill();
+        ctx.lineWidth = hovered ? 3 : 1.5;
+        ctx.strokeStyle = hovered ? '#ffffff' : 'rgba(255, 255, 255, 0.25)';
+        ctx.stroke();
+
+        ctx.fillStyle = b.textColor;
+        ctx.font = 'bold 22px system-ui, -apple-system, sans-serif';
+        ctx.textAlign = 'center';
+        ctx.textBaseline = 'middle';
+        ctx.fillText(b.label, b.x + b.w * 0.5, b.y + b.h * 0.5 + 1);
+      }
+
+      this.texture.needsUpdate = true;
+      return;
+    }
+
     const view = getTutorialStepView(state);
-    if (!view || !state.inXr) return;
+    if (!view) return;
 
     const sig = `${view.step}|${view.stepNumber}|${view.title}|${this.hoveredButtonId ?? ''}|${state.voice.connected}|${this.vrMenuOpen ? '1' : '0'}|${this.ballDirectionHint}`;
     if (sig === this.lastSignature) return;

@@ -324,10 +324,10 @@ export class DomUiController {
       : `
       <aside class="clubhouse-panel" data-key="clubhouse-panel" aria-label="Clubhouse Menu">
         <nav class="tab-bar" role="tablist">
-          ${this.renderTab('home', 'Clubhouse', state.activeTab)}
-          ${this.renderTab('solo', 'Solo', state.activeTab, spot === 'tab_solo')}
+          ${activeRoom ? '' : this.renderTab('home', 'Clubhouse', state.activeTab)}
+          ${activeRoom ? '' : this.renderTab('solo', 'Solo', state.activeTab, spot === 'tab_solo')}
           ${this.renderTab('multiplayer', activeRoom ? `Room (${activeRoom.players.length})` : 'Multiplayer', state.activeTab, spot === 'tab_multiplayer')}
-          ${this.renderTab('designer', 'Designer', state.activeTab)}
+          ${activeRoom ? '' : this.renderTab('designer', 'Designer', state.activeTab)}
           ${this.renderTab('settings', 'Settings', state.activeTab, spot === 'tab_settings')}
         </nav>
         <div class="tab-body">
@@ -338,10 +338,31 @@ export class DomUiController {
 
     const matchOverlaysHtml = this.renderMatchOverlays(state);
     const tutorialHtml = this.renderTutorialCard(state);
-    const nextHtml = `${topBarHtml}${bannerHtml}${panelHtml}${tutorialHtml}${controlsGuideHtml}${matchOverlaysHtml}`;
+    const tutorialLeaveRoomHtml = this.renderTutorialLeaveRoomModal(state);
+    const nextHtml = `${topBarHtml}${bannerHtml}${panelHtml}${tutorialHtml}${tutorialLeaveRoomHtml}${controlsGuideHtml}${matchOverlaysHtml}`;
     if (nextHtml === this.lastRenderedHtml) return;
     this.lastRenderedHtml = nextHtml;
     morphHtml(this.root, nextHtml);
+  }
+
+  private renderTutorialLeaveRoomModal(state: AppUiState): string {
+    if (!state.tutorialLeaveRoomPrompt || !state.activeRoom || state.inXr) {
+      return '';
+    }
+    return `
+      <div class="match-modal-backdrop" data-key="tut-leave-room-modal">
+        <div class="match-modal" role="dialog" aria-modal="true" aria-labelledby="tut-leave-room-title">
+          <div class="modal-header-row">
+            <h2 id="tut-leave-room-title">🎓 Leave Room for Tutorial?</h2>
+          </div>
+          <p class="muted">You can't do the tutorial while connected to a multiplayer room. Would you like to leave <strong>${escapeHtml(state.activeRoom.name)}</strong> and start the tutorial?</p>
+          <div class="modal-actions">
+            <button class="secondary-btn" data-action="tut-cancel-leave-room">Stay in Room</button>
+            <button class="primary-btn" data-action="tut-confirm-leave-room">Leave &amp; Start Tutorial</button>
+          </div>
+        </div>
+      </div>
+    `;
   }
 
   private renderTutorialCard(state: AppUiState): string {
@@ -970,6 +991,14 @@ export class DomUiController {
   }
 
   private renderTabBody(state: AppUiState): string {
+    if (
+      state.activeRoom &&
+      (state.activeTab === 'home' ||
+        state.activeTab === 'solo' ||
+        state.activeTab === 'designer')
+    ) {
+      return this.renderMultiplayerTab(state);
+    }
     switch (state.activeTab) {
       case 'home':
         return this.renderHomeTab(state);
@@ -1798,6 +1827,12 @@ export class DomUiController {
         return;
       case 'tut-restart':
         this.store.restartTutorial();
+        return;
+      case 'tut-cancel-leave-room':
+        this.store.cancelTutorialLeaveRoomPrompt();
+        return;
+      case 'tut-confirm-leave-room':
+        void this.store.confirmLeaveRoomForTutorial();
         return;
       case 'toggle-menu':
         this.store.setMenuCollapsed(!state.menuCollapsed);

@@ -184,6 +184,7 @@ import {
   getEntityHandlePosition,
   getMotionNodePose,
   listAllMotionOwnersInHole,
+  shouldFreezeMotionOwnerAtBase,
 } from './motion-tools.ts';
 import {
   evaluateMotionPoseAt,
@@ -1251,6 +1252,21 @@ export class CourseDesignerEngine {
           overrides.set(owner.id, nodePose);
           continue;
         }
+      }
+      if (
+        shouldFreezeMotionOwnerAtBase(
+          hole,
+          owner.id,
+          this.selection,
+          this.activeEditGroupId
+        )
+      ) {
+        overrides.set(owner.id, {
+          position: [...owner.basePose.position],
+          rotation: [...owner.basePose.rotation],
+          scale: [...owner.basePose.scale],
+        });
+        continue;
       }
       if (!this.motionPreviewPlaying) {
         const t0Pose: EvaluatedMotionPose = {

@@ -624,4 +624,106 @@ describe('CourseDesignerEngine Motion Path Workflow', () => {
     gizmos.dispose();
     compiled.dispose();
   });
+
+  test('selecting a vertex, spline point, or child inside an animated object/group freezes it at Keyframe #1', () => {
+    const course = createNewCustomCourse('Freeze Sub-Selection Test', 'Tester');
+    const hole = course.holes[0];
+    hole.polygons.push({
+      id: 'poly-anim',
+      position: [2, 0.1, 0],
+      surface: 'fairway',
+      thickness: 0.2,
+      vertices: [
+        { x: -1, z: -1 },
+        { x: 1, z: -1 },
+        { x: 1, z: 1 },
+        { x: -1, z: 1 },
+      ],
+      motion: {
+        alternate: true,
+        phaseSec: 0,
+        keyframes: [
+          {
+            position: [6, 0.1, 0],
+            rotation: [0, 0, 0],
+            scale: [1, 1, 1],
+            durationSec: 2,
+            delaySec: 0,
+            easing: 'linear',
+          },
+        ],
+      },
+    });
+    hole.polygons.push({
+      id: 'poly-in-group',
+      position: [-3, 0.1, 0],
+      surface: 'fairway',
+      thickness: 0.2,
+      vertices: [
+        { x: -1, z: -1 },
+        { x: 1, z: -1 },
+        { x: 1, z: 1 },
+        { x: -1, z: 1 },
+      ],
+    });
+    hole.groups = [
+      {
+        id: 'grp-anim',
+        name: 'Moving Group',
+        position: [-3, 0.1, 0],
+        yawDeg: 0,
+        memberIds: ['poly-in-group'],
+        motion: {
+          alternate: true,
+          phaseSec: 0,
+          keyframes: [
+            {
+              position: [-3, 2.1, 0],
+              rotation: [90, 0, 0],
+              scale: [1, 1, 1],
+              durationSec: 2,
+              delaySec: 0,
+              easing: 'linear',
+            },
+          ],
+        },
+      },
+    ];
+
+    const engine = new CourseDesignerEngine(course);
+
+    // Selecting the animated polygon itself animates live (no override)
+    engine.setSelection({ kind: 'polygon', id: 'poly-anim' });
+    expect(engine.getMotionPreviewOverrides()).toBeNull();
+
+    // Selecting any vertex on the animated polygon freezes ONLY that polygon at Keyframe #1 (basePose)
+    engine.setSelection({ kind: 'polygon_vertex', id: 'poly-anim', subIndex: 1 });
+    const polyVertOverrides = engine.getMotionPreviewOverrides();
+    expect(polyVertOverrides?.get('poly-anim')?.position).toEqual([2, 0.1, 0]);
+    expect(polyVertOverrides?.has('grp-anim')).toBe(false);
+
+    // Selecting back to the polygon itself resumes live animation
+    engine.setSelection({ kind: 'polygon', id: 'poly-anim' });
+    expect(engine.getMotionPreviewOverrides()).toBeNull();
+
+    // Selecting a child polygon or its vertex inside an animated group freezes the group at Keyframe #1
+    engine.setSelection({
+      kind: 'polygon_vertex',
+      id: 'poly-in-group',
+      subIndex: 0,
+    });
+    const grpChildOverrides = engine.getMotionPreviewOverrides();
+    expect(grpChildOverrides?.get('grp-anim')?.position).toEqual([-3, 0.1, 0]);
+    expect(grpChildOverrides?.has('poly-anim')).toBe(false);
+
+    // Entering the animated group also freezes it at Keyframe #1, and exiting resumes live playback
+    engine.setSelection({ kind: 'group', id: 'grp-anim' });
+    expect(engine.getMotionPreviewOverrides()).toBeNull();
+    expect(engine.enterSelectedGroup()).toBe(true);
+    expect(engine.getMotionPreviewOverrides()?.get('grp-anim')?.position).toEqual([
+      -3, 0.1, 0,
+    ]);
+    engine.exitEditGroup();
+    expect(engine.getMotionPreviewOverrides()).toBeNull();
+  });
 });

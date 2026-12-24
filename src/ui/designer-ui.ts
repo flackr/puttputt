@@ -33,6 +33,7 @@ import { getGroupableIdFromSelection } from '../designer/grouping.ts';
 import {
   findMotionOwnerInHole,
   MOTION_EASING_OPTIONS,
+  shouldFreezeMotionOwnerAtBase,
 } from '../designer/motion-tools.ts';
 import { computeMotionCycleDuration } from '../physics/motion-path.ts';
 import type {
@@ -577,10 +578,13 @@ function renderMotionCard(
   }
 
   const cycleSec = computeMotionCycleDuration(motion);
+  const frozenAtStart = shouldFreezeMotionOwnerAtBase(hole, owner.id, sel);
   const activeNodeIdx =
     sel.kind === 'motion_node' && sel.id === owner.id
       ? (sel.subIndex ?? -1)
-      : -1;
+      : frozenAtStart
+        ? 0
+        : -1;
   const kfs = motion.keyframes;
   const totalNodes = 1 + kfs.length;
 

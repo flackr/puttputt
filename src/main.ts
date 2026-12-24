@@ -2610,6 +2610,7 @@ async function boot(): Promise<void> {
             designerEngine.toggleMultiSelect(picked.selection);
             return;
           }
+          const overridesBefore = designerEngine.getMotionPreviewOverrides();
           if (
             curSnap.multiSelection.length <= 1 ||
             !curSnap.multiSelection.some((m) => m.id === picked.selection.id)
@@ -2617,6 +2618,22 @@ async function boot(): Promise<void> {
             designerEngine.setSelection(picked.selection, true);
           } else {
             designerEngine.setPrimaryInMultiSelection(picked.selection);
+          }
+          const overridesAfter = designerEngine.getMotionPreviewOverrides();
+          // If clicking a moving vertex/sub-handle just snapped its animated object from
+          // live motion to Keyframe #1, stop after selecting & freezing so the vertex does
+          // not jump on the initial pointermove; dragging it immediately afterward works 1:1.
+          let justFrozeAnimatedOwner = false;
+          if (overridesAfter && picked.selection.kind !== 'motion_node') {
+            for (const ownerId of overridesAfter.keys()) {
+              if (!overridesBefore?.has(ownerId)) {
+                justFrozeAnimatedOwner = true;
+                break;
+              }
+            }
+          }
+          if (justFrozeAnimatedOwner) {
+            return;
           }
           designerEngine.beginDragUndo();
           designerDragActive = true;

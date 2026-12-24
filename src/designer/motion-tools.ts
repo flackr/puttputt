@@ -9,6 +9,11 @@ import {
   hasActiveMotionPath,
   type EvaluatedMotionPose,
 } from '../physics/motion-path.ts';
+import type { DesignerSelection } from './editor-state.ts';
+import {
+  collectGroupDescendantIds,
+  getGroupableIdFromSelection,
+} from './grouping.ts';
 
 export interface MotionOwnerHandle {
   id: string;
@@ -278,6 +283,111 @@ export function getEntityHandlePosition(
     if (centroid) return centroid;
   }
   return basePos;
+}
+
+/**
+ * Collects all entity & group IDs animated together under `ownerId`
+ * (the owner itself, any nested group descendants, and any recursively anchored children).
+ */
+export function collectMotionAssemblyMemberIds(
+  hole: HoleDefinition,
+  ownerId: string
+): Set<string> {
+  const anchorMap = new Map<string, string>();
+  for (const s of hole.solids ?? []) if (s.anchorId) anchorMap.set(s.id, s.anchorId);
+  for (const p of hole.pieces) if (p.anchorId) anchorMap.set(p.id, p.anchorId);
+  for (const sp of hole.splines) if (sp.anchorId) anchorMap.set(sp.id, sp.anchorId);
+  for (const poly of hole.polygons) if (poly.anchorId) anchorMap.set(poly.id, poly.anchorId);
+  for (const obs of hole.obstacles) if (obs.anchorId) anchorMap.set(obs.id, obs.anchorId);
+  for (const pr of hole.props) if (pr.anchorId) anchorMap.set(pr.id, pr.anchorId);
+  for (const bm of hole.bumpers ?? []) if (bm.anchorId) anchorMap.set(bm.id, bm.anchorId);
+  for (const g of hole.groups ?? []) if (g.anchorId) anchorMap.set(g.id, g.anchorId);
+  if (hole.tee.anchorId) anchorMap.set('tee', hole.tee.anchorId);
+  for (const c of hole.cups) if (c.anchorId) anchorMap.set(c.id, c.anchorId);
+
+  const members = new Set<string>([ownerId]);
+  let grew = true;
+  while (grew) {
+    grew = false;
+    for (const id of Array.from(members)) {
+      const desc = collectGroupDescendantIds(hole, id);
+      for (const e of desc.entityIds) {
+        if (!members.has(e)) {
+          members.add(e);
+          grew = true;
+        }
+      }
+      for (const cg of desc.childGroupIds) {
+        if (!members.has(cg)) {
+          members.add(cg);
+          grew = true;
+        }
+      }
+    }
+    for (const [childId, parentId] of anchorMap) {
+      if (members.has(parentId) && !members.has(childId)) {
+        members.add(childId);
+        grew = true;
+      }
+    }
+  }
+  return members;
+}
+
+/**
+ * Returns true when the active Designer selection (or open group edit context) is
+ * editing a vertex/sub-handle of `ownerId` or a descendant inside `ownerId`'s animated
+ * assembly — in which case `ownerId` should freeze cleanly at Keyframe #1 (`basePose`).
+ */
+export function shouldFreezeMotionOwnerAtBase(
+  hole: HoleDefinition,
+  ownerId: string,
+  selection: DesignerSelection | null,
+  activeEditGroupId?: string | null
+): boolean {
+  const members = collectMotionAssemblyMemberIds(hole, ownerId);
+  if (activeEditGroupId && members.has(activeEditGroupId)) {
+    return true;
+  }
+  if (!selection || selection.kind === 'motion_node') {
+    return false;
+  }
+
+  let targetId: string | null = null;
+  if (
+    selection.kind === 'wall_opening' ||
+    selection.kind === 'wall_opening_a' ||
+    selection.kind === 'wall_opening_b'
+  ) {
+    const op = hole.wallOpenings?.find((w) => w.id === selection.id);
+    targetId = op?.ownerId ?? selection.id;
+  } else if (selection.kind === 'tee') {
+    targetId = 'tee';
+  } else if (selection.kind === 'cup' || selection.kind === 'elevation') {
+    targetId = selection.id;
+  } else {
+    targetId = getGroupableIdFromSelection(selection);
+  }
+
+  if (!targetId || !members.has(targetId)) {
+    return false;
+  }
+
+  if (targetId === ownerId) {
+    return (
+      selection.kind === 'polygon_vertex' ||
+      selection.kind === 'polygon_curve' ||
+      selection.kind === 'elevation' ||
+      selection.kind === 'spline_point' ||
+      selection.kind === 'bumper_point' ||
+      selection.kind === 'obstacle_point' ||
+      selection.kind === 'wall_opening_a' ||
+      selection.kind === 'wall_opening_b'
+    );
+  }
+
+  // Any child/descendant entity or child vertex inside this animated assembly freezes the owner at Keyframe #1!
+  return true;
 }
 
 export const MOTION_EASING_OPTIONS: ReadonlyArray<{

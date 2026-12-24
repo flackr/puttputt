@@ -80,6 +80,8 @@ export interface BallState {
   inWater: boolean;
   /** Accumulated rest/stalled time in water before triggering water OOB */
   waterRestTimer: number;
+  /** Accumulated continuous time floating/drifting in water before automatic water OOB */
+  waterDriftTimer: number;
   /** Brief cooldown preventing duplicate splash events on the same water contact */
   splashCooldown: number;
   /** Cumulative active boost duration (sec) used during the current shot; fades to 0% so balls always settle */
@@ -138,6 +140,7 @@ export interface BallSnapshot {
   stuckTimer: number;
   inWater: boolean;
   waterRestTimer: number;
+  waterDriftTimer: number;
   splashCooldown: number;
   boostTimeUsed: number;
   strikeCooldown: number;
@@ -356,6 +359,7 @@ export class PhysicsWorld {
         stuckTimer: b.stuckTimer,
         inWater: b.inWater,
         waterRestTimer: b.waterRestTimer,
+        waterDriftTimer: b.waterDriftTimer,
         splashCooldown: b.splashCooldown,
         boostTimeUsed: b.boostTimeUsed,
         strikeCooldown: b.strikeCooldown,
@@ -413,6 +417,7 @@ export class PhysicsWorld {
       b.stuckTimer = sb.stuckTimer;
       b.inWater = sb.inWater;
       b.waterRestTimer = sb.waterRestTimer;
+      b.waterDriftTimer = sb.waterDriftTimer;
       b.splashCooldown = sb.splashCooldown;
       b.boostTimeUsed = sb.boostTimeUsed;
       b.strikeCooldown = sb.strikeCooldown;
@@ -460,6 +465,7 @@ export class PhysicsWorld {
       stuckTimer: 0,
       inWater: false,
       waterRestTimer: 0,
+      waterDriftTimer: 0,
       splashCooldown: 0,
       boostTimeUsed: 0,
       strikeCooldown: 0,
@@ -505,6 +511,7 @@ export class PhysicsWorld {
     ball.stuckTimer = 0;
     ball.inWater = false;
     ball.waterRestTimer = 0;
+    ball.waterDriftTimer = 0;
     ball.splashCooldown = 0;
     ball.boostTimeUsed = 0;
     ball.strikeCooldown = 0.2;
@@ -549,6 +556,7 @@ export class PhysicsWorld {
     ball.stuckTimer = 0;
     ball.inWater = false;
     ball.waterRestTimer = 0;
+    ball.waterDriftTimer = 0;
     ball.splashCooldown = 0;
     ball.boostTimeUsed = 0;
     ball.strikeCooldown = 0.25;
@@ -607,6 +615,9 @@ export class PhysicsWorld {
     ball.stuckAnchorPos[1] = params.position[1];
     ball.stuckAnchorPos[2] = params.position[2];
     ball.stuckTimer = 0;
+    ball.inWater = false;
+    ball.waterRestTimer = 0;
+    ball.waterDriftTimer = 0;
     ball.boostTimeUsed = 0;
     ball.strikeCooldown = 0.28;
     ball.rimSoundCooldown = 0;
@@ -681,6 +692,9 @@ export class PhysicsWorld {
     ball.stuckAnchorPos[1] = position[1];
     ball.stuckAnchorPos[2] = position[2];
     ball.stuckTimer = 0;
+    ball.inWater = false;
+    ball.waterRestTimer = 0;
+    ball.waterDriftTimer = 0;
     ball.boostTimeUsed = 0;
     ball.strikeCooldown = 0;
     ball.rimSoundCooldown = 0;
@@ -863,6 +877,7 @@ export class PhysicsWorld {
     ball.stuckTimer = 0;
     ball.inWater = false;
     ball.waterRestTimer = 0;
+    ball.waterDriftTimer = 0;
     ball.splashCooldown = 0;
     ball.boostTimeUsed = 0;
     ball.rimSoundCooldown = 0;
@@ -904,6 +919,7 @@ export class PhysicsWorld {
     ball.stuckTimer = 0;
     ball.inWater = false;
     ball.waterRestTimer = 0;
+    ball.waterDriftTimer = 0;
     ball.splashCooldown = 0;
     ball.boostTimeUsed = 0;
     ball.rimSoundCooldown = 0;
@@ -1113,6 +1129,8 @@ export class PhysicsWorld {
           ball.velocity[1] -= relVn * ny;
           ball.velocity[2] -= relVn * nz;
           if (!wasInWater) {
+            ball.waterRestTimer = 0;
+            ball.waterDriftTimer = 0;
             const entrySpeed = detHypot3(
               ball.velocity[0],
               ball.velocity[1],
@@ -1608,6 +1626,7 @@ export class PhysicsWorld {
     ball.stuckTimer = 0;
     ball.inWater = false;
     ball.waterRestTimer = 0;
+    ball.waterDriftTimer = 0;
     ball.splashCooldown = 0;
     ball.boostTimeUsed = 0;
     ball.strokes++;
@@ -1937,6 +1956,7 @@ export class PhysicsWorld {
         } else {
           ball.inWater = true;
           ball.waterRestTimer = 0;
+          ball.waterDriftTimer = 0;
           if (ball.splashCooldown <= 0) {
             ball.splashCooldown = 0.12;
             const entrySpd = detHypot3(
@@ -1984,6 +2004,15 @@ export class PhysicsWorld {
         );
         const pushedByRiver = flowSpeed > 0.15 && actualSpeed > 0.08;
 
+        // Cap continuous water immersion (including flowing rivers) so a ball
+        // swept downstream resets cleanly after 3 seconds instead of floating
+        // all the way off the edge of the map.
+        ball.waterDriftTimer += dt;
+        if (ball.waterDriftTimer >= 3.0) {
+          this.resetBallOob(ball, 'water');
+          return;
+        }
+
         if (pushedByRiver) {
           ball.waterRestTimer = 0;
           ball.sleepTimer = 0;
@@ -2001,6 +2030,7 @@ export class PhysicsWorld {
       // Exited water cleanly onto solid ground (e.g. carried by river onto a green, or skimmed across)
       ball.inWater = false;
       ball.waterRestTimer = 0;
+      ball.waterDriftTimer = 0;
     }
 
     // 5. Rolling friction & sleep detection when grounded

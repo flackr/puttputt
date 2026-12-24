@@ -582,10 +582,18 @@ describe('Ponds, Frozen Ponds, Rivers, Waterfalls & Rock Walls', () => {
     for (let i = 0; i < 480; i++) {
       riverWorld.step(1 / 240);
     }
-    // Carried downstream ~4 m by the -2.2 m/s river current with zero OOB!
+    // Carried downstream ~4 m by the -2.2 m/s river current without immediate OOB
     expect(riverEvents.some((e) => e.type === 'oob')).toBe(false);
     expect(riverBall.position[2]).toBeLessThan(-0.5);
     expect(riverBall.velocity[2]).toBeLessThan(-1.8);
+
+    // Continuing to drift in moving water past 3 seconds triggers automatic water OOB reset
+    for (let i = 0; i < 360; i++) {
+      riverWorld.step(1 / 240);
+    }
+    expect(
+      riverEvents.some((e) => e.type === 'oob' && e.reason === 'water')
+    ).toBe(true);
   });
 
   it('supports placing and editing ponds, frozen ponds, rivers, and rock-wall borders in CourseDesignerEngine', () => {

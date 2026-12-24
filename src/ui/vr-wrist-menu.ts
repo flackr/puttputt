@@ -656,14 +656,185 @@ export class VrWristMenu {
           },
         }
       );
+    } else if (state.replay.active && state.replay.kind === 'match') {
+      const r = state.replay;
+      const curHolePos = r.holeNumbers.indexOf(r.holeIndex);
+      list.push(
+        {
+          id: 'm-rep-prev',
+          label: '⏮ Shot',
+          x: 26,
+          y: 304,
+          w: 132,
+          h: 72,
+          accent: '#38bdf8',
+          disabled: r.shotIndex <= 0,
+          onClick: () => {
+            h.stepReplayShot?.(-1);
+          },
+        },
+        {
+          id: 'm-rep-play',
+          label: r.finished ? '↻' : r.paused ? '▶' : '⏸',
+          x: 168,
+          y: 304,
+          w: 94,
+          h: 72,
+          accent: '#22c55e',
+          onClick: () => {
+            if (r.finished) {
+              h.restartMatchReplay?.();
+            } else {
+              h.toggleReplayPause?.();
+            }
+          },
+        },
+        {
+          id: 'm-rep-next',
+          label: 'Shot ⏭',
+          x: 272,
+          y: 304,
+          w: 132,
+          h: 72,
+          accent: '#38bdf8',
+          disabled: r.shotIndex >= r.totalShots - 1,
+          onClick: () => {
+            h.stepReplayShot?.(1);
+          },
+        },
+        {
+          id: 'm-rep-speed',
+          label: `⏩ ${r.playbackSpeed}×`,
+          x: 414,
+          y: 304,
+          w: 122,
+          h: 72,
+          accent: '#a855f7',
+          onClick: () => {
+            h.cycleReplaySpeed?.();
+          },
+        },
+        {
+          id: 'm-rep-prev-hole',
+          label: '◀ H',
+          x: 546,
+          y: 304,
+          w: 94,
+          h: 72,
+          accent: '#f59e0b',
+          disabled: curHolePos <= 0,
+          onClick: () => {
+            if (curHolePos > 0) {
+              h.stepReplayHole?.(-1);
+            }
+          },
+        },
+        {
+          id: 'm-rep-next-hole',
+          label: 'H ▶',
+          x: 648,
+          y: 304,
+          w: 94,
+          h: 72,
+          accent: '#f59e0b',
+          disabled:
+            curHolePos < 0 || curHolePos >= r.holeNumbers.length - 1,
+          onClick: () => {
+            if (curHolePos >= 0 && curHolePos < r.holeNumbers.length - 1) {
+              h.stepReplayHole?.(1);
+            }
+          },
+        }
+      );
+    } else if (state.replay.active) {
+      const watchSuffix =
+        state.replay.watchingCount > 0
+          ? ` (👁 ${state.replay.watchingCount} watching)`
+          : '';
+      list.push({
+        id: 'm-skip-replay',
+        label: `⏭ Skip Shot Replay${watchSuffix}`,
+        x: 26,
+        y: 304,
+        w: 716,
+        h: 72,
+        accent: '#38bdf8',
+        onClick: () => {
+          this.menuOpen = false;
+          h.skipReplay?.();
+        },
+      });
+    } else if (state.replay.pendingSharedReplay) {
+      const pending = state.replay.pendingSharedReplay;
+      const shortAlias = pending.requestedByAlias.slice(0, 12);
+      list.push(
+        {
+          id: 'm-watch-pending-replay',
+          label: `🎬 Watch ${shortAlias}'s Replay`,
+          x: 26,
+          y: 304,
+          w: 520,
+          h: 72,
+          accent: '#38bdf8',
+          onClick: () => {
+            this.menuOpen = false;
+            h.watchPendingSharedReplay?.();
+          },
+        },
+        {
+          id: 'm-dismiss-pending-replay',
+          label: '✕ Dismiss',
+          x: 558,
+          y: 304,
+          w: 184,
+          h: 72,
+          accent: '#64748b',
+          onClick: () => {
+            h.dismissPendingSharedReplay?.();
+          },
+        }
+      );
+    } else if (m.phase === 'hole_summary' || m.phase === 'course_complete') {
+      list.push(
+        {
+          id: 'm-replay-shot',
+          label: '🎬 Replay Shot',
+          x: 26,
+          y: 304,
+          w: 348,
+          h: 72,
+          accent: '#38bdf8',
+          disabled: !state.replay.canReplayLastShot,
+          onClick: () => {
+            if (!state.replay.canReplayLastShot) return;
+            h.replayLastShot?.();
+            this.menuOpen = false;
+          },
+        },
+        {
+          id: 'm-save-replay',
+          label: '💾 Save Replay',
+          x: 394,
+          y: 304,
+          w: 348,
+          h: 72,
+          accent: '#a855f7',
+          disabled: !state.replay.canSaveReplay,
+          onClick: () => {
+            if (!state.replay.canSaveReplay) return;
+            h.saveMatchReplay?.();
+            this.menuOpen = false;
+          },
+        }
+      );
     } else if (canSwitchHole) {
       list.push(
         {
           id: 'm-reset-safe',
-          label: '↺ Reset Ball (+1)',
+          label: '↺ Reset (+1)',
           x: 26,
           y: 304,
-          w: 280,
+          w: 170,
           h: 72,
           accent: '#f97316',
           disabled: !canResetBall,
@@ -674,11 +845,26 @@ export class VrWristMenu {
           },
         },
         {
-          id: 'm-prev-hole',
-          label: '◀ Prev Hole',
-          x: 322,
+          id: 'm-replay-shot',
+          label: '🎬 Replay',
+          x: 208,
           y: 304,
-          w: 202,
+          w: 170,
+          h: 72,
+          accent: '#38bdf8',
+          disabled: !state.replay.canReplayLastShot,
+          onClick: () => {
+            if (!state.replay.canReplayLastShot) return;
+            h.replayLastShot?.();
+            this.menuOpen = false;
+          },
+        },
+        {
+          id: 'm-prev-hole',
+          label: '◀ Hole',
+          x: 390,
+          y: 304,
+          w: 170,
           h: 72,
           accent: '#38bdf8',
           disabled: m.holeIndex <= 0,
@@ -691,10 +877,10 @@ export class VrWristMenu {
         },
         {
           id: 'm-next-hole',
-          label: 'Next Hole ▶',
-          x: 540,
+          label: 'Hole ▶',
+          x: 572,
           y: 304,
-          w: 202,
+          w: 170,
           h: 72,
           accent: '#38bdf8',
           disabled: m.holeIndex >= m.holeCount - 1,
@@ -706,22 +892,39 @@ export class VrWristMenu {
           },
         }
       );
-    } else {
-      list.push({
-        id: 'm-reset-safe',
-        label: '↺ Reset to Previous Lie (+1)',
-        x: 26,
-        y: 304,
-        w: 716,
-        h: 72,
-        accent: '#f97316',
-        disabled: !canResetBall,
-        onClick: () => {
-          if (!canResetBall) return;
-          h.resetBallToLastSafe?.();
-          this.menuOpen = false;
+    } else if (m.phase === 'playing') {
+      list.push(
+        {
+          id: 'm-reset-safe',
+          label: '↺ Reset Lie (+1)',
+          x: 26,
+          y: 304,
+          w: 348,
+          h: 72,
+          accent: '#f97316',
+          disabled: !canResetBall,
+          onClick: () => {
+            if (!canResetBall) return;
+            h.resetBallToLastSafe?.();
+            this.menuOpen = false;
+          },
         },
-      });
+        {
+          id: 'm-replay-shot',
+          label: '🎬 Replay Shot',
+          x: 394,
+          y: 304,
+          w: 348,
+          h: 72,
+          accent: '#38bdf8',
+          disabled: !state.replay.canReplayLastShot,
+          onClick: () => {
+            if (!state.replay.canReplayLastShot) return;
+            h.replayLastShot?.();
+            this.menuOpen = false;
+          },
+        }
+      );
     }
 
     // Bottom navigation & Exit VR row
@@ -729,28 +932,34 @@ export class VrWristMenu {
       {
         id: 'm-board',
         label:
-          m.phase === 'hole_summary'
-            ? '▶ Next Hole'
-            : m.phase === 'course_complete'
-              ? '↻ Play Again'
-              : m.phase === 'playing'
-                ? willLeaveRoom
-                  ? '🚪 Leave'
-                  : '🏠 Clubhouse'
-                : '📋 Go to Board',
+          state.replay.active && state.replay.kind === 'match'
+            ? '✕ Exit Replay'
+            : m.phase === 'hole_summary'
+              ? '▶ Next Hole'
+              : m.phase === 'course_complete'
+                ? '↻ Play Again'
+                : m.phase === 'playing'
+                  ? willLeaveRoom
+                    ? '🚪 Leave'
+                    : '🏠 Clubhouse'
+                  : '📋 Go to Board',
         x: 26,
         y: 396,
         w: 348,
         h: 76,
         accent:
-          m.phase === 'hole_summary' || m.phase === 'course_complete'
-            ? '#22c55e'
-            : m.phase === 'playing' && willLeaveRoom
-              ? '#f97316'
-              : '#6366f1',
+          state.replay.active && state.replay.kind === 'match'
+            ? '#f97316'
+            : m.phase === 'hole_summary' || m.phase === 'course_complete'
+              ? '#22c55e'
+              : m.phase === 'playing' && willLeaveRoom
+                ? '#f97316'
+                : '#6366f1',
         onClick: () => {
           this.menuOpen = false;
-          if (m.phase === 'hole_summary') {
+          if (state.replay.active && state.replay.kind === 'match') {
+            h.exitMatchReplay?.();
+          } else if (m.phase === 'hole_summary') {
             void h.advanceNextHole?.();
           } else if (m.phase === 'course_complete') {
             void h.playAgain?.();
@@ -1470,6 +1679,17 @@ export class VrWristMenu {
       state.voice.muted ? '1' : '0',
       state.voice.spatialMode,
       state.settings.rotateWithMovingPlatform ? '1' : '0',
+      state.replay.active ? '1' : '0',
+      state.replay.kind,
+      state.replay.paused ? '1' : '0',
+      state.replay.finished ? '1' : '0',
+      state.replay.playbackSpeed,
+      state.replay.holeIndex,
+      state.replay.shotIndex,
+      state.replay.watchingCount,
+      state.replay.canReplayLastShot ? '1' : '0',
+      state.replay.canSaveReplay ? '1' : '0',
+      state.replay.pendingSharedReplay?.replayId ?? '',
       remotePlayers
         .map((p) => `${p.clientId}:${Math.round(p.volume * 100)}:${p.muted ? 1 : 0}:${p.speaking ? 1 : 0}`)
         .join(','),
@@ -1733,6 +1953,9 @@ export class VrWristMenu {
       state.putting.strokes,
       state.settings.handedness,
       state.settings.gripToPutt ? '1' : '0',
+      state.replay.active ? '1' : '0',
+      state.replay.kind,
+      state.replay.watchingCount,
       rowsSig,
     ].join('|');
     if (sig === this.lastWristSignature) return;
@@ -1764,8 +1987,28 @@ export class VrWristMenu {
         : `${m.holeName.slice(0, 26)}  •  Strokes: ${state.putting.strokes}/${m.strokeCap}`;
     ctx.fillText(sub, 22, 52);
 
-    // Turn status badge
-    if (m.phase === 'playing' && m.mode === 'turn_based' && m.isMultiplayer) {
+    // Replay or Turn status badge
+    const showShotReplayBadge =
+      state.replay.active && state.replay.kind === 'shot';
+    const showTurnBadge =
+      !showShotReplayBadge &&
+      m.phase === 'playing' &&
+      m.mode === 'turn_based' &&
+      m.isMultiplayer;
+    if (showShotReplayBadge) {
+      const watchText =
+        state.replay.watchingCount > 0
+          ? `🎬 REPLAY  •  👁 ${state.replay.watchingCount} watching`
+          : '🎬 SHOT REPLAY';
+      drawRoundRect(ctx, 22, 86, WRIST_CANVAS_W - 44, 38, 10);
+      ctx.fillStyle = 'rgba(56, 189, 248, 0.28)';
+      ctx.fill();
+      ctx.fillStyle = '#e0f2fe';
+      ctx.font = 'bold 20px system-ui, sans-serif';
+      ctx.textAlign = 'center';
+      ctx.textBaseline = 'middle';
+      ctx.fillText(watchText, WRIST_CANVAS_W * 0.5, 105);
+    } else if (showTurnBadge) {
       const turnText = m.isLocalTurn
         ? '⛳ YOUR TURN'
         : `👀 ${(m.activeTurnAlias ?? 'Player').slice(0, 14)}`;
@@ -1782,10 +2025,7 @@ export class VrWristMenu {
     }
 
     // Mini Live Scorecard Table
-    const tableTop =
-      m.phase === 'playing' && m.mode === 'turn_based' && m.isMultiplayer
-        ? 138
-        : 94;
+    const tableTop = showShotReplayBadge || showTurnBadge ? 138 : 94;
     ctx.fillStyle = 'rgba(255, 255, 255, 0.08)';
     ctx.fillRect(18, tableTop, WRIST_CANVAS_W - 36, 30);
     ctx.fillStyle = '#94a3b8';

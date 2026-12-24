@@ -1396,7 +1396,8 @@ export class CameraRigController {
     overviewMode: boolean,
     followBall = true,
     anchorPos?: Vec3Tuple,
-    stayAtAnchor = false
+    stayAtAnchor = false,
+    immediate = false
   ): void {
     if (this.renderer.xr.isPresenting) return;
 
@@ -1439,7 +1440,7 @@ export class CameraRigController {
       );
       this.desiredLookAt.copy(this.spectateTarget);
 
-      const camDamp = 1 - Math.exp(-12 * dt);
+      const camDamp = immediate ? 1 : 1 - Math.exp(-12 * dt);
       this.camera.position.lerp(this.desiredCamPos, camDamp);
       this.currentLookAt.lerp(this.desiredLookAt, camDamp);
       this.camera.lookAt(this.currentLookAt);
@@ -1515,7 +1516,7 @@ export class CameraRigController {
       );
     }
 
-    const damp = 1 - Math.exp(-5.5 * dt);
+    const damp = immediate ? 1 : 1 - Math.exp(-5.5 * dt);
     this.camera.position.lerp(this.desiredCamPos, damp);
     this.currentLookAt.lerp(this.desiredLookAt, damp);
     this.camera.lookAt(this.currentLookAt);

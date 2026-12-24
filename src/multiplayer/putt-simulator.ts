@@ -26,6 +26,8 @@ export interface SimulatedBallSnapshot {
   moving: boolean;
   sunk: boolean;
   offCourse: boolean;
+  ridingOwnerId?: string | null;
+  ridingLocalPos?: Vec3Tuple;
 }
 
 interface SimultaneousRemoteSim {
@@ -503,8 +505,11 @@ export class MultiplayerPuttSimulator {
     velocity: Vec3Tuple,
     moving: boolean,
     sunk: boolean,
-    offCourse = false
+    offCourse = false,
+    ridingOwnerId?: string | null,
+    ridingLocalPos?: Vec3Tuple
   ): void {
+    const hasRiding = Boolean(!moving && !sunk && ridingOwnerId && ridingLocalPos);
     let snap = this.snapshots.get(clientId);
     if (!snap) {
       snap = {
@@ -516,6 +521,16 @@ export class MultiplayerPuttSimulator {
         moving,
         sunk,
         offCourse,
+        ...(hasRiding
+          ? {
+              ridingOwnerId,
+              ridingLocalPos: [
+                ridingLocalPos![0],
+                ridingLocalPos![1],
+                ridingLocalPos![2],
+              ] as Vec3Tuple,
+            }
+          : {}),
       };
       this.snapshots.set(clientId, snap);
     } else {
@@ -530,6 +545,23 @@ export class MultiplayerPuttSimulator {
       snap.moving = moving;
       snap.sunk = sunk;
       snap.offCourse = offCourse;
+      if (hasRiding) {
+        snap.ridingOwnerId = ridingOwnerId;
+        if (snap.ridingLocalPos) {
+          snap.ridingLocalPos[0] = ridingLocalPos![0];
+          snap.ridingLocalPos[1] = ridingLocalPos![1];
+          snap.ridingLocalPos[2] = ridingLocalPos![2];
+        } else {
+          snap.ridingLocalPos = [
+            ridingLocalPos![0],
+            ridingLocalPos![1],
+            ridingLocalPos![2],
+          ];
+        }
+      } else {
+        snap.ridingOwnerId = null;
+        snap.ridingLocalPos = undefined;
+      }
     }
   }
 
@@ -629,18 +661,28 @@ export class MultiplayerPuttSimulator {
         this.mainPhysics.setBallRestingState(
           physicsBallId,
           other.position,
-          other.sunk
+          other.sunk,
+          undefined,
+          other.ridingOwnerId && other.ridingLocalPos
+            ? { ownerId: other.ridingOwnerId, localPos: other.ridingLocalPos }
+            : null
         );
+        const placedOther = this.mainPhysics.getBall(physicsBallId);
         this.turnPlaybackBallIds.add(physicsBallId);
         if (physicsBallId !== this.localBallId) {
           this.turnPlaybackRemoteIds.push(physicsBallId);
           this.upsertSnapshot(
             other.clientId,
             ev.strokeId,
-            other.position,
+            placedOther ? placedOther.position : other.position,
             [0, 0, 0],
             false,
-            other.sunk
+            other.sunk,
+            false,
+            placedOther?.ridingOwnerId ?? other.ridingOwnerId,
+            placedOther?.ridingOwnerId
+              ? placedOther.ridingLocalPos
+              : other.ridingLocalPos
           );
         }
       }
@@ -708,7 +750,9 @@ export class MultiplayerPuttSimulator {
           [0, 0, 0],
           false,
           b.sunk,
-          b.oobOffCourse
+          b.oobOffCourse,
+          b.ridingOwnerId,
+          b.ridingOwnerId ? b.ridingLocalPos : undefined
         );
       }
     }
@@ -877,7 +921,10 @@ export class MultiplayerPuttSimulator {
         ball.position,
         ball.velocity,
         sim.active && !ball.atRest && !ball.sunk,
-        ball.sunk
+        ball.sunk,
+        ball.oobOffCourse,
+        ball.ridingOwnerId,
+        ball.ridingOwnerId ? ball.ridingLocalPos : undefined
       );
     }
   }
@@ -1010,7 +1057,9 @@ export class MultiplayerPuttSimulator {
         moving ? b.velocity : [0, 0, 0],
         moving,
         b.sunk,
-        b.oobOffCourse
+        b.oobOffCourse,
+        b.ridingOwnerId,
+        b.ridingOwnerId ? b.ridingLocalPos : undefined
       );
     }
   }
@@ -1279,7 +1328,9 @@ export class MultiplayerPuttSimulator {
             b.velocity,
             moving,
             b.sunk,
-            b.oobOffCourse
+            b.oobOffCourse,
+            b.ridingOwnerId,
+            b.ridingOwnerId ? b.ridingLocalPos : undefined
           );
         }
       }
@@ -1355,6 +1406,7 @@ export class MultiplayerPuttSimulator {
             sim.world.setDynamicTriangles(
               this.obstacleSampler.dynamicTriangles
             );
+            sim.world.syncRidingBalls();
           }
           sim.world.step(subDt);
           sim.clockSec += subDt;
@@ -1398,7 +1450,10 @@ export class MultiplayerPuttSimulator {
           ball.position,
           stillMoving ? ball.velocity : [0, 0, 0],
           stillMoving,
-          ball.sunk
+          ball.sunk,
+          ball.oobOffCourse,
+          ball.ridingOwnerId,
+          ball.ridingOwnerId ? ball.ridingLocalPos : undefined
         );
       }
     }

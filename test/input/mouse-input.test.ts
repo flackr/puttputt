@@ -109,7 +109,7 @@ function createMockMouseEnv(options?: { deferLock?: boolean }) {
 }
 
 describe('MouseSwingInput pointer lock & click-or-drag putting', () => {
-  test('click without dragging locks pointer, keeps putter armed after mouseup, and exits pointer lock on ball strike', () => {
+  test('click without dragging locks pointer, keeps putter armed after mouseup, and keeps pointer locked after strike until follow-through slows down', () => {
     const env = createMockMouseEnv();
     const input = new MouseSwingInput(env.canvas, env.host);
     input.setEnabled(true);
@@ -153,9 +153,30 @@ describe('MouseSwingInput pointer lock & click-or-drag putting', () => {
     expect(putter.active).toBe(true);
     expect(putter.position[2]).toBeGreaterThan(0.1);
 
-    // Hitting the ball disarms and releases pointer lock
+    // Hitting the ball disarms immediately, but keeps pointer locked while mouse still moves fast
     input.notifyBallStruck();
     expect(input.isArmed()).toBe(false);
+    expect(env.lockEl).toBe(env.canvas);
+    expect(env.exitCount).toBe(0);
+
+    // Continued fast follow-through keeps pointer locked so OS cursor doesn't creep upward
+    for (let i = 0; i < 6; i++) {
+      env.winBus.dispatch('pointermove', {
+        pointerType: 'mouse',
+        clientX: 402,
+        clientY: 301,
+        movementX: 0,
+        movementY: -18, // ~1080 px/s at 60 Hz
+      });
+      input.update(putter, [0, 0, 0], false, 0, DEFAULT_SETTINGS, 1 / 60);
+    }
+    expect(env.lockEl).toBe(env.canvas);
+    expect(env.exitCount).toBe(0);
+
+    // Once mouse slows down / stops for ~100ms, pointer lock cleanly releases
+    for (let i = 0; i < 8; i++) {
+      input.update(putter, [0, 0, 0], false, 0, DEFAULT_SETTINGS, 1 / 60);
+    }
     expect(env.lockEl).toBeNull();
     expect(env.exitCount).toBe(1);
 
@@ -240,6 +261,46 @@ describe('MouseSwingInput pointer lock & click-or-drag putting', () => {
     input.dispose();
   });
 
+  test('drag-to-putt strike keeps pointer locked until mouse button is released', () => {
+    const env = createMockMouseEnv();
+    const input = new MouseSwingInput(env.canvas, env.host);
+    input.setEnabled(true);
+
+    env.canvas.dispatch('pointerdown', {
+      button: 0,
+      pointerType: 'mouse',
+      clientX: 400,
+      clientY: 300,
+    });
+    env.winBus.dispatch('pointermove', {
+      pointerType: 'mouse',
+      clientX: 400,
+      clientY: 340,
+      movementX: 0,
+      movementY: 40,
+    });
+
+    // Ball is struck while mouse button is still held -> disarms but stays locked!
+    input.notifyBallStruck();
+    expect(input.isArmed()).toBe(false);
+    expect(env.lockEl).toBe(env.canvas);
+    expect(env.exitCount).toBe(0);
+
+    // Even after time passes, stays locked while user still holds the mouse button
+    const putter = createDefaultPutterState();
+    for (let i = 0; i < 15; i++) {
+      input.update(putter, [0, 0, 0], false, 0, DEFAULT_SETTINGS, 1 / 60);
+    }
+    expect(env.lockEl).toBe(env.canvas);
+
+    // Releasing LMB exits pointer lock immediately
+    env.winBus.dispatch('pointerup', { button: 0, pointerType: 'mouse' });
+    expect(env.lockEl).toBeNull();
+    expect(env.exitCount).toBe(1);
+
+    input.dispose();
+  });
+
   test('preserves pre-existing Walk Mode pointer lock after strike or cancel while still supporting click-to-putt', () => {
     const env = createMockMouseEnv();
     // Simulate Walk Mode already holding pointer lock before arming!
@@ -282,9 +343,10 @@ describe('MouseSwingInput pointer lock & click-or-drag putting', () => {
     expect(env.requestCount).toBe(1);
     expect(env.lockEl).toBeNull();
 
-    // Fast flick hits ball BEFORE browser fires pointerlockchange
+    // Fast drag-flick hits ball and user releases button BEFORE browser fires pointerlockchange
     input.notifyBallStruck();
     expect(input.isArmed()).toBe(false);
+    env.winBus.dispatch('pointerup', { button: 0, pointerType: 'mouse' });
 
     // Async pointer lock now settles -> MouseSwingInput exits it immediately!
     env.setLock(env.canvas);

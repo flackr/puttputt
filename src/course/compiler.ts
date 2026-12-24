@@ -693,12 +693,6 @@ export class HoleCompileCache {
   }
 }
 
-function isPureDynamicMovingObstacle(obs: ObstacleInstance): boolean {
-  // rotating_windmill, sliding_gate, and rotating_sweeper emit static base/pillar
-  // collider triangles in appendObstacleTriangles; only pendulum_blocker is purely dynamic!
-  return obs.kind === 'pendulum_blocker';
-}
-
 interface XZBox {
   minX: number;
   maxX: number;
@@ -972,6 +966,7 @@ function appendObstacleTriangles(
   obs: ObstacleInstance,
   triangles: PhysicsTriangle[]
 ): void {
+  const obsStartIdx = triangles.length;
   const mat: SurfaceMaterialId = obs.material ?? 'wood_bumper';
   const yawRad = ((obs.yawDeg ?? 0) * Math.PI) / 180;
   const cosY = detCos(yawRad);
@@ -1055,6 +1050,34 @@ function appendObstacleTriangles(
       const t1 = GW(cx + hx, postH, -hz);
       const t2 = GW(cx + hx, postH, hz);
       const t3 = GW(cx - hx, postH, hz);
+      const topStart = triangles.length;
+      pushQuad(triangles, t0, t3, t2, t1, 'wood_bumper', false);
+      for (let i = topStart; i < triangles.length; i++) {
+        triangles[i].nonWalkable = true;
+      }
+      pushQuad(triangles, b0, b1, b2, b3, 'wood_bumper', false);
+      pushQuad(triangles, b0, t0, t1, b1, 'wood_bumper', false);
+      pushQuad(triangles, b1, t1, t2, b2, 'wood_bumper', false);
+      pushQuad(triangles, b2, t2, t3, b3, 'wood_bumper', false);
+      pushQuad(triangles, b3, t3, t0, b0, 'wood_bumper', false);
+    }
+  } else if (obs.kind === 'pendulum_blocker') {
+    // Static wooden support posts flanking the swinging pendulum frame (compiled & rendered
+    // here so balls bounce cleanly off both posts with zero visual/collider drift!)
+    const frameSpan = 1.55;
+    const postH = 1.1; // Meets the underside of the overhead crossbar at y = 1.15 - 0.05
+    const hx = 0.05;
+    const hz = 0.05;
+    for (const sign of [-1, 1]) {
+      const cx = sign * (frameSpan * 0.5);
+      const b0 = W(cx - hx, 0, -hz);
+      const b1 = W(cx + hx, 0, -hz);
+      const b2 = W(cx + hx, 0, hz);
+      const b3 = W(cx - hx, 0, hz);
+      const t0 = W(cx - hx, postH, -hz);
+      const t1 = W(cx + hx, postH, -hz);
+      const t2 = W(cx + hx, postH, hz);
+      const t3 = W(cx - hx, postH, hz);
       const topStart = triangles.length;
       pushQuad(triangles, t0, t3, t2, t1, 'wood_bumper', false);
       for (let i = topStart; i < triangles.length; i++) {
@@ -1304,6 +1327,13 @@ function appendObstacleTriangles(
       pushTri(triangles, innerRing[j], innerRing[i], crown, domeMat, true);
     }
   }
+
+  if (obs.walkable === false) {
+    for (let i = obsStartIdx; i < triangles.length; i++) {
+      triangles[i].nonWalkable = true;
+      triangles[i].walkableBase = false;
+    }
+  }
 }
 
 export function samplePlayableSurfaceHeight(
@@ -1521,7 +1551,8 @@ function emitClipPolyTriangles(
   normal: Vec3Tuple,
   material: SurfaceMaterialId,
   smoothSeam: boolean | undefined,
-  boostDirection: Vec3Tuple | undefined
+  boostDirection: Vec3Tuple | undefined,
+  src?: PhysicsTriangle
 ): number {
   if (poly.length < 3) return 0;
   let added = 0;
@@ -1540,6 +1571,16 @@ function emitClipPolyTriangles(
         normal,
         material,
         smoothSeam,
+        ...(src?.nonWalkable ? { nonWalkable: true } : {}),
+        ...(src?.walkableBase ? { walkableBase: true } : {}),
+        ...(src?.offCourse ? { offCourse: true } : {}),
+        ...(src?.customColor ? { customColor: src.customColor } : {}),
+        ...(src?.customRestitution !== undefined
+          ? { customRestitution: src.customRestitution }
+          : {}),
+        ...(src?.customFriction !== undefined
+          ? { customFriction: src.customFriction }
+          : {}),
       };
       if (boostDirection) {
         tri.boostDirection = boostDirection;
@@ -1713,7 +1754,8 @@ export function imprintConvexRegionsIntoTriangles(
               cand.normal,
               cand.material,
               cand.smoothSeam,
-              cand.boostDirection
+              cand.boostDirection,
+              cand
             );
           }
           remainingInside = inside;
@@ -1726,7 +1768,8 @@ export function imprintConvexRegionsIntoTriangles(
             cand.normal,
             targetMaterial,
             true,
-            boostDirection
+            boostDirection,
+            cand
           );
           if (added > 0) {
             nextExterior.push(...splitExterior);
@@ -1872,6 +1915,19 @@ export function cutCupHoleFromTriangles(
               normal: tri.normal,
               material: tri.material,
               smoothSeam: tri.smoothSeam,
+              ...(tri.boostDirection
+                ? { boostDirection: tri.boostDirection }
+                : {}),
+              ...(tri.nonWalkable ? { nonWalkable: true } : {}),
+              ...(tri.walkableBase ? { walkableBase: true } : {}),
+              ...(tri.offCourse ? { offCourse: true } : {}),
+              ...(tri.customColor ? { customColor: tri.customColor } : {}),
+              ...(tri.customRestitution !== undefined
+                ? { customRestitution: tri.customRestitution }
+                : {}),
+              ...(tri.customFriction !== undefined
+                ? { customFriction: tri.customFriction }
+                : {}),
             });
           }
         }
@@ -1913,8 +1969,10 @@ function getPropColliderMaterial(kind: PropKind): SurfaceMaterialId | null {
 function extractObjectColliderTriangles(
   root: THREE.Object3D,
   material: SurfaceMaterialId,
-  outTriangles: PhysicsTriangle[]
+  outTriangles: PhysicsTriangle[],
+  nonWalkable = false
 ): void {
+  const startIdx = outTriangles.length;
   root.updateMatrixWorld(true);
   const va = new THREE.Vector3();
   const vb = new THREE.Vector3();
@@ -1943,9 +2001,22 @@ function extractObjectColliderTriangles(
       const b: Vec3Tuple = [vb.x, vb.y, vb.z];
       const c: Vec3Tuple = [vc.x, vc.y, vc.z];
       const normal = computeNormal(a, b, c);
-      outTriangles.push({ a, b, c, normal, material });
+      outTriangles.push({
+        a,
+        b,
+        c,
+        normal,
+        material,
+        ...(nonWalkable ? { nonWalkable: true } : {}),
+      });
     }
   });
+  if (nonWalkable) {
+    for (let i = startIdx; i < outTriangles.length; i++) {
+      outTriangles[i].nonWalkable = true;
+      outTriangles[i].walkableBase = false;
+    }
+  }
 }
 
 function buildCupVisual(
@@ -2332,6 +2403,19 @@ function cutTubePortalsFromSkirts(
             normal: [...tri.normal],
             material: tri.material,
             smoothSeam: tri.smoothSeam,
+            ...(tri.boostDirection
+              ? { boostDirection: tri.boostDirection }
+              : {}),
+            ...(tri.nonWalkable ? { nonWalkable: true } : {}),
+            ...(tri.walkableBase ? { walkableBase: true } : {}),
+            ...(tri.offCourse ? { offCourse: true } : {}),
+            ...(tri.customColor ? { customColor: tri.customColor } : {}),
+            ...(tri.customRestitution !== undefined
+              ? { customRestitution: tri.customRestitution }
+              : {}),
+            ...(tri.customFriction !== undefined
+              ? { customFriction: tri.customFriction }
+              : {}),
           });
         }
       }
@@ -2644,7 +2728,12 @@ function buildMotionAssemblies(
       propObjs.push(obj);
       const colliderMat = getPropColliderMaterial(prop.kind);
       if (colliderMat) {
-        extractObjectColliderTriangles(obj, colliderMat, worldSurfTris);
+        extractObjectColliderTriangles(
+          obj,
+          colliderMat,
+          worldSurfTris,
+          prop.walkable === false
+        );
       }
     }
 
@@ -2769,9 +2858,7 @@ export function compileHole(
     waterChanged: true,
   };
 
-  const staticObstacles = hole.obstacles.filter(
-    (o) => !isPureDynamicMovingObstacle(o)
-  );
+  const staticObstacles = hole.obstacles;
   const preObstacleKey = cache
     ? JSON.stringify({
         oobMinY: hole.oobMinY,
@@ -5012,7 +5099,12 @@ export function compileHole(
         } else {
           cacheStats.rebuiltEntities++;
           const extracted: PhysicsTriangle[] = [];
-          extractObjectColliderTriangles(obj, colliderMat, extracted);
+          extractObjectColliderTriangles(
+            obj,
+            colliderMat,
+            extracted,
+            prop.walkable === false
+          );
           cache.propColliders.set(prop.id, {
             sig: propSig,
             triangles: extracted,
@@ -5020,7 +5112,12 @@ export function compileHole(
           propColliderTriangles.push(...extracted);
         }
       } else {
-        extractObjectColliderTriangles(obj, colliderMat, propColliderTriangles);
+        extractObjectColliderTriangles(
+          obj,
+          colliderMat,
+          propColliderTriangles,
+          prop.walkable === false
+        );
       }
     }
 

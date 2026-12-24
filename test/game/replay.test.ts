@@ -1,0 +1,823 @@
+import { describe, expect, it } from '@jest/globals';
+import { compileHole } from '../../src/course/compiler.ts';
+import { createNewCustomCourse } from '../../src/course/storage.ts';
+import {
+  computeReplayShooterPose,
+  countReplayWatchers,
+  isVrLookingAtBall,
+  MatchReplayRecorder,
+  parseReplayFile,
+  REPLAY_FLAT_IDLE_THRESHOLD_MS,
+  REPLAY_POST_STOP_HOLD_SEC,
+  REPLAY_PRE_SHOT_LEAD_SEC,
+  REPLAY_REMOTE_COOLDOWN_MS,
+  REPLAY_VR_BALL_GAZE_TIMEOUT_MS,
+  REPLAY_VR_NEAR_BALL_DIST_M,
+  REPLAY_VR_STILL_THRESHOLD_MS,
+  ReplayPlayer,
+  serializeReplayFile,
+  shouldAutoPlayIncomingShotReplay,
+  type RecordedShot,
+  type ReplayBallState,
+  type ReplayFile,
+  type ShotReplayBroadcast,
+} from '../../src/game/replay.ts';
+import { BALL_RADIUS } from '../../src/physics/constants.ts';
+import { PhysicsWorld } from '../../src/physics/world.ts';
+
+function makeFlatTestHole() {
+  const course = createNewCustomCourse('Replay Test Course', 'Tester');
+  // Add a second hole so we can test multi-hole replay & hole transitions
+  course.holes.push(structuredClone(course.holes[0]));
+  course.holes[1].id = 'hole-2';
+  course.holes[1].name = 'Hole 2';
+  return course;
+}
+
+describe('MatchReplayRecorder, ReplayFile serialization & validation', () => {
+  it('captures pre-shot rolling snapshots ~500 ms before impact and round-trips builtin & custom ReplayFile JSON', () => {
+    const course = makeFlatTestHole();
+    const recorder = new MatchReplayRecorder();
+    recorder.startMatch({
+      courseId: course.id,
+      courseName: course.name,
+      courseSource: 'custom',
+      courseData: course,
+      mode: 'turn_based',
+      scoringMode: 'strokes',
+      ballCollisions: true,
+    });
+    recorder.upsertPlayer({
+      clientId: 'p1',
+      alias: 'Alice',
+      ballColor: '#ef4444',
+      avatarColor: '#38bdf8',
+    });
+    recorder.upsertPlayer({
+      clientId: 'p2',
+      alias: 'Bob',
+      ballColor: '#22c55e',
+      avatarColor: '#f59e0b',
+    });
+
+    // Feed rolling snapshots from t = 8.5s .. 10.0s (with Bob gently rolling during 1s lead-in)
+    for (let i = 0; i <= 30; i++) {
+      const t = 8.5 + i * 0.05;
+      const balls: ReplayBallState[] = [
+        {
+          clientId: 'p1',
+          position: [0, BALL_RADIUS, 2.5],
+          velocity: [0, 0, 0],
+          lastSafePosition: [0, BALL_RADIUS, 2.5],
+          atRest: true,
+          sunk: false,
+          inPlay: true,
+        },
+        {
+          clientId: 'p2',
+          position: [0.3 + i * 0.01, BALL_RADIUS, 1.5],
+          velocity: [0.2, 0, 0],
+          lastSafePosition: [0.3, BALL_RADIUS, 1.5],
+          atRest: false,
+          sunk: false,
+          inPlay: true,
+        },
+      ];
+      recorder.sampleWorldState(0, t, balls);
+    }
+
+    const recorded = recorder.recordShot({
+      id: 'shot-1',
+      holeIndex: 0,
+      shooterClientId: 'p1',
+      hitTimeSec: 10.0,
+      kind: 'putt',
+      position: [0, BALL_RADIUS, 2.5],
+      velocity: [0, 0, -2.5],
+      lastSafePosition: [0, BALL_RADIUS, 2.5],
+      impactSpeed: 2.5,
+      sweetSpot: 1,
+      strokeCount: 1,
+      fallbackPreShotBalls: [],
+    });
+
+    expect(recorded).not.toBeNull();
+    // Should have selected the snapshot ~1000 ms before t = 10.0s -> t = 9.0s (i = 10)!
+    expect(REPLAY_PRE_SHOT_LEAD_SEC).toBe(1.0);
+    expect(recorded!.snapshotTimeSec).toBeCloseTo(10.0 - REPLAY_PRE_SHOT_LEAD_SEC, 2);
+    expect(recorded!.preShotBalls).toHaveLength(2);
+    expect(recorded!.preShotBalls[1].position[0]).toBeCloseTo(0.4, 2);
+    expect(recorded!.preShotBalls[1].velocity[0]).toBeCloseTo(0.2, 4);
+
+    // Export & parse round-trip preserves custom courseData, players, and shots
+    const file = recorder.buildReplayFile();
+    expect(file).not.toBeNull();
+    expect(file!.courseSource).toBe('custom');
+    expect(file!.courseData?.id).toBe(course.id);
+
+    const parsed = parseReplayFile(serializeReplayFile(file!));
+    expect(parsed.ok).toBe(true);
+    if (!parsed.ok) throw new Error(parsed.error);
+    expect(parsed.replay.courseName).toBe(course.name);
+    expect(parsed.replay.players.map((p) => p.alias)).toEqual(['Alice', 'Bob']);
+    expect(parsed.replay.shots).toHaveLength(1);
+    expect(parsed.replay.courseData?.holes).toHaveLength(2);
+
+    // Built-in course replay ALSO embeds courseData so replays stay stable if built-in maps change!
+    const builtinRec = new MatchReplayRecorder();
+    builtinRec.startMatch({
+      courseId: 'coastal-breeze',
+      courseName: 'Coastal Breeze',
+      courseSource: 'builtin',
+      courseData: course,
+      mode: 'simultaneous',
+      scoringMode: 'strokes',
+      ballCollisions: false,
+    });
+    builtinRec.upsertPlayer({
+      clientId: 'solo',
+      alias: 'You',
+      ballColor: '#ffffff',
+      avatarColor: '#38bdf8',
+    });
+    builtinRec.recordShot({
+      id: 'b-1',
+      holeIndex: 0,
+      shooterClientId: 'solo',
+      hitTimeSec: 2.0,
+      kind: 'putt',
+      position: [0, BALL_RADIUS, 2.0],
+      velocity: [0, 0, -1.5],
+      lastSafePosition: [0, BALL_RADIUS, 2.0],
+      impactSpeed: 1.5,
+      sweetSpot: 1,
+      strokeCount: 1,
+      fallbackPreShotBalls: [],
+    });
+    const builtinFile = builtinRec.buildReplayFile()!;
+    expect(builtinFile.courseData?.id).toBe(course.id);
+    const parsedBuiltin = parseReplayFile(serializeReplayFile(builtinFile));
+    expect(parsedBuiltin.ok).toBe(true);
+  });
+
+  it('rejects malformed or missing-custom-course replay JSON', () => {
+    expect(parseReplayFile('not json').ok).toBe(false);
+    expect(parseReplayFile('{}').ok).toBe(false);
+    const missingCustom = parseReplayFile(
+      JSON.stringify({
+        schemaVersion: 1,
+        courseId: 'custom-1',
+        courseName: 'Missing Data',
+        courseSource: 'custom',
+        players: [{ clientId: 'p1', alias: 'A', ballColor: '#fff', avatarColor: '#000' }],
+        shots: [
+          {
+            id: 's1',
+            holeIndex: 0,
+            shooterClientId: 'p1',
+            hitTimeSec: 1,
+            snapshotTimeSec: 0.5,
+            preShotBalls: [],
+            kind: 'putt',
+            position: [0, 0, 0],
+            velocity: [0, 0, -1],
+            lastSafePosition: [0, 0, 0],
+            impactSpeed: 1,
+            sweetSpot: 1,
+            strokeCount: 1,
+          },
+        ],
+      })
+    );
+    expect(missingCustom.ok).toBe(false);
+  });
+});
+
+describe('Non-disruptive incoming shot replay eligibility', () => {
+  const sampleShot: RecordedShot = {
+    id: 'shot-x',
+    holeIndex: 2,
+    shooterClientId: 'alice',
+    hitTimeSec: 5.0,
+    snapshotTimeSec: 4.5,
+    preShotBalls: [],
+    kind: 'putt',
+    position: [0, BALL_RADIUS, 2],
+    velocity: [0, 0, -2],
+    lastSafePosition: [0, BALL_RADIUS, 2],
+    impactSpeed: 2,
+    sweetSpot: 1,
+    strokeCount: 1,
+  };
+  const broadcast: ShotReplayBroadcast = {
+    replayId: 'rep-1',
+    requestedByClientId: 'alice',
+    requestedByAlias: 'Alice',
+    requestedAtMs: 50_000,
+    shot: sampleShot,
+  };
+
+  it('always plays for the requester, requires 500ms idle on Desktop/Mobile, and 500ms stillness + away or not looking at ball in VR', () => {
+    expect(REPLAY_FLAT_IDLE_THRESHOLD_MS).toBe(500);
+    expect(REPLAY_VR_STILL_THRESHOLD_MS).toBe(500);
+    expect(REPLAY_VR_BALL_GAZE_TIMEOUT_MS).toBe(500);
+
+    // Requester always sees it immediately (even if active 0ms ago)
+    expect(
+      shouldAutoPlayIncomingShotReplay({
+        broadcast,
+        localClientId: 'alice',
+        currentHoleIndex: 2,
+        inCourseMatch: true,
+        nowMs: 50_100,
+        platform: 'desktop',
+        isLocalBallMoving: false,
+        isLocalArmed: false,
+        localBallSunk: false,
+        lastFlatActivityMs: 50_100,
+        lastVrMovementMs: 50_100,
+        vrDistanceToBallM: 0.2,
+        lastVrLookedAtBallMs: 50_100,
+      })
+    ).toBe(true);
+
+    // Desktop peer active 400ms ago (< 500ms) is NOT disrupted
+    expect(
+      shouldAutoPlayIncomingShotReplay({
+        broadcast,
+        localClientId: 'bob',
+        currentHoleIndex: 2,
+        inCourseMatch: true,
+        nowMs: 50_100,
+        platform: 'desktop',
+        isLocalBallMoving: false,
+        isLocalArmed: false,
+        localBallSunk: false,
+        lastFlatActivityMs: 50_100 - 400,
+        lastVrMovementMs: 0,
+        vrDistanceToBallM: 5,
+        lastVrLookedAtBallMs: 0,
+      })
+    ).toBe(false);
+
+    // Desktop/Mobile peer idle >= 500ms sees the replay (even with separate localNowMs clock)
+    expect(
+      shouldAutoPlayIncomingShotReplay({
+        broadcast,
+        localClientId: 'bob',
+        currentHoleIndex: 2,
+        inCourseMatch: true,
+        nowMs: 50_100,
+        localNowMs: 2_000,
+        platform: 'mobile',
+        isLocalBallMoving: false,
+        isLocalArmed: false,
+        localBallSunk: false,
+        lastFlatActivityMs: 2_000 - REPLAY_FLAT_IDLE_THRESHOLD_MS,
+        lastVrMovementMs: 0,
+        vrDistanceToBallM: 5,
+        lastVrLookedAtBallMs: 0,
+      })
+    ).toBe(true);
+
+    // VR peer who moved recently while AWAY from their resting ball CAN still watch!
+    expect(
+      shouldAutoPlayIncomingShotReplay({
+        broadcast,
+        localClientId: 'vr-bob',
+        currentHoleIndex: 2,
+        inCourseMatch: true,
+        nowMs: 50_100,
+        platform: 'vr',
+        isLocalBallMoving: false,
+        isLocalArmed: false,
+        localBallSunk: false,
+        lastFlatActivityMs: 0,
+        lastVrMovementMs: 50_100 - 100,
+        vrDistanceToBallM: 3.0,
+        lastVrLookedAtBallMs: 50_100,
+      })
+    ).toBe(true);
+
+    // VR peer standing near their resting ball AND looking at it (< 500ms) is NOT disrupted
+    expect(
+      shouldAutoPlayIncomingShotReplay({
+        broadcast,
+        localClientId: 'vr-bob',
+        currentHoleIndex: 2,
+        inCourseMatch: true,
+        nowMs: 50_100,
+        platform: 'vr',
+        isLocalBallMoving: false,
+        isLocalArmed: false,
+        localBallSunk: false,
+        lastFlatActivityMs: 0,
+        lastVrMovementMs: 50_100 - REPLAY_VR_STILL_THRESHOLD_MS - 100,
+        vrDistanceToBallM: REPLAY_VR_NEAR_BALL_DIST_M - 0.3,
+        lastVrLookedAtBallMs: 50_100 - 250,
+      })
+    ).toBe(false);
+
+    // VR peer standing near their resting ball who has NOT looked at it in >= 500ms CAN watch!
+    expect(
+      shouldAutoPlayIncomingShotReplay({
+        broadcast,
+        localClientId: 'vr-bob',
+        currentHoleIndex: 2,
+        inCourseMatch: true,
+        nowMs: 50_100,
+        platform: 'vr',
+        isLocalBallMoving: false,
+        isLocalArmed: false,
+        localBallSunk: false,
+        lastFlatActivityMs: 0,
+        lastVrMovementMs: 50_100 - REPLAY_VR_STILL_THRESHOLD_MS - 100,
+        vrDistanceToBallM: REPLAY_VR_NEAR_BALL_DIST_M - 0.3,
+        lastVrLookedAtBallMs: 50_100 - REPLAY_VR_BALL_GAZE_TIMEOUT_MS,
+      })
+    ).toBe(true);
+
+    // VR peer who has been still >= 500ms and away from ball (or sunk) sees the replay!
+    expect(
+      shouldAutoPlayIncomingShotReplay({
+        broadcast,
+        localClientId: 'vr-bob',
+        currentHoleIndex: 2,
+        inCourseMatch: true,
+        nowMs: 50_100,
+        platform: 'vr',
+        isLocalBallMoving: false,
+        isLocalArmed: false,
+        localBallSunk: false,
+        lastFlatActivityMs: 0,
+        lastVrMovementMs: 50_100 - REPLAY_VR_STILL_THRESHOLD_MS,
+        vrDistanceToBallM: REPLAY_VR_NEAR_BALL_DIST_M + 0.5,
+        lastVrLookedAtBallMs: 50_100,
+      })
+    ).toBe(true);
+
+    // VR gaze helper accurately distinguishes looking down at ball vs looking away across green
+    expect(isVrLookingAtBall([0, 1.6, 0], [0, -0.95, -0.31], [0, 0.02, -0.45])).toBe(true);
+    expect(isVrLookingAtBall([0, 1.6, 0], [0, 0, -1], [0, 0.02, -0.45])).toBe(false);
+
+    // Remote replay requests are ignored if the player is already watching a replay
+    expect(
+      shouldAutoPlayIncomingShotReplay({
+        broadcast,
+        localClientId: 'bob',
+        currentHoleIndex: 2,
+        inCourseMatch: true,
+        nowMs: 50_100,
+        platform: 'desktop',
+        isLocalBallMoving: false,
+        isLocalArmed: false,
+        localBallSunk: true,
+        isWatchingReplay: true,
+        lastFlatActivityMs: 0,
+        lastVrMovementMs: 0,
+        vrDistanceToBallM: 10,
+        lastVrLookedAtBallMs: 0,
+      })
+    ).toBe(false);
+
+    // Remote replay requests are ignored within 5s of the previous remote replay ending
+    expect(REPLAY_REMOTE_COOLDOWN_MS).toBe(5_000);
+    expect(
+      shouldAutoPlayIncomingShotReplay({
+        broadcast,
+        localClientId: 'bob',
+        currentHoleIndex: 2,
+        inCourseMatch: true,
+        nowMs: 50_100,
+        localNowMs: 10_000,
+        platform: 'desktop',
+        isLocalBallMoving: false,
+        isLocalArmed: false,
+        localBallSunk: true,
+        lastRemoteReplayEndedMs: 10_000 - 4_900,
+        lastFlatActivityMs: 0,
+        lastVrMovementMs: 0,
+        vrDistanceToBallM: 10,
+        lastVrLookedAtBallMs: 0,
+      })
+    ).toBe(false);
+
+    // After 5s have passed since the previous remote replay ended, remote replays play again
+    expect(
+      shouldAutoPlayIncomingShotReplay({
+        broadcast,
+        localClientId: 'bob',
+        currentHoleIndex: 2,
+        inCourseMatch: true,
+        nowMs: 50_100,
+        localNowMs: 10_000,
+        platform: 'desktop',
+        isLocalBallMoving: false,
+        isLocalArmed: false,
+        localBallSunk: true,
+        lastRemoteReplayEndedMs: 10_000 - REPLAY_REMOTE_COOLDOWN_MS,
+        lastFlatActivityMs: 0,
+        lastVrMovementMs: 0,
+        vrDistanceToBallM: 10,
+        lastVrLookedAtBallMs: 0,
+      })
+    ).toBe(true);
+
+    // Requester can still replay locally even within 5s of a previous remote replay ending
+    expect(
+      shouldAutoPlayIncomingShotReplay({
+        broadcast,
+        localClientId: 'alice',
+        currentHoleIndex: 2,
+        inCourseMatch: true,
+        nowMs: 50_100,
+        localNowMs: 10_000,
+        platform: 'desktop',
+        isLocalBallMoving: false,
+        isLocalArmed: false,
+        localBallSunk: false,
+        lastRemoteReplayEndedMs: 9_900,
+        lastFlatActivityMs: 10_000,
+        lastVrMovementMs: 10_000,
+        vrDistanceToBallM: 0.2,
+        lastVrLookedAtBallMs: 10_000,
+      })
+    ).toBe(true);
+
+    // Viewer counter counts all room peers watching the same replayId (plus local watcher before echo)
+    expect(
+      countReplayWatchers(
+        {
+          alice: { watchingReplayId: 'rep-1' },
+          bob: { watchingReplayId: 'rep-1' },
+          carol: { watchingReplayId: 'rep-old' },
+          dave: { watchingReplayId: null },
+        },
+        'rep-1',
+        'alice'
+      )
+    ).toBe(2);
+    expect(
+      countReplayWatchers(
+        {
+          alice: { watchingReplayId: null },
+          bob: { watchingReplayId: 'rep-1' },
+        },
+        'rep-1',
+        'alice'
+      )
+    ).toBe(2);
+
+    // Synthetic replay avatar & pendulum swing pose spans address -> backswing -> impact -> follow-through
+    const poseAddress = computeReplayShooterPose(sampleShot, sampleShot.hitTimeSec - 0.8);
+    const poseBack = computeReplayShooterPose(sampleShot, sampleShot.hitTimeSec - 0.2);
+    const poseImpact = computeReplayShooterPose(sampleShot, sampleShot.hitTimeSec);
+    const poseFollow = computeReplayShooterPose(sampleShot, sampleShot.hitTimeSec + 0.34);
+    expect(poseAddress).not.toBeNull();
+    expect(poseBack).not.toBeNull();
+    expect(poseImpact).not.toBeNull();
+    expect(poseFollow).not.toBeNull();
+    // Shot goes along -Z: backswing is +Z behind ball, impact at ball Z=2, follow-through is < 2
+    expect(poseBack!.putterPos[2]).toBeGreaterThan(poseAddress!.putterPos[2]);
+    expect(poseImpact!.putterPos[2]).toBeCloseTo(sampleShot.position[2], 3);
+    expect(poseFollow!.putterPos[2]).toBeLessThan(sampleShot.position[2]);
+    expect(computeReplayShooterPose(sampleShot, sampleShot.hitTimeSec + 2.5)).toBeNull();
+
+    // Different hole is ignored
+    expect(
+      shouldAutoPlayIncomingShotReplay({
+        broadcast,
+        localClientId: 'bob',
+        currentHoleIndex: 1,
+        inCourseMatch: true,
+        nowMs: 50_100,
+        platform: 'desktop',
+        isLocalBallMoving: false,
+        isLocalArmed: false,
+        localBallSunk: true,
+        lastFlatActivityMs: 0,
+        lastVrMovementMs: 0,
+        vrDistanceToBallM: 10,
+        lastVrLookedAtBallMs: 0,
+      })
+    ).toBe(false);
+  });
+});
+
+describe('ReplayPlayer isolated simulation, 500ms lead-in & gap skipping', () => {
+  it('starts 500 ms before the shot, skips large idle gaps from 300 ms post-stop to 500 ms pre-next-putt, and never disturbs live PhysicsWorld', () => {
+    const course = makeFlatTestHole();
+    const compiled = compileHole(course.holes[0], course.environment.terrainColor);
+    const livePhysics = new PhysicsWorld({
+      triangles: compiled.staticTriangles,
+      cups: compiled.cups,
+      oobMinY: course.holes[0].oobMinY,
+    });
+    const liveBall = livePhysics.spawnBall('live', course.holes[0].tee.position);
+    const liveStartZ = liveBall.position[2];
+
+    const teePos = course.holes[0].tee.position;
+    const startBallPos: [number, number, number] = [
+      teePos[0],
+      teePos[1] + BALL_RADIUS,
+      teePos[2],
+    ];
+
+    const replay: ReplayFile = {
+      schemaVersion: 1,
+      recordedAt: Date.now(),
+      courseId: course.id,
+      courseName: course.name,
+      courseSource: 'custom',
+      courseData: course,
+      mode: 'turn_based',
+      scoringMode: 'strokes',
+      ballCollisions: false,
+      players: [
+        { clientId: 'p1', alias: 'Alice', ballColor: '#ef4444', avatarColor: '#38bdf8' },
+        { clientId: 'p2', alias: 'Bob', ballColor: '#22c55e', avatarColor: '#f59e0b' },
+      ],
+      shots: [
+        {
+          id: 's1',
+          holeIndex: 0,
+          shooterClientId: 'p1',
+          hitTimeSec: 2.0,
+          snapshotTimeSec: 1.5,
+          preShotBalls: [
+            {
+              clientId: 'p1',
+              position: startBallPos,
+              velocity: [0, 0, 0],
+              lastSafePosition: startBallPos,
+              atRest: true,
+              sunk: false,
+              inPlay: true,
+            },
+          ],
+          kind: 'putt',
+          position: startBallPos,
+          velocity: [0, 0, -0.6], // gentle tap that stops quickly
+          lastSafePosition: startBallPos,
+          impactSpeed: 0.6,
+          sweetSpot: 1,
+          strokeCount: 1,
+        },
+        {
+          id: 's2',
+          holeIndex: 0,
+          shooterClientId: 'p2',
+          hitTimeSec: 45.0, // Huge 40+ second real-world gap before next putt!
+          snapshotTimeSec: 44.5,
+          preShotBalls: [
+            {
+              clientId: 'p1',
+              position: [startBallPos[0], startBallPos[1], startBallPos[2] - 0.3],
+              velocity: [0, 0, 0],
+              lastSafePosition: startBallPos,
+              atRest: true,
+              sunk: false,
+              inPlay: true,
+            },
+            {
+              clientId: 'p2',
+              position: startBallPos,
+              velocity: [0, 0, 0],
+              lastSafePosition: startBallPos,
+              atRest: true,
+              sunk: false,
+              inPlay: true,
+            },
+          ],
+          kind: 'putt',
+          position: startBallPos,
+          velocity: [0, 0, -1.2],
+          lastSafePosition: startBallPos,
+          impactSpeed: 1.2,
+          sweetSpot: 1,
+          strokeCount: 1,
+        },
+      ],
+    };
+
+    const strikeLog: Array<{ ballId: string; simTime: number }> = [];
+    const player = new ReplayPlayer();
+    player.startMatchReplay(replay);
+    expect(player.needsHoleBinding()).toBe(true);
+    player.bindHole({
+      holeIndex: 0,
+      bvh: livePhysics.getBVH(),
+      cups: compiled.cups,
+      oobMinY: course.holes[0].oobMinY,
+      teePosition: teePos,
+      obstacleSampler: null,
+      onPhysicsEvent: (ev) => {
+        if (ev.type === 'putt') {
+          strikeLog.push({ ballId: ev.ballId, simTime: player.getVisualObstacleSec() });
+        }
+      },
+    });
+
+    // Starts exactly 500 ms before Shot #1 (t = 1.5 s) and defaults to Follow mode watching p1
+    expect(player.getVisualObstacleSec()).toBeCloseTo(1.5, 4);
+    expect(player.getStatus().viewMode).toBe('follow');
+    expect(player.getFocusClientId()).toBe('p1');
+
+    // Advance 0.4s (still in lead-in before t = 2.0s): shot 1 has NOT fired yet
+    for (let i = 0; i < 24; i++) player.update(1 / 60);
+    expect(strikeLog).toHaveLength(0);
+
+    // Advance past t = 2.0s -> Shot #1 fires!
+    for (let i = 0; i < 12; i++) player.update(1 / 60);
+    expect(strikeLog).toHaveLength(1);
+    expect(strikeLog[0].ballId).toBe('p1');
+    expect(strikeLog[0].simTime).toBeCloseTo(2.0, 1);
+
+    // Keep advancing a few seconds (far less than the 43s real gap!) ->
+    // after Shot #1 settles + 300ms hold, ReplayPlayer MUST skip straight to t = 44.5s
+    // (500ms before Shot #2) and fire Shot #2 at t = 45.0s!
+    let wallSec = 0;
+    while (strikeLog.length < 2 && wallSec < 8.0) {
+      player.update(1 / 60);
+      wallSec += 1 / 60;
+    }
+    expect(strikeLog).toHaveLength(2);
+    expect(strikeLog[1].ballId).toBe('p2');
+    expect(strikeLog[1].simTime).toBeCloseTo(45.0, 1);
+    expect(wallSec).toBeLessThan(7.0); // Proves the 40s gap was skipped cleanly!
+    expect(player.getFocusClientId()).toBe('p2');
+    expect(REPLAY_POST_STOP_HOLD_SEC).toBeCloseTo(0.3, 4);
+
+    // Overview & Walk view modes and playback speed controls work smoothly
+    expect(player.toggleViewMode()).toBe('overview');
+    expect(player.getStatus().viewMode).toBe('overview');
+    player.setViewMode('walk');
+    expect(player.getStatus().viewMode).toBe('walk');
+
+    expect(player.getPlaybackSpeed()).toBe(1);
+    expect(player.cyclePlaybackSpeed()).toBe(2);
+    expect(player.cyclePlaybackSpeed()).toBe(4);
+    expect(player.cyclePlaybackSpeed()).toBe(0.25);
+    player.setPlaybackSpeed(2);
+    const tBeforeSpeed = player.getVisualObstacleSec();
+    player.update(0.1);
+    expect(player.getVisualObstacleSec() - tBeforeSpeed).toBeCloseTo(0.2, 2);
+
+    // Live PhysicsWorld was NEVER disturbed during replay!
+    expect(liveBall.position[2]).toBeCloseTo(liveStartZ, 6);
+    expect(liveBall.atRest).toBe(true);
+
+    player.stop();
+    compiled.dispose();
+  });
+
+  it('supports jumping shot-to-shot and hole-to-hole in multi-hole match replays', () => {
+    const course = makeFlatTestHole();
+    const tee0 = course.holes[0].tee.position;
+    const ball0: [number, number, number] = [tee0[0], tee0[1] + BALL_RADIUS, tee0[2]];
+    const replay: ReplayFile = {
+      schemaVersion: 1,
+      recordedAt: Date.now(),
+      courseId: course.id,
+      courseName: course.name,
+      courseSource: 'custom',
+      courseData: course,
+      mode: 'simultaneous',
+      scoringMode: 'strokes',
+      ballCollisions: false,
+      players: [
+        { clientId: 'p1', alias: 'Alice', ballColor: '#ef4444', avatarColor: '#38bdf8' },
+      ],
+      shots: [
+        {
+          id: 'h0-s1',
+          holeIndex: 0,
+          shooterClientId: 'p1',
+          hitTimeSec: 1.0,
+          snapshotTimeSec: 0.5,
+          preShotBalls: [],
+          kind: 'putt',
+          position: ball0,
+          velocity: [0, 0, -1],
+          lastSafePosition: ball0,
+          impactSpeed: 1,
+          sweetSpot: 1,
+          strokeCount: 1,
+        },
+        {
+          id: 'h1-s1',
+          holeIndex: 1,
+          shooterClientId: 'p1',
+          hitTimeSec: 2.0,
+          snapshotTimeSec: 1.5,
+          preShotBalls: [],
+          kind: 'putt',
+          position: ball0,
+          velocity: [0, 0, -1.5],
+          lastSafePosition: ball0,
+          impactSpeed: 1.5,
+          sweetSpot: 1,
+          strokeCount: 1,
+        },
+      ],
+    };
+
+    const player = new ReplayPlayer();
+    player.startMatchReplay(replay);
+    expect(player.getRequiredHoleIndex()).toBe(0);
+    expect(player.stepHole(1)).toBe(true);
+    expect(player.getRequiredHoleIndex()).toBe(1);
+    expect(player.needsHoleBinding()).toBe(true);
+    expect(player.stepHole(-1)).toBe(true);
+    expect(player.getRequiredHoleIndex()).toBe(0);
+    player.stop();
+  });
+
+  it('always shows the shooter ball before impact even if the 1s pre-shot snapshot had inPlay=false or oobOffCourse=true', () => {
+    const course = makeFlatTestHole();
+    const compiled = compileHole(course.holes[0]);
+    const tee = compiled.tee.position;
+    const ballPos: [number, number, number] = [
+      tee[0],
+      tee[1] + BALL_RADIUS + 0.001,
+      tee[2],
+    ];
+    const shot: RecordedShot = {
+      id: 'tb-shot-1',
+      holeIndex: 0,
+      shooterClientId: 'alice',
+      hitTimeSec: 5.0,
+      snapshotTimeSec: 4.0,
+      preShotBalls: [
+        {
+          clientId: 'alice',
+          position: ballPos,
+          velocity: [0, 0, 0],
+          lastSafePosition: ballPos,
+          atRest: true,
+          sunk: false,
+          inPlay: false,
+          oobOffCourse: true,
+        },
+      ],
+      kind: 'putt',
+      position: ballPos,
+      velocity: [0, 0, -2.0],
+      lastSafePosition: ballPos,
+      impactSpeed: 2.0,
+      sweetSpot: 1,
+      strokeCount: 1,
+    };
+
+    const player = new ReplayPlayer();
+    player.startSingleShot({
+      shot,
+      players: [
+        {
+          clientId: 'alice',
+          alias: 'Alice',
+          ballColor: '#ef4444',
+          avatarColor: '#38bdf8',
+        },
+      ],
+      courseName: course.name,
+      requestedByAlias: 'Alice',
+      mode: 'turn_based',
+      ballCollisions: true,
+      binding: {
+        holeIndex: 0,
+        bvh: compiled.bvh,
+        cups: compiled.cups,
+        oobMinY: course.holes[0].oobMinY,
+        waterLevel: course.environment.waterLevel,
+        teePosition: tee,
+        obstacleSampler: null,
+      },
+    });
+
+    // Immediately at t = 4.0s (1 full second BEFORE impact at t = 5.0s), Alice's ball MUST be visible!
+    const preSnap = player.getBallSnapshots().get('alice');
+    expect(preSnap).toBeDefined();
+    expect(preSnap!.offCourse).toBe(false);
+    expect(preSnap!.sunk).toBe(false);
+    expect(preSnap!.position[2]).toBeCloseTo(ballPos[2], 3);
+
+    // Mid-lead-in (t = 4.5s, still before impact): ball remains visible & ready for the club
+    for (let i = 0; i < 30; i++) {
+      player.update(1 / 60);
+    }
+    const midSnap = player.getBallSnapshots().get('alice');
+    expect(midSnap).toBeDefined();
+    expect(midSnap!.moving).toBe(false);
+
+    // After impact (t = 5.2s): ball is struck and moving forward
+    for (let i = 0; i < 42; i++) {
+      player.update(1 / 60);
+    }
+    const postSnap = player.getBallSnapshots().get('alice');
+    expect(postSnap).toBeDefined();
+    expect(postSnap!.position[2]).toBeLessThan(ballPos[2] - 0.1);
+
+    compiled.dispose();
+  });
+});

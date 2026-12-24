@@ -957,7 +957,7 @@ describe('Ponds, Frozen Ponds, Rivers, Waterfalls & Rock Walls', () => {
       hitPostCup: true,
     });
 
-    // Adding a purely dynamic obstacle (pendulum) reuses all 3 static geometry tiers!
+    // Adding a pendulum_blocker (which emits static ball-colliding support posts) reuses terrain/water + pre-obstacle!
     verifyEdit(
       (h) => {
         h.obstacles.push({
@@ -968,7 +968,7 @@ describe('Ponds, Frozen Ponds, Rivers, Waterfalls & Rock Walls', () => {
           speed: 1.2,
         });
       },
-      { hitTerrainWater: true, hitPreObstacle: true, hitPreCup: true, hitPostCup: true }
+      { hitTerrainWater: true, hitPreObstacle: true, hitPreCup: false, hitPostCup: false }
     );
 
     // Adding a windmill / sliding gate (which emits static pillar colliders) reuses terrain/water + pre-obstacle!

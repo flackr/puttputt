@@ -714,7 +714,8 @@ export class PhysicsWorld {
     id: string,
     position: Vec3Tuple,
     sunk: boolean,
-    strokeCount?: number
+    strokeCount?: number,
+    ridingAnchor?: { ownerId: string; localPos: Vec3Tuple } | null
   ): BallState {
     let ball = this.balls.get(id);
     if (!ball) {
@@ -776,7 +777,22 @@ export class PhysicsWorld {
       ball.strokes = strokeCount;
     }
     if (!sunk) {
-      this.anchorBallToSupportingDynamicSurface(ball);
+      if (ridingAnchor && ridingAnchor.ownerId) {
+        ball.ridingOwnerId = ridingAnchor.ownerId;
+        ball.ridingLocalPos[0] = ridingAnchor.localPos[0];
+        ball.ridingLocalPos[1] = ridingAnchor.localPos[1];
+        ball.ridingLocalPos[2] = ridingAnchor.localPos[2];
+        ball.ridingLocalNormal[0] = 0;
+        ball.ridingLocalNormal[1] = 1;
+        ball.ridingLocalNormal[2] = 0;
+        ball.lastSafeRidingOwnerId = ridingAnchor.ownerId;
+        ball.lastSafeRidingLocalPos[0] = ridingAnchor.localPos[0];
+        ball.lastSafeRidingLocalPos[1] = ridingAnchor.localPos[1];
+        ball.lastSafeRidingLocalPos[2] = ridingAnchor.localPos[2];
+        this.syncRidingBalls();
+      } else {
+        this.anchorBallToSupportingDynamicSurface(ball);
+      }
     }
     return ball;
   }

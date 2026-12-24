@@ -260,6 +260,42 @@ export function extractMatrixYawRad(m: ArrayLike<number>): number {
   return Math.atan2(-m[2], m[0]);
 }
 
+/**
+ * Resolves a resting ball's live world position when anchored to a moving surface
+ * (`ridingOwnerId` + `ridingLocalPos`), falling back cleanly to `state.position`.
+ * Writes into `out` with zero heap allocations.
+ */
+export function resolveRidingWorldPosition(
+  state: {
+    position: Vec3Tuple;
+    ridingOwnerId?: string | null;
+    ridingLocalPos?: Vec3Tuple;
+  },
+  getMotion:
+    | ((ownerId: string) => DynamicSurfaceMotion | null | undefined)
+    | null
+    | undefined,
+  out: Vec3Tuple
+): Vec3Tuple {
+  if (state.ridingOwnerId && state.ridingLocalPos && getMotion) {
+    const m = getMotion(state.ridingOwnerId);
+    if (m?.worldMatrix) {
+      transformPointByMatrix4(
+        m.worldMatrix,
+        state.ridingLocalPos[0],
+        state.ridingLocalPos[1],
+        state.ridingLocalPos[2],
+        out
+      );
+      return out;
+    }
+  }
+  out[0] = state.position[0];
+  out[1] = state.position[1];
+  out[2] = state.position[2];
+  return out;
+}
+
 /** Computes rigid surface velocity `linearVel + angularVel x (point - pivot)` into `out`. */
 export function computeDynamicSurfaceVelocity(
   motion: DynamicSurfaceMotion,
@@ -424,9 +460,13 @@ export class MovingObstaclePhysics {
         yawRad: 0,
       };
 
+      const movingPieceNonWalkable = obs.walkable !== true;
       for (const part of parts) {
         for (const tri of part.triangles) {
           tri.motion = motion;
+          if (movingPieceNonWalkable) {
+            tri.nonWalkable = true;
+          }
           this.dynamicTriangles.push(tri);
         }
       }
@@ -501,6 +541,24 @@ export class MovingObstaclePhysics {
 
   hasObstacles(): boolean {
     return this.entries.length > 0 || this.motionEntries.length > 0;
+  }
+
+  /**
+   * Returns the live `DynamicSurfaceMotion` (including current `worldMatrix` &
+   * `invWorldMatrix`) for a moving obstacle or `MotionPath` assembly by `ownerId`.
+   */
+  getDynamicSurfaceMotion(ownerId: string): DynamicSurfaceMotion | null {
+    for (let i = 0; i < this.motionEntries.length; i++) {
+      if (this.motionEntries[i].ownerId === ownerId) {
+        return this.motionEntries[i].surfaceMotion;
+      }
+    }
+    for (let i = 0; i < this.entries.length; i++) {
+      if (this.entries[i].motion.ownerId === ownerId) {
+        return this.entries[i].motion;
+      }
+    }
+    return null;
   }
 
   update(elapsedSec: number): void {
@@ -967,17 +1025,16 @@ export class MovingObstacleController {
         // by `compiler.ts` (so balls collide 1:1 with the pillars with zero z-fighting!).
         this.disposables.push(gateGeo);
       } else if (obs.kind === 'pendulum_blocker') {
+        // The two static wooden support posts at ±frameSpan/2 (0..pivotH-0.05) are compiled &
+        // rendered by `compiler.ts` so balls collide 1:1 with the posts with zero z-fighting.
         const pivotH = 1.15;
         const frameSpan = 1.55;
-        const postGeo = new THREE.BoxGeometry(0.1, pivotH, 0.1);
-        const pL = new THREE.Mesh(postGeo, woodMat);
-        pL.position.set(-frameSpan * 0.5, pivotH * 0.5, 0);
-        const pR = new THREE.Mesh(postGeo, woodMat);
-        pR.position.set(frameSpan * 0.5, pivotH * 0.5, 0);
         const beamGeo = new THREE.BoxGeometry(frameSpan + 0.14, 0.1, 0.12);
         const beam = new THREE.Mesh(beamGeo, woodMat);
         beam.position.set(0, pivotH, 0);
-        root.add(pL, pR, beam);
+        beam.castShadow = true;
+        beam.receiveShadow = true;
+        root.add(beam);
 
         movingPivot.position.set(0, pivotH, 0);
         const rodGeo = new THREE.CylinderGeometry(0.02, 0.02, pivotH - 0.14, 6);
@@ -993,7 +1050,7 @@ export class MovingObstacleController {
         bob.castShadow = true;
         movingPivot.add(bob);
 
-        this.disposables.push(postGeo, beamGeo, rodGeo, bobGeo);
+        this.disposables.push(beamGeo, rodGeo, bobGeo);
       } else if (obs.kind === 'rotating_sweeper') {
         // Horizontal rotating crossbar (static center stone hub is compiled by `compiler.ts`)
         const radius = Math.max(0.25, obs.radius ?? 0.85);
@@ -1043,6 +1100,10 @@ export class MovingObstacleController {
 
   hasObstacles(): boolean {
     return this.entries.length > 0 || this.motionVisuals.length > 0;
+  }
+
+  getDynamicSurfaceMotion(ownerId: string): DynamicSurfaceMotion | null {
+    return this.physics.getDynamicSurfaceMotion(ownerId);
   }
 
   setPreviewOverrides(

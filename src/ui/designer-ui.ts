@@ -976,6 +976,7 @@ function renderSelectionInspectorCard(
           </select>
         </label>
         <div class="des-check-grid">${railChecks}</div>
+        ${checkField('Walkable (Player Can Stand)', 'walkable', p.walkable !== false)}
         ${advancedHeights}
         ${
           isPad
@@ -1147,6 +1148,7 @@ function renderSelectionInspectorCard(
           </div>
           <div class="des-check-grid">
             ${checkField('Bottom Face', 'bottomCap', sp.bottomCap !== false)}
+            ${checkField('Walkable', 'walkable', sp.walkable !== false)}
           </div>
         </details>
         ${
@@ -1355,6 +1357,7 @@ function renderSelectionInspectorCard(
           <button class="chip-btn" data-sel-quick-bool="allRails:true">All Walls</button>
           <button class="chip-btn" data-sel-quick-bool="allRails:false">No Walls</button>
         </div>
+        ${checkField('Walkable (Player Can Stand)', 'walkable', poly.walkable !== false)}
         <div class="des-hole-ops">
           <button class="secondary-btn compact-btn" data-action="des-insert-sub">+ Split Edge</button>
           ${
@@ -1533,6 +1536,7 @@ function renderSelectionInspectorCard(
             <span>Gate Proportion (${ratioPct}% • ${spec.bladeWidth.toFixed(2)}m / ${spec.span.toFixed(2)}m)</span>
             <input type="range" min="0.15" max="0.85" step="0.01" value="${Number((obs.gateRatio ?? 0.42).toFixed(2))}" data-sel-num="gateRatio" />
           </label>
+          ${checkField('Walkable (Player Can Stand)', 'walkable', obs.walkable === true)}
           <p class="muted small">Drag the two pink endpoint handles in the 3D view to span the gate between any two walls!</p>
         </div>
       `;
@@ -1580,6 +1584,15 @@ function renderSelectionInspectorCard(
         `
             : ''
         }
+        ${checkField(
+          'Walkable (Player Can Stand)',
+          'walkable',
+          obs.kind === 'rotating_windmill' ||
+            obs.kind === 'pendulum_blocker' ||
+            obs.kind === 'rotating_sweeper'
+            ? obs.walkable === true
+            : obs.walkable !== false
+        )}
       </div>
     `;
   }
@@ -1601,6 +1614,7 @@ function renderSelectionInspectorCard(
           ${numField('Yaw°', 'yawDeg', pr.yawDeg ?? 0, 15)}
           ${numField('Scale', 'scale', sc, 0.1)}
         </div>
+        ${checkField('Walkable (Player Can Stand)', 'walkable', pr.walkable !== false)}
       </div>
     `;
   }
@@ -1644,6 +1658,7 @@ function renderSelectionInspectorCard(
           ${numField('Friction', 'friction', solid.friction ?? presetDefault.friction, 0.05)}
         </div>
         ${checkField('Playable Surface (Ball Can Rest)', 'playable', solid.playable ?? presetDefault.playable)}
+        ${checkField('Walkable (Player Can Stand)', 'walkable', solid.walkable !== false)}
         <div class="des-num-grid">
           ${numField('X', 'x', solid.position[0])}
           ${numField('Y', 'y', solid.position[1])}

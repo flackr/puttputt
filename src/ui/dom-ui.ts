@@ -135,6 +135,65 @@ export class DomUiController {
     const bannerHtml = `${updateBannerHtml}${statusBannerHtml}`;
     const controlsGuideHtml = this.renderControlsGuideDock(state);
 
+    // Full-screen Solo Saved Match Replay viewer HUD (clean, zero Clubhouse clutter!)
+    if (state.replay.active && state.replay.kind === 'match') {
+      const r = state.replay;
+      const isDesktop = state.platform === 'desktop';
+      const curHolePos = r.holeNumbers.indexOf(r.holeIndex);
+      const holeNavHtml =
+        r.holeNumbers.length > 1
+          ? `
+            <button class="chip-btn" data-action="replay-prev-hole" ${curHolePos <= 0 ? 'disabled' : ''} title="Previous hole">◀ Hole</button>
+            ${r.holeNumbers
+              .map(
+                (hIdx) =>
+                  `<button class="chip-btn ${hIdx === r.holeIndex ? 'chip-accent' : ''}" data-replay-hole="${hIdx}">H${hIdx + 1}</button>`
+              )
+              .join('')}
+            <button class="chip-btn" data-action="replay-next-hole" ${curHolePos < 0 || curHolePos >= r.holeNumbers.length - 1 ? 'disabled' : ''} title="Next hole">Hole ▶</button>
+          `
+          : '';
+      const walkHint =
+        isDesktop && r.viewMode === 'walk' && !state.pointerLocked
+          ? '<span class="muted small">Click scene to walk &amp; look</span>'
+          : '';
+      const replayTopBar = `
+        <header class="top-bar" data-key="replay-top-bar">
+          <div class="brand-cluster">
+            <span class="brand-dot"></span>
+            <strong class="brand-name">🎬 Replay</strong>
+            <span class="mode-pill">${escapeHtml(r.courseName)} • Hole ${r.holeIndex + 1}</span>
+          </div>
+          <div class="top-actions">
+            ${holeNavHtml}
+            <button class="chip-btn" data-action="watch-replay" title="Load another course replay JSON">📂 Load Course</button>
+            ${state.xrSupported ? '<button class="chip-btn chip-accent" data-action="toggle-xr" title="Watch Replay in VR">🥽 VR</button>' : ''}
+            <button class="chip-btn chip-accent" data-action="replay-exit">✕ Exit Replay</button>
+          </div>
+        </header>
+      `;
+      const replayBottomBar = `
+        ${isDesktop && r.viewMode === 'walk' && state.pointerLocked ? '<div class="crosshair" aria-hidden="true"></div>' : ''}
+        <div class="spectate-bar" data-key="match-replay-bar">
+          <span class="stroke-badge">Shot ${Math.min(r.totalShots, r.shotIndex + 1)}/${r.totalShots}</span>
+          <span class="spectate-label">⛳ <strong>${escapeHtml(r.focusAlias)}</strong>${r.finished ? ' • Complete' : r.paused ? ' • Paused' : ''}</span>
+          ${walkHint}
+          <button class="chip-btn" data-action="replay-prev-shot" ${r.shotIndex <= 0 ? 'disabled' : ''} title="Previous shot (←)">⏮</button>
+          <button class="chip-btn chip-accent" data-action="${r.finished ? 'replay-restart' : 'replay-toggle-pause'}" title="Play / Pause (Space)">${r.finished ? '↻ Replay' : r.paused ? '▶ Play' : '⏸ Pause'}</button>
+          <button class="chip-btn" data-action="replay-next-shot" ${r.shotIndex >= r.totalShots - 1 ? 'disabled' : ''} title="Next shot (→)">⏭</button>
+          <button class="chip-btn" data-action="replay-cycle-speed" title="Playback speed (0.25x - 4x)">⏩ ${r.playbackSpeed}×</button>
+          <button class="chip-btn ${r.viewMode === 'follow' ? 'chip-live' : ''}" data-action="replay-toggle-view">${r.viewMode === 'overview' ? '📷 Follow' : '🗺 Overview'}</button>
+          ${isDesktop ? `<button class="chip-btn ${r.viewMode === 'walk' ? 'chip-live' : ''}" data-action="replay-toggle-walk" title="Walk & fly freely around the course (W)">🚶 Walk (W)</button>` : ''}
+        </div>
+        <input id="replay-file-input" type="file" accept=".json,.puttputt-replay.json" style="display:none" />
+      `;
+      const nextHtml = `${replayTopBar}${bannerHtml}${replayBottomBar}`;
+      if (nextHtml === this.lastRenderedHtml) return;
+      this.lastRenderedHtml = nextHtml;
+      morphHtml(this.root, nextHtml);
+      return;
+    }
+
     if (state.mode === 'designer') {
       const playtestHud = state.putting.active
         ? this.renderCollapsedHud(state)
@@ -319,9 +378,10 @@ export class DomUiController {
       </header>
     `;
 
-    const panelHtml = state.menuCollapsed
-      ? this.renderCollapsedHud(state)
-      : `
+    const panelHtml =
+      state.menuCollapsed || (state.replay.active && state.replay.kind === 'shot')
+        ? this.renderCollapsedHud(state)
+        : `
       <aside class="clubhouse-panel" data-key="clubhouse-panel" aria-label="Clubhouse Menu">
         <nav class="tab-bar" role="tablist">
           ${activeRoom ? '' : this.renderTab('home', 'Clubhouse', state.activeTab)}
@@ -337,9 +397,10 @@ export class DomUiController {
     `;
 
     const matchOverlaysHtml = this.renderMatchOverlays(state);
+    const sharedReplayToastHtml = this.renderPendingSharedReplayToast(state);
     const tutorialHtml = this.renderTutorialCard(state);
     const tutorialLeaveRoomHtml = this.renderTutorialLeaveRoomModal(state);
-    const nextHtml = `${topBarHtml}${bannerHtml}${panelHtml}${tutorialHtml}${tutorialLeaveRoomHtml}${controlsGuideHtml}${matchOverlaysHtml}`;
+    const nextHtml = `${topBarHtml}${bannerHtml}${sharedReplayToastHtml}${panelHtml}${tutorialHtml}${tutorialLeaveRoomHtml}${controlsGuideHtml}${matchOverlaysHtml}`;
     if (nextHtml === this.lastRenderedHtml) return;
     this.lastRenderedHtml = nextHtml;
     morphHtml(this.root, nextHtml);
@@ -594,6 +655,28 @@ export class DomUiController {
     `;
   }
 
+  private renderPendingSharedReplayToast(state: AppUiState): string {
+    const pending = state.replay.pendingSharedReplay;
+    if (!pending || state.inXr || state.replay.active) return '';
+    return `
+      <div class="shared-replay-toast" data-key="shared-replay-toast" role="status">
+        <span>🎬 <strong>${escapeHtml(pending.requestedByAlias)}</strong> replayed a shot</span>
+        <button class="chip-btn chip-accent" data-action="replay-watch-pending">▶ Watch</button>
+        <button class="icon-btn" data-action="replay-dismiss-pending" aria-label="Dismiss">✕</button>
+      </div>
+    `;
+  }
+
+  private renderSaveReplayButton(state: AppUiState): string {
+    if (!state.replay.canSaveReplay) return '';
+    return '<button class="secondary-btn" data-action="save-replay">💾 Save Replay</button>';
+  }
+
+  private renderReplayLastShotButton(state: AppUiState): string {
+    if (!state.replay.canReplayLastShot) return '';
+    return '<button class="secondary-btn" data-action="replay-last-shot">🎬 Replay Shot</button>';
+  }
+
   private renderSaveRoomCourseButton(state: AppUiState): string {
     const status = getRoomCourseSaveStatus(state);
     if (status === 'none') return '';
@@ -610,6 +693,8 @@ export class DomUiController {
   private renderMatchOverlays(state: AppUiState): string {
     const m = state.match;
     if (m.phase === 'clubhouse') return '';
+    // Temporarily hide scorecard/summary modal while watching a replayed shot so the view is unobstructed
+    if (state.replay.active && state.replay.kind === 'shot') return '';
 
     const isDesktop = state.platform === 'desktop';
     const nextKeyHint = isDesktop ? ' (E)' : '';
@@ -647,7 +732,10 @@ export class DomUiController {
             }
             <div class="podium-row">${podium}</div>
             ${this.renderScorecardTable(state)}
+            ${!canAdvance ? '<p class="modal-status-note muted small">⏳ Waiting for host to start another round…</p>' : ''}
             <div class="modal-actions">
+              ${this.renderReplayLastShotButton(state)}
+              ${this.renderSaveReplayButton(state)}
               ${this.renderSaveRoomCourseButton(state)}
               ${canAdvance ? `<button class="primary-btn" data-action="play-again">Play Again${nextKeyHint}</button>` : ''}
               <button class="secondary-btn" data-action="return-clubhouse">${willReturnToClubhouseLeaveRoom(state) ? 'Leave' : 'Return to Clubhouse'}${leaveKeyHint}</button>
@@ -669,12 +757,15 @@ export class DomUiController {
                 : ''
             }
             ${this.renderScorecardTable(state)}
+            ${!canAdvance ? '<p class="modal-status-note muted small">⏳ Waiting for host to advance to the next hole…</p>' : ''}
             <div class="modal-actions">
+              ${this.renderReplayLastShotButton(state)}
+              ${this.renderSaveReplayButton(state)}
               ${this.renderSaveRoomCourseButton(state)}
               ${
                 canAdvance
                   ? `<button class="primary-btn" data-action="next-hole">${isLast ? `View Final Podium${nextKeyHint}` : `Start Hole ${m.holeIndex + 2}${nextKeyHint}`}</button>`
-                  : '<span class="muted small">Waiting for host to advance to next hole…</span>'
+                  : ''
               }
               <button class="secondary-btn" data-action="return-clubhouse">${willReturnToClubhouseLeaveRoom(state) ? 'Leave' : 'Clubhouse'}${leaveKeyHint}</button>
             </div>
@@ -684,7 +775,10 @@ export class DomUiController {
     }
 
     if (m.scorecardOpen) {
+      const replayShotBtn = this.renderReplayLastShotButton(state);
       const saveBtn = this.renderSaveRoomCourseButton(state);
+      const saveReplayBtn = this.renderSaveReplayButton(state);
+      const footerActions = `${replayShotBtn}${saveReplayBtn}${saveBtn}`;
       return `
         <div class="match-modal-backdrop" data-key="match-modal-scorecard" data-close-scorecard="1">
           <div class="match-modal">
@@ -693,7 +787,7 @@ export class DomUiController {
               <button class="icon-btn" data-action="toggle-scorecard" aria-label="Close">✕</button>
             </div>
             ${this.renderScorecardTable(state)}
-            ${saveBtn ? `<div class="modal-actions">${saveBtn}</div>` : ''}
+            ${footerActions ? `<div class="modal-actions">${footerActions}</div>` : ''}
           </div>
         </div>
       `;
@@ -705,9 +799,38 @@ export class DomUiController {
   private renderCollapsedHud(state: AppUiState): string {
     const p = state.putting;
     const m = state.match;
+    const r = state.replay;
     const onCourse = m.phase === 'playing';
     const isMobile = state.platform === 'mobile';
     const isMotion = isMobile && state.settings.mobileSwingMode === 'motion';
+
+    // In-game Instant Shot Replay bar (works cleanly for Desktop & Mobile, with Skip, Walk & View toggle!)
+    if (r.active && r.kind === 'shot') {
+      const bySuffix =
+        r.requestedByAlias && r.requestedByAlias !== r.focusAlias
+          ? ` • requested by ${escapeHtml(r.requestedByAlias)}`
+          : '';
+      const watchingPill =
+        r.watchingCount > 0
+          ? `<span class="mode-pill" title="Players currently watching this shot replay">👁 ${r.watchingCount} watching</span>`
+          : '';
+      return `
+        ${!isMobile && r.viewMode === 'walk' && state.pointerLocked ? '<div class="crosshair" aria-hidden="true"></div>' : ''}
+        <div class="spectate-bar" data-key="shot-replay-bar">
+          <span class="stroke-badge">🎬 REPLAY</span>
+          <span class="spectate-label">⛳ <strong>${escapeHtml(r.focusAlias)}</strong>${bySuffix}</span>
+          ${watchingPill}
+          <button class="chip-btn" data-action="replay-toggle-view">${r.viewMode === 'overview' ? '📷 Follow Ball' : '🗺 Overview'}</button>
+          ${!isMobile ? `<button class="chip-btn ${r.viewMode === 'walk' ? 'chip-live' : ''}" data-action="replay-toggle-walk" title="Walk & fly freely (W)">🚶 Walk</button>` : ''}
+          <button class="chip-btn chip-accent" data-action="replay-skip">⏭ Skip</button>
+        </div>
+      `;
+    }
+
+    const replayShotBtn =
+      onCourse && r.canReplayLastShot
+        ? `<button class="chip-btn" data-action="replay-last-shot" title="Replay your last shot">🎬 Replay</button>`
+        : '';
 
     // Brief celebratory turn-start cue only when your turn begins (auto-fades so the
     // hole & aiming line stay 100% unobstructed; watching status lives in the bottom bar!)
@@ -803,6 +926,7 @@ export class DomUiController {
               ? `<button class="chip-btn" data-action="reset-last-safe" ${p.canResetBall ? '' : 'disabled'} title="${p.canResetBall ? 'Reset ball to previous lie (+1 stroke)' : 'Cannot reset from the initial tee'}">↺ Reset (+1)</button>`
               : ''
           }
+          ${replayShotBtn}
           ${onCourse ? '<button class="chip-btn" data-action="toggle-scorecard">📋 Score (Tab)</button>' : ''}
         </div>
       `;
@@ -867,6 +991,7 @@ export class DomUiController {
             ${hasMultiple ? '<button class="chip-btn" data-action="spectate-next" aria-label="Next player">▶</button>' : ''}
           </div>
           ${skipBtn}
+          ${replayShotBtn}
           <button class="chip-btn" data-action="spectate-view">${viewLabel}</button>
           ${
             !isMobile
@@ -903,6 +1028,7 @@ export class DomUiController {
             ? `<button class="chip-btn" data-action="reset-last-safe" ${p.canResetBall ? '' : 'disabled'} title="${p.canResetBall ? 'Reset ball to previous lie (+1 stroke)' : 'Cannot reset from the initial tee'}">↺ Reset (+1)</button>`
             : ''
         }
+        ${replayShotBtn}
         <button class="chip-btn" data-action="align-cup">Aim Cup (R)</button>
       </div>
     `;
@@ -931,6 +1057,7 @@ export class DomUiController {
                 : ''
               : `<button class="chip-btn ${p.placingBall ? 'chip-accent' : ''}" data-action="place-ball">📍 Place</button>`
           }
+          ${replayShotBtn}
           <button class="chip-btn" data-action="align-cup">Aim</button>
           <button class="chip-btn" data-action="switch-mobile-swing">Magic Window</button>
         </div>
@@ -969,6 +1096,7 @@ export class DomUiController {
           <button class="chip-btn" data-action="aim-left">◀ Aim</button>
           <button class="chip-btn" data-action="aim-right">Aim ▶</button>
           <button class="chip-btn" data-action="flip-motion-side">Flip L/R</button>
+          ${replayShotBtn}
           <button class="chip-btn" data-action="switch-mobile-swing">Touch</button>
         </div>
       </div>
@@ -1171,7 +1299,11 @@ export class DomUiController {
         `
             : ''
         }
-        <button class="primary-btn" data-action="start-solo">Launch Selected Course</button>
+        <div class="modal-actions" style="margin-top:8px;">
+          <button class="primary-btn" data-action="start-solo">Launch Selected Course</button>
+          <button class="secondary-btn" data-action="watch-replay">🎬 Watch Replay</button>
+        </div>
+        <input id="replay-file-input" type="file" accept=".json,.puttputt-replay.json" style="display:none" />
       </div>
     `;
   }
@@ -1403,6 +1535,12 @@ export class DomUiController {
             room.course?.courseId ?? state.courses[0]?.id ?? ''
           )}
         </select>
+        ${
+          room.isHost
+            ? `<button class="secondary-btn" data-action="upload-room-course">📂 Upload Course (.json)</button>
+               <input id="room-course-upload-input" type="file" accept=".json,.puttputt.json" style="display:none" />`
+            : ''
+        }
         ${this.renderSaveRoomCourseButton(state)}
         <div class="two-col">
           <select id="active-room-mode" class="select-input" ${room.isHost ? '' : 'disabled'}>
@@ -1789,6 +1927,15 @@ export class DomUiController {
       return;
     }
 
+    const replayHoleBtn = target.closest<HTMLElement>('[data-replay-hole]');
+    if (replayHoleBtn?.dataset.replayHole !== undefined) {
+      const hIdx = Number(replayHoleBtn.dataset.replayHole);
+      if (Number.isInteger(hIdx) && hIdx >= 0) {
+        handlers.jumpReplayHole?.(hIdx);
+      }
+      return;
+    }
+
     const actionEl = target.closest<HTMLElement>('[data-action]');
     const action = actionEl?.dataset.action;
     if (!action) return;
@@ -1833,6 +1980,59 @@ export class DomUiController {
         return;
       case 'tut-confirm-leave-room':
         void this.store.confirmLeaveRoomForTutorial();
+        return;
+      case 'watch-replay': {
+        const fileEl = this.root.querySelector<HTMLInputElement>('#replay-file-input');
+        if (fileEl) {
+          fileEl.value = '';
+          fileEl.click();
+        }
+        return;
+      }
+      case 'save-replay':
+        handlers.saveMatchReplay?.();
+        return;
+      case 'replay-last-shot':
+        handlers.replayLastShot?.();
+        return;
+      case 'replay-watch-pending':
+        handlers.watchPendingSharedReplay?.();
+        return;
+      case 'replay-dismiss-pending':
+        handlers.dismissPendingSharedReplay?.();
+        return;
+      case 'replay-skip':
+        handlers.skipReplay?.();
+        return;
+      case 'replay-toggle-pause':
+        handlers.toggleReplayPause?.();
+        return;
+      case 'replay-toggle-view':
+        handlers.toggleReplayViewMode?.();
+        return;
+      case 'replay-toggle-walk':
+        handlers.toggleReplayWalkMode?.();
+        return;
+      case 'replay-cycle-speed':
+        handlers.cycleReplaySpeed?.();
+        return;
+      case 'replay-prev-shot':
+        handlers.stepReplayShot?.(-1);
+        return;
+      case 'replay-next-shot':
+        handlers.stepReplayShot?.(1);
+        return;
+      case 'replay-prev-hole':
+        handlers.stepReplayHole?.(-1);
+        return;
+      case 'replay-next-hole':
+        handlers.stepReplayHole?.(1);
+        return;
+      case 'replay-restart':
+        handlers.restartMatchReplay?.();
+        return;
+      case 'replay-exit':
+        handlers.exitMatchReplay?.();
         return;
       case 'toggle-menu':
         this.store.setMenuCollapsed(!state.menuCollapsed);
@@ -2034,6 +2234,16 @@ export class DomUiController {
       case 'save-room-course':
         handlers.saveActiveRoomCourse?.();
         return;
+      case 'upload-room-course': {
+        const fileEl = this.root.querySelector<HTMLInputElement>(
+          '#room-course-upload-input'
+        );
+        if (fileEl) {
+          fileEl.value = '';
+          fileEl.click();
+        }
+        return;
+      }
       case 'toggle-scorecard':
         handlers.toggleScorecard?.();
         return;
@@ -2164,6 +2374,16 @@ export class DomUiController {
       case 'solo-course-select':
         this.store.setSelectedSoloCourse((el as HTMLSelectElement).value);
         return;
+      case 'replay-file-input': {
+        const input = el as HTMLInputElement;
+        const file = input.files?.[0];
+        if (!file) return;
+        void file.text().then((txt) => {
+          handlers.importReplayJson?.(txt);
+        });
+        input.value = '';
+        return;
+      }
       case 'create-room-vis':
         this.roomVisibilityDraft = (el as HTMLSelectElement)
           .value as RoomVisibility;
@@ -2184,6 +2404,21 @@ export class DomUiController {
       case 'active-room-course':
         void handlers.selectRoomCourse?.((el as HTMLSelectElement).value);
         return;
+      case 'room-course-upload-input': {
+        const input = el as HTMLInputElement;
+        const file = input.files?.[0];
+        if (file) {
+          const reader = new FileReader();
+          reader.onload = () => {
+            if (typeof reader.result === 'string') {
+              void handlers.importAndSelectRoomCourse?.(reader.result);
+            }
+          };
+          reader.readAsText(file);
+        }
+        input.value = '';
+        return;
+      }
       case 'active-room-mode': {
         const nextMode = (el as HTMLSelectElement).value as GameRoundMode;
         void handlers.updateRoomConfig?.({

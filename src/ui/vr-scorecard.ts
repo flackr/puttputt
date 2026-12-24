@@ -163,6 +163,8 @@ export class VrScorecardPanel {
 
   private shouldBeVisible(state: AppUiState): boolean {
     if (!state.inXr) return false;
+    // Temporarily hide scorecard panel while watching an active shot replay
+    if (state.replay.active) return false;
     const m = state.match;
     if (m.phase === 'clubhouse') return false;
     return (
@@ -277,6 +279,35 @@ export class VrScorecardPanel {
     }
   }
 
+  private packFooterButtons(
+    specs: Array<Omit<PanelButton, 'x' | 'y' | 'w' | 'h'> & { weight?: number }>
+  ): PanelButton[] {
+    if (specs.length === 0) return [];
+    const marginX = 36;
+    const gap = 12;
+    const availW = CANVAS_W - marginX * 2 - gap * (specs.length - 1);
+    const totalWeight = specs.reduce((s, b) => s + (b.weight ?? 1), 0);
+    const btnY = CANVAS_H - 92;
+    const btnH = 62;
+    let curX = marginX;
+    return specs.map((spec) => {
+      const w = Math.round((availW * (spec.weight ?? 1)) / totalWeight);
+      const btn: PanelButton = {
+        id: spec.id,
+        label: spec.label,
+        x: curX,
+        y: btnY,
+        w,
+        h: btnH,
+        accent: spec.accent,
+        primary: spec.primary,
+        onClick: spec.onClick,
+      };
+      curX += w + gap;
+      return btn;
+    });
+  }
+
   private buildButtons(state: AppUiState): PanelButton[] {
     const m = state.match;
     const h = this.store.getHandlers();
@@ -287,139 +318,126 @@ export class VrScorecardPanel {
     const willLeaveRoom = willReturnToClubhouseLeaveRoom(state);
     const leaveOrClubhouseLabel = willLeaveRoom ? 'Leave' : 'Clubhouse';
     const leaveOrClubhouseAccent = willLeaveRoom ? '#f97316' : '#6366f1';
-    const btnY = CANVAS_H - 96;
-    const btnH = 64;
     const saveStatus = getRoomCourseSaveStatus(state);
-    const makeSaveButton = (x: number): PanelButton | null => {
-      if (saveStatus === 'none') return null;
-      return {
+
+    type ButtonSpec = Omit<PanelButton, 'x' | 'y' | 'w' | 'h'> & {
+      weight?: number;
+    };
+    const specs: ButtonSpec[] = [];
+
+    if (state.replay.canReplayLastShot) {
+      specs.push({
+        id: 'replay-last-shot',
+        label: '🎬 Replay Shot',
+        accent: '#38bdf8',
+        weight: 1.05,
+        onClick: () => h.replayLastShot?.(),
+      });
+    }
+    if (state.replay.canSaveReplay) {
+      specs.push({
+        id: 'save-replay',
+        label: '💾 Save Replay',
+        accent: '#a855f7',
+        weight: 1.05,
+        onClick: () => h.saveMatchReplay?.(),
+      });
+    }
+    if (saveStatus !== 'none') {
+      specs.push({
         id: 'save-room-course',
         label:
           saveStatus === 'saved'
             ? '✓ Saved'
             : saveStatus === 'outdated'
               ? 'Update Map'
-              : 'Save Course',
-        x,
-        y: btnY,
-        w: 224,
-        h: btnH,
+              : 'Save Map',
         accent: saveStatus === 'saved' ? '#64748b' : '#38bdf8',
+        weight: 0.95,
         onClick: () => {
           if (saveStatus !== 'saved') {
             h.saveActiveRoomCourse?.();
           }
         },
-      };
-    };
+      });
+    }
 
     if (m.phase === 'course_complete') {
-      const out: PanelButton[] = [];
-      const saveBtn = makeSaveButton(36);
-      if (saveBtn) out.push(saveBtn);
       if (canAdvance) {
-        out.push({
+        specs.push({
           id: 'play-again',
           label: 'Play Again',
-          x: CANVAS_W - 500,
-          y: btnY,
-          w: 220,
-          h: btnH,
           accent: '#22c55e',
           primary: true,
+          weight: 1.1,
           onClick: () => void h.playAgain?.(),
         });
       }
-      out.push({
+      specs.push({
         id: 'return-clubhouse',
         label: leaveOrClubhouseLabel,
-        x: CANVAS_W - 260,
-        y: btnY,
-        w: 224,
-        h: btnH,
         accent: leaveOrClubhouseAccent,
+        weight: 0.95,
         onClick: () => h.returnToClubhouse?.(),
       });
-      return out;
+      return this.packFooterButtons(specs);
     }
 
     if (m.phase === 'hole_summary') {
       const isLast = m.holeIndex >= m.holeCount - 1;
-      const out: PanelButton[] = [];
-      const saveBtn = makeSaveButton(36);
-      if (saveBtn) out.push(saveBtn);
       if (canAdvance) {
-        out.push({
+        specs.push({
           id: 'next-hole',
-          label: isLast ? 'Final Podium' : `Start Hole ${m.holeIndex + 2}`,
-          x: CANVAS_W - 530,
-          y: btnY,
-          w: 260,
-          h: btnH,
+          label: isLast ? 'Final Podium' : `Hole ${m.holeIndex + 2} ▶`,
           accent: '#22c55e',
           primary: true,
+          weight: 1.15,
           onClick: () => void h.advanceNextHole?.(),
         });
       }
-      out.push({
+      specs.push({
         id: 'return-clubhouse',
         label: leaveOrClubhouseLabel,
-        x: CANVAS_W - 250,
-        y: btnY,
-        w: 214,
-        h: btnH,
         accent: leaveOrClubhouseAccent,
+        weight: 0.95,
         onClick: () => h.returnToClubhouse?.(),
       });
-      return out;
+      return this.packFooterButtons(specs);
     }
 
     // Live mid-round scorecard overlay
-    const out: PanelButton[] = [
-      {
-        id: 'close-scorecard',
-        label: 'Close',
-        x: CANVAS_W - 240,
-        y: btnY,
-        w: 204,
-        h: btnH,
-        accent: '#38bdf8',
-        primary: true,
-        onClick: () => h.toggleScorecard?.(),
-      },
-      {
-        id: 'return-clubhouse',
-        label: leaveOrClubhouseLabel,
-        x: 36,
-        y: btnY,
-        w: 214,
-        h: btnH,
-        accent: leaveOrClubhouseAccent,
-        onClick: () => h.returnToClubhouse?.(),
-      },
-    ];
-    let nextLeftX = 270;
     if (
       m.isMultiplayer &&
       m.mode === 'turn_based' &&
       !m.isLocalTurn &&
       state.activeRoom?.isHost
     ) {
-      out.push({
+      specs.push({
         id: 'skip-turn',
         label: 'Skip Turn',
-        x: nextLeftX,
-        y: btnY,
-        w: 200,
-        h: btnH,
         accent: '#f59e0b',
+        weight: 0.95,
         onClick: () => void h.skipCurrentTurn?.(),
       });
-      nextLeftX += 220;
     }
-    const saveBtn = makeSaveButton(nextLeftX);
-    if (saveBtn) out.push(saveBtn);
-    return out;
+    specs.push(
+      {
+        id: 'return-clubhouse',
+        label: leaveOrClubhouseLabel,
+        accent: leaveOrClubhouseAccent,
+        weight: 0.95,
+        onClick: () => h.returnToClubhouse?.(),
+      },
+      {
+        id: 'close-scorecard',
+        label: 'Close',
+        accent: '#38bdf8',
+        primary: true,
+        weight: 0.9,
+        onClick: () => h.toggleScorecard?.(),
+      }
+    );
+    return this.packFooterButtons(specs);
   }
 
   private redraw(state: AppUiState): void {
@@ -445,6 +463,8 @@ export class VrScorecardPanel {
       m.personalBestStrokes ?? '',
       state.activeRoom?.isHost ? '1' : '0',
       getRoomCourseSaveStatus(state),
+      state.replay.canReplayLastShot ? '1' : '0',
+      state.replay.canSaveReplay ? '1' : '0',
       this.hoveredButtonId ?? '',
       rowsSig,
     ].join('|');
@@ -610,8 +630,17 @@ export class VrScorecardPanel {
       parY + rowH * 0.5
     );
 
-    // Player rows (up to 6 visible rows cleanly above action bar)
-    const maxRows = Math.max(1, Math.floor((CANVAS_H - 122 - (parY + rowH)) / rowH));
+    // Player rows (leave extra room above footer when waiting-for-host notice is visible)
+    const showWaitingNotice =
+      (m.phase === 'hole_summary' || m.phase === 'course_complete') &&
+      m.isMultiplayer &&
+      !state.activeRoom?.isHost &&
+      (state.activeRoom?.players.length ?? 0) > 1;
+    const footerReserve = showWaitingNotice ? 148 : 118;
+    const maxRows = Math.max(
+      1,
+      Math.floor((CANVAS_H - footerReserve - (parY + rowH)) / rowH)
+    );
     const visibleRows = m.scorecardRows.slice(0, maxRows);
     for (let r = 0; r < visibleRows.length; r++) {
       const row = visibleRows[r];
@@ -695,23 +724,23 @@ export class VrScorecardPanel {
       );
     }
 
-    // Waiting notice for non-host peers during hole_summary
-    if (
-      m.phase === 'hole_summary' &&
-      m.isMultiplayer &&
-      !state.activeRoom?.isHost
-    ) {
-      ctx.fillStyle = '#94a3b8';
+    // Waiting notice for non-host peers positioned cleanly ABOVE the button row
+    if (showWaitingNotice) {
+      ctx.fillStyle = '#cbd5e1';
       ctx.font = '20px system-ui, sans-serif';
-      ctx.textAlign = 'left';
+      ctx.textAlign = 'center';
+      ctx.textBaseline = 'middle';
       ctx.fillText(
-        'Waiting for host to advance to the next hole…',
-        36,
-        CANVAS_H - 64
+        m.phase === 'course_complete'
+          ? '⏳ Waiting for host to start another round…'
+          : '⏳ Waiting for host to advance to the next hole…',
+        CANVAS_W * 0.5,
+        CANVAS_H - 118
       );
     }
 
     // Interactive action buttons (point controller laser & pull trigger)
+    const btnFontPx = this.buttons.length >= 5 ? 19 : this.buttons.length === 4 ? 21 : 24;
     for (const btn of this.buttons) {
       const hovered = this.hoveredButtonId === btn.id;
       drawRoundRect(ctx, btn.x, btn.y, btn.w, btn.h, 14);
@@ -728,7 +757,7 @@ export class VrScorecardPanel {
       ctx.stroke();
 
       ctx.fillStyle = '#f8fafc';
-      ctx.font = 'bold 24px system-ui, sans-serif';
+      ctx.font = `bold ${btnFontPx}px system-ui, sans-serif`;
       ctx.textAlign = 'center';
       ctx.textBaseline = 'middle';
       ctx.fillText(btn.label, btn.x + btn.w * 0.5, btn.y + btn.h * 0.5);

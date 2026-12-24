@@ -9,6 +9,7 @@ import type {
 } from '../core/types.ts';
 import type { CourseDefinition } from '../course/schema.ts';
 import { computeHoleTurnOrder } from '../game/match-controller.ts';
+import type { RecordedShot, ShotReplayBroadcast } from '../game/replay.ts';
 import { BALL_RADIUS } from '../physics/constants.ts';
 import type { LobbyRoomLike, RoomSharedStateLike } from './lobby-types.ts';
 
@@ -61,6 +62,10 @@ export interface CommittedBallState {
   matchId?: string;
   /** When true (Turn-Based OOB), keep ball off the course until this player's next turn */
   offCourseUntilTurn?: boolean;
+  /** Moving surface ownerId this resting ball is anchored to (null/omitted on static ground) */
+  ridingOwnerId?: string | null;
+  /** Resting ball center position in the moving surface's local coordinates */
+  ridingLocalPos?: Vec3Tuple;
   userId?: number;
   alias?: string;
 }
@@ -69,6 +74,8 @@ export interface PuttEventBallSnapshot {
   clientId: string;
   position: Vec3Tuple;
   sunk: boolean;
+  ridingOwnerId?: string | null;
+  ridingLocalPos?: Vec3Tuple;
 }
 
 export type PuttEventKind = 'putt' | 'drop' | 'reset';
@@ -111,6 +118,8 @@ export interface RoomPlayerProfile {
   platform: PlatformKind;
   ready: boolean;
   voiceJoined: boolean;
+  /** Active shot replayId this player is currently watching (or null/undefined when not watching). */
+  watchingReplayId?: string | null;
 }
 
 export interface TransientAvatarPose {
@@ -210,6 +219,10 @@ export class RoomStateSync {
   private readonly puttEventListeners = new Set<
     (events: Record<string, PuttEvent>) => void
   >();
+  private readonly shotReplayListeners = new Set<
+    (broadcast: ShotReplayBroadcast) => void
+  >();
+  private lastEmittedShotReplayId = '';
 
   private lastPoseSentMs = 0;
   private readonly poseIntervalMs = 50; // 20 Hz transient pose streaming
@@ -228,6 +241,7 @@ export class RoomStateSync {
             scores: {},
             committedBalls: {},
             puttEvents: {},
+            shotReplay: null,
             players: {},
             poses: {},
           })
@@ -235,6 +249,7 @@ export class RoomStateSync {
 
     const notify = () => this.emitSnapshot();
     const notifyPuttEvents = () => this.emitPuttEvents();
+    const notifyShotReplay = () => this.emitShotReplay();
     // Subscribe UI/match updates to durable state only (never 20 Hz transient poses,
     // which are read directly inside the 3D render loop with zero UI re-renders!)
     this.unsubs.push(
@@ -245,7 +260,8 @@ export class RoomStateSync {
       this.state.at('scores').on(notify),
       this.state.at('committedBalls').on(notify),
       this.state.at('players').on(notify),
-      this.state.at('puttEvents').on(notifyPuttEvents)
+      this.state.at('puttEvents').on(notifyPuttEvents),
+      this.state.at('shotReplay').on(notifyShotReplay)
     );
 
     if (typeof room.onBroadcasterChange === 'function') {
@@ -414,6 +430,55 @@ export class RoomStateSync {
     };
   }
 
+  onShotReplay(listener: (broadcast: ShotReplayBroadcast) => void): () => void {
+    this.shotReplayListeners.add(listener);
+    return () => {
+      this.shotReplayListeners.delete(listener);
+    };
+  }
+
+  private emitShotReplay(): void {
+    const raw = this.state
+      .at<ShotReplayBroadcast | null>('shotReplay')
+      .get();
+    if (
+      !raw ||
+      typeof raw !== 'object' ||
+      typeof raw.replayId !== 'string' ||
+      !raw.replayId ||
+      raw.replayId === this.lastEmittedShotReplayId ||
+      !raw.shot
+    ) {
+      return;
+    }
+    this.lastEmittedShotReplayId = raw.replayId;
+    for (const listener of this.shotReplayListeners) {
+      listener(raw);
+    }
+  }
+
+  /**
+   * Ordered tier: broadcasts a player's instant shot replay (including exact pre-shot
+   * world snapshot & impact event) so idle peers on the same hole can watch it live.
+   */
+  async broadcastShotReplay(
+    shot: RecordedShot,
+    requestedByAlias: string,
+    replayId?: string
+  ): Promise<ShotReplayBroadcast> {
+    const requestedAtMs = Math.round(this.getRoomNowMs());
+    const broadcast: ShotReplayBroadcast = {
+      replayId: replayId || `${this.room.clientId}-${shot.id}-${requestedAtMs}`,
+      requestedByClientId: this.room.clientId,
+      requestedByAlias: requestedByAlias || 'Player',
+      requestedAtMs,
+      shot,
+    };
+    this.lastEmittedShotReplayId = broadcast.replayId;
+    await this.state.ordered.at('shotReplay').set(broadcast);
+    return broadcast;
+  }
+
   private emitPuttEvents(): void {
     if (this.puttEventListeners.size === 0) return;
     const events = this.getPuttEvents();
@@ -461,6 +526,19 @@ export class RoomStateSync {
                 Number(b.position[2]) || 0,
               ],
               sunk: Boolean(b.sunk),
+              ...(typeof b.ridingOwnerId === 'string' &&
+              b.ridingOwnerId.length > 0 &&
+              Array.isArray(b.ridingLocalPos) &&
+              b.ridingLocalPos.length === 3
+                ? {
+                    ridingOwnerId: b.ridingOwnerId,
+                    ridingLocalPos: [
+                      Number(b.ridingLocalPos[0]) || 0,
+                      Number(b.ridingLocalPos[1]) || 0,
+                      Number(b.ridingLocalPos[2]) || 0,
+                    ] as Vec3Tuple,
+                  }
+                : {}),
             }))
         : undefined;
 
@@ -759,6 +837,11 @@ export class RoomStateSync {
             : 'desktop',
         ready: Boolean(entry.ready),
         voiceJoined: Boolean(entry.voiceJoined),
+        watchingReplayId:
+          typeof entry.watchingReplayId === 'string' &&
+          entry.watchingReplayId.length > 0
+            ? entry.watchingReplayId
+            : null,
       };
     }
 
@@ -826,6 +909,19 @@ export class RoomStateSync {
           typeof entry.lastStrokeId === 'string' ? entry.lastStrokeId : null,
         ...(typeof entry.matchId === 'string' ? { matchId: entry.matchId } : {}),
         ...(entry.offCourseUntilTurn ? { offCourseUntilTurn: true } : {}),
+        ...(typeof entry.ridingOwnerId === 'string' &&
+        entry.ridingOwnerId.length > 0 &&
+        Array.isArray(entry.ridingLocalPos) &&
+        entry.ridingLocalPos.length === 3
+          ? {
+              ridingOwnerId: entry.ridingOwnerId,
+              ridingLocalPos: [
+                Number(entry.ridingLocalPos[0]) || 0,
+                Number(entry.ridingLocalPos[1]) || 0,
+                Number(entry.ridingLocalPos[2]) || 0,
+              ] as Vec3Tuple,
+            }
+          : {}),
         ...(typeof entry.userId === 'number' ? { userId: entry.userId } : {}),
         ...(typeof entry.alias === 'string' ? { alias: entry.alias } : {}),
       };
@@ -1137,6 +1233,7 @@ export class RoomStateSync {
       }
       await this.state.ordered.at('committedBalls').set(nextCommitted);
       await this.state.ordered.at('puttEvents').set({});
+      await this.state.ordered.at('shotReplay').set(null);
     }
 
     await this.state.ordered.at('match').set(nextMatch);
@@ -1155,6 +1252,8 @@ export class RoomStateSync {
     strokeCount: number;
     strokeId?: string;
     offCourseUntilTurn?: boolean;
+    ridingOwnerId?: string | null;
+    ridingLocalPos?: Vec3Tuple;
     recordScore?: boolean;
     nextTurnClientId?: string | null;
     disturbedBalls?: Array<{
@@ -1163,6 +1262,8 @@ export class RoomStateSync {
       sunk: boolean;
       strokeCount?: number;
       oobPenalized?: boolean;
+      ridingOwnerId?: string | null;
+      ridingLocalPos?: Vec3Tuple;
     }>;
   }): Promise<void> {
     const cid = params.clientId ?? this.room.clientId;
@@ -1185,6 +1286,19 @@ export class RoomStateSync {
       ...(activeMatchId ? { matchId: activeMatchId } : {}),
       ...(params.offCourseUntilTurn && !params.sunk
         ? { offCourseUntilTurn: true }
+        : {}),
+      ...(!params.sunk &&
+      !params.offCourseUntilTurn &&
+      params.ridingOwnerId &&
+      params.ridingLocalPos
+        ? {
+            ridingOwnerId: params.ridingOwnerId,
+            ridingLocalPos: [
+              params.ridingLocalPos[0],
+              params.ridingLocalPos[1],
+              params.ridingLocalPos[2],
+            ] as Vec3Tuple,
+          }
         : {}),
       ...(resolvedUserId ? { userId: resolvedUserId } : {}),
       ...(resolvedAlias ? { alias: resolvedAlias } : {}),
@@ -1220,6 +1334,19 @@ export class RoomStateSync {
             lastStrokeId: committed.lastStrokeId,
             ...(activeMatchId ? { matchId: activeMatchId } : {}),
             ...(otherOffCourse ? { offCourseUntilTurn: true } : {}),
+            ...(!other.sunk &&
+            !otherOffCourse &&
+            other.ridingOwnerId &&
+            other.ridingLocalPos
+              ? {
+                  ridingOwnerId: other.ridingOwnerId,
+                  ridingLocalPos: [
+                    other.ridingLocalPos[0],
+                    other.ridingLocalPos[1],
+                    other.ridingLocalPos[2],
+                  ] as Vec3Tuple,
+                }
+              : {}),
             ...(otherMeta?.userId
               ? { userId: otherMeta.userId }
               : prev?.userId
@@ -1380,5 +1507,6 @@ export class RoomStateSync {
     this.unsubs.length = 0;
     this.listeners.clear();
     this.puttEventListeners.clear();
+    this.shotReplayListeners.clear();
   }
 }

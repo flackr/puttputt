@@ -54,6 +54,23 @@ import {
   shouldNotifyLocalTurnStart,
 } from './game/match-controller.ts';
 import {
+  computeReplayShooterPose,
+  countReplayWatchers,
+  isVrLookingAtBall,
+  MatchReplayRecorder,
+  parseReplayFile,
+  REPLAY_BROADCAST_MAX_AGE_MS,
+  ReplayPlayer,
+  serializeReplayFile,
+  shouldAutoPlayIncomingShotReplay,
+  type RecordedShot,
+  type ReplayBallState,
+  type ReplayFile,
+  type ReplayHoleBinding,
+  type ReplayPlayerInfo,
+  type ShotReplayBroadcast,
+} from './game/replay.ts';
+import {
   buildScorecardRows,
   getScoreCallout,
   getStrokeCap,
@@ -81,12 +98,14 @@ import {
 } from './multiplayer/putt-simulator.ts';
 import { enumerateAudioInputDevices } from './multiplayer/audio-input.ts';
 import { SpatialVoiceController } from './multiplayer/spatial-voice.ts';
+import { resolveRidingWorldPosition } from './physics/moving-obstacles.ts';
 import {
   RoomStateSync,
   type CommittedBallState,
   type PuttEvent,
   type PuttEventBallSnapshot,
   type PuttEventKind,
+  type RoomPlayerProfile,
   type SyncedRoomSnapshot,
 } from './multiplayer/state-sync.ts';
 import { BALL_RADIUS, FIXED_PHYSICS_DT } from './physics/constants.ts';
@@ -272,6 +291,7 @@ async function boot(): Promise<void> {
           !sceneRenderer.isInXr() &&
           store.getState().platform === 'desktop' &&
           store.getState().mode !== 'designer' &&
+          !replayPlayer.isActive() &&
           store.getState().putting.walkMode &&
           cameraRig.getMode() === 'free_walk'
         ) {
@@ -299,6 +319,49 @@ async function boot(): Promise<void> {
   sceneRenderer.scene.add(remoteBalls.group);
 
   const puttSim = new MultiplayerPuttSimulator();
+  const replayRecorder = new MatchReplayRecorder();
+  const replayPlayer = new ReplayPlayer();
+  let loadedMatchReplay: ReplayFile | null = null;
+  let loadedMatchReplayCourse: CourseDefinition | null = null;
+  let lastRecordedMatchId = '';
+  let lastFlatActivityMs = performance.now();
+  let lastVrMovementMs = performance.now();
+  let lastVrLookedAtBallMs = 0;
+  let lastRemoteReplayEndedMs = -Infinity;
+  let activeShotReplayId: string | null = null;
+  let activeShotReplayWasRemote = false;
+  let pendingSharedReplayEntry: {
+    broadcast: ShotReplayBroadcast;
+    focusAlias: string;
+    expiresAtMs: number;
+  } | null = null;
+  const replayCamAnchorPos: Vec3Tuple = [0, 0, 0];
+  let replayCamAnchorInit = false;
+  let lastReplayCamShotKey = '';
+  let lastReplayAvatarShotKey = '';
+  const replayAvatarInputsScratch: RemoteAvatarInput[] = [];
+  const vrHeadPosScratch = new THREE.Vector3();
+  const vrHeadForwardScratch = new THREE.Vector3();
+  const vrHeadQuatScratch = new THREE.Quaternion();
+  const vrHeadPosTupleScratch: Vec3Tuple = [0, 0, 0];
+  const vrHeadForwardTupleScratch: Vec3Tuple = [0, 0, -1];
+  const lastVrStillHeadPos = new THREE.Vector3();
+  const lastVrStillHeadQuat = new THREE.Quaternion();
+  let lastVrStillInit = false;
+  let vrReplaySkipLatched = false;
+  let lastReplayHudSig = '';
+  const replayPlayersScratch: Record<string, RoomPlayerProfile> = {};
+
+  // Track Desktop/Mobile user activity so broadcast shot replays never disrupt active players
+  const markFlatUserActivity = (): void => {
+    lastFlatActivityMs = performance.now();
+  };
+  window.addEventListener('pointerdown', markFlatUserActivity, { passive: true });
+  window.addEventListener('pointermove', markFlatUserActivity, { passive: true });
+  window.addEventListener('touchstart', markFlatUserActivity, { passive: true });
+  window.addEventListener('touchmove', markFlatUserActivity, { passive: true });
+  window.addEventListener('keydown', markFlatUserActivity, { passive: true });
+  window.addEventListener('wheel', markFlatUserActivity, { passive: true });
 
   const putterState = createDefaultPutterState();
   const putterVisual = new PutterVisual();
@@ -511,6 +574,60 @@ async function boot(): Promise<void> {
     }
     puttKeys.add(e.code);
     const stNow = store.getState();
+
+    // Active Replay hotkeys: W toggles free Walk mode; Esc/Space skips shot replay;
+    // Space pauses, Arrows scrub shots, [ / ] jumps holes, Esc exits saved match replay
+    if (replayPlayer.isActive() && !sceneRenderer.isInXr()) {
+      if (e.code === 'KeyW' && !e.repeat) {
+        if (cameraRig.getMode() !== 'free_walk') {
+          e.preventDefault();
+          store.getHandlers().toggleReplayWalkMode?.();
+          return;
+        }
+        // When already in free_walk, let W walk forward!
+      } else if (replayPlayer.getKind() === 'shot') {
+        if (
+          (e.code === 'Escape' ||
+            (e.code === 'Space' && cameraRig.getMode() !== 'free_walk')) &&
+          !e.repeat
+        ) {
+          e.preventDefault();
+          store.getHandlers().skipReplay?.();
+          return;
+        }
+      } else if (replayPlayer.getKind() === 'match') {
+        if (e.code === 'Escape' && !cameraRig.isPointerLocked()) {
+          e.preventDefault();
+          store.getHandlers().exitMatchReplay?.();
+          return;
+        }
+        if (e.code === 'Space' && cameraRig.getMode() !== 'free_walk') {
+          e.preventDefault();
+          store.getHandlers().toggleReplayPause?.();
+          return;
+        }
+        if (e.code === 'ArrowLeft') {
+          e.preventDefault();
+          store.getHandlers().stepReplayShot?.(-1);
+          return;
+        }
+        if (e.code === 'ArrowRight') {
+          e.preventDefault();
+          store.getHandlers().stepReplayShot?.(1);
+          return;
+        }
+        if (e.code === 'BracketLeft') {
+          e.preventDefault();
+          store.getHandlers().stepReplayHole?.(-1);
+          return;
+        }
+        if (e.code === 'BracketRight') {
+          e.preventDefault();
+          store.getHandlers().stepReplayHole?.(1);
+          return;
+        }
+      }
+    }
 
     // Hold Tab to peek at the Scorecard during any match (works in Walk, Spectate, and Putting!)
     if (e.code === 'Tab' && stNow.mode !== 'designer' && stNow.match.phase !== 'clubhouse') {
@@ -805,6 +922,10 @@ async function boot(): Promise<void> {
     }, 3200);
   };
 
+  const syncRemoteExactPosScratch: Vec3Tuple = [0, 0, 0];
+  const resolveActiveMovingSurfaceMotion = (ownerId: string) =>
+    activeHole.movingObstacles.getDynamicSurfaceMotion(ownerId);
+
   const syncPlacedRemoteBallsIntoPhysics = (): void => {
     if (
       !latestRoomSnapshot ||
@@ -884,14 +1005,36 @@ async function boot(): Promise<void> {
         committed!.atRest &&
         !committed!.sunk;
       const exactPos: Vec3Tuple = useSim
-        ? sim!.position
+        ? sim!.ridingOwnerId && sim!.ridingLocalPos && !sim!.moving
+          ? resolveRidingWorldPosition(
+              sim!,
+              resolveActiveMovingSurfaceMotion,
+              syncRemoteExactPosScratch
+            )
+          : sim!.position
         : onInitialTee
           ? [
               activeHole.tee.position[0],
               activeHole.tee.position[1] + BALL_RADIUS + 0.001,
               activeHole.tee.position[2],
             ]
-          : committed!.position;
+          : committed!.ridingOwnerId && committed!.ridingLocalPos
+            ? resolveRidingWorldPosition(
+                committed!,
+                resolveActiveMovingSurfaceMotion,
+                syncRemoteExactPosScratch
+              )
+            : committed!.position;
+      const ridingAnchor = useSim
+        ? !sim!.moving && sim!.ridingOwnerId && sim!.ridingLocalPos
+          ? { ownerId: sim!.ridingOwnerId, localPos: sim!.ridingLocalPos }
+          : null
+        : !onInitialTee && committed!.ridingOwnerId && committed!.ridingLocalPos
+          ? {
+              ownerId: committed!.ridingOwnerId,
+              localPos: committed!.ridingLocalPos,
+            }
+          : null;
 
       const peerStrokes = committedMatches
         ? committed!.strokeCount
@@ -903,6 +1046,7 @@ async function boot(): Promise<void> {
         existing.atRest &&
         existing.sunk === sunk &&
         existing.strokes === peerStrokes &&
+        (existing.ridingOwnerId ?? null) === (ridingAnchor?.ownerId ?? null) &&
         Math.abs(existing.position[0] - exactPos[0]) < 1e-4 &&
         Math.abs(existing.position[1] - exactPos[1]) < 1e-4 &&
         Math.abs(existing.position[2] - exactPos[2]) < 1e-4
@@ -914,7 +1058,8 @@ async function boot(): Promise<void> {
         cid,
         exactPos,
         sunk,
-        peerStrokes
+        peerStrokes,
+        ridingAnchor
       );
       placedBall.ownerId = cid;
     }
@@ -959,6 +1104,16 @@ async function boot(): Promise<void> {
             clientId: b.id,
             position: [b.position[0], b.position[1], b.position[2]],
             sunk: b.sunk,
+            ...(b.atRest && !b.sunk && b.ridingOwnerId
+              ? {
+                  ridingOwnerId: b.ridingOwnerId,
+                  ridingLocalPos: [
+                    b.ridingLocalPos[0],
+                    b.ridingLocalPos[1],
+                    b.ridingLocalPos[2],
+                  ] as Vec3Tuple,
+                }
+              : {}),
           });
         }
       }
@@ -988,6 +1143,54 @@ async function boot(): Promise<void> {
         strokeId,
         publishedEv
       );
+      if (activeHoleIndex >= 0) {
+        const localReplayId = getLocalPlayerReplayId();
+        const recId = strokeId || `solo-${activeHoleIndex}-${localBall.strokes}-${Math.round(hitTimeMs)}`;
+        const fallbackBalls = collectCurrentHoleBallStates();
+        // Replace local ball in fallback with its pre-shot resting position/velocity
+        const preFallback = fallbackBalls.map((b) =>
+          b.clientId === localReplayId
+            ? {
+                ...b,
+                position: [
+                  localBall.lastSafePosition[0],
+                  localBall.lastSafePosition[1],
+                  localBall.lastSafePosition[2],
+                ] as Vec3Tuple,
+                velocity: [0, 0, 0] as Vec3Tuple,
+                atRest: true,
+                sunk: false,
+                inPlay: true,
+                oobOffCourse: false,
+                ...(localBall.lastSafeRidingOwnerId
+                  ? {
+                      ridingOwnerId: localBall.lastSafeRidingOwnerId,
+                      ridingLocalPos: [
+                        localBall.lastSafeRidingLocalPos[0],
+                        localBall.lastSafeRidingLocalPos[1],
+                        localBall.lastSafeRidingLocalPos[2],
+                      ] as Vec3Tuple,
+                    }
+                  : {}),
+              }
+            : b
+        );
+        replayRecorder.recordShot({
+          id: recId,
+          holeIndex: activeHoleIndex,
+          shooterClientId: localReplayId,
+          hitTimeSec: obstacleTimeSec,
+          kind,
+          position: localBall.position,
+          velocity: localBall.velocity,
+          lastSafePosition: localBall.lastSafePosition,
+          impactSpeed,
+          sweetSpot,
+          strokeCount: localBall.strokes,
+          fallbackPreShotBalls: preFallback,
+        });
+        syncReplayAvailability();
+      }
     }
   };
 
@@ -1074,7 +1277,13 @@ async function boot(): Promise<void> {
       LOCAL_BALL_ID,
       myCommitted.position,
       myCommitted.sunk,
-      myCommitted.strokeCount
+      myCommitted.strokeCount,
+      myCommitted.ridingOwnerId && myCommitted.ridingLocalPos
+        ? {
+            ownerId: myCommitted.ridingOwnerId,
+            localPos: myCommitted.ridingLocalPos,
+          }
+        : null
     );
     localBall.oobOffCourse = Boolean(
       myCommitted.offCourseUntilTurn && !myCommitted.sunk && !shouldAlignAim
@@ -1311,6 +1520,10 @@ async function boot(): Promise<void> {
         sunk,
         strokeCount: localBall.strokes,
         strokeId: lastLocalStrokeId,
+        ridingOwnerId: localBall.ridingOwnerId,
+        ridingLocalPos: localBall.ridingOwnerId
+          ? localBall.ridingLocalPos
+          : undefined,
         recordScore: false,
       });
       return;
@@ -1330,6 +1543,8 @@ async function boot(): Promise<void> {
       sunk: boolean;
       strokeCount: number;
       oobPenalized: boolean;
+      ridingOwnerId?: string | null;
+      ridingLocalPos?: Vec3Tuple;
     }> = [];
     if (snap.config.ballCollisions && snap.config.mode === 'turn_based') {
       for (const b of physics.getAllBalls()) {
@@ -1351,6 +1566,16 @@ async function boot(): Promise<void> {
           sunk: otherSunk,
           strokeCount: otherStrokes,
           oobPenalized,
+          ...(b.ridingOwnerId && !otherSunk && !oobPenalized
+            ? {
+                ridingOwnerId: b.ridingOwnerId,
+                ridingLocalPos: [
+                  b.ridingLocalPos[0],
+                  b.ridingLocalPos[1],
+                  b.ridingLocalPos[2],
+                ] as Vec3Tuple,
+              }
+            : {}),
         });
       }
     }
@@ -1460,6 +1685,10 @@ async function boot(): Promise<void> {
         strokeCount: finalStrokes,
         strokeId: lastLocalStrokeId,
         offCourseUntilTurn: localOffCourse,
+        ridingOwnerId: localBall.ridingOwnerId,
+        ridingLocalPos: localBall.ridingOwnerId
+          ? localBall.ridingLocalPos
+          : undefined,
         recordScore: true,
         nextTurnClientId,
         disturbedBalls,
@@ -1779,6 +2008,11 @@ async function boot(): Promise<void> {
   ): void => {
     const holeDef = course.holes[Math.max(0, Math.min(course.holes.length - 1, holeIndex))];
 
+    if (replayPlayer.getKind() === 'shot') {
+      stopActiveReplay(false);
+    }
+    clearPendingSharedReplay();
+
     if (!options.compileCache) {
       designerCompileCache.clear();
       lastDesignerGeometryKey = '';
@@ -2097,9 +2331,11 @@ async function boot(): Promise<void> {
       }
       const committed = latestRoomSnapshot?.committedBalls[targetClientId];
       if (committed && committed.holeIndex === activeHoleIndex) {
-        out.pos[0] = committed.position[0];
-        out.pos[1] = committed.position[1];
-        out.pos[2] = committed.position[2];
+        resolveRidingWorldPosition(
+          committed,
+          resolveActiveMovingSurfaceMotion,
+          out.pos
+        );
         out.moving = false;
         out.sunk = committed.sunk;
         return out;
@@ -2905,6 +3141,381 @@ async function boot(): Promise<void> {
   let spatialVoice: SpatialVoiceController | null = null;
   let unsubSync: (() => void) | null = null;
   let unsubPuttEvents: (() => void) | null = null;
+  let unsubShotReplay: (() => void) | null = null;
+
+  const getLocalPlayerReplayId = (): string =>
+    latestRoomSnapshot?.localClientId ?? 'solo-player';
+
+  const getLocalPlayerReplayProfile = (): ReplayPlayerInfo => {
+    const st = store.getState();
+    const cid = getLocalPlayerReplayId();
+    const roomPlayer = latestRoomSnapshot?.players[cid];
+    return {
+      clientId: cid,
+      alias: roomPlayer?.alias ?? st.authUser?.alias ?? 'You',
+      ballColor: roomPlayer?.ballColor ?? st.settings.ballColor,
+      avatarColor: roomPlayer?.avatarColor ?? st.settings.avatarColor,
+    };
+  };
+
+  const collectCurrentHoleBallStates = (): ReplayBallState[] => {
+    const out: ReplayBallState[] = [];
+    if (activeHoleIndex < 0) return out;
+    const localId = getLocalPlayerReplayId();
+    out.push({
+      clientId: localId,
+      position: [
+        localBall.position[0],
+        localBall.position[1],
+        localBall.position[2],
+      ],
+      velocity: [
+        localBall.velocity[0],
+        localBall.velocity[1],
+        localBall.velocity[2],
+      ],
+      lastSafePosition: [
+        localBall.lastSafePosition[0],
+        localBall.lastSafePosition[1],
+        localBall.lastSafePosition[2],
+      ],
+      atRest: localBall.atRest,
+      sunk: localBall.sunk,
+      inPlay: localBall.inPlay,
+      ...(localBall.oobOffCourse ? { oobOffCourse: true } : {}),
+      ...(localBall.atRest && !localBall.sunk && localBall.ridingOwnerId
+        ? {
+            ridingOwnerId: localBall.ridingOwnerId,
+            ridingLocalPos: [
+              localBall.ridingLocalPos[0],
+              localBall.ridingLocalPos[1],
+              localBall.ridingLocalPos[2],
+            ] as Vec3Tuple,
+          }
+        : {}),
+    });
+
+    if (latestRoomSnapshot) {
+      const simBalls = puttSim.getSimulatedBalls();
+      for (const cid of Object.keys(latestRoomSnapshot.players)) {
+        if (cid === localId) continue;
+        const sim = simBalls.get(cid);
+        const committed = latestRoomSnapshot.committedBalls[cid];
+        const useSim = Boolean(
+          sim &&
+            sim.holeIndex === activeHoleIndex &&
+            (sim.moving || !committed || committed.lastStrokeId !== sim.strokeId)
+        );
+        if (useSim && sim) {
+          out.push({
+            clientId: cid,
+            position: [sim.position[0], sim.position[1], sim.position[2]],
+            velocity: [sim.velocity[0], sim.velocity[1], sim.velocity[2]],
+            lastSafePosition: committed
+              ? [
+                  committed.position[0],
+                  committed.position[1],
+                  committed.position[2],
+                ]
+              : [sim.position[0], sim.position[1], sim.position[2]],
+            atRest: !sim.moving,
+            sunk: sim.sunk,
+            inPlay: !sim.offCourse,
+            ...(sim.offCourse ? { oobOffCourse: true } : {}),
+            ...(!sim.moving && !sim.sunk && sim.ridingOwnerId && sim.ridingLocalPos
+              ? {
+                  ridingOwnerId: sim.ridingOwnerId,
+                  ridingLocalPos: [
+                    sim.ridingLocalPos[0],
+                    sim.ridingLocalPos[1],
+                    sim.ridingLocalPos[2],
+                  ] as Vec3Tuple,
+                }
+              : {}),
+          });
+        } else if (committed && committed.holeIndex === activeHoleIndex) {
+          out.push({
+            clientId: cid,
+            position: [
+              committed.position[0],
+              committed.position[1],
+              committed.position[2],
+            ],
+            velocity: [0, 0, 0],
+            lastSafePosition: [
+              committed.position[0],
+              committed.position[1],
+              committed.position[2],
+            ],
+            atRest: committed.atRest,
+            sunk: committed.sunk,
+            inPlay: !committed.offCourseUntilTurn,
+            ...(committed.offCourseUntilTurn ? { oobOffCourse: true } : {}),
+            ...(committed.atRest &&
+            !committed.sunk &&
+            committed.ridingOwnerId &&
+            committed.ridingLocalPos
+              ? {
+                  ridingOwnerId: committed.ridingOwnerId,
+                  ridingLocalPos: [
+                    committed.ridingLocalPos[0],
+                    committed.ridingLocalPos[1],
+                    committed.ridingLocalPos[2],
+                  ] as Vec3Tuple,
+                }
+              : {}),
+          });
+        }
+      }
+    }
+    return out;
+  };
+
+  const syncReplayAvailability = (): void => {
+    const localId = getLocalPlayerReplayId();
+    const canReplayLastShot =
+      activeHoleIndex >= 0 &&
+      (replayRecorder.getLastShotByPlayer(localId, activeHoleIndex) !== null ||
+        replayRecorder.getLastShotOnHole(activeHoleIndex) !== null);
+    const canSaveReplay = replayRecorder.getShotCount() > 0;
+    const cur = store.getState().replay;
+    if (
+      cur.canReplayLastShot !== canReplayLastShot ||
+      cur.canSaveReplay !== canSaveReplay
+    ) {
+      store.updateReplay({ canReplayLastShot, canSaveReplay });
+    }
+  };
+
+  const clearPendingSharedReplay = (): void => {
+    if (pendingSharedReplayEntry !== null) {
+      pendingSharedReplayEntry = null;
+      if (store.getState().replay.pendingSharedReplay !== null) {
+        store.updateReplay({ pendingSharedReplay: null });
+      }
+    }
+  };
+
+  const syncReplayHudStatus = (force = false): void => {
+    const st = replayPlayer.getStatus();
+    const watchingCount =
+      st.active &&
+      st.kind === 'shot' &&
+      activeShotReplayId &&
+      latestRoomSnapshot
+        ? countReplayWatchers(
+            latestRoomSnapshot.players,
+            activeShotReplayId,
+            latestRoomSnapshot.localClientId
+          )
+        : 0;
+    const sig = `${st.active}|${st.kind}|${st.paused}|${st.finished}|${st.playbackSpeed}|${st.viewMode}|${st.holeIndex}|${st.shotIndex}|${st.totalShots}|${st.focusAlias}|${st.requestedByAlias}|${st.courseName}|${watchingCount}|${st.holeNumbers.join(',')}`;
+    if (!force && sig === lastReplayHudSig) return;
+    lastReplayHudSig = sig;
+    store.updateReplay({
+      active: st.active,
+      kind: st.kind,
+      paused: st.paused,
+      finished: st.finished,
+      playbackSpeed: st.playbackSpeed,
+      viewMode: st.viewMode,
+      holeIndex: st.holeIndex,
+      holeNumbers: st.holeNumbers,
+      shotIndex: st.shotIndex,
+      totalShots: st.totalShots,
+      focusAlias: st.focusAlias,
+      requestedByAlias: st.requestedByAlias,
+      courseName: st.courseName,
+      watchingCount,
+    });
+  };
+
+  const makeReplayHoleBinding = (holeIdx: number): ReplayHoleBinding => {
+    const holeDef = activeCourse.holes[holeIdx] ?? activeCourse.holes[0];
+    return {
+      holeIndex: holeIdx,
+      bvh: physics.getBVH(),
+      cups: activeHole.cups.map((c) => ({
+        id: c.id,
+        position: c.position,
+        normal: c.normal,
+      })),
+      oobMinY: holeDef.oobMinY,
+      waterLevel: activeCourse.environment.waterLevel,
+      teePosition: activeHole.tee.position,
+      obstacleSampler: activeHole.movingObstacles.hasObstacles()
+        ? activeHole.movingObstacles.createPhysicsSampler()
+        : null,
+      onPhysicsEvent: (ev) => {
+        playPhysicsEventSfx(ev);
+      },
+    };
+  };
+
+  const stopActiveReplay = (returnToClubhouseIfMatch = false): void => {
+    const wasMatch = replayPlayer.getKind() === 'match';
+    const wasShot = replayPlayer.getKind() === 'shot';
+    if (!replayPlayer.isActive()) return;
+    replayPlayer.stop();
+    if (wasShot) {
+      if (activeShotReplayWasRemote) {
+        lastRemoteReplayEndedMs = performance.now();
+      }
+      activeShotReplayId = null;
+      activeShotReplayWasRemote = false;
+      stateSync?.patchLocalPlayer({ watchingReplayId: null });
+    }
+    vrReplaySkipLatched = false;
+    replayCamAnchorInit = false;
+    lastReplayCamShotKey = '';
+    lastReplayAvatarShotKey = '';
+    cameraRig.setSpectateActive(false);
+    cameraRig.resetSpectateOrbit();
+    ballVisual.group.visible = true;
+    remoteBalls.clear();
+    if (!stateSync) {
+      avatarManager.syncPeers([]);
+    }
+    if (activeHole.movingObstacles.hasObstacles()) {
+      activeHole.movingObstacles.update(getLiveObstacleSec());
+    }
+    syncReplayHudStatus(true);
+    syncReplayAvailability();
+    if (wasMatch && returnToClubhouseIfMatch) {
+      loadedMatchReplay = null;
+      loadedMatchReplayCourse = null;
+      enterClubhouseOverview();
+    }
+  };
+
+  const startInGameShotReplay = (
+    shot: RecordedShot,
+    requestedByAlias: string,
+    replayId: string,
+    isRemote: boolean
+  ): void => {
+    if (activeHoleIndex < 0 || shot.holeIndex !== activeHoleIndex) return;
+    if (store.getState().mode === 'designer') return;
+    if (replayPlayer.getKind() === 'match') return;
+
+    activeShotReplayId = replayId;
+    activeShotReplayWasRemote = isRemote;
+    replayCamAnchorInit = false;
+    lastReplayCamShotKey = '';
+    lastReplayAvatarShotKey = '';
+    clearPendingSharedReplay();
+    stateSync?.patchLocalPlayer({ watchingReplayId: replayId });
+
+    const players: ReplayPlayerInfo[] = [];
+    if (latestRoomSnapshot) {
+      for (const p of Object.values(latestRoomSnapshot.players)) {
+        players.push({
+          clientId: p.clientId,
+          alias: p.alias,
+          ballColor: p.ballColor,
+          avatarColor: p.avatarColor,
+        });
+      }
+    } else {
+      players.push(getLocalPlayerReplayProfile());
+    }
+    if (!players.some((p) => p.clientId === shot.shooterClientId)) {
+      players.push({
+        clientId: shot.shooterClientId,
+        alias: requestedByAlias || 'Player',
+        ballColor: '#ffffff',
+        avatarColor: '#38bdf8',
+      });
+    }
+
+    mouseSwing.setEnabled(false);
+    touchSwing.setEnabled(false);
+    motionSwing.setEnabled(false);
+    cameraRig.resetSpectateOrbit();
+    vrReplaySkipLatched = true; // require fresh button press after replay starts to skip!
+
+    const alreadyWalking =
+      !sceneRenderer.isInXr() && cameraRig.getMode() === 'free_walk';
+    if (alreadyWalking && cameraRig.isWalkPutting()) {
+      cameraRig.exitWalkPutting();
+      store.updatePutting({ walkPutting: false });
+    }
+    replayPlayer.startSingleShot({
+      shot,
+      players,
+      courseName: activeCourse.name,
+      requestedByAlias,
+      mode: latestRoomSnapshot?.config.mode ?? 'simultaneous',
+      ballCollisions: Boolean(latestRoomSnapshot?.config.ballCollisions),
+      initialViewMode: alreadyWalking ? 'walk' : 'follow',
+      binding: makeReplayHoleBinding(activeHoleIndex),
+    });
+    syncReplayHudStatus(true);
+    if (sceneRenderer.isInXr()) {
+      vrWristMenu.showNotification(
+        '🎬 SHOT REPLAY • PRESS A/B/X/Y TO SKIP',
+        '#38bdf8',
+        3.2
+      );
+    }
+  };
+
+  const startSavedMatchReplay = (replay: ReplayFile): void => {
+    const course =
+      replay.courseData ??
+      getBuiltinCourseById(replay.courseId) ??
+      resolveCourseById(replay.courseId);
+    if (!course) {
+      store.setStatusBanner({
+        kind: 'error',
+        text: `Could not find course "${replay.courseName}" (${replay.courseId}) for this replay.`,
+      });
+      return;
+    }
+    if (store.getState().mode === 'designer') {
+      designerGizmos.rebuild(null, null, 'select', false);
+      cameraRig.setDesignerOrbitMode(false);
+    }
+    soloSession = null;
+    loadedMatchReplay = replay;
+    loadedMatchReplayCourse = course;
+    replayCamAnchorInit = false;
+    lastReplayCamShotKey = '';
+    lastReplayAvatarShotKey = '';
+    clearPendingSharedReplay();
+    const preserveWalk =
+      !sceneRenderer.isInXr() &&
+      store.getState().platform === 'desktop' &&
+      (cameraRig.getMode() === 'free_walk' || store.getState().putting.walkMode);
+    replayPlayer.startMatchReplay(replay, preserveWalk ? 'walk' : 'follow');
+    const firstHoleIdx = Math.max(
+      0,
+      Math.min(course.holes.length - 1, replayPlayer.getRequiredHoleIndex())
+    );
+    mountHole(course, firstHoleIdx, false);
+    replayPlayer.bindHole(makeReplayHoleBinding(firstHoleIdx));
+    store.setMode('playing');
+    store.setMenuCollapsed(true);
+    store.updateMatch({ ...DEFAULT_MATCH_HUD });
+    store.updatePutting({
+      active: false,
+      walkMode: preserveWalk,
+      walkPutting: false,
+    });
+    if (preserveWalk) {
+      cameraRig.setSpectateActive(false);
+      cameraRig.enterFreeWalk(false);
+    }
+    mouseSwing.setEnabled(false);
+    touchSwing.setEnabled(false);
+    motionSwing.setEnabled(false);
+    cameraRig.resetSpectateOrbit();
+    syncReplayHudStatus(true);
+    store.setStatusBanner({
+      kind: 'info',
+      text: `🎬 Watching replay of "${replay.courseName}" (${replay.shots.length} shot${replay.shots.length === 1 ? '' : 's'}).`,
+    });
+  };
   let unsubVoice: (() => void) | null = null;
   let unsubVoiceSpeaking: (() => void) | null = null;
   let unsubVoiceLevel: (() => void) | null = null;
@@ -3064,6 +3675,35 @@ async function boot(): Promise<void> {
     );
     activeMatchStartTimeMs = snap.match.startTimeMs || Date.now();
 
+    const matchChanged =
+      matchPhase === 'playing' &&
+      Boolean(snap.match.matchId) &&
+      snap.match.matchId !== lastRecordedMatchId;
+    if (matchChanged) {
+      lastRecordedMatchId = snap.match.matchId;
+      replayRecorder.startMatch({
+        courseId: course.id,
+        courseName: course.name,
+        courseSource:
+          snap.course?.source === 'custom' || !getBuiltinCourseById(course.id)
+            ? 'custom'
+            : 'builtin',
+        courseData: course,
+        mode: snap.config.mode,
+        scoringMode: snap.config.scoringMode,
+        ballCollisions: snap.config.ballCollisions,
+      });
+    }
+    for (const p of Object.values(snap.players)) {
+      replayRecorder.upsertPlayer({
+        clientId: p.clientId,
+        alias: p.alias,
+        ballColor: p.ballColor,
+        avatarColor: p.avatarColor,
+      });
+    }
+    syncReplayAvailability();
+
     const needsMount =
       activeCourse.id !== course.id ||
       activeHoleIndex !== holeIdx ||
@@ -3116,6 +3756,21 @@ async function boot(): Promise<void> {
         localBall.atRest = true;
         localBall.sunk = restoredSunk;
         localBall.strokes = restoredStrokes;
+        if (
+          !restoredSunk &&
+          restoredBall.ridingOwnerId &&
+          restoredBall.ridingLocalPos
+        ) {
+          localBall.ridingOwnerId = restoredBall.ridingOwnerId;
+          localBall.ridingLocalPos[0] = restoredBall.ridingLocalPos[0];
+          localBall.ridingLocalPos[1] = restoredBall.ridingLocalPos[1];
+          localBall.ridingLocalPos[2] = restoredBall.ridingLocalPos[2];
+          localBall.lastSafeRidingOwnerId = restoredBall.ridingOwnerId;
+          localBall.lastSafeRidingLocalPos[0] = restoredBall.ridingLocalPos[0];
+          localBall.lastSafeRidingLocalPos[1] = restoredBall.ridingLocalPos[1];
+          localBall.lastSafeRidingLocalPos[2] = restoredBall.ridingLocalPos[2];
+          physics.syncRidingBalls();
+        }
         localBall.oobOffCourse = Boolean(
           restoredBall.offCourseUntilTurn &&
             !restoredSunk &&
@@ -3391,6 +4046,11 @@ async function boot(): Promise<void> {
     unsubSync = null;
     unsubPuttEvents?.();
     unsubPuttEvents = null;
+    unsubShotReplay?.();
+    unsubShotReplay = null;
+    stopActiveReplay(false);
+    clearPendingSharedReplay();
+    lastRecordedMatchId = '';
     unsubVoice?.();
     unsubVoice = null;
     unsubVoiceSpeaking?.();
@@ -3455,12 +4115,116 @@ async function boot(): Promise<void> {
     puttSim.seedConsumedEvents(stateSync.getPuttEvents());
     unsubPuttEvents = stateSync.onPuttEvents((events) => {
       if (!stateSync) return;
+      const localId = stateSync.getSnapshot().localClientId;
+      const fallbackBalls = collectCurrentHoleBallStates();
+      for (const ev of Object.values(events)) {
+        if (ev.holeIndex >= 0 && ev.clientId !== localId) {
+          replayRecorder.recordShot({
+            id: ev.strokeId,
+            holeIndex: ev.holeIndex,
+            shooterClientId: ev.clientId,
+            hitTimeSec: ev.obstacleTimeSec,
+            kind: ev.kind,
+            position: ev.position,
+            velocity: ev.velocity,
+            lastSafePosition: ev.lastSafePosition,
+            impactSpeed: ev.impactSpeed,
+            sweetSpot: ev.sweetSpot,
+            strokeCount: ev.strokeCount,
+            fallbackPreShotBalls: fallbackBalls,
+          });
+        }
+      }
+      syncReplayAvailability();
       puttSim.ingestPuttEvents(
         events,
         stateSync.getRoomNowMs(),
         getLiveObstacleSec(),
         fixedLoop
       );
+    });
+
+    unsubShotReplay = stateSync.onShotReplay((broadcast) => {
+      if (!stateSync) return;
+      const st = store.getState();
+      const inCourseMatch =
+        st.mode === 'playing' &&
+        (st.match.phase === 'playing' ||
+          st.match.phase === 'hole_summary' ||
+          st.match.phase === 'course_complete') &&
+        activeHoleIndex >= 0 &&
+        replayPlayer.getKind() !== 'match';
+      const presentingNow = sceneRenderer.isInXr();
+      let vrDistToBall = Infinity;
+      if (presentingNow) {
+        sceneRenderer.camera.getWorldPosition(vrHeadPosScratch);
+        vrDistToBall = Math.hypot(
+          vrHeadPosScratch.x - localBall.position[0],
+          vrHeadPosScratch.z - localBall.position[2]
+        );
+      }
+      const isArmedNow =
+        mouseSwing.isArmed() ||
+        touchSwing.isArmed() ||
+        motionSwing.isArmed() ||
+        st.putting.armed;
+      const roomNowMs = stateSync.getRoomNowMs();
+      const localClientId = stateSync.getSnapshot().localClientId;
+      const eligible = shouldAutoPlayIncomingShotReplay({
+        broadcast,
+        localClientId,
+        currentHoleIndex: activeHoleIndex,
+        inCourseMatch,
+        nowMs: roomNowMs,
+        localNowMs: performance.now(),
+        platform: presentingNow ? 'vr' : st.platform,
+        isLocalBallMoving: !localBall.atRest,
+        isLocalArmed: isArmedNow,
+        localBallSunk: localBall.sunk,
+        isWatchingReplay: replayPlayer.isActive(),
+        lastRemoteReplayEndedMs,
+        lastFlatActivityMs,
+        lastVrMovementMs,
+        vrDistanceToBallM: vrDistToBall,
+        lastVrLookedAtBallMs,
+      });
+      const isRemote = broadcast.requestedByClientId !== localClientId;
+      if (eligible) {
+        startInGameShotReplay(
+          broadcast.shot,
+          broadcast.requestedByAlias,
+          broadcast.replayId,
+          isRemote
+        );
+      } else if (
+        isRemote &&
+        inCourseMatch &&
+        broadcast.shot.holeIndex === activeHoleIndex &&
+        roomNowMs - broadcast.requestedAtMs <= REPLAY_BROADCAST_MAX_AGE_MS
+      ) {
+        const focusAlias =
+          latestRoomSnapshot?.players[broadcast.shot.shooterClientId]?.alias ??
+          broadcast.requestedByAlias;
+        pendingSharedReplayEntry = {
+          broadcast,
+          focusAlias,
+          expiresAtMs: performance.now() + 15_000,
+        };
+        store.updateReplay({
+          pendingSharedReplay: {
+            replayId: broadcast.replayId,
+            requestedByAlias: broadcast.requestedByAlias,
+            focusAlias,
+          },
+        });
+        if (presentingNow) {
+          vrWristMenu.showNotification(
+            `🎬 ${broadcast.requestedByAlias.toUpperCase().slice(0, 14)} REPLAYED A SHOT`,
+            '#38bdf8',
+            3.4
+          );
+        }
+      }
     });
 
     const st = store.getState();
@@ -3699,6 +4463,25 @@ async function boot(): Promise<void> {
       });
     },
 
+    async importAndSelectRoomCourse(jsonText) {
+      if (stateSync && !stateSync.getSnapshot().isHost) return;
+      const parsed = parseCourseJson(jsonText);
+      if (!parsed.course) {
+        store.setStatusBanner({
+          kind: 'error',
+          text: parsed.errors[0] ?? 'Invalid .puttputt.json file.',
+        });
+        return;
+      }
+      saveCustomCourse(parsed.course);
+      store.refreshSavedCourses();
+      await store.getHandlers().selectRoomCourse?.(parsed.course.id);
+      store.setStatusBanner({
+        kind: 'success',
+        text: `Imported & selected "${parsed.course.name}"!`,
+      });
+    },
+
     saveActiveRoomCourse() {
       const payload =
         latestRoomSnapshot?.course?.customPayload ??
@@ -3750,7 +4533,19 @@ async function boot(): Promise<void> {
 
       soloSession = new SoloMatchSession(course, 'solo-player', 5, Date.now());
       activeMatchStartTimeMs = soloSession.startTimeMs;
+      const isBuiltin = Boolean(getBuiltinCourseById(course.id));
+      replayRecorder.startMatch({
+        courseId: course.id,
+        courseName: course.name,
+        courseSource: isBuiltin ? 'builtin' : 'custom',
+        courseData: course,
+        mode: 'simultaneous',
+        scoringMode: 'strokes',
+        ballCollisions: false,
+      });
+      replayRecorder.upsertPlayer(getLocalPlayerReplayProfile());
       mountHole(course, 0, false);
+      syncReplayAvailability();
       store.setMode('playing');
       refreshSoloMatchHud();
       if (isWalkModeActive()) {
@@ -3790,6 +4585,193 @@ async function boot(): Promise<void> {
       if (isWalkModeActive()) {
         cameraRig.enterFreeWalk(true);
       }
+    },
+
+    replayLastShot() {
+      if (activeHoleIndex < 0) return;
+      const localId = getLocalPlayerReplayId();
+      const shot =
+        replayRecorder.getLastShotByPlayer(localId, activeHoleIndex) ??
+        replayRecorder.getLastShotOnHole(activeHoleIndex);
+      if (!shot) {
+        store.setStatusBanner({
+          kind: 'info',
+          text: 'Take a shot first to replay it.',
+        });
+        return;
+      }
+      const profile = getLocalPlayerReplayProfile();
+      if (stateSync) {
+        const replayId = `${stateSync.getSnapshot().localClientId}-${shot.id}-${Math.round(stateSync.getRoomNowMs())}`;
+        void stateSync.broadcastShotReplay(shot, profile.alias, replayId);
+        startInGameShotReplay(shot, profile.alias, replayId, false);
+      } else {
+        startInGameShotReplay(shot, profile.alias, `local-${shot.id}`, false);
+      }
+    },
+
+    watchPendingSharedReplay() {
+      const entry = pendingSharedReplayEntry;
+      clearPendingSharedReplay();
+      if (!entry) return;
+      if (entry.broadcast.shot.holeIndex !== activeHoleIndex) return;
+      startInGameShotReplay(
+        entry.broadcast.shot,
+        entry.broadcast.requestedByAlias,
+        entry.broadcast.replayId,
+        true
+      );
+    },
+
+    dismissPendingSharedReplay() {
+      clearPendingSharedReplay();
+    },
+
+    skipReplay() {
+      if (replayPlayer.getKind() === 'shot') {
+        stopActiveReplay(false);
+      }
+    },
+
+    toggleReplayPause() {
+      if (!replayPlayer.isActive()) return;
+      const nextPaused = !replayPlayer.getStatus().paused;
+      replayPlayer.setPaused(nextPaused);
+      syncReplayHudStatus(true);
+    },
+
+    toggleReplayViewMode() {
+      if (!replayPlayer.isActive()) return;
+      if (cameraRig.getMode() === 'free_walk') {
+        cameraRig.exitFreeWalk();
+        if (replayPlayer.getKind() === 'match') {
+          store.updatePutting({ walkMode: false });
+        }
+      }
+      replayPlayer.toggleViewMode();
+      cameraRig.resetSpectateOrbit();
+      syncReplayHudStatus(true);
+    },
+
+    toggleReplayWalkMode() {
+      if (!replayPlayer.isActive() || sceneRenderer.isInXr()) return;
+      const isWalking = replayPlayer.getStatus().viewMode === 'walk';
+      if (isWalking) {
+        cameraRig.exitFreeWalk();
+        if (replayPlayer.getKind() === 'match') {
+          store.updatePutting({ walkMode: false });
+        }
+        replayPlayer.setViewMode('follow');
+        cameraRig.resetSpectateOrbit();
+      } else {
+        replayPlayer.setViewMode('walk');
+        cameraRig.setSpectateActive(false);
+        cameraRig.enterFreeWalk(true);
+      }
+      syncReplayHudStatus(true);
+    },
+
+    cycleReplaySpeed() {
+      if (!replayPlayer.isActive()) return;
+      replayPlayer.cyclePlaybackSpeed();
+      syncReplayHudStatus(true);
+    },
+
+    setReplaySpeed(speed) {
+      if (!replayPlayer.isActive()) return;
+      replayPlayer.setPlaybackSpeed(speed);
+      syncReplayHudStatus(true);
+    },
+
+    stepReplayHole(delta) {
+      if (replayPlayer.getKind() !== 'match' || !loadedMatchReplayCourse) return;
+      if (!replayPlayer.stepHole(delta)) return;
+      const hIdx = replayPlayer.getRequiredHoleIndex();
+      mountHole(loadedMatchReplayCourse, hIdx, false);
+      replayPlayer.bindHole(makeReplayHoleBinding(hIdx));
+      if (replayPlayer.getStatus().viewMode === 'walk') {
+        cameraRig.enterFreeWalk(false);
+      } else {
+        cameraRig.resetSpectateOrbit();
+      }
+      syncReplayHudStatus(true);
+    },
+
+    stepReplayShot(delta) {
+      if (replayPlayer.getKind() !== 'match' || !loadedMatchReplayCourse) return;
+      const res = replayPlayer.stepShot(delta);
+      if (res.needsRebind) {
+        const hIdx = replayPlayer.getRequiredHoleIndex();
+        mountHole(loadedMatchReplayCourse, hIdx, false);
+        replayPlayer.bindHole(makeReplayHoleBinding(hIdx), res.startAtHoleShotIndex);
+        if (replayPlayer.getStatus().viewMode === 'walk') {
+          cameraRig.enterFreeWalk(false);
+        } else {
+          cameraRig.resetSpectateOrbit();
+        }
+      }
+      syncReplayHudStatus(true);
+    },
+
+    jumpReplayHole(holeIndex) {
+      if (replayPlayer.getKind() !== 'match' || !loadedMatchReplayCourse) return;
+      if (!replayPlayer.jumpToHole(holeIndex)) return;
+      mountHole(loadedMatchReplayCourse, holeIndex, false);
+      replayPlayer.bindHole(makeReplayHoleBinding(holeIndex));
+      if (replayPlayer.getStatus().viewMode === 'walk') {
+        cameraRig.enterFreeWalk(false);
+      } else {
+        cameraRig.resetSpectateOrbit();
+      }
+      syncReplayHudStatus(true);
+    },
+
+    restartMatchReplay() {
+      if (!loadedMatchReplay) return;
+      startSavedMatchReplay(loadedMatchReplay);
+    },
+
+    exitMatchReplay() {
+      stopActiveReplay(true);
+    },
+
+    saveMatchReplay() {
+      const replay = replayRecorder.buildReplayFile();
+      if (!replay) {
+        store.setStatusBanner({
+          kind: 'error',
+          text: 'No recorded shots available to save yet.',
+        });
+        return;
+      }
+      const json = serializeReplayFile(replay);
+      const slug = replay.courseName
+        .toLowerCase()
+        .replace(/[^a-z0-9]+/g, '-')
+        .replace(/^-|-$/g, '') || 'course';
+      const stamp = new Date().toISOString().replace(/[:.]/g, '-').slice(0, 19);
+      const blob = new Blob([json], { type: 'application/json' });
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = `${slug}-replay-${stamp}.puttputt-replay.json`;
+      document.body.appendChild(a);
+      a.click();
+      document.body.removeChild(a);
+      setTimeout(() => URL.revokeObjectURL(url), 1000);
+      store.setStatusBanner({
+        kind: 'success',
+        text: `Saved replay (${replay.shots.length} shot${replay.shots.length === 1 ? '' : 's'})!`,
+      });
+    },
+
+    importReplayJson(jsonText) {
+      const parsed = parseReplayFile(jsonText);
+      if (!parsed.ok) {
+        store.setStatusBanner({ kind: 'error', text: parsed.error });
+        return;
+      }
+      startSavedMatchReplay(parsed.replay);
     },
 
     toggleScorecard() {
@@ -4714,6 +5696,10 @@ async function boot(): Promise<void> {
     },
 
     returnToClubhouse() {
+      if (replayPlayer.getKind() === 'match') {
+        stopActiveReplay(true);
+        return;
+      }
       if (stateSync) {
         const snap = stateSync.getSnapshot();
         if (snap.match.phase !== 'clubhouse') {
@@ -5066,6 +6052,68 @@ async function boot(): Promise<void> {
       syncPuttingDrivers(currentState.putting.active);
     }
 
+    // Track VR stillness & gaze-at-ball for non-disruptive incoming shot replay eligibility
+    if (presenting) {
+      sceneRenderer.camera.getWorldPosition(vrHeadPosScratch);
+      sceneRenderer.camera.getWorldQuaternion(vrHeadQuatScratch);
+      sceneRenderer.camera.getWorldDirection(vrHeadForwardScratch);
+      if (!localBall.sunk && activeHoleIndex >= 0) {
+        vrHeadPosTupleScratch[0] = vrHeadPosScratch.x;
+        vrHeadPosTupleScratch[1] = vrHeadPosScratch.y;
+        vrHeadPosTupleScratch[2] = vrHeadPosScratch.z;
+        vrHeadForwardTupleScratch[0] = vrHeadForwardScratch.x;
+        vrHeadForwardTupleScratch[1] = vrHeadForwardScratch.y;
+        vrHeadForwardTupleScratch[2] = vrHeadForwardScratch.z;
+        if (
+          isVrLookingAtBall(
+            vrHeadPosTupleScratch,
+            vrHeadForwardTupleScratch,
+            localBall.position
+          )
+        ) {
+          lastVrLookedAtBallMs = performance.now();
+        }
+      }
+      if (!lastVrStillInit) {
+        lastVrStillHeadPos.copy(vrHeadPosScratch);
+        lastVrStillHeadQuat.copy(vrHeadQuatScratch);
+        lastVrStillInit = true;
+      } else {
+        const headMoved =
+          vrHeadPosScratch.distanceToSquared(lastVrStillHeadPos) > 0.015 * 0.015 ||
+          vrHeadQuatScratch.angleTo(lastVrStillHeadQuat) > 0.03;
+        let ctrlActive = false;
+        const leftTracked = xrControllers.getHand('left');
+        const rightTracked = xrControllers.getHand('right');
+        for (const hand of [leftTracked, rightTracked]) {
+          const gp = hand?.inputSource.gamepad;
+          if (!gp) continue;
+          for (let ai = 0; ai < gp.axes.length; ai++) {
+            if (Math.abs(gp.axes[ai]) > 0.18) {
+              ctrlActive = true;
+              break;
+            }
+          }
+          if (!ctrlActive) {
+            for (let bi = 0; bi < gp.buttons.length; bi++) {
+              if (gp.buttons[bi]?.pressed) {
+                ctrlActive = true;
+                break;
+              }
+            }
+          }
+          if (ctrlActive) break;
+        }
+        if (headMoved || ctrlActive) {
+          lastVrStillHeadPos.copy(vrHeadPosScratch);
+          lastVrStillHeadQuat.copy(vrHeadQuatScratch);
+          lastVrMovementMs = performance.now();
+        }
+      }
+    } else {
+      lastVrStillInit = false;
+    }
+
     // 0. Compute live synchronized match obstacle clock (driven by puttSim for
     //    exact 240 Hz substeps, Turn-Based rollback/catch-up, & Simultaneous sims)
     const liveObstacleSec = getLiveObstacleSec();
@@ -5078,6 +6126,20 @@ async function boot(): Promise<void> {
       if (currentState.mode === 'designer' && designerGizmos.group.visible) {
         designerGizmos.syncAnimatedGizmos(activeHole.movingObstacles);
       }
+    }
+
+    // Record ~20 Hz rolling pre-shot world snapshots during live course play
+    if (
+      activeHoleIndex >= 0 &&
+      currentState.mode === 'playing' &&
+      currentState.match.phase === 'playing' &&
+      replayPlayer.getKind() !== 'match'
+    ) {
+      replayRecorder.sampleWorldState(
+        activeHoleIndex,
+        liveObstacleSec,
+        collectCurrentHoleBallStates()
+      );
     }
 
     const followBallSetting = currentState.settings.followBall;
@@ -5210,6 +6272,7 @@ async function boot(): Promise<void> {
         vrBoard.isHovered() ||
         vrTutorialPanel.isHovered();
       const suppressPuttCollision =
+        replayPlayer.isActive() ||
         vrWristMenu.isMenuOpen() ||
         vrScorecard.isHovered() ||
         vrBoard.isHovered() ||
@@ -5237,7 +6300,7 @@ async function boot(): Promise<void> {
         putterState.active = false;
       }
       shaftLengthMeters = xrPutter.getShaftLength();
-      if (xrRes.snapToBall) {
+      if (xrRes.snapToBall && !replayPlayer.isActive()) {
         snapVrRigToBallOrSpectate(xrRes.switchedHand ?? undefined);
         putterState.active = false;
         store.recordTutorialSignal('vr_reset_ball');
@@ -5535,6 +6598,7 @@ async function boot(): Promise<void> {
     cameraRig.setSpectateActive(spectatingActive);
     if (!presenting && currentState.platform === 'desktop') {
       const wantClassicMousePutt =
+        !replayPlayer.isActive() &&
         currentState.putting.active &&
         currentState.menuCollapsed &&
         !currentState.putting.placingBall &&
@@ -5547,6 +6611,7 @@ async function boot(): Promise<void> {
           !localBall.atRest) &&
         cameraRig.getMode() !== 'free_walk';
       const wantWalkMousePutt =
+        !replayPlayer.isActive() &&
         walkPuttingActive &&
         currentState.menuCollapsed &&
         !currentState.match.scorecardOpen &&
@@ -5560,7 +6625,7 @@ async function boot(): Promise<void> {
       mouseSwing.setEnabled(wantClassicMousePutt || wantWalkMousePutt);
     }
 
-    if (spectatingActive) {
+    if (spectatingActive && !replayPlayer.isActive()) {
       const spectateId = turnPlaybackActive
         ? (puttSim.getTurnPlaybackShooterId() ??
           currentState.match.spectateTargetClientId)
@@ -5610,6 +6675,7 @@ async function boot(): Promise<void> {
       }
     } else if (
       !presenting &&
+      !replayPlayer.isActive() &&
       currentState.putting.active &&
       currentState.menuCollapsed &&
       !currentState.putting.placingBall &&
@@ -5640,8 +6706,18 @@ async function boot(): Promise<void> {
         );
       }
     } else {
-      if (!presenting) {
-        if (walkPuttingActive && cameraRig.isWalkPutting()) {
+      const replayOwnsDesktopCamera =
+        replayPlayer.isActive() &&
+        !(
+          replayPlayer.getStatus().viewMode === 'walk' &&
+          cameraRig.getMode() === 'free_walk'
+        );
+      if (!presenting && !replayOwnsDesktopCamera) {
+        if (
+          !replayPlayer.isActive() &&
+          walkPuttingActive &&
+          cameraRig.isWalkPutting()
+        ) {
           cameraRig.updateWalkPuttingCamera(
             dt,
             localBall.position,
@@ -5816,7 +6892,7 @@ async function boot(): Promise<void> {
 
       // Smooth 60-90 Hz visual rendering of all remote peers' golf balls directly
       // from local 240 Hz deterministic simulations + authoritative resting states!
-      if (latestRoomSnapshot) {
+      if (latestRoomSnapshot && !replayPlayer.isActive()) {
         remoteBalls.sync({
           localClientId: latestRoomSnapshot.localClientId,
           mode: latestRoomSnapshot.config.mode,
@@ -5826,6 +6902,7 @@ async function boot(): Promise<void> {
           players: latestRoomSnapshot.players,
           simulatedBalls: puttSim.getSimulatedBalls(),
           committedBalls: latestRoomSnapshot.committedBalls,
+          resolveMotion: resolveActiveMovingSurfaceMotion,
           dt,
           elapsedSec,
         });
@@ -5880,7 +6957,9 @@ async function boot(): Promise<void> {
           peerSpatialPositions[player.clientId] = headPos;
         }
 
-        avatarManager.syncPeers(remoteAvatarInputs);
+        if (!replayPlayer.isActive()) {
+          avatarManager.syncPeers(remoteAvatarInputs);
+        }
 
         if (spatialVoice) {
           spatialVoice.updateSpatialPositions(
@@ -5893,7 +6972,210 @@ async function boot(): Promise<void> {
         }
       }
 
-      avatarManager.update(dt, elapsedSec, listenerPose.position);
+      if (!replayPlayer.isActive()) {
+        avatarManager.update(dt, elapsedSec, listenerPose.position);
+      }
+    }
+
+    // Expire pending shared-replay toast automatically after 15s
+    if (
+      pendingSharedReplayEntry !== null &&
+      performance.now() >= pendingSharedReplayEntry.expiresAtMs
+    ) {
+      clearPendingSharedReplay();
+    }
+
+    // 5. Replay Visual & Playback Pass (isolated replay world runs on top of live state!)
+    if (replayPlayer.isActive()) {
+      // Allow VR players to skip an in-game shot replay by pressing any face button (A/B/X/Y)
+      if (
+        presenting &&
+        replayPlayer.getKind() === 'shot' &&
+        !vrWristMenu.isMenuOpen()
+      ) {
+        let anySkipPressed = false;
+        for (const hand of [
+          xrControllers.getHand('left'),
+          xrControllers.getHand('right'),
+        ]) {
+          const gp = hand?.inputSource.gamepad;
+          if (!gp) continue;
+          if (
+            gp.buttons[4]?.pressed ||
+            gp.buttons[5]?.pressed ||
+            gp.buttons[3]?.pressed
+          ) {
+            anySkipPressed = true;
+            break;
+          }
+        }
+        if (anySkipPressed && !vrReplaySkipLatched) {
+          vrReplaySkipLatched = true;
+          stopActiveReplay(false);
+        } else if (!anySkipPressed) {
+          vrReplaySkipLatched = false;
+        }
+      }
+
+      if (
+        replayPlayer.isActive() &&
+        replayPlayer.getKind() === 'match' &&
+        replayPlayer.needsHoleBinding() &&
+        loadedMatchReplayCourse
+      ) {
+        const nextHoleIdx = Math.max(
+          0,
+          Math.min(
+            loadedMatchReplayCourse.holes.length - 1,
+            replayPlayer.getRequiredHoleIndex()
+          )
+        );
+        mountHole(loadedMatchReplayCourse, nextHoleIdx, false);
+        replayPlayer.bindHole(makeReplayHoleBinding(nextHoleIdx));
+        if (replayPlayer.getStatus().viewMode === 'walk') {
+          cameraRig.enterFreeWalk(false);
+        } else {
+          cameraRig.resetSpectateOrbit();
+        }
+      }
+
+      if (replayPlayer.isActive()) {
+        replayPlayer.update(dt);
+        if (replayPlayer.getKind() === 'shot' && replayPlayer.isFinished()) {
+          stopActiveReplay(false);
+        }
+      }
+
+      if (replayPlayer.isActive()) {
+        const rStatus = replayPlayer.getStatus();
+        if (activeHole.movingObstacles.hasObstacles()) {
+          activeHole.movingObstacles.update(replayPlayer.getVisualObstacleSec());
+        }
+        ballVisual.group.visible = false;
+        putterVisual.group.visible = false;
+
+        // Populate reusable players map for RemoteBallManager
+        for (const key of Object.keys(replayPlayersScratch)) {
+          delete replayPlayersScratch[key];
+        }
+        for (const [cid, info] of replayPlayer.getPlayers().entries()) {
+          replayPlayersScratch[cid] = {
+            clientId: cid,
+            userId: 0,
+            alias: info.alias,
+            ballColor: info.ballColor,
+            avatarColor: info.avatarColor,
+            handedness: 'right',
+            platform: 'desktop',
+            ready: true,
+            voiceJoined: false,
+          };
+        }
+        const replaySnaps = replayPlayer.getBallSnapshots();
+        remoteBalls.sync({
+          localClientId: '__replay__',
+          mode: 'simultaneous',
+          activeHoleIndex: rStatus.holeIndex,
+          activeTurnClientId: rStatus.focusClientId,
+          holeTeePosition: activeHole.tee.position,
+          players: replayPlayersScratch,
+          simulatedBalls: replaySnaps,
+          committedBalls: {},
+          resolveMotion: resolveActiveMovingSurfaceMotion,
+          dt,
+          elapsedSec,
+        });
+
+        // Synthesize shooter body + pendulum club swing so replays show the stroke in context
+        const activeReplayShot = replayPlayer.getActiveShot();
+        replayAvatarInputsScratch.length = 0;
+        if (activeReplayShot) {
+          const shooterPose = computeReplayShooterPose(
+            activeReplayShot,
+            rStatus.simTimeSec
+          );
+          if (shooterPose) {
+            const shooterInfo = replayPlayer
+              .getPlayers()
+              .get(activeReplayShot.shooterClientId);
+            replayAvatarInputsScratch.push({
+              clientId: `replay-${activeReplayShot.shooterClientId}`,
+              alias: shooterInfo?.alias ?? rStatus.focusAlias,
+              avatarColor: shooterInfo?.avatarColor ?? '#38bdf8',
+              headPos: shooterPose.headPos,
+              headQuat: shooterPose.headQuat,
+              putterPos: shooterPose.putterPos,
+              putterQuat: shooterPose.putterQuat,
+              speaking: false,
+            });
+          }
+        }
+        const avatarShotKey = activeReplayShot
+          ? `${activeReplayShot.id}:${rStatus.holeIndex}`
+          : '';
+        const avatarShotChanged = avatarShotKey !== lastReplayAvatarShotKey;
+        lastReplayAvatarShotKey = avatarShotKey;
+        avatarManager.syncPeers(replayAvatarInputsScratch, avatarShotChanged);
+        avatarManager.update(dt, elapsedSec, listenerPose.position);
+
+        if (!presenting) {
+          const replayWalking =
+            rStatus.viewMode === 'walk' && cameraRig.getMode() === 'free_walk';
+          if (replayWalking) {
+            cameraRig.setSpectateActive(false);
+          } else {
+            cameraRig.setSpectateActive(true);
+            const focusSnap = rStatus.focusClientId
+              ? replaySnaps.get(rStatus.focusClientId)
+              : replaySnaps.values().next().value;
+            const focusPos: Vec3Tuple = focusSnap
+              ? focusSnap.position
+              : activeHole.tee.position;
+            const focusMoving = Boolean(focusSnap?.moving);
+            const focusSunk = Boolean(focusSnap?.sunk);
+            const camShotKey = activeReplayShot
+              ? `${activeReplayShot.id}:${rStatus.holeIndex}`
+              : `${rStatus.holeIndex}:${rStatus.shotIndex}`;
+            const camShotChanged =
+              !replayCamAnchorInit || camShotKey !== lastReplayCamShotKey;
+            if (
+              camShotChanged ||
+              followBallSetting ||
+              (!focusMoving && !focusSunk)
+            ) {
+              replayCamAnchorPos[0] = focusPos[0];
+              replayCamAnchorPos[1] = focusPos[1];
+              replayCamAnchorPos[2] = focusPos[2];
+              lastReplayCamShotKey = camShotKey;
+              replayCamAnchorInit = true;
+            }
+            const cupPos = activeHole.cups[0]?.position ?? activeHole.tee.position;
+            const isOverview = rStatus.viewMode === 'overview';
+            cameraRig.updateSpectateCamera(
+              dt,
+              focusPos,
+              cupPos,
+              activeHole.bounds,
+              isOverview,
+              followBallSetting,
+              replayCamAnchorPos,
+              focusMoving || focusSunk,
+              camShotChanged
+            );
+            if (!currentState.settings.occlusionFade) {
+              resetCameraOcclusion();
+            } else {
+              stepCameraOcclusion(
+                dt,
+                !isOverview,
+                sceneRenderer.camera.position,
+                focusPos
+              );
+            }
+          }
+        }
+        syncReplayHudStatus();
+      }
     }
 
     sceneRenderer.renderer.render(sceneRenderer.scene, sceneRenderer.camera);

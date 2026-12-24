@@ -2082,6 +2082,21 @@ export function buildSplineTrack(
       tri.offCourse = true;
     }
 
+    if (track.walkable === false) {
+      for (const tri of surfaceTriangles) {
+        tri.nonWalkable = true;
+        tri.walkableBase = false;
+      }
+      for (const tri of skirtTriangles) {
+        tri.nonWalkable = true;
+        tri.walkableBase = false;
+      }
+      for (const tri of cliffEdgeTriangles) {
+        tri.nonWalkable = true;
+        tri.walkableBase = false;
+      }
+    }
+
     return { surfaceTriangles, skirtTriangles, curbSegments, cliffEdgeTriangles };
   }
 
@@ -2709,6 +2724,17 @@ export function buildSplineTrack(
     emitPipeEndFace('start', startMouth, startConformed);
     emitPipeEndFace('end', endMouth, endConformed);
 
+    if (track.walkable === false) {
+      for (const tri of surfaceTriangles) {
+        tri.nonWalkable = true;
+        tri.walkableBase = false;
+      }
+      for (const tri of skirtTriangles) {
+        tri.nonWalkable = true;
+        tri.walkableBase = false;
+      }
+    }
+
     return { surfaceTriangles, skirtTriangles, curbSegments };
   }
 
@@ -3124,6 +3150,21 @@ export function buildSplineTrack(
 
   if (!options?.deferCurbs) {
     buildStitchedCurbs(surfaceTriangles, curbSegments);
+  }
+
+  if (track.walkable === false) {
+    for (const tri of surfaceTriangles) {
+      tri.nonWalkable = true;
+      tri.walkableBase = false;
+    }
+    for (const tri of skirtTriangles) {
+      tri.nonWalkable = true;
+      tri.walkableBase = false;
+    }
+    for (const tri of cliffEdgeTriangles) {
+      tri.nonWalkable = true;
+      tri.walkableBase = false;
+    }
   }
 
   return { surfaceTriangles, skirtTriangles, curbSegments, cliffEdgeTriangles };
@@ -4305,6 +4346,21 @@ export function buildPolygonSurface(
     buildStitchedCurbs(surfaceTriangles, curbSegments);
   }
 
+  if (poly.walkable === false) {
+    for (const tri of surfaceTriangles) {
+      tri.nonWalkable = true;
+      tri.walkableBase = false;
+    }
+    for (const tri of skirtTriangles) {
+      tri.nonWalkable = true;
+      tri.walkableBase = false;
+    }
+    for (const tri of cliffEdgeTriangles) {
+      tri.nonWalkable = true;
+      tri.walkableBase = false;
+    }
+  }
+
   return { surfaceTriangles, skirtTriangles, curbSegments, cliffEdgeTriangles };
 }
 
@@ -4980,6 +5036,7 @@ export function buildAutoJoinedBumpers(
     width: number;
     height: number;
     material: SurfaceMaterialId;
+    nonWalkable: boolean;
   }
 
   const groups = new Map<string, Chain[]>();
@@ -4989,7 +5046,8 @@ export function buildAutoJoinedBumpers(
     const material = b.material ?? 'wood_bumper';
     const width = Math.max(0.06, b.width ?? 0.11);
     const height = Math.max(0.06, b.height ?? 0.13);
-    const key = `${material}|${width.toFixed(3)}|${height.toFixed(3)}`;
+    const nonWalkable = b.walkable === false;
+    const key = `${material}|${width.toFixed(3)}|${height.toFixed(3)}|${nonWalkable ? 1 : 0}`;
     let list = groups.get(key);
     if (!list) {
       list = [];
@@ -5001,6 +5059,7 @@ export function buildAutoJoinedBumpers(
       width,
       height,
       material,
+      nonWalkable,
     });
   }
 
@@ -5074,6 +5133,7 @@ export function buildAutoJoinedBumpers(
         ch.points.pop();
         ch.closed = true;
       }
+      const startTri = surfaceTriangles.length;
       extrudeCenteredMiteredWall(
         surfaceTriangles,
         ch.points,
@@ -5082,6 +5142,12 @@ export function buildAutoJoinedBumpers(
         ch.height,
         ch.material
       );
+      if (ch.nonWalkable) {
+        for (let k = startTri; k < surfaceTriangles.length; k++) {
+          surfaceTriangles[k].nonWalkable = true;
+          surfaceTriangles[k].walkableBase = false;
+        }
+      }
       joinedChainCount++;
     }
   }
@@ -5889,6 +5955,10 @@ export function buildWalkwayConnectorGeometry(
 
   for (const tri of surfaceTriangles) {
     tri.offCourse = true;
+    if (piece.walkable === false) {
+      tri.nonWalkable = true;
+      tri.walkableBase = false;
+    }
   }
 
   return { surfaceTriangles, openSides, deckY, region, miterJoins };

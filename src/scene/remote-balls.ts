@@ -1,5 +1,9 @@
 import * as THREE from 'three';
-import type { GameRoundMode, Vec3Tuple } from '../core/types.ts';
+import type {
+  DynamicSurfaceMotion,
+  GameRoundMode,
+  Vec3Tuple,
+} from '../core/types.ts';
 import { isBallPlacedOnHole } from '../game/match-controller.ts';
 import type { SimulatedBallSnapshot } from '../multiplayer/putt-simulator.ts';
 import type {
@@ -7,6 +11,7 @@ import type {
   RoomPlayerProfile,
 } from '../multiplayer/state-sync.ts';
 import { BALL_RADIUS } from '../physics/constants.ts';
+import { resolveRidingWorldPosition } from '../physics/moving-obstacles.ts';
 
 interface RemoteBallVisual {
   clientId: string;
@@ -43,6 +48,7 @@ export class RemoteBallManager {
   private readonly scratchAxis = new THREE.Vector3();
   private readonly scratchQuat = new THREE.Quaternion();
   private readonly scratchPrev = new THREE.Vector3();
+  private readonly scratchRidingPos: Vec3Tuple = [0, 0, 0];
   private readonly activeIds = new Set<string>();
 
   constructor() {
@@ -142,6 +148,8 @@ export class RemoteBallManager {
     players: Readonly<Record<string, RoomPlayerProfile>>;
     simulatedBalls: ReadonlyMap<string, SimulatedBallSnapshot>;
     committedBalls: Readonly<Record<string, CommittedBallState>>;
+    /** Resolves live moving-surface transforms so resting balls anchored to moving platforms ride smoothly. */
+    resolveMotion?: (ownerId: string) => DynamicSurfaceMotion | null;
     dt: number;
     elapsedSec: number;
   }): void {
@@ -196,15 +204,37 @@ export class RemoteBallManager {
         !committed!.sunk &&
         Boolean(params.holeTeePosition);
 
+      const ridingCommitted =
+        !useSim &&
+        !onInitialTee &&
+        Boolean(committed?.ridingOwnerId && committed?.ridingLocalPos);
+      const ridingSim =
+        useSim &&
+        !sim!.moving &&
+        Boolean(sim!.ridingOwnerId && sim!.ridingLocalPos);
+      const isRidingPlatform = ridingCommitted || ridingSim;
+
       const pos: Vec3Tuple = useSim
-        ? sim!.position
+        ? ridingSim && params.resolveMotion
+          ? resolveRidingWorldPosition(
+              sim!,
+              params.resolveMotion,
+              this.scratchRidingPos
+            )
+          : sim!.position
         : onInitialTee
           ? [
               params.holeTeePosition![0],
               params.holeTeePosition![1] + BALL_RADIUS + 0.001,
               params.holeTeePosition![2],
             ]
-          : committed!.position;
+          : ridingCommitted && params.resolveMotion
+            ? resolveRidingWorldPosition(
+                committed!,
+                params.resolveMotion,
+                this.scratchRidingPos
+              )
+            : committed!.position;
       const vel: Vec3Tuple = useSim ? sim!.velocity : [0, 0, 0];
       const moving = useSim ? sim!.moving : false;
       const sunk = useSim ? sim!.sunk : committed!.sunk;
@@ -219,8 +249,8 @@ export class RemoteBallManager {
       vis.sunk = sunk;
 
       this.scratchPrev.copy(vis.currentPos);
-      if (moving) {
-        // Direct 1:1 tracking of local 240 Hz physics (silky smooth, zero lag!)
+      if (moving || isRidingPlatform) {
+        // Direct 1:1 tracking of local 240 Hz physics or rigid moving-platform ride (zero lag!)
         vis.currentPos.copy(vis.targetPos);
       } else {
         const jumpDistSq = vis.currentPos.distanceToSquared(vis.targetPos);
@@ -231,17 +261,19 @@ export class RemoteBallManager {
         }
       }
 
-      // Visual rolling spin proportional to horizontal motion
-      const dx = vis.currentPos.x - this.scratchPrev.x;
-      const dz = vis.currentPos.z - this.scratchPrev.z;
-      const moveDist = Math.hypot(dx, dz);
-      if (moveDist > 1e-5 && moveDist < 0.8) {
-        this.scratchAxis.set(dz / moveDist, 0, -dx / moveDist);
-        this.scratchQuat.setFromAxisAngle(
-          this.scratchAxis,
-          moveDist / BALL_RADIUS
-        );
-        vis.ballMesh.quaternion.premultiply(this.scratchQuat);
+      // Visual rolling spin proportional to horizontal motion (skip when resting rigidly on a moving platform)
+      if (!isRidingPlatform) {
+        const dx = vis.currentPos.x - this.scratchPrev.x;
+        const dz = vis.currentPos.z - this.scratchPrev.z;
+        const moveDist = Math.hypot(dx, dz);
+        if (moveDist > 1e-5 && moveDist < 0.8) {
+          this.scratchAxis.set(dz / moveDist, 0, -dx / moveDist);
+          this.scratchQuat.setFromAxisAngle(
+            this.scratchAxis,
+            moveDist / BALL_RADIUS
+          );
+          vis.ballMesh.quaternion.premultiply(this.scratchQuat);
+        }
       }
 
       vis.ballMesh.position.copy(vis.currentPos);

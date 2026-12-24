@@ -1,10 +1,12 @@
 import { describe, expect, it } from '@jest/globals';
 import { DEFAULT_SETTINGS, sanitizeSettings } from '../../src/core/settings.ts';
 import type { PhysicsTriangle, Vec3Tuple } from '../../src/core/types.ts';
-import type { MotionPath } from '../../src/course/schema.ts';
+import { compileHole } from '../../src/course/compiler.ts';
+import type { HoleDefinition, MotionPath } from '../../src/course/schema.ts';
 import { BALL_RADIUS } from '../../src/physics/constants.ts';
 import {
   MovingObstaclePhysics,
+  resolveRidingWorldPosition,
   type AnimatedMotionAssemblySpec,
 } from '../../src/physics/moving-obstacles.ts';
 import { createDefaultPutterState } from '../../src/physics/putter-impact.ts';
@@ -441,5 +443,230 @@ describe('Moving surfaces: ball physics, resting anchors, collisions, and player
     obs.update(3.999);
     const m = obs.dynamicTriangles[0].motion;
     expect(m?.angularVel[1]).toBeCloseTo(expectedOmega, 2);
+  });
+
+  it('compiles static ball-colliding posts for swinging pendulum_blocker obstacles', () => {
+    const hole: HoleDefinition = {
+      id: 'pendulum-post-test',
+      name: 'Pendulum Posts',
+      par: 3,
+      oobMinY: -3,
+      tee: { position: [0.775, 0, 1.5], yawDeg: 0 },
+      cups: [{ id: 'cup-1', position: [0, 0, -2.5] }],
+      pieces: [
+        {
+          id: 'p1',
+          kind: 'straight',
+          position: [0, 0, 2.5],
+          yawDeg: 0,
+          length: 6,
+          width: 3,
+          surface: 'fairway',
+          bumperLeft: false,
+          bumperRight: false,
+        },
+      ],
+      splines: [],
+      polygons: [],
+      obstacles: [
+        {
+          id: 'pend-1',
+          kind: 'pendulum_blocker',
+          position: [0, 0, 0],
+          yawDeg: 0,
+          speed: 0,
+          amplitude: 0,
+        },
+      ],
+      props: [],
+    };
+    const compiled = compileHole(hole);
+    const world = new PhysicsWorld({
+      triangles: compiled.staticTriangles,
+      cups: [],
+      oobMinY: -3,
+    });
+    // Roll ball straight along -Z directly into the right pendulum post at x = +0.775, z = 0
+    const ball = world.spawnBall('p1', [0.775, 0, 0.8]);
+    ball.velocity = [0, 0, -2.2];
+    ball.atRest = false;
+
+    let bounced = false;
+    for (let i = 0; i < 200; i++) {
+      world.step(1 / 240);
+      if (ball.velocity[2] > 0.2) {
+        bounced = true;
+        break;
+      }
+    }
+    expect(bounced).toBe(true);
+    expect(ball.position[2]).toBeGreaterThan(0);
+    compiled.dispose();
+  });
+
+  it('prevents players from walking on built-in moving obstacle pieces and respects walkable: false on objects', () => {
+    const staticFloor = makePlatformLocalTriangles(4, 4, 0);
+    const builtInMoving = new MovingObstaclePhysics([
+      {
+        id: 'gate-nw',
+        kind: 'sliding_gate',
+        position: [0, 0, 0],
+        yawDeg: 0,
+        size: [0.8, 0.22, 0.3],
+        amplitude: 0,
+        speed: 0,
+      },
+      {
+        id: 'sweeper-nw',
+        kind: 'rotating_sweeper',
+        position: [1.5, 0, 0],
+        yawDeg: 0,
+        radius: 0.9,
+        size: [1.8, 0.16, 0.2],
+        speed: 0,
+      },
+    ]);
+    // Every triangle of the built-in moving pieces must be marked nonWalkable by default
+    expect(builtInMoving.dynamicTriangles.length).toBeGreaterThan(0);
+    expect(
+      builtInMoving.dynamicTriangles.every((tri) => tri.nonWalkable === true)
+    ).toBe(true);
+
+    const walkable = new WalkableCollider(staticFloor);
+    walkable.setDynamicTriangles(builtInMoving.dynamicTriangles);
+
+    // Sampling ground directly over the sliding gate & rotating sweeper stays on y = 0 floor, never stepping onto the blades
+    const gateSample = walkable.sampleGroundSurface(0, 0, 0, 0.5);
+    expect(gateSample.y).toBeCloseTo(0, 3);
+    expect(gateSample.motion).toBeNull();
+
+    const sweeperSample = walkable.sampleGroundSurface(1.9, 0, 0, 0.5);
+    expect(sweeperSample.y).toBeCloseTo(0, 3);
+    expect(sweeperSample.motion).toBeNull();
+
+    // Explicit `walkable: false` on a playable solid & modular piece keeps ball support while excluding player walking!
+    const hole: HoleDefinition = {
+      id: 'walkable-flag-test',
+      name: 'Walkable Flag',
+      par: 3,
+      oobMinY: -3,
+      tee: { position: [0, 0, 1], yawDeg: 0 },
+      cups: [{ id: 'cup-1', position: [0, 0, -1] }],
+      pieces: [
+        {
+          id: 'non-walk-track',
+          kind: 'straight',
+          position: [0, 0, 2],
+          yawDeg: 0,
+          length: 4,
+          width: 2,
+          surface: 'fairway',
+          walkable: false,
+        },
+      ],
+      splines: [],
+      polygons: [],
+      obstacles: [],
+      props: [],
+      solids: [
+        {
+          id: 'playable-non-walk-pad',
+          shape: 'box',
+          position: [4, 0, 0],
+          scale: [2, 0.25, 2],
+          color: '#46b864',
+          materialPreset: 'fairway',
+          playable: true,
+          walkable: false,
+        },
+        {
+          id: 'non-playable-walkable-block',
+          shape: 'box',
+          position: [8, 0, 0],
+          scale: [2, 0.3, 2],
+          color: '#b67b4b',
+          materialPreset: 'wood_bumper',
+          playable: false,
+        },
+      ],
+    };
+    const compiled = compileHole(hole);
+    const compiledWalkable = new WalkableCollider(compiled.staticTriangles);
+    // Neither the non-walkable track nor the non-walkable playable solid supports player feet
+    expect(compiledWalkable.sampleGroundHeight(0, 0, 0.1, 0.5)).toBeNull();
+    expect(compiledWalkable.sampleGroundHeight(4, 0, 0.3, 0.5)).toBeNull();
+    // Non-playable solid primitives ARE walkable by default unless explicitly set walkable: false
+    expect(compiledWalkable.sampleGroundHeight(8, 0, 0.3, 0.5)).toBeCloseTo(
+      0.3,
+      3
+    );
+    // Yet the ball still collides & rests cleanly on top of the playable solid!
+    const world = new PhysicsWorld({
+      triangles: compiled.staticTriangles,
+      cups: [],
+      oobMinY: -3,
+    });
+    const ball = world.spawnBall('p1', [4, 0.4, 0]);
+    ball.atRest = false;
+    for (let i = 0; i < 120; i++) {
+      world.step(1 / 240);
+    }
+    expect(ball.position[1]).toBeCloseTo(0.25 + BALL_RADIUS, 2);
+    compiled.dispose();
+  });
+
+  it('resolves and syncs remote resting balls anchored to moving surfaces', () => {
+    const motion: MotionPath = {
+      alternate: false,
+      phaseSec: 0,
+      keyframes: [
+        {
+          position: [4, 0, 0],
+          rotation: [0, 0, 0],
+          scale: [1, 1, 1],
+          durationSec: 4.0,
+          easing: 'linear',
+          delaySec: 0,
+        },
+      ],
+    };
+    const obs = new MovingObstaclePhysics(
+      [],
+      [makeMovingAssembly('raft-1', motion, 2, 2)]
+    );
+
+    // Advance the raft to t = 2.0s (world x = +2.0m), even though the committed snapshot was recorded at x = 0.2m
+    obs.update(2.0);
+    const resolved: Vec3Tuple = [0, 0, 0];
+    resolveRidingWorldPosition(
+      {
+        position: [0.2, BALL_RADIUS, 0.1],
+        ridingOwnerId: 'raft-1',
+        ridingLocalPos: [0.2, BALL_RADIUS, 0.1],
+      },
+      (id) => obs.getDynamicSurfaceMotion(id),
+      resolved
+    );
+    expect(resolved[0]).toBeCloseTo(2.2, 3);
+    expect(resolved[1]).toBeCloseTo(BALL_RADIUS, 3);
+    expect(resolved[2]).toBeCloseTo(0.1, 3);
+
+    // PhysicsWorld.setBallRestingState with explicit ridingAnchor places & moves the remote peer's ball on the raft!
+    const world = new PhysicsWorld({ triangles: [], cups: [], oobMinY: -5 });
+    world.setDynamicTriangles(obs.dynamicTriangles);
+    const peerBall = world.setBallRestingState(
+      'peer-1',
+      [0.2, BALL_RADIUS, 0.1],
+      false,
+      1,
+      { ownerId: 'raft-1', localPos: [0.2, BALL_RADIUS, 0.1] }
+    );
+    expect(peerBall.ridingOwnerId).toBe('raft-1');
+    expect(peerBall.position[0]).toBeCloseTo(2.2, 3);
+
+    // Advancing the raft further to t = 3.0s (x = +3.0m) smoothly carries the peer's ball to x = 3.2m
+    obs.update(3.0);
+    world.syncRidingBalls();
+    expect(peerBall.position[0]).toBeCloseTo(3.2, 3);
   });
 });

@@ -208,17 +208,19 @@ export class AvatarManager {
     this.group.name = 'multiplayer-avatars';
   }
 
-  syncPeers(peers: RemoteAvatarInput[]): void {
+  syncPeers(peers: RemoteAvatarInput[], immediate = false): void {
     const activeIds = new Set<string>();
 
     for (const peer of peers) {
       activeIds.add(peer.clientId);
       let entity = this.entities.get(peer.clientId);
+      let newlyCreated = false;
 
       if (!entity) {
         entity = this.createEntity(peer);
         this.entities.set(peer.clientId, entity);
         this.group.add(entity.root);
+        newlyCreated = true;
       }
 
       if (entity.color !== peer.avatarColor) {
@@ -249,6 +251,7 @@ export class AvatarManager {
       );
 
       if (peer.putterPos && peer.putterQuat) {
+        const wasHidden = !entity.hasPutter;
         entity.hasPutter = true;
         entity.targetPutterPos.set(
           peer.putterPos[0],
@@ -261,8 +264,17 @@ export class AvatarManager {
           peer.putterQuat[2],
           peer.putterQuat[3]
         );
+        if (immediate || newlyCreated || wasHidden) {
+          entity.putterGroup.position.copy(entity.targetPutterPos);
+          entity.putterGroup.quaternion.copy(entity.targetPutterQuat);
+        }
       } else {
         entity.hasPutter = false;
+      }
+
+      if (immediate || newlyCreated) {
+        entity.headGroup.position.copy(entity.targetHeadPos);
+        entity.headGroup.quaternion.copy(entity.targetHeadQuat);
       }
 
       entity.speaking = peer.speaking;

@@ -38,6 +38,12 @@ const MOUSE_RING_SIZE = 12;
 const MOUSE_VELOCITY_WINDOW_SEC = 0.055; // 55 ms smoothing window (eliminates pointermove frame jitter)
 /** Cumulative pointer travel (px) while LMB is held before a click is treated as a drag gesture. */
 export const MOUSE_CLICK_DRAG_THRESHOLD_PX = 8;
+/** Post-strike mouse speed (px/s) below which click-to-putt considers follow-through settled and unlocks pointer. */
+export const MOUSE_POST_STRIKE_SLOW_SPEED_PX_SEC = 180;
+/** Duration (sec) the mouse must stay below slow-speed threshold before click-to-putt exits pointer lock. */
+export const MOUSE_POST_STRIKE_SETTLE_SEC = 0.09;
+/** Safety upper bound (sec) for holding pointer lock after impact in click-to-putt mode. */
+export const MOUSE_POST_STRIKE_MAX_HOLD_SEC = 1.5;
 
 export interface MouseSwingEventTarget {
   addEventListener(type: string, listener: EventListenerOrEventListenerObject): void;
@@ -104,6 +110,10 @@ export class MouseSwingInput {
   private ownedPointerLock = false;
   private sawPointerLockForSwing = false;
   private pendingLockRelease = false;
+  private postStrikeLockMode: 'none' | 'wait_release' | 'wait_slow' = 'none';
+  private postStrikeMovePx = 0;
+  private postStrikeQuietSec = 0;
+  private postStrikeElapsedSec = 0;
   private aimingDrag = false;
   private lastSwingX = 0;
   private lastSwingY = 0;
@@ -177,15 +187,34 @@ export class MouseSwingInput {
 
   /**
    * Called when the ball is struck so the putter finishes a brief visual
-   * follow-through, disarms, and releases any swing-owned pointer lock.
+   * follow-through and disarms. Keeps swing-owned pointer lock active until
+   * mouseup (if dragging) or until follow-through mouse speed slows down (if
+   * click-to-putt) so the OS cursor doesn't jump upward on every putt!
    */
   notifyBallStruck(): void {
+    const wasHeld = this.buttonHeld;
     this.armed = false;
-    this.buttonHeld = false;
     this.draggedWhileHeld = false;
     this.dragAccumPx = 0;
     this.followThroughTimer = 0.28;
-    this.releaseSwingPointerLock();
+    if (this.ownedPointerLock) {
+      if (wasHeld) {
+        // Keep pointer locked until the user releases the mouse button
+        this.postStrikeLockMode = 'wait_release';
+        this.buttonHeld = true;
+      } else {
+        // Click-to-putt: keep pointer locked until the follow-through swing slows down
+        this.postStrikeLockMode = 'wait_slow';
+        this.postStrikeMovePx = 0;
+        this.postStrikeQuietSec = 0;
+        this.postStrikeElapsedSec = 0;
+        this.buttonHeld = false;
+      }
+    } else {
+      this.buttonHeld = false;
+      this.postStrikeLockMode = 'none';
+      this.releaseSwingPointerLock();
+    }
   }
 
   consumeAimYawDelta(): number {
@@ -233,6 +262,10 @@ export class MouseSwingInput {
     const sawLock = this.sawPointerLockForSwing;
     this.ownedPointerLock = false;
     this.sawPointerLockForSwing = false;
+    this.postStrikeLockMode = 'none';
+    this.postStrikeMovePx = 0;
+    this.postStrikeQuietSec = 0;
+    this.postStrikeElapsedSec = 0;
     if (!wasOwned || !this.host) {
       return;
     }
@@ -272,7 +305,12 @@ export class MouseSwingInput {
   private readonly onPointerLockChange = (): void => {
     const locked = this.isCanvasPointerLocked();
     if (locked) {
-      if (this.pendingLockRelease || (!this.armed && this.ownedPointerLock)) {
+      if (
+        this.pendingLockRelease ||
+        (!this.armed &&
+          this.postStrikeLockMode === 'none' &&
+          this.ownedPointerLock)
+      ) {
         this.pendingLockRelease = false;
         this.ownedPointerLock = false;
         this.sawPointerLockForSwing = false;
@@ -286,7 +324,7 @@ export class MouseSwingInput {
         }
         return;
       }
-      if (this.armed) {
+      if (this.armed || this.postStrikeLockMode !== 'none') {
         this.sawPointerLockForSwing = true;
       }
       return;
@@ -297,6 +335,7 @@ export class MouseSwingInput {
     this.ownedPointerLock = false;
     this.sawPointerLockForSwing = false;
     this.pendingLockRelease = false;
+    this.postStrikeLockMode = 'none';
     if (shouldDisarm) {
       this.cancelSwing();
     }
@@ -317,6 +356,12 @@ export class MouseSwingInput {
 
   private readonly onPointerDown = (e: PointerEvent): void => {
     if (!this.enabled || e.pointerType === 'touch') return;
+
+    if (e.button === 0 && this.postStrikeLockMode === 'wait_slow') {
+      // Explicit click while waiting for follow-through to settle immediately releases pointer lock
+      this.releaseSwingPointerLock();
+      return;
+    }
 
     if (e.button === 0 && this.canSwing) {
       // Second click while click-to-putt is armed: cleanly disarm and exit pointer lock!
@@ -384,6 +429,12 @@ export class MouseSwingInput {
       );
       this.pendingForwardDelta += mapped.forwardDelta;
       this.pendingLateralDelta += mapped.lateralDelta;
+    } else if (this.postStrikeLockMode === 'wait_slow') {
+      const dx = locked ? e.movementX : e.clientX - this.lastSwingX;
+      const dy = locked ? e.movementY : e.clientY - this.lastSwingY;
+      this.lastSwingX = e.clientX;
+      this.lastSwingY = e.clientY;
+      this.postStrikeMovePx += Math.hypot(dx, dy);
     } else if (this.aimingDrag) {
       const dx = locked ? e.movementX : e.clientX - this.lastAimX;
       const dy = locked ? e.movementY : e.clientY - this.lastAimY;
@@ -399,7 +450,10 @@ export class MouseSwingInput {
 
   private readonly onPointerUp = (e: PointerEvent): void => {
     if (e.button === 0) {
-      if (this.armed && this.buttonHeld) {
+      if (this.postStrikeLockMode === 'wait_release') {
+        this.buttonHeld = false;
+        this.releaseSwingPointerLock();
+      } else if (this.armed && this.buttonHeld) {
         this.buttonHeld = false;
         if (this.draggedWhileHeld) {
           // User dragged while holding the button and released -> disarm & exit pointer lock.
@@ -424,6 +478,23 @@ export class MouseSwingInput {
     settings: UserSettings,
     dt: number
   ): void {
+    if (this.postStrikeLockMode === 'wait_slow') {
+      const safeDt = Math.max(0.004, dt);
+      const speedPxPerSec = this.postStrikeMovePx / safeDt;
+      this.postStrikeMovePx = 0;
+      this.postStrikeElapsedSec += dt;
+      if (speedPxPerSec <= MOUSE_POST_STRIKE_SLOW_SPEED_PX_SEC) {
+        this.postStrikeQuietSec += dt;
+      } else {
+        this.postStrikeQuietSec = 0;
+      }
+      if (
+        this.postStrikeQuietSec >= MOUSE_POST_STRIKE_SETTLE_SEC ||
+        this.postStrikeElapsedSec >= MOUSE_POST_STRIKE_MAX_HOLD_SEC
+      ) {
+        this.releaseSwingPointerLock();
+      }
+    }
     this.canSwing = ballAtRest;
     this.handedness = settings.handedness;
     this.lookSensitivity = settings.mouseLookSensitivity;

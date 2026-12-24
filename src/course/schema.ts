@@ -154,6 +154,8 @@ export interface ModularPieceInstance {
   anchorId?: string;
   /** Optional keyframe motion path animating this piece (and anchored children) */
   motion?: MotionPath;
+  /** Whether players can walk/stand on this piece (default: true; set false to prevent walking on it) */
+  walkable?: boolean;
 }
 
 export interface SplineControlPoint {
@@ -224,6 +226,8 @@ export interface SplineTrack {
   anchorId?: string;
   /** Optional keyframe motion path animating this spline */
   motion?: MotionPath;
+  /** Whether players can walk/stand on this spline (default: true; set false to prevent walking on it) */
+  walkable?: boolean;
 }
 
 /**
@@ -405,6 +409,8 @@ export interface PolygonSurface {
   anchorId?: string;
   /** Optional keyframe motion path animating this polygon */
   motion?: MotionPath;
+  /** Whether players can walk/stand on this polygon (default: true; set false to prevent walking on it) */
+  walkable?: boolean;
 }
 
 export type ObstacleKind =
@@ -446,6 +452,8 @@ export interface ObstacleInstance {
   anchorId?: string;
   /** Optional keyframe motion path animating this obstacle */
   motion?: MotionPath;
+  /** Whether players can walk/stand on this obstacle (moving pieces of built-in obstacles default to false) */
+  walkable?: boolean;
 }
 
 export interface ResolvedSlidingGateSpec {
@@ -540,6 +548,8 @@ export interface PropInstance {
   anchorId?: string;
   /** Optional keyframe motion path animating this prop */
   motion?: MotionPath;
+  /** Whether players can walk/stand on this prop's collider (default: true; set false to prevent walking on it) */
+  walkable?: boolean;
 }
 
 export interface BumperPath {
@@ -555,6 +565,8 @@ export interface BumperPath {
   anchorId?: string;
   /** Optional keyframe motion path animating this bumper */
   motion?: MotionPath;
+  /** Whether players can walk/stand on this bumper (default: false on top/sides; set false to also disable base support) */
+  walkable?: boolean;
 }
 
 export interface WallOpening {
@@ -617,6 +629,8 @@ export interface SolidPrimitive {
   friction?: number;
   /** Whether a ball can safely come to rest on top of this solid (true for custom platforms/bridges) */
   playable?: boolean;
+  /** Whether players can walk/stand on this solid (default: true; set false to prevent walking on it) */
+  walkable?: boolean;
   /** Optional parent object ID this solid moves/rotates with in the Course Designer */
   anchorId?: string;
   /** Optional keyframe motion path animating this solid */

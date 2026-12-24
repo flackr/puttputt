@@ -205,6 +205,7 @@ function pushSolidTri(
     restitution: number;
     friction: number;
     playable: boolean;
+    walkable: boolean;
     smoothSeam?: boolean;
   }
 ): void {
@@ -229,7 +230,8 @@ function pushSolidTri(
     customRestitution: meta.restitution,
     customFriction: meta.friction,
     ...(meta.smoothSeam ? { smoothSeam: true } : {}),
-    ...(!meta.playable ? { nonWalkable: true, offCourse: true } : {}),
+    ...(!meta.playable ? { offCourse: true } : {}),
+    ...(!meta.walkable ? { nonWalkable: true } : {}),
   });
 }
 
@@ -245,6 +247,7 @@ function pushSolidQuad(
     restitution: number;
     friction: number;
     playable: boolean;
+    walkable: boolean;
     smoothSeam?: boolean;
   }
 ): void {
@@ -266,6 +269,7 @@ export function buildSolidTriangles(solid: SolidPrimitive): PhysicsTriangle[] {
     restitution: phys.restitution,
     friction: phys.friction,
     playable: phys.playable,
+    walkable: solid.walkable !== false,
   };
 
   switch (solid.shape) {

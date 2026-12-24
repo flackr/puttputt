@@ -19,6 +19,7 @@ import type {
 } from '../multiplayer/lobby-types.ts';
 import type { AudioInputDeviceOption } from '../multiplayer/audio-input.ts';
 import type { SpatialVoiceSnapshot } from '../multiplayer/spatial-voice.ts';
+import type { ReplayCameraViewMode } from '../game/replay.ts';
 
 export type SettingsSubTab = 'controls' | 'appearance' | 'audio';
 import {
@@ -156,6 +157,34 @@ export interface DesignerUiState {
   savedCourses: SavedCourseSummary[];
 }
 
+export interface PendingSharedReplayPrompt {
+  replayId: string;
+  requestedByAlias: string;
+  focusAlias: string;
+}
+
+export interface ReplayUiState {
+  active: boolean;
+  kind: 'none' | 'shot' | 'match';
+  paused: boolean;
+  finished: boolean;
+  playbackSpeed: number;
+  viewMode: ReplayCameraViewMode;
+  holeIndex: number;
+  holeNumbers: number[];
+  shotIndex: number;
+  totalShots: number;
+  focusAlias: string;
+  requestedByAlias: string;
+  courseName: string;
+  /** Number of room players currently watching this shot replay (0 in solo or when inactive). */
+  watchingCount: number;
+  /** Non-null when a peer replayed a shot that wasn't auto-played, offering an opt-in Watch button. */
+  pendingSharedReplay: PendingSharedReplayPrompt | null;
+  canReplayLastShot: boolean;
+  canSaveReplay: boolean;
+}
+
 export interface AppUiState {
   mode: AppMode;
   activeTab: MenuTab;
@@ -180,6 +209,7 @@ export interface AppUiState {
   settings: UserSettings;
   putting: PuttingHudState;
   match: MatchHudState;
+  replay: ReplayUiState;
   designer: DesignerUiState;
   statusBanner: { kind: 'info' | 'error' | 'success'; text: string } | null;
   pendingInviteCode: string | null;
@@ -205,9 +235,26 @@ export interface UiActionHandlers {
   updateRoomConfig(partial: Partial<RoomMatchConfig>): Promise<void>;
   transferHost(targetClientId: string): Promise<void>;
   selectRoomCourse(courseId: string): Promise<void>;
+  importAndSelectRoomCourse?(jsonText: string): Promise<void>;
   saveActiveRoomCourse(): void;
   startSoloCourse(courseId: string): void;
   startRoomMatch(): Promise<void>;
+  replayLastShot(): void;
+  skipReplay(): void;
+  toggleReplayPause(): void;
+  toggleReplayViewMode(): void;
+  toggleReplayWalkMode(): void;
+  cycleReplaySpeed(): void;
+  setReplaySpeed(speed: number): void;
+  stepReplayShot(delta: -1 | 1): void;
+  stepReplayHole(delta: -1 | 1): void;
+  jumpReplayHole(holeIndex: number): void;
+  restartMatchReplay(): void;
+  exitMatchReplay(): void;
+  saveMatchReplay(): void;
+  importReplayJson(jsonText: string): void;
+  watchPendingSharedReplay?(): void;
+  dismissPendingSharedReplay?(): void;
   enterCourseDesigner(courseId?: string): void;
   designerNewCourse(): void;
   designerOpenSaved(courseId: string): void;
@@ -530,6 +577,25 @@ export class AppStore {
         lastPuttSpeed: 0,
       },
       match: { ...DEFAULT_MATCH_HUD },
+      replay: {
+        active: false,
+        kind: 'none',
+        paused: false,
+        finished: false,
+        playbackSpeed: 1,
+        viewMode: 'follow',
+        holeIndex: 0,
+        holeNumbers: [],
+        shotIndex: 0,
+        totalShots: 0,
+        focusAlias: '',
+        requestedByAlias: '',
+        courseName: '',
+        watchingCount: 0,
+        pendingSharedReplay: null,
+        canReplayLastShot: false,
+        canSaveReplay: false,
+      },
       designer: {
         snapshot: null,
         quality: null,
@@ -765,6 +831,12 @@ export class AppStore {
       putting: { ...this.state.putting, ...partial },
     });
     this.evaluatePassiveTutorialAdvance();
+  }
+
+  updateReplay(partial: Partial<ReplayUiState>): void {
+    this.setState({
+      replay: { ...this.state.replay, ...partial },
+    });
   }
 
   private commitTutorial(next: TutorialState): void {

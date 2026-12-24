@@ -3962,6 +3962,11 @@ export class CourseDesignerEngine {
           if (bottomCap !== undefined) {
             p.bottomCap = bottomCap;
           }
+          const walkable = bool('walkable');
+          if (walkable !== undefined) {
+            if (walkable) delete p.walkable;
+            else p.walkable = false;
+          }
           const openMode = str('openEdgesMode');
           if (openMode === 'entry') {
             p.openEdges = [1];
@@ -4120,6 +4125,11 @@ export class CourseDesignerEngine {
           if (entryHoleRadius !== undefined) {
             sp.entryHoleRadius = Math.max(0.055, Math.min(0.16, entryHoleRadius));
           }
+          const spWalkable = bool('walkable');
+          if (spWalkable !== undefined) {
+            if (spWalkable) delete sp.walkable;
+            else sp.walkable = false;
+          }
           if (sel.kind === 'spline_point' && sel.subIndex !== undefined) {
             const pt = sp.points[sel.subIndex];
             if (pt) {
@@ -4249,6 +4259,11 @@ export class CourseDesignerEngine {
             }
             if (fillElevation !== undefined) {
               poly.fillElevation = Number(fillElevation.toFixed(3));
+            }
+            const polyWalkable = bool('walkable');
+            if (polyWalkable !== undefined) {
+              if (polyWalkable) delete poly.walkable;
+              else poly.walkable = false;
             }
           } else if (sel.kind === 'polygon_curve' && sel.subIndex !== undefined) {
             const v = poly.vertices[sel.subIndex];
@@ -4526,6 +4541,10 @@ export class CourseDesignerEngine {
             obs.yawDeg = Number(spec.yawDeg.toFixed(2));
             obs.amplitude = Number(spec.amplitude.toFixed(3));
           }
+          const obsWalkable = bool('walkable');
+          if (obsWalkable !== undefined) {
+            obs.walkable = obsWalkable;
+          }
           updated = true;
         }
       } else if (sel.kind === 'prop') {
@@ -4541,6 +4560,11 @@ export class CourseDesignerEngine {
           if (z !== undefined) prop.position[2] = z;
           if (yawDeg !== undefined) prop.yawDeg = yawDeg;
           if (scale !== undefined) prop.scale = Math.max(0.25, Math.min(3.5, scale));
+          const propWalkable = bool('walkable');
+          if (propWalkable !== undefined) {
+            if (propWalkable) delete prop.walkable;
+            else prop.walkable = false;
+          }
           updated = true;
         }
       } else if (sel.kind === 'solid') {
@@ -4579,6 +4603,9 @@ export class CourseDesignerEngine {
           }
           if (typeof patch.playable === 'boolean') {
             solid.playable = patch.playable;
+          }
+          if (typeof patch.walkable === 'boolean') {
+            solid.walkable = patch.walkable;
           }
           if (x !== undefined) solid.position[0] = x;
           if (y !== undefined) solid.position[1] = y;

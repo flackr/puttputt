@@ -1819,6 +1819,17 @@ export function buildModularPiece(
     buildStitchedCurbs(surfaceTriangles, curbSegments);
   }
 
+  if (piece.walkable === false) {
+    for (const tri of surfaceTriangles) {
+      tri.nonWalkable = true;
+      tri.walkableBase = false;
+    }
+    for (const tri of skirtTriangles) {
+      tri.nonWalkable = true;
+      tri.walkableBase = false;
+    }
+  }
+
   return {
     surfaceTriangles,
     skirtTriangles,

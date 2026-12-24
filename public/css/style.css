@@ -1352,12 +1352,42 @@ select optgroup {
   font-weight: 700;
 }
 
+.modal-status-note {
+  margin: 4px 0 0;
+  padding: 8px 12px;
+  border-radius: 10px;
+  background: rgba(148, 163, 184, 0.12);
+  border: 1px solid rgba(148, 163, 184, 0.22);
+  text-align: center;
+}
+
 .modal-actions {
   display: flex;
   flex-wrap: wrap;
   gap: 10px;
   justify-content: flex-end;
   align-items: center;
+  margin-top: 2px;
+}
+
+.shared-replay-toast {
+  position: fixed;
+  top: 66px;
+  left: 50%;
+  transform: translateX(-50%);
+  z-index: 36;
+  pointer-events: auto;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 8px 12px;
+  border-radius: 999px;
+  background: rgba(12, 26, 34, 0.94);
+  border: 1px solid rgba(56, 189, 248, 0.55);
+  box-shadow: var(--shadow);
+  color: #f8fafc;
+  font-size: 13px;
+  max-width: calc(100vw - 24px);
 }
 
 /* Phase 4: Hybrid 3D Course Designer Studio & Collaborative Library */

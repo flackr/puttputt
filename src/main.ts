@@ -474,6 +474,27 @@ async function boot(): Promise<void> {
         designerEngine.redo();
         return;
       }
+      if (!stNow.putting.active && (e.ctrlKey || e.metaKey)) {
+        if (e.code === 'KeyG') {
+          e.preventDefault();
+          if (e.shiftKey) {
+            store.getHandlers().designerUngroupSelected?.();
+          } else {
+            store.getHandlers().designerGroupSelection?.();
+          }
+          return;
+        }
+        if (e.code === 'KeyC') {
+          e.preventDefault();
+          store.getHandlers().designerCopySelection?.();
+          return;
+        }
+        if (e.code === 'KeyV') {
+          e.preventDefault();
+          store.getHandlers().designerPaste?.();
+          return;
+        }
+      }
       if (!stNow.putting.active) {
         if (
           e.code === 'Escape' &&
@@ -1885,6 +1906,7 @@ async function boot(): Promise<void> {
         polygons: hole.polygons,
         obstacles: hole.obstacles,
         props: hole.props,
+        solids: hole.solids ?? [],
         bumpers: hole.bumpers ?? [],
         wallOpenings: hole.wallOpenings ?? [],
         elevationNodes: hole.elevationNodes ?? [],
@@ -1923,7 +1945,8 @@ async function boot(): Promise<void> {
       snap.tool,
       store.getState().mode === 'designer' && !snap.playtesting,
       snap.pendingWallPointA,
-      snap.polygonInsertAnchor
+      snap.polygonInsertAnchor,
+      snap.multiSelection
     );
     if (designerDragActive && !forceFullRefresh) {
       store.updateDesigner({ snapshot: snap });
@@ -2484,7 +2507,25 @@ async function boot(): Promise<void> {
           act === 'poly_tilt_z';
 
         if (picked) {
-          designerEngine.setSelection(picked.selection);
+          const curSnap = designerEngine.getSnapshot();
+          const isSameSoleSelection =
+            curSnap.multiSelection.length <= 1 &&
+            curSnap.selection?.kind === picked.selection.kind &&
+            curSnap.selection?.id === picked.selection.id;
+          if (e.shiftKey && !isSameSoleSelection) {
+            designerEngine.toggleMultiSelect(picked.selection);
+            return;
+          }
+          if (e.shiftKey && curSnap.multiSelection.length > 1) {
+            designerEngine.toggleMultiSelect(picked.selection);
+            return;
+          }
+          if (
+            curSnap.multiSelection.length <= 1 ||
+            !curSnap.multiSelection.some((m) => m.id === picked.selection.id)
+          ) {
+            designerEngine.setSelection(picked.selection, true);
+          }
           designerEngine.beginDragUndo();
           designerDragActive = true;
           designerDragDeadzoneStart = null;
@@ -2520,7 +2561,17 @@ async function boot(): Promise<void> {
               ? pickHoleObjectAt(designerEngine.getActiveHole(), surfHit.position)
               : null;
           if (objHit) {
-            designerEngine.setSelection(objHit.selection);
+            const curSnap = designerEngine.getSnapshot();
+            if (e.shiftKey) {
+              designerEngine.toggleMultiSelect(objHit.selection);
+              return;
+            }
+            if (
+              curSnap.multiSelection.length <= 1 ||
+              !curSnap.multiSelection.some((m) => m.id === objHit.selection.id)
+            ) {
+              designerEngine.setSelection(objHit.selection, true);
+            }
             designerEngine.beginDragUndo();
             designerDragActive = true;
             designerDragDeadzoneStart = null;
@@ -2579,6 +2630,8 @@ async function boot(): Promise<void> {
         updateDesignerPlacementSnapPreview(e.shiftKey);
       } else if (dSnap.tool === 'sculpt') {
         designerEngine.sculptElevationAt(hit.position, e.shiftKey);
+      } else if (dSnap.tool === 'place_solid') {
+        designerEngine.placeSolidAt(hit.position, 0, e.shiftKey);
       } else if (dSnap.tool === 'place_obstacle') {
         designerEngine.placeObstacleAt(hit.position, 0, e.shiftKey);
       } else if (dSnap.tool === 'place_prop') {
@@ -4101,6 +4154,103 @@ async function boot(): Promise<void> {
       syncPuttingDrivers(false);
       cameraRig.setDesignerOrbitMode(true);
       designerEngine.setPropKind(kind);
+    },
+
+    designerSetSolidOptions(opts) {
+      designerEngine.setPlaytesting(false);
+      store.updatePutting({ active: false, placingBall: false });
+      syncPuttingDrivers(false);
+      cameraRig.setDesignerOrbitMode(true);
+      designerEngine.setSolidOptions(opts);
+    },
+
+    designerGroupSelection() {
+      const gid = designerEngine.groupSelection();
+      if (gid) {
+        store.setStatusBanner({
+          kind: 'success',
+          text: 'Grouped selected objects! Drag, rotate, or scale them together (Ctrl+Shift+G to ungroup).',
+        });
+      } else {
+        store.setStatusBanner({
+          kind: 'info',
+          text: 'Shift+Click at least 2 objects or groups first to create a group.',
+        });
+      }
+    },
+
+    designerUngroupSelected() {
+      if (designerEngine.ungroupSelected()) {
+        store.setStatusBanner({
+          kind: 'info',
+          text: 'Ungrouped objects (press Ctrl+Z to undo).',
+        });
+      }
+    },
+
+    designerEnterGroup() {
+      if (designerEngine.enterSelectedGroup()) {
+        store.setStatusBanner({
+          kind: 'info',
+          text: 'Editing inside group — click objects directly or click Exit Group when done.',
+        });
+      }
+    },
+
+    designerExitGroup() {
+      designerEngine.exitEditGroup();
+    },
+
+    designerCopySelection() {
+      const copied = designerEngine.copySelectionToClipboard();
+      if (!copied) {
+        store.setStatusBanner({
+          kind: 'info',
+          text: 'Select an object or group first to copy.',
+        });
+        return;
+      }
+      if (typeof navigator !== 'undefined' && navigator.clipboard?.writeText) {
+        void navigator.clipboard.writeText(copied.text).catch(() => {});
+      }
+      store.setStatusBanner({
+        kind: 'success',
+        text: `Copied ${copied.count} item(s) — press Ctrl+V to paste in this hole or another course.`,
+      });
+    },
+
+    designerCopyHole() {
+      const copied = designerEngine.copyActiveHoleToClipboard();
+      if (!copied) return;
+      if (typeof navigator !== 'undefined' && navigator.clipboard?.writeText) {
+        void navigator.clipboard.writeText(copied.text).catch(() => {});
+      }
+      store.setStatusBanner({
+        kind: 'success',
+        text: `Copied "${copied.holeName}" — click Paste (or Ctrl+V) in this or any other course to insert after the current hole.`,
+      });
+    },
+
+    designerPaste() {
+      const res = designerEngine.pasteFromClipboard();
+      if (!res) {
+        store.setStatusBanner({
+          kind: 'info',
+          text: 'Clipboard is empty — copy an object, group, or hole first.',
+        });
+        return;
+      }
+      if (res.kind === 'hole') {
+        store.setStatusBanner({
+          kind: 'success',
+          text: `Pasted hole as Hole ${(res.holeIndex ?? 0) + 1} (press Ctrl+Z to undo).`,
+        });
+      } else {
+        store.setStatusBanner({
+          kind: 'success',
+          text: `Pasted ${res.count} object(s) (press Ctrl+Z to undo).`,
+        });
+      }
     },
 
     designerSetSplineProfile(profile, entryHole, walkwayHub) {

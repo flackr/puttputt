@@ -67,4 +67,10 @@ export interface PhysicsTriangle {
   waterFlow?: Vec3Tuple;
   /** Analytical world-space surface velocity for animated dynamic obstacle triangles */
   motion?: DynamicSurfaceMotion;
+  /** Optional custom hex color (e.g. '#ef4444') for arbitrary-colored Solid primitives */
+  customColor?: string;
+  /** Optional custom bounce restitution override (0..1.6) for Solid primitives */
+  customRestitution?: number;
+  /** Optional custom rolling friction override (0.01..2.0) for Solid primitives */
+  customFriction?: number;
 }

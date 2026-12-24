@@ -993,6 +993,7 @@ export class PhysicsWorld {
     ball.grounded = false;
     let bestGroundPriority = -1;
     let bestGroundNy = 0;
+    let groundCustomFriction: number | undefined;
     let maxBounceSpeed = 0;
     let bounceMaterial: SurfaceMaterialId = 'fairway';
     let hitHazard = false;
@@ -1024,7 +1025,8 @@ export class PhysicsWorld {
       ny: number,
       nz: number,
       material: SurfaceMaterialId,
-      offCourse = false
+      offCourse = false,
+      customFriction?: number
     ) => {
       if (ny <= 0.45) return;
       // Strongly prefer actual playable ground surfaces over curb/wall bevels so a
@@ -1049,6 +1051,7 @@ export class PhysicsWorld {
         ball.groundNormal[2] = nz;
         ball.groundMaterial = material;
         ball.groundOffCourse = !playable;
+        groundCustomFriction = customFriction;
       }
     };
 
@@ -1274,7 +1277,11 @@ export class PhysicsWorld {
             : impactSpeed >= 0.3
               ? 1
               : (impactSpeed - 0.25) / 0.05;
-        const restitution = restFactor * props.restitution;
+        const baseRestitution =
+          tri.customRestitution !== undefined
+            ? tri.customRestitution
+            : props.restitution;
+        const restitution = restFactor * baseRestitution;
 
         ball.velocity[0] -= (1 + restitution) * relVn * nx;
         ball.velocity[1] -= (1 + restitution) * relVn * ny;
@@ -1303,7 +1310,14 @@ export class PhysicsWorld {
       }
 
       if (ny > 0.45 && !(tri.material === 'water' && skimmedThisStep)) {
-        recordGroundContact(nx, ny, nz, tri.material, Boolean(tri.offCourse));
+        recordGroundContact(
+          nx,
+          ny,
+          nz,
+          tri.material,
+          Boolean(tri.offCourse),
+          tri.customFriction
+        );
       }
 
       remainingDt *= 1 - hitT;
@@ -1435,7 +1449,11 @@ export class PhysicsWorld {
               : impactSpeed >= 0.3
                 ? 1
                 : (impactSpeed - 0.25) / 0.05;
-          const restitution = restFactor * props.restitution;
+          const baseRestitution =
+            tri.customRestitution !== undefined
+              ? tri.customRestitution
+              : props.restitution;
+          const restitution = restFactor * baseRestitution;
           ball.velocity[0] -= (1 + restitution) * relVn * nx;
           ball.velocity[1] -= (1 + restitution) * relVn * ny;
           ball.velocity[2] -= (1 + restitution) * relVn * nz;
@@ -1446,7 +1464,14 @@ export class PhysicsWorld {
         }
 
         if (ny > 0.45 && !(tri.material === 'water' && skimmedThisStep)) {
-          recordGroundContact(nx, ny, nz, tri.material, Boolean(tri.offCourse));
+          recordGroundContact(
+            nx,
+            ny,
+            nz,
+            tri.material,
+            Boolean(tri.offCourse),
+            tri.customFriction
+          );
         }
       }
     }
@@ -1571,7 +1596,10 @@ export class PhysicsWorld {
       const tSpeed = detHypot3(tvx, tvy, tvz);
 
       if (tSpeed > 1e-6) {
-        const effectiveMu = computeEffectiveRollingFriction(props, tSpeed);
+        const effectiveMu =
+          groundCustomFriction !== undefined
+            ? groundCustomFriction
+            : computeEffectiveRollingFriction(props, tSpeed);
         const frictionDecel = (effectiveMu * GRAVITY * ny + 0.11 * tSpeed) * dt;
         if (props.boostAccel && tSpeed > 0.025) {
           // Omnidirectional turbo boost along current rolling direction, diminishing

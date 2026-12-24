@@ -1,0 +1,296 @@
+import type { StorageLike } from '../../src/core/settings.ts';
+import { compileHole } from '../../src/course/compiler.ts';
+import { validateCourseDefinition } from '../../src/course/schema.ts';
+import {
+  SOLID_SHAPE_CATALOG,
+  buildSolidTriangles,
+} from '../../src/course/solid-geometry.ts';
+import { createNewCustomCourse } from '../../src/course/storage.ts';
+import { CourseDesignerEngine } from '../../src/designer/editor-state.ts';
+import { PhysicsWorld } from '../../src/physics/world.ts';
+
+function createMemoryStorage(): StorageLike {
+  const map = new Map<string, string>();
+  return {
+    getItem: (k) => map.get(k) ?? null,
+    setItem: (k, v) => {
+      map.set(k, v);
+    },
+    removeItem: (k) => {
+      map.delete(k);
+    },
+  };
+}
+
+describe('Solids, Nested Grouping & Cross-Course Copy/Paste', () => {
+  it('compiles all 8 Solid shapes with custom colors into a single batched mesh and applies custom restitution/friction physics', () => {
+    const course = createNewCustomCourse('Solids Physics Test');
+    const hole = course.holes[0];
+    hole.solids = SOLID_SHAPE_CATALOG.map((spec, idx) => ({
+      id: `sol-${spec.id}`,
+      shape: spec.id,
+      position: [idx * 2 - 7, 0, -1],
+      yawDeg: 0,
+      scale: [...spec.defaultScale],
+      color: idx % 2 === 0 ? '#ef4444' : '#38bdf8',
+      materialPreset: 'stone',
+    }));
+
+    expect(validateCourseDefinition(course).valid).toBe(true);
+
+    const compiled = compileHole(hole);
+    // All 8 differently-colored solids batch into ONE single `surface:solids` mesh!
+    let solidsMeshCount = 0;
+    compiled.renderGroup.traverse((obj) => {
+      if (obj.name === 'surface:solids') solidsMeshCount++;
+    });
+    expect(solidsMeshCount).toBe(1);
+    compiled.dispose();
+
+    // 1. Custom restitution test: bouncy wall (e=1.4) rebounds much faster than soft wall (e=0.05)
+    const makeBounceWall = (restitution: number) => {
+      const floor = buildSolidTriangles({
+        id: 'floor',
+        shape: 'box',
+        position: [0, -0.2, 0],
+        scale: [4, 0.2, 6],
+        color: '#22c55e',
+        playable: true,
+        restitution: 0.1,
+        friction: 0.05,
+      });
+      const wall = buildSolidTriangles({
+        id: 'wall',
+        shape: 'box',
+        position: [0, 0, -1.0],
+        scale: [2.0, 0.6, 0.2],
+        color: '#ef4444',
+        playable: false,
+        restitution,
+        friction: 0.1,
+      });
+      const world = new PhysicsWorld({
+        triangles: [...floor, ...wall],
+        cups: [],
+        oobMinY: -3,
+        waterLevel: -2,
+      });
+      const ball = world.spawnBall('p1', [0, 0, 0.2]);
+      world.applyBallImpulse('p1', [0, 0, -2.5], true);
+      for (let i = 0; i < 160; i++) world.step(1 / 240);
+      return ball.velocity[2];
+    };
+    const bouncyVz = makeBounceWall(1.4);
+    const softVz = makeBounceWall(0.05);
+    expect(bouncyVz).toBeGreaterThan(2.4);
+    expect(softVz).toBeLessThan(0.35);
+
+    // 2. Custom friction test: slippery playable solid rolls far; sticky playable solid stops quickly
+    const rollOnFriction = (friction: number) => {
+      const slab = buildSolidTriangles({
+        id: 'slab',
+        shape: 'box',
+        position: [0, -0.2, -2],
+        scale: [3, 0.2, 8],
+        color: '#a5e4ff',
+        playable: true,
+        restitution: 0.1,
+        friction,
+      });
+      const world = new PhysicsWorld({
+        triangles: slab,
+        cups: [],
+        oobMinY: -3,
+        waterLevel: -2,
+      });
+      const ball = world.spawnBall('p1', [0, 0, 1.5]);
+      world.applyBallImpulse('p1', [0, 0, -1.8], true);
+      for (let i = 0; i < 400; i++) world.step(1 / 240);
+      return -ball.position[2];
+    };
+    expect(rollOnFriction(0.02)).toBeGreaterThan(rollOnFriction(0.85) + 0.8);
+
+    // 3. Hollow arch tunnel lets a ball roll cleanly straight underneath!
+    const archFloor = buildSolidTriangles({
+      id: 'floor',
+      shape: 'box',
+      position: [0, -0.2, 0],
+      scale: [4, 0.2, 6],
+      color: '#46b864',
+      playable: true,
+      friction: 0.05,
+    });
+    const arch = buildSolidTriangles({
+      id: 'arch',
+      shape: 'arch',
+      position: [0, 0, 0],
+      scale: [1.8, 1.4, 0.5],
+      color: '#d97706',
+      playable: false,
+    });
+    const archWorld = new PhysicsWorld({
+      triangles: [...archFloor, ...arch],
+      cups: [],
+      oobMinY: -3,
+      waterLevel: -2,
+    });
+    const archBall = archWorld.spawnBall('p1', [0, 0, 1.2]);
+    archWorld.applyBallImpulse('p1', [0, 0, -2.2], true);
+    for (let i = 0; i < 360; i++) archWorld.step(1 / 240);
+    expect(archBall.position[2]).toBeLessThan(-1.0);
+  });
+
+  it('supports Shift+Click multi-select, nested groups, group move/rotate/scale, ungroup, and Undo', () => {
+    const storage = createMemoryStorage();
+    const engine = new CourseDesignerEngine(
+      createNewCustomCourse('Grouping Test'),
+      storage
+    );
+
+    engine.setSolidOptions({ shape: 'box', preset: 'wood_bumper', color: '#b67b4b' });
+    const s1 = engine.placeSolidAt([-1, 0, 0], 0, true);
+    engine.setSolidOptions({ shape: 'cone', preset: 'elastic_bumper', color: '#ef4444' });
+    const s2 = engine.placeSolidAt([1, 0, 0], 0, true);
+    engine.setSolidOptions({ shape: 'sphere', preset: 'ice', color: '#38bdf8' });
+    const s3 = engine.placeSolidAt([0, 0, -2], 0, true);
+
+    // Shift+Click s1 and s2 -> create inner group
+    engine.setSelection({ kind: 'solid', id: s1 }, true);
+    engine.toggleMultiSelect({ kind: 'solid', id: s2 });
+    expect(engine.getSnapshot().multiSelection).toHaveLength(2);
+
+    const innerGroupId = engine.groupSelection('Twin Pillars');
+    expect(innerGroupId).toBeTruthy();
+    expect(engine.getSnapshot().selection).toEqual({
+      kind: 'group',
+      id: innerGroupId,
+    });
+
+    // Clicking a member resolves to its enclosing group
+    engine.setSelection({ kind: 'solid', id: s1 }, true);
+    expect(engine.getSnapshot().selection).toEqual({
+      kind: 'group',
+      id: innerGroupId,
+    });
+
+    // Nest innerGroup + s3 into an outer parent group!
+    engine.toggleMultiSelect({ kind: 'solid', id: s3 });
+    expect(engine.getSnapshot().multiSelection).toHaveLength(2);
+    const outerGroupId = engine.groupSelection('Monument');
+    expect(outerGroupId).toBeTruthy();
+
+    const holeBefore = engine.getActiveHole();
+    const outerGrp = holeBefore.groups!.find((g) => g.id === outerGroupId)!;
+    expect(outerGrp.memberIds).toContain(innerGroupId);
+    expect(outerGrp.memberIds).toContain(s3);
+
+    // Move outer group by (+3, +0.5, -2) -> moves inner group AND all 3 descendant solids!
+    const origS1 = [...holeBefore.solids!.find((s) => s.id === s1)!.position];
+    const origS3 = [...holeBefore.solids!.find((s) => s.id === s3)!.position];
+    engine.updateSelected({
+      x: outerGrp.position[0] + 3,
+      y: outerGrp.position[1] + 0.5,
+      z: outerGrp.position[2] - 2,
+    });
+    const movedS1 = engine.getActiveHole().solids!.find((s) => s.id === s1)!;
+    const movedS3 = engine.getActiveHole().solids!.find((s) => s.id === s3)!;
+    expect(movedS1.position[0]).toBeCloseTo(origS1[0] + 3, 2);
+    expect(movedS1.position[1]).toBeCloseTo(origS1[1] + 0.5, 2);
+    expect(movedS3.position[2]).toBeCloseTo(origS3[2] - 2, 2);
+
+    // Scale outer group by 2x -> scales descendant solid dimensions too!
+    const s1ScaleBefore = [...movedS1.scale];
+    engine.updateSelected({ scaleUniform: 2 });
+    const scaledS1 = engine.getActiveHole().solids!.find((s) => s.id === s1)!;
+    expect(scaledS1.scale[0]).toBeCloseTo(s1ScaleBefore[0] * 2, 2);
+    expect(scaledS1.scale[1]).toBeCloseTo(s1ScaleBefore[1] * 2, 2);
+
+    // Rotate outer group by 90° -> rotates descendant yawDeg cleanly!
+    engine.updateSelected({ yawDeg: 90 });
+    const rotatedS1 = engine.getActiveHole().solids!.find((s) => s.id === s1)!;
+    expect(Math.abs(rotatedS1.yawDeg ?? 0)).toBeCloseTo(90, 1);
+
+    // Enter group lets user edit child directly; Exit returns to outer group
+    expect(engine.enterSelectedGroup()).toBe(true);
+    expect(engine.getSnapshot().activeEditGroupId).toBe(outerGroupId);
+    engine.exitEditGroup();
+    expect(engine.getSnapshot().selection).toEqual({
+      kind: 'group',
+      id: outerGroupId,
+    });
+
+    // Ungroup outer dissolves outer while preserving inner group & undoability
+    expect(engine.ungroupSelected()).toBe(true);
+    expect(
+      engine.getActiveHole().groups!.some((g) => g.id === outerGroupId)
+    ).toBe(false);
+    expect(
+      engine.getActiveHole().groups!.some((g) => g.id === innerGroupId)
+    ).toBe(true);
+
+    // Undo restores the outer group!
+    expect(engine.undo()).toBe(true);
+    expect(
+      engine.getActiveHole().groups!.some((g) => g.id === outerGroupId)
+    ).toBe(true);
+  });
+
+  it('copies and pastes nested groups and entire holes across different courses with Undo', () => {
+    const sharedStorage = createMemoryStorage();
+
+    // Course A: build a grouped pair of colored solids on Hole 1
+    const courseA = createNewCustomCourse('Course Alpha');
+    courseA.holes[0].name = 'Alpha Archway';
+    const engineA = new CourseDesignerEngine(courseA, sharedStorage);
+    engineA.setSolidOptions({ shape: 'arch', color: '#d97706' });
+    const archId = engineA.placeSolidAt([0, 0, -1], 0, true);
+    engineA.setSolidOptions({ shape: 'torus', color: '#06b6d4' });
+    const ringId = engineA.placeSolidAt([0, 0, -2.5], 0, true);
+
+    engineA.setSelection({ kind: 'solid', id: archId }, true);
+    engineA.toggleMultiSelect({ kind: 'solid', id: ringId });
+    const grpId = engineA.groupSelection('Portal Pair');
+    expect(grpId).toBeTruthy();
+
+    // 1. Copy the grouped Portal Pair in Course A -> paste into Course B!
+    const copiedObj = engineA.copySelectionToClipboard();
+    expect(copiedObj).not.toBeNull();
+    expect(copiedObj!.count).toBe(1);
+
+    const courseB = createNewCustomCourse('Course Beta');
+    const engineB = new CourseDesignerEngine(courseB, sharedStorage);
+    expect(engineB.getSnapshot().clipboardKind).toBe('objects');
+
+    const pastedObj = engineB.pasteFromClipboard();
+    expect(pastedObj).toEqual({ kind: 'objects', count: 2 });
+    const holeB = engineB.getActiveHole();
+    expect(holeB.solids).toHaveLength(2);
+    expect(holeB.groups).toHaveLength(1);
+    // IDs were freshly remapped (no collisions with Course A!)
+    expect(holeB.groups![0].id).not.toBe(grpId);
+    expect(holeB.solids!.every((s) => s.id !== archId && s.id !== ringId)).toBe(
+      true
+    );
+    // Group membership references the NEW remapped solid IDs
+    for (const memberId of holeB.groups![0].memberIds) {
+      expect(holeB.solids!.some((s) => s.id === memberId)).toBe(true);
+    }
+
+    // 2. Copy entire Hole 1 from Course A -> paste after Hole 1 in Course B!
+    const copiedHole = engineA.copyActiveHoleToClipboard();
+    expect(copiedHole?.holeName).toBe('Alpha Archway');
+
+    const pastedHole = engineB.pasteFromClipboard();
+    expect(pastedHole).toEqual({ kind: 'hole', count: 1, holeIndex: 1 });
+    expect(engineB.getCourse().holes).toHaveLength(2);
+    expect(engineB.getSnapshot().activeHoleIndex).toBe(1);
+    expect(engineB.getActiveHole().name).toBe('Alpha Archway');
+    expect(engineB.getActiveHole().solids).toHaveLength(2);
+    expect(engineB.getActiveHole().groups).toHaveLength(1);
+    expect(engineB.getActiveHole().id).not.toBe(engineA.getActiveHole().id);
+
+    // Undo cleanly removes the pasted hole!
+    expect(engineB.undo()).toBe(true);
+    expect(engineB.getCourse().holes).toHaveLength(1);
+  });
+});

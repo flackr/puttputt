@@ -28,6 +28,10 @@ import {
   type SplineTrack,
   type WallOpening,
 } from '../course/schema.ts';
+import {
+  getSolidBoundingRadius,
+  getSolidCenter,
+} from '../course/solid-geometry.ts';
 import type { DesignerSelection } from './editor-state.ts';
 
 export type PolygonPresetId =
@@ -1810,6 +1814,25 @@ export function pickHoleObjectAt(
     return {
       selection: { kind: 'prop', id: bestProp.prop.id },
       anchorPos: [...bestProp.prop.position],
+    };
+  }
+
+  // 3b. Solids
+  let bestSolid: { solid: NonNullable<HoleDefinition['solids']>[number]; dist: number } | null = null;
+  for (const solid of hole.solids ?? []) {
+    const center = getSolidCenter(solid);
+    const maxR = getSolidBoundingRadius(solid) + 0.14;
+    const dist = Math.hypot(hx - center[0], hy - center[1], hz - center[2]);
+    if (dist <= maxR) {
+      if (!bestSolid || dist < bestSolid.dist) {
+        bestSolid = { solid, dist };
+      }
+    }
+  }
+  if (bestSolid) {
+    return {
+      selection: { kind: 'solid', id: bestSolid.solid.id },
+      anchorPos: [...bestSolid.solid.position],
     };
   }
 

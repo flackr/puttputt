@@ -529,6 +529,68 @@ export interface HoleViewpoint {
   pitchDeg: number;
 }
 
+export type SolidShapeKind =
+  | 'box'
+  | 'cylinder'
+  | 'sphere'
+  | 'cone'
+  | 'wedge'
+  | 'pyramid'
+  | 'arch'
+  | 'torus';
+
+export type SolidMaterialPreset =
+  | 'custom'
+  | 'wood_bumper'
+  | 'stone'
+  | 'elastic_bumper'
+  | 'fairway'
+  | 'ice'
+  | 'sand'
+  | 'boost';
+
+export interface SolidPrimitive {
+  id: string;
+  shape: SolidShapeKind;
+  position: Vec3Tuple;
+  yawDeg?: number;
+  pitchDeg?: number;
+  rollDeg?: number;
+  /** Non-uniform dimensions/scale [sx, sy, sz] in meters */
+  scale: Vec3Tuple;
+  /** Arbitrary CSS hex color (e.g. '#d97706') */
+  color: string;
+  /** Optional course-material physics/color preset */
+  materialPreset?: SolidMaterialPreset;
+  /** Normal bounce restitution (0.0..1.6); overrides preset */
+  restitution?: number;
+  /** Rolling friction coefficient (0.01..2.0); overrides preset */
+  friction?: number;
+  /** Whether a ball can safely come to rest on top of this solid (true for custom platforms/bridges) */
+  playable?: boolean;
+  /** Optional parent object ID this solid moves/rotates with in the Course Designer */
+  anchorId?: string;
+}
+
+export interface DesignerGroup {
+  id: string;
+  name: string;
+  /** World-space pivot position [x, y, z] */
+  position: Vec3Tuple;
+  /** Cumulative group yaw rotation metadata in degrees */
+  yawDeg: number;
+  /** Optional cumulative pitch rotation metadata in degrees */
+  pitchDeg?: number;
+  /** Optional cumulative roll rotation metadata in degrees */
+  rollDeg?: number;
+  /** Cumulative scale metadata [sx, sy, sz] (defaults to [1, 1, 1]) */
+  scale?: Vec3Tuple;
+  /** Direct member IDs (any entity IDs or nested child DesignerGroup IDs) */
+  memberIds: string[];
+  /** Optional parent object ID this group moves/rotates with */
+  anchorId?: string;
+}
+
 export interface HoleDefinition {
   id: string;
   name: string;
@@ -549,6 +611,10 @@ export interface HoleDefinition {
   elevationNodes?: ElevationNode[];
   obstacles: ObstacleInstance[];
   props: PropInstance[];
+  /** Composable colored 3D solid primitives with custom physical properties */
+  solids?: SolidPrimitive[];
+  /** Hierarchical designer object groups (may contain nested child groups) */
+  groups?: DesignerGroup[];
 }
 
 export interface CourseDefinition {
@@ -705,6 +771,17 @@ const VALID_SURFACES = new Set<string>([
   'water',
 ]);
 
+const VALID_SOLID_SHAPES = new Set<string>([
+  'box',
+  'cylinder',
+  'sphere',
+  'cone',
+  'wedge',
+  'pyramid',
+  'arch',
+  'torus',
+]);
+
 function isFiniteVec3(v: unknown): v is Vec3Tuple {
   return (
     Array.isArray(v) &&
@@ -787,7 +864,8 @@ export function validateCourseDefinition(course: unknown): ValidationResult {
       const pieceCount = Array.isArray(hole.pieces) ? hole.pieces.length : 0;
       const splineCount = Array.isArray(hole.splines) ? hole.splines.length : 0;
       const polyCount = Array.isArray(hole.polygons) ? hole.polygons.length : 0;
-      if (pieceCount + splineCount + polyCount === 0) {
+      const solidCount = Array.isArray(hole.solids) ? hole.solids.length : 0;
+      if (pieceCount + splineCount + polyCount + solidCount === 0) {
         warnings.push(`${prefix} has no playable surface geometry`);
       }
       if (Array.isArray(hole.pieces)) {
@@ -868,6 +946,68 @@ export function validateCourseDefinition(course: unknown): ValidationResult {
             errors.push(
               `${prefix} polygon[${polyIdx}] needs at least 3 vertices`
             );
+          }
+        });
+      }
+      if (Array.isArray(hole.solids)) {
+        hole.solids.forEach((solid, sIdx) => {
+          if (!solid || typeof solid !== 'object') {
+            errors.push(`${prefix} solid[${sIdx}] must be an object`);
+            return;
+          }
+          if (!VALID_SOLID_SHAPES.has(solid.shape)) {
+            errors.push(
+              `${prefix} solid[${sIdx}] has invalid shape "${String(solid.shape)}"`
+            );
+          }
+          if (!isFiniteVec3(solid.position)) {
+            errors.push(`${prefix} solid[${sIdx}] missing valid position`);
+          }
+          if (
+            !isFiniteVec3(solid.scale) ||
+            solid.scale[0] <= 0 ||
+            solid.scale[1] <= 0 ||
+            solid.scale[2] <= 0
+          ) {
+            errors.push(
+              `${prefix} solid[${sIdx}] scale must be positive finite numbers`
+            );
+          }
+          if (
+            solid.restitution !== undefined &&
+            (typeof solid.restitution !== 'number' ||
+              !Number.isFinite(solid.restitution) ||
+              solid.restitution < 0 ||
+              solid.restitution > 1.8)
+          ) {
+            errors.push(
+              `${prefix} solid[${sIdx}].restitution must be between 0 and 1.8`
+            );
+          }
+          if (
+            solid.friction !== undefined &&
+            (typeof solid.friction !== 'number' ||
+              !Number.isFinite(solid.friction) ||
+              solid.friction < 0 ||
+              solid.friction > 3)
+          ) {
+            errors.push(
+              `${prefix} solid[${sIdx}].friction must be between 0 and 3`
+            );
+          }
+        });
+      }
+      if (Array.isArray(hole.groups)) {
+        hole.groups.forEach((grp, gIdx) => {
+          if (!grp || typeof grp !== 'object') {
+            errors.push(`${prefix} group[${gIdx}] must be an object`);
+            return;
+          }
+          if (!isFiniteVec3(grp.position)) {
+            errors.push(`${prefix} group[${gIdx}] missing valid position`);
+          }
+          if (!Array.isArray(grp.memberIds)) {
+            errors.push(`${prefix} group[${gIdx}] memberIds must be an array`);
           }
         });
       }

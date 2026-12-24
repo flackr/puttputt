@@ -67,6 +67,7 @@ import {
   type PolygonSurface,
   type PropKind,
 } from './schema.ts';
+import { buildSolidTriangles } from './solid-geometry.ts';
 import {
   buildPondGeometry,
   buildRiverSplineGeometry,
@@ -570,6 +571,7 @@ interface CachedPostCupLayer {
   waterVisuals: CompiledWaterVisuals;
   /** Pre-built GPU BufferGeometries owned by the cache (disposed on eviction/clear) */
   surfaceGeos: Array<{ matId: SurfaceMaterialId; geo: THREE.BufferGeometry }>;
+  solidsGeo: THREE.BufferGeometry | null;
   skirtGeo: THREE.BufferGeometry | null;
   cliffEdgeGeo: THREE.BufferGeometry | null;
   foamGeo: THREE.BufferGeometry | null;
@@ -910,6 +912,47 @@ function buildBufferGeometryFromTriangles(
   if (colors) {
     geo.setAttribute('color', new THREE.BufferAttribute(colors, 3));
   }
+  geo.computeBoundingBox();
+  geo.computeBoundingSphere();
+  return geo;
+}
+
+/**
+ * Builds a single vertex-colored flat-shaded BufferGeometry for all custom-colored
+ * SolidPrimitive triangles (1 draw call regardless of how many distinct colors exist!).
+ */
+function buildColoredSolidsGeometry(
+  triangles: PhysicsTriangle[]
+): THREE.BufferGeometry {
+  const positions = new Float32Array(triangles.length * 9);
+  const normals = new Float32Array(triangles.length * 9);
+  const colors = new Float32Array(triangles.length * 9);
+  const scratchColor = new THREE.Color();
+
+  for (let i = 0; i < triangles.length; i++) {
+    const t = triangles[i];
+    const base = i * 9;
+    scratchColor.set(t.customColor ?? '#8e99a4');
+    const verts: [Vec3Tuple, Vec3Tuple, Vec3Tuple] = [t.a, t.b, t.c];
+    for (let vIdx = 0; vIdx < 3; vIdx++) {
+      const v = verts[vIdx];
+      const off = base + vIdx * 3;
+      positions[off] = v[0];
+      positions[off + 1] = v[1];
+      positions[off + 2] = v[2];
+      normals[off] = t.normal[0];
+      normals[off + 1] = t.normal[1];
+      normals[off + 2] = t.normal[2];
+      colors[off] = scratchColor.r;
+      colors[off + 1] = scratchColor.g;
+      colors[off + 2] = scratchColor.b;
+    }
+  }
+
+  const geo = new THREE.BufferGeometry();
+  geo.setAttribute('position', new THREE.BufferAttribute(positions, 3));
+  geo.setAttribute('normal', new THREE.BufferAttribute(normals, 3));
+  geo.setAttribute('color', new THREE.BufferAttribute(colors, 3));
   geo.computeBoundingBox();
   geo.computeBoundingSphere();
   return geo;
@@ -2332,7 +2375,7 @@ export function compileHole(
       })
     : '';
   const preCupKey = cache
-    ? `${preObstacleKey}|obs:${JSON.stringify(staticObstacles)}`
+    ? `${preObstacleKey}|obs:${JSON.stringify(staticObstacles)}|solids:${JSON.stringify(hole.solids ?? [])}`
     : '';
   const postCupKey = cache
     ? `${preCupKey}|cups:${JSON.stringify(hole.cups)}|tee:${JSON.stringify(hole.tee)}`
@@ -4158,6 +4201,13 @@ export function compileHole(
     appendObstacleTriangles(obs, workTriangles);
   }
 
+  // Compile composable 3D SolidPrimitives (arbitrary colors & custom physics)
+  if (hole.solids && hole.solids.length > 0) {
+    for (const solid of hole.solids) {
+      workTriangles.push(...buildSolidTriangles(solid));
+    }
+  }
+
   if (cache) {
     cache.preCup = {
       key: preCupKey,
@@ -4283,6 +4333,7 @@ export function compileHole(
   };
 
   let surfaceGeos: Array<{ matId: SurfaceMaterialId; geo: THREE.BufferGeometry }>;
+  let solidsGeo: THREE.BufferGeometry | null;
   let skirtGeo: THREE.BufferGeometry | null;
   let cliffEdgeGeo: THREE.BufferGeometry | null;
   let foamGeo: THREE.BufferGeometry | null;
@@ -4290,6 +4341,7 @@ export function compileHole(
 
   if (cachedPostCupRef) {
     surfaceGeos = cachedPostCupRef.surfaceGeos;
+    solidsGeo = cachedPostCupRef.solidsGeo;
     skirtGeo = cachedPostCupRef.skirtGeo;
     cliffEdgeGeo = cachedPostCupRef.cliffEdgeGeo;
     foamGeo = cachedPostCupRef.foamGeo;
@@ -4297,7 +4349,12 @@ export function compileHole(
   } else {
     // Batch static course triangles by surface material (keeps VR draw calls low!)
     const buckets = new Map<SurfaceMaterialId, PhysicsTriangle[]>();
+    const customColoredSolidTris: PhysicsTriangle[] = [];
     for (const tri of cutTriangles) {
+      if (tri.customColor) {
+        customColoredSolidTris.push(tri);
+        continue;
+      }
       let list = buckets.get(tri.material);
       if (!list) {
         list = [];
@@ -4319,6 +4376,19 @@ export function compileHole(
         : buildBufferGeometryFromTriangles(tris, matId === 'fairway', uvScale);
       trackOwnedGeo(geo);
       surfaceGeos.push({ matId, geo });
+    }
+
+    if (customColoredSolidTris.length > 0) {
+      activeGeoSlots.add('surface:solids');
+      const solidsHash = `${hashTriArrayExact(customColoredSolidTris)}:${customColoredSolidTris.map((t) => t.customColor ?? '').join(',')}`;
+      solidsGeo = cache
+        ? cache.getOrBuildGeo('surface:solids', solidsHash, () =>
+            buildColoredSolidsGeometry(customColoredSolidTris)
+          )
+        : buildColoredSolidsGeometry(customColoredSolidTris);
+      trackOwnedGeo(solidsGeo);
+    } else {
+      solidsGeo = null;
     }
 
     if (cutSkirtTriangles.length > 0) {
@@ -4410,6 +4480,7 @@ export function compileHole(
         sockets,
         waterVisuals,
         surfaceGeos,
+        solidsGeo,
         skirtGeo,
         cliffEdgeGeo,
         foamGeo,
@@ -4427,6 +4498,14 @@ export function compileHole(
       matId === 'stone';
     mesh.name = `surface:${matId}`;
     renderGroup.add(mesh);
+  }
+
+  if (solidsGeo) {
+    const solidsMesh = new THREE.Mesh(solidsGeo, materials.solids);
+    solidsMesh.receiveShadow = true;
+    solidsMesh.castShadow = true;
+    solidsMesh.name = 'surface:solids';
+    renderGroup.add(solidsMesh);
   }
 
   if (skirtGeo) {

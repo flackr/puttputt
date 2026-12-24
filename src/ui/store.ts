@@ -37,6 +37,8 @@ import type {
   CourseThemeId,
   ObstacleKind,
   PropKind,
+  SolidMaterialPreset,
+  SolidShapeKind,
   SplineProfileKind,
   WeatherEffectKind,
 } from '../course/schema.ts';
@@ -221,6 +223,18 @@ export interface UiActionHandlers {
   designerSetBumperKind(kind: BumperToolMode): void;
   designerSetObstacleKind(kind: ObstacleKind): void;
   designerSetPropKind(kind: PropKind): void;
+  designerSetSolidOptions(opts: {
+    shape?: SolidShapeKind;
+    preset?: SolidMaterialPreset;
+    color?: string;
+  }): void;
+  designerGroupSelection(): void;
+  designerUngroupSelected(): void;
+  designerEnterGroup(): void;
+  designerExitGroup(): void;
+  designerCopySelection(): void;
+  designerCopyHole(): void;
+  designerPaste(): void;
   designerSetSculptBrush(
     deltaY: number,
     radius: number,

@@ -12,6 +12,11 @@ import type {
   GizmoActionKind,
   PlacementSnapPreview,
 } from './editor-state.ts';
+import {
+  getEntityWorldAnchor,
+  getGroupableIdFromSelection,
+  getGroupBounds,
+} from './grouping.ts';
 import { collectHoleSockets } from './piece-palette.ts';
 import {
   collectBumperSnapPoints,
@@ -808,6 +813,43 @@ export class DesignerGizmos {
         addElevArrow(pr.position);
         addYawKnob(pr.position, pr.yawDeg ?? 0, 0.95);
       }
+      return;
+    }
+
+    if (selection.kind === 'solid') {
+      const solid = hole.solids?.find((x) => x.id === selection.id);
+      if (solid) {
+        addElevArrow([
+          solid.position[0],
+          solid.position[1] + Math.max(0.2, solid.scale[1]),
+          solid.position[2],
+        ]);
+        addYawKnob(
+          solid.position,
+          solid.yawDeg ?? 0,
+          Math.max(0.85, Math.max(solid.scale[0], solid.scale[2]) * 0.65)
+        );
+      }
+      return;
+    }
+
+    if (selection.kind === 'group') {
+      const grp = hole.groups?.find((x) => x.id === selection.id);
+      if (grp) {
+        const bounds = getGroupBounds(hole, grp.id);
+        const topY = bounds ? bounds.max[1] : grp.position[1] + 0.6;
+        addElevArrow([grp.position[0], topY, grp.position[2]]);
+        const span = bounds
+          ? Math.max(
+              1.1,
+              Math.max(
+                bounds.max[0] - bounds.min[0],
+                bounds.max[2] - bounds.min[2]
+              ) * 0.62
+            )
+          : 1.2;
+        addYawKnob(grp.position, grp.yawDeg ?? 0, span);
+      }
     }
   }
 
@@ -817,7 +859,8 @@ export class DesignerGizmos {
     tool: DesignerToolMode,
     visible: boolean,
     pendingWallPointA?: { position: Vec3Tuple; ownerId?: string } | null,
-    polygonInsertAnchor?: PolygonInsertAnchor | null
+    polygonInsertAnchor?: PolygonInsertAnchor | null,
+    multiSelection?: readonly DesignerSelection[]
   ): void {
     this.group.visible = visible;
     if (!visible || tool !== 'select') {
@@ -1252,6 +1295,85 @@ export class DesignerGizmos {
         true,
         0.38
       );
+    }
+
+    // 7b. Composable 3D Solids
+    for (const solid of hole.solids ?? []) {
+      this.addHandle(
+        solid.position,
+        { kind: 'solid', id: solid.id },
+        selection,
+        this.matSpline,
+        true,
+        Math.max(0.28, solid.scale[1] * 0.5)
+      );
+    }
+
+    // 7c. Hierarchical Groups (central pivot handle + wireframe bounding box when selected)
+    const multiIds = new Set<string>(
+      (multiSelection ?? [])
+        .map((s) => getGroupableIdFromSelection(s))
+        .filter((id): id is string => Boolean(id))
+    );
+    for (const grp of hole.groups ?? []) {
+      const isGrpSelected =
+        (selection?.kind === 'group' && selection.id === grp.id) ||
+        multiIds.has(grp.id);
+      this.addHandle(
+        grp.position,
+        { kind: 'group', id: grp.id },
+        selection,
+        this.matElevation,
+        true,
+        0.55
+      );
+      if (isGrpSelected) {
+        const b = getGroupBounds(hole, grp.id);
+        if (b) {
+          const [x0, y0, z0] = b.min;
+          const [x1, y1, z1] = b.max;
+          const corners: Vec3Tuple[] = [
+            [x0, y0, z0],
+            [x1, y0, z0],
+            [x1, y0, z1],
+            [x0, y0, z1],
+            [x0, y1, z0],
+            [x1, y1, z0],
+            [x1, y1, z1],
+            [x0, y1, z1],
+          ];
+          const edges: Array<[number, number]> = [
+            [0, 1], [1, 2], [2, 3], [3, 0],
+            [4, 5], [5, 6], [6, 7], [7, 4],
+            [0, 4], [1, 5], [2, 6], [3, 7],
+          ];
+          const pts: THREE.Vector3[] = [];
+          for (const [a, c] of edges) {
+            pts.push(
+              new THREE.Vector3(corners[a][0], corners[a][1], corners[a][2]),
+              new THREE.Vector3(corners[c][0], corners[c][1], corners[c][2])
+            );
+          }
+          const geo = new THREE.BufferGeometry().setFromPoints(pts);
+          this.lineGeos.push(geo);
+          const boxLines = new THREE.LineSegments(geo, this.matAnchorParentLine);
+          boxLines.renderOrder = 29;
+          this.dynamicGroup.add(boxLines);
+        }
+      }
+    }
+
+    // 7d. Multi-selection highlight rings for every Shift-selected object
+    if (multiIds.size > 1) {
+      for (const id of multiIds) {
+        const anchor = getEntityWorldAnchor(hole, id);
+        if (!anchor) continue;
+        const ring = new THREE.Mesh(this.ringGeo, this.matRingSelected);
+        ring.position.set(anchor[0], anchor[1] + 0.06, anchor[2]);
+        ring.scale.setScalar(1.35);
+        ring.renderOrder = 28;
+        this.dynamicGroup.add(ring);
+      }
     }
 
     // 8. Contextual visual parameter handles around ONLY the active selection

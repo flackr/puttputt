@@ -16,10 +16,17 @@ import {
   type ObstacleKind,
   type PropKind,
   type SlopeProfileKind,
+  type SolidMaterialPreset,
+  type SolidPrimitive,
+  type SolidShapeKind,
   type SplineMouthKind,
   type SplineProfileKind,
   type WeatherEffectKind,
 } from '../course/schema.ts';
+import {
+  SOLID_MATERIAL_PRESETS,
+  SOLID_SHAPE_CATALOG,
+} from '../course/solid-geometry.ts';
 import {
   COURSE_THEMES,
   cloneCourse,
@@ -113,6 +120,7 @@ export type DesignerToolMode =
   | 'place_polygon'
   | 'place_bumper'
   | 'sculpt'
+  | 'place_solid'
   | 'place_obstacle'
   | 'place_prop'
   | 'move_tee'
@@ -134,6 +142,8 @@ export interface DesignerSelection {
     | 'wall_opening_b'
     | 'elevation'
     | 'hole_elevation'
+    | 'solid'
+    | 'group'
     | 'obstacle'
     | 'obstacle_point'
     | 'prop'
@@ -143,6 +153,28 @@ export interface DesignerSelection {
   subIndex?: number;
 }
 
+import {
+  buildHoleClipboardPayload,
+  buildObjectsClipboardPayload,
+  pasteHoleIntoCourse,
+  pasteObjectsIntoHole,
+  readClipboardPayload,
+  writeClipboardPayload,
+} from './clipboard.ts';
+import {
+  collectGroupDescendantIds,
+  createGroupFromIds,
+  dissolveGroup,
+  findTopLevelGroup,
+  getEntitySelectionById,
+  getEntityWorldAnchor,
+  getGroupableIdFromSelection,
+  pruneDeletedIdFromGroups,
+  rotateGroupAroundPivot,
+  scaleGroupAroundPivot,
+  translateEntityIds,
+  translateGroup,
+} from './grouping.ts';
 import {
   applyQualityIssueFix,
   buildQualityReport,
@@ -179,6 +211,9 @@ export interface DesignerSnapshot {
   pendingWallPointA: { position: Vec3Tuple; ownerId?: string } | null;
   obstacleKind: ObstacleKind;
   propKind: PropKind;
+  solidShape: SolidShapeKind;
+  solidPreset: SolidMaterialPreset;
+  solidColor: string;
   sculptDeltaY: number;
   sculptRadius: number;
   sculptAffectGreen: boolean;
@@ -186,6 +221,9 @@ export interface DesignerSnapshot {
   gridSnap: number; // 0 = off, 0.25 or 0.5 m
   socketSnap: boolean;
   selection: DesignerSelection | null;
+  multiSelection: DesignerSelection[];
+  activeEditGroupId: string | null;
+  clipboardKind: 'objects' | 'hole' | null;
   playtesting: boolean;
   canUndo: boolean;
   canRedo: boolean;
@@ -243,6 +281,9 @@ export class CourseDesignerEngine {
     null;
   private obstacleKind: ObstacleKind = 'bumper_block';
   private propKind: PropKind = 'palm_tree';
+  private solidShape: SolidShapeKind = 'box';
+  private solidPreset: SolidMaterialPreset = 'wood_bumper';
+  private solidColor = SOLID_MATERIAL_PRESETS.wood_bumper.color;
   private sculptDeltaY = 0.24;
   private sculptRadius = 1.15;
   private sculptAffectGreen = true;
@@ -250,6 +291,8 @@ export class CourseDesignerEngine {
   private gridSnap = 0.25;
   private socketSnap = true;
   private selection: DesignerSelection | null = null;
+  private multiSelection: DesignerSelection[] = [];
+  private activeEditGroupId: string | null = null;
   private playtesting = false;
   private revision = 1;
   private dragPieceBaseline: {
@@ -329,6 +372,9 @@ export class CourseDesignerEngine {
         : null,
       obstacleKind: this.obstacleKind,
       propKind: this.propKind,
+      solidShape: this.solidShape,
+      solidPreset: this.solidPreset,
+      solidColor: this.solidColor,
       sculptDeltaY: this.sculptDeltaY,
       sculptRadius: this.sculptRadius,
       sculptAffectGreen: this.sculptAffectGreen,
@@ -336,6 +382,9 @@ export class CourseDesignerEngine {
       gridSnap: this.gridSnap,
       socketSnap: this.socketSnap,
       selection: this.selection ? { ...this.selection } : null,
+      multiSelection: this.multiSelection.map((s) => ({ ...s })),
+      activeEditGroupId: this.activeEditGroupId,
+      clipboardKind: readClipboardPayload(this.storage)?.kind ?? null,
       playtesting: this.playtesting,
       canUndo: this.undoStack.length > 0,
       canRedo: this.redoStack.length > 0,
@@ -555,21 +604,273 @@ export class CourseDesignerEngine {
     this.emit(false);
   }
 
-  setSelection(selection: DesignerSelection | null): void {
-    this.selection = selection;
-    if (selection === null) {
+  setSolidOptions(opts: {
+    shape?: SolidShapeKind;
+    preset?: SolidMaterialPreset;
+    color?: string;
+  }): void {
+    if (opts.shape !== undefined) this.solidShape = opts.shape;
+    if (opts.preset !== undefined) {
+      this.solidPreset = opts.preset;
+      const spec = SOLID_MATERIAL_PRESETS[opts.preset];
+      if (spec && opts.color === undefined) {
+        this.solidColor = spec.color;
+      }
+    }
+    if (opts.color !== undefined && /^#[0-9a-fA-F]{6}$/.test(opts.color)) {
+      this.solidColor = opts.color;
+    }
+    this.tool = 'place_solid';
+    this.emit(false);
+  }
+
+  setSelection(selection: DesignerSelection | null, resolveGroup = false): void {
+    const hole = this.getActiveHole();
+    let effective = selection;
+    if (resolveGroup && selection) {
+      const id = getGroupableIdFromSelection(selection);
+      if (id) {
+        const top = findTopLevelGroup(hole, id, this.activeEditGroupId);
+        if (top) {
+          effective = { kind: 'group', id: top.id };
+        }
+      }
+    }
+    this.selection = effective;
+    this.multiSelection = effective ? [{ ...effective }] : [];
+    if (effective === null) {
       this.pendingWallPointA = null;
       this.polygonInsertAnchor = null;
+      this.activeEditGroupId = null;
       if (this.tool === 'pick_anchor') {
         this.tool = 'select';
       }
     } else if (
       this.polygonInsertAnchor &&
-      selection.id !== this.polygonInsertAnchor.polyId
+      effective.id !== this.polygonInsertAnchor.polyId
     ) {
       this.polygonInsertAnchor = null;
     }
     this.emit(false);
+  }
+
+  /**
+   * Shift+Click multi-select toggle: resolves enclosing top-level group (if any)
+   * and adds or removes the target from `multiSelection`.
+   */
+  toggleMultiSelect(selection: DesignerSelection): void {
+    const hole = this.getActiveHole();
+    const id = getGroupableIdFromSelection(selection);
+    if (!id) {
+      this.setSelection(selection);
+      return;
+    }
+    const top = findTopLevelGroup(hole, id, this.activeEditGroupId);
+    const resolved: DesignerSelection = top
+      ? { kind: 'group', id: top.id }
+      : { ...selection };
+
+    // Ensure current sole selection is seeded into multiSelection first
+    if (this.multiSelection.length === 0 && this.selection) {
+      const curId = getGroupableIdFromSelection(this.selection);
+      if (curId) {
+        this.multiSelection = [{ ...this.selection }];
+      }
+    }
+
+    const existingIdx = this.multiSelection.findIndex(
+      (s) => getGroupableIdFromSelection(s) === resolved.id
+    );
+    if (existingIdx >= 0) {
+      this.multiSelection.splice(existingIdx, 1);
+      this.selection =
+        this.multiSelection.length > 0
+          ? { ...this.multiSelection[this.multiSelection.length - 1] }
+          : null;
+    } else {
+      this.multiSelection.push(resolved);
+      this.selection = { ...resolved };
+    }
+    this.emit(false);
+  }
+
+  enterSelectedGroup(): boolean {
+    if (this.selection?.kind !== 'group') return false;
+    const grp = this.getActiveHole().groups?.find(
+      (g) => g.id === this.selection!.id
+    );
+    if (!grp) return false;
+    this.activeEditGroupId = grp.id;
+    const firstChild =
+      grp.memberIds.length > 0
+        ? getEntitySelectionById(this.getActiveHole(), grp.memberIds[0])
+        : null;
+    this.selection = firstChild;
+    this.multiSelection = firstChild ? [{ ...firstChild }] : [];
+    this.emit(false);
+    return true;
+  }
+
+  exitEditGroup(): void {
+    if (!this.activeEditGroupId) return;
+    const grpId = this.activeEditGroupId;
+    const hole = this.getActiveHole();
+    const parent = findTopLevelGroup(hole, grpId);
+    this.activeEditGroupId =
+      parent && parent.id !== grpId ? parent.id : null;
+    this.selection = { kind: 'group', id: grpId };
+    this.multiSelection = [{ kind: 'group', id: grpId }];
+    this.emit(false);
+  }
+
+  private makeUniqueDesignerId(prefix: string): string {
+    return `${prefix}-${Date.now().toString(36).slice(-4)}${Math.floor(
+      Math.random() * 1296
+    )
+      .toString(36)
+      .padStart(2, '0')}`;
+  }
+
+  groupSelection(customName?: string): string | null {
+    const rawIds: string[] = [];
+    const list =
+      this.multiSelection.length > 0
+        ? this.multiSelection
+        : this.selection
+          ? [this.selection]
+          : [];
+    for (const s of list) {
+      const id = getGroupableIdFromSelection(s);
+      if (id) rawIds.push(id);
+    }
+    if (rawIds.length < 2) return null;
+
+    let createdId: string | null = null;
+    this.mutateCourse(
+      (_, hole) => {
+        const grp = createGroupFromIds(
+          hole,
+          rawIds,
+          (p) => this.makeUniqueDesignerId(p),
+          customName
+        );
+        if (grp) {
+          createdId = grp.id;
+          this.selection = { kind: 'group', id: grp.id };
+          this.multiSelection = [{ kind: 'group', id: grp.id }];
+        }
+      },
+      true,
+      'group:create'
+    );
+    return createdId;
+  }
+
+  ungroupSelected(): boolean {
+    if (this.selection?.kind !== 'group') return false;
+    const grpId = this.selection.id;
+    let releasedIds: string[] = [];
+    this.mutateCourse(
+      (_, hole) => {
+        releasedIds = dissolveGroup(hole, grpId);
+        if (this.activeEditGroupId === grpId) {
+          this.activeEditGroupId = null;
+        }
+        const nextSels = releasedIds
+          .map((id) => getEntitySelectionById(hole, id))
+          .filter((s): s is DesignerSelection => Boolean(s));
+        this.multiSelection = nextSels;
+        this.selection =
+          nextSels.length > 0 ? { ...nextSels[0] } : null;
+      },
+      true,
+      'group:ungroup'
+    );
+    return releasedIds.length > 0;
+  }
+
+  copySelectionToClipboard(): { count: number; text: string } | null {
+    const list =
+      this.multiSelection.length > 0
+        ? this.multiSelection
+        : this.selection
+          ? [this.selection]
+          : [];
+    const payload = buildObjectsClipboardPayload(
+      this.course,
+      this.activeHoleIndex,
+      list
+    );
+    if (!payload) return null;
+    const text = writeClipboardPayload(payload, this.storage);
+    this.emit(false);
+    return { count: payload.rootIds.length, text };
+  }
+
+  copyActiveHoleToClipboard(): { holeName: string; text: string } | null {
+    const payload = buildHoleClipboardPayload(
+      this.course,
+      this.activeHoleIndex
+    );
+    if (!payload) return null;
+    const text = writeClipboardPayload(payload, this.storage);
+    this.emit(false);
+    return { holeName: payload.hole.name, text };
+  }
+
+  pasteFromClipboard(
+    externalText?: string | null
+  ): { kind: 'objects' | 'hole'; count: number; holeIndex?: number } | null {
+    const payload = readClipboardPayload(this.storage, externalText);
+    if (!payload) return null;
+
+    if (payload.kind === 'hole') {
+      let insertedIndex = this.activeHoleIndex;
+      this.mutateCourse(
+        (course) => {
+          const res = pasteHoleIntoCourse(
+            course,
+            this.activeHoleIndex,
+            payload,
+            (p) => this.makeUniqueDesignerId(p)
+          );
+          insertedIndex = res.insertedIndex;
+          this.activeHoleIndex = insertedIndex;
+          this.selection = null;
+          this.multiSelection = [];
+          this.activeEditGroupId = null;
+        },
+        true,
+        'clipboard:paste_hole'
+      );
+      return { kind: 'hole', count: 1, holeIndex: insertedIndex };
+    }
+
+    const activeHole = this.getActiveHole();
+    const sameHole =
+      payload.sourceCourseId === this.course.id &&
+      payload.sourceHoleId === activeHole.id;
+    let pastedCount = 0;
+    this.mutateCourse(
+      (_, hole) => {
+        const res = pasteObjectsIntoHole(
+          hole,
+          payload,
+          sameHole,
+          (p) => this.makeUniqueDesignerId(p)
+        );
+        pastedCount = res.pastedCount;
+        this.multiSelection = res.pastedSelections;
+        this.selection =
+          res.pastedSelections.length > 0
+            ? { ...res.pastedSelections[0] }
+            : null;
+      },
+      true,
+      'clipboard:paste_objects'
+    );
+    if (pastedCount === 0) return null;
+    return { kind: 'objects', count: pastedCount };
   }
 
   private getWholeObjectAnchorId(
@@ -1850,8 +2151,55 @@ export class CourseDesignerEngine {
       hole.props.push(prop);
       propId = prop.id;
       this.selection = { kind: 'prop', id: prop.id };
+      this.multiSelection = [{ kind: 'prop', id: prop.id }];
     });
     return propId;
+  }
+
+  placeSolidAt(
+    worldPos: Vec3Tuple,
+    yawDeg = 0,
+    suppressSnap = false
+  ): string {
+    let solidId = '';
+    this.mutateCourse(
+      (_, hole) => {
+        const shapeSpec =
+          SOLID_SHAPE_CATALOG.find((s) => s.id === this.solidShape) ??
+          SOLID_SHAPE_CATALOG[0];
+        const presetSpec =
+          SOLID_MATERIAL_PRESETS[this.solidPreset] ??
+          SOLID_MATERIAL_PRESETS.wood_bumper;
+        const px = suppressSnap
+          ? Number(worldPos[0].toFixed(3))
+          : this.snapScalar(worldPos[0]);
+        const pz = suppressSnap
+          ? Number(worldPos[2].toFixed(3))
+          : this.snapScalar(worldPos[2]);
+        const solid: SolidPrimitive = {
+          id: this.makeUniqueDesignerId(`sol-${this.solidShape}`),
+          shape: this.solidShape,
+          position: [px, Number(worldPos[1].toFixed(3)), pz],
+          yawDeg: Number(yawDeg.toFixed(1)),
+          pitchDeg: 0,
+          rollDeg: 0,
+          scale: [...shapeSpec.defaultScale],
+          color: this.solidColor || presetSpec.color,
+          materialPreset: this.solidPreset,
+          restitution: presetSpec.restitution,
+          friction: presetSpec.friction,
+          playable: presetSpec.playable,
+        };
+        if (!hole.solids) hole.solids = [];
+        hole.solids.push(solid);
+        solidId = solid.id;
+        this.selection = { kind: 'solid', id: solid.id };
+        this.multiSelection = [{ kind: 'solid', id: solid.id }];
+      },
+      true,
+      `place_solid:${this.solidShape}`
+    );
+    return solidId;
   }
 
   moveTeeTo(worldPos: Vec3Tuple): void {
@@ -2264,7 +2612,31 @@ export class CourseDesignerEngine {
       try {
       if (action === 'move_y') {
         const ty = snapY(worldPos[1]);
-        if (sel.kind === 'tee') {
+        if (this.multiSelection.length > 1) {
+          const primaryId = getGroupableIdFromSelection(sel);
+          const primaryPos = primaryId
+            ? getEntityWorldAnchor(hole, primaryId)
+            : null;
+          if (primaryPos) {
+            const dy = ty - primaryPos[1];
+            const entityIds = new Set<string>();
+            const groupIds = new Set<string>();
+            for (const ms of this.multiSelection) {
+              const id = getGroupableIdFromSelection(ms);
+              if (!id) continue;
+              if (hole.groups?.some((g) => g.id === id)) {
+                groupIds.add(id);
+                const desc = collectGroupDescendantIds(hole, id);
+                for (const e of desc.entityIds) entityIds.add(e);
+                for (const cg of desc.childGroupIds) groupIds.add(cg);
+              } else {
+                entityIds.add(id);
+              }
+            }
+            translateEntityIds(hole, entityIds, groupIds, 0, dy, 0);
+            changed = true;
+          }
+        } else if (sel.kind === 'tee') {
           hole.tee.position[1] = ty;
           changed = true;
         } else if (sel.kind === 'cup') {
@@ -2363,6 +2735,19 @@ export class CourseDesignerEngine {
             prop.position[1] = ty;
             changed = true;
           }
+        } else if (sel.kind === 'solid') {
+          const solid = hole.solids?.find((x) => x.id === sel.id);
+          if (solid) {
+            solid.position[1] = ty;
+            changed = true;
+          }
+        } else if (sel.kind === 'group') {
+          const grp = hole.groups?.find((x) => x.id === sel.id);
+          if (grp) {
+            const dy = ty - grp.position[1];
+            translateGroup(hole, grp, 0, dy, 0);
+            changed = true;
+          }
         }
         return;
       }
@@ -2390,6 +2775,22 @@ export class CourseDesignerEngine {
           if (pr) {
             pr.yawDeg = computeYaw(pr.position[0], pr.position[2]);
             changed = true;
+          }
+        } else if (sel.kind === 'solid') {
+          const solid = hole.solids?.find((x) => x.id === sel.id);
+          if (solid) {
+            solid.yawDeg = computeYaw(solid.position[0], solid.position[2]);
+            changed = true;
+          }
+        } else if (sel.kind === 'group') {
+          const grp = hole.groups?.find((x) => x.id === sel.id);
+          if (grp) {
+            const targetYaw = computeYaw(grp.position[0], grp.position[2]);
+            const dYaw = targetYaw - grp.yawDeg;
+            if (Math.abs(dYaw) > 0.05) {
+              rotateGroupAroundPivot(hole, grp, dYaw, 0, 0);
+              changed = true;
+            }
           }
         } else if (sel.kind === 'tee') {
           hole.tee.yawDeg = computeYaw(
@@ -3450,6 +3851,128 @@ export class CourseDesignerEngine {
           if (scale !== undefined) prop.scale = Math.max(0.25, Math.min(3.5, scale));
           updated = true;
         }
+      } else if (sel.kind === 'solid') {
+        const solid = hole.solids?.find((item) => item.id === sel.id);
+        if (solid) {
+          const x = num('x');
+          const y = num('y');
+          const z = num('z');
+          const yawDeg = num('yawDeg');
+          const pitchDeg = num('pitchDeg');
+          const rollDeg = num('rollDeg');
+          const scaleX = num('scaleX');
+          const scaleY = num('scaleY');
+          const scaleZ = num('scaleZ');
+          const restitution = num('restitution');
+          const friction = num('friction');
+          if (typeof patch.shape === 'string') {
+            solid.shape = patch.shape as SolidShapeKind;
+          }
+          if (typeof patch.materialPreset === 'string') {
+            const preset = patch.materialPreset as SolidMaterialPreset;
+            solid.materialPreset = preset;
+            const spec = SOLID_MATERIAL_PRESETS[preset];
+            if (spec && preset !== 'custom') {
+              solid.color = spec.color;
+              solid.restitution = spec.restitution;
+              solid.friction = spec.friction;
+              solid.playable = spec.playable;
+            }
+          }
+          if (
+            typeof patch.color === 'string' &&
+            /^#[0-9a-fA-F]{6}$/.test(patch.color)
+          ) {
+            solid.color = patch.color;
+          }
+          if (typeof patch.playable === 'boolean') {
+            solid.playable = patch.playable;
+          }
+          if (x !== undefined) solid.position[0] = x;
+          if (y !== undefined) solid.position[1] = y;
+          if (z !== undefined) solid.position[2] = z;
+          if (yawDeg !== undefined) solid.yawDeg = yawDeg;
+          if (pitchDeg !== undefined) solid.pitchDeg = pitchDeg;
+          if (rollDeg !== undefined) solid.rollDeg = rollDeg;
+          if (scaleX !== undefined) {
+            solid.scale[0] = Math.max(0.05, Math.min(20, scaleX));
+          }
+          if (scaleY !== undefined) {
+            solid.scale[1] = Math.max(0.05, Math.min(20, scaleY));
+          }
+          if (scaleZ !== undefined) {
+            solid.scale[2] = Math.max(0.05, Math.min(20, scaleZ));
+          }
+          if (restitution !== undefined) {
+            solid.restitution = Math.max(0, Math.min(1.8, restitution));
+          }
+          if (friction !== undefined) {
+            solid.friction = Math.max(0.005, Math.min(3, friction));
+          }
+          updated = true;
+        }
+      } else if (sel.kind === 'group') {
+        const grp = hole.groups?.find((item) => item.id === sel.id);
+        if (grp) {
+          if (typeof patch.name === 'string' && patch.name.trim()) {
+            grp.name = patch.name.trim().slice(0, 32);
+            updated = true;
+          }
+          const x = num('x');
+          const y = num('y');
+          const z = num('z');
+          if (x !== undefined || y !== undefined || z !== undefined) {
+            const dx = (x ?? grp.position[0]) - grp.position[0];
+            const dy = (y ?? grp.position[1]) - grp.position[1];
+            const dz = (z ?? grp.position[2]) - grp.position[2];
+            translateGroup(hole, grp, dx, dy, dz);
+            updated = true;
+          }
+          const yawDeg = num('yawDeg');
+          const pitchDeg = num('pitchDeg');
+          const rollDeg = num('rollDeg');
+          if (
+            yawDeg !== undefined ||
+            pitchDeg !== undefined ||
+            rollDeg !== undefined
+          ) {
+            const dYaw = (yawDeg ?? grp.yawDeg) - grp.yawDeg;
+            const dPitch = (pitchDeg ?? grp.pitchDeg ?? 0) - (grp.pitchDeg ?? 0);
+            const dRoll = (rollDeg ?? grp.rollDeg ?? 0) - (grp.rollDeg ?? 0);
+            rotateGroupAroundPivot(hole, grp, dYaw, dPitch, dRoll);
+            updated = true;
+          }
+          const curScale = grp.scale ?? [1, 1, 1];
+          const scaleUniform = num('scaleUniform');
+          const scaleX = num('scaleX');
+          const scaleY = num('scaleY');
+          const scaleZ = num('scaleZ');
+          if (scaleUniform !== undefined && scaleUniform > 0.05) {
+            const curAvg = (curScale[0] + curScale[1] + curScale[2]) / 3;
+            const ratio = Math.max(0.1, Math.min(10, scaleUniform / Math.max(0.05, curAvg)));
+            scaleGroupAroundPivot(hole, grp, ratio, ratio, ratio);
+            updated = true;
+          } else if (
+            scaleX !== undefined ||
+            scaleY !== undefined ||
+            scaleZ !== undefined
+          ) {
+            const fx =
+              scaleX !== undefined
+                ? Math.max(0.1, scaleX) / Math.max(0.05, curScale[0])
+                : 1;
+            const fy =
+              scaleY !== undefined
+                ? Math.max(0.1, scaleY) / Math.max(0.05, curScale[1])
+                : 1;
+            const fz =
+              scaleZ !== undefined
+                ? Math.max(0.1, scaleZ) / Math.max(0.05, curScale[2])
+                : 1;
+            scaleGroupAroundPivot(hole, grp, fx, fy, fz);
+            updated = true;
+          }
+        }
       }
       if (updated && anchorOwnerId && beforeFrame) {
         propagateAnchorDelta(hole, anchorOwnerId, beforeFrame);
@@ -3468,6 +3991,54 @@ export class CourseDesignerEngine {
 
   deleteSelected(): boolean {
     if (!this.selection) return false;
+    if (this.multiSelection.length > 1) {
+      let anyDeleted = false;
+      const targets = [...this.multiSelection];
+      this.mutateCourse(
+        (_, hole) => {
+          const dropEntities = new Set<string>();
+          const dropGroups = new Set<string>();
+          for (const ms of targets) {
+            const id = getGroupableIdFromSelection(ms);
+            if (!id) continue;
+            if (hole.groups?.some((g) => g.id === id)) {
+              dropGroups.add(id);
+              const desc = collectGroupDescendantIds(hole, id);
+              for (const e of desc.entityIds) dropEntities.add(e);
+              for (const cg of desc.childGroupIds) dropGroups.add(cg);
+            } else {
+              dropEntities.add(id);
+            }
+          }
+          if (dropEntities.size === 0 && dropGroups.size === 0) return;
+          hole.solids = (hole.solids ?? []).filter((s) => !dropEntities.has(s.id));
+          hole.pieces = hole.pieces.filter((p) => !dropEntities.has(p.id));
+          hole.splines = hole.splines.filter((s) => !dropEntities.has(s.id));
+          hole.polygons = hole.polygons.filter((p) => !dropEntities.has(p.id));
+          hole.obstacles = hole.obstacles.filter((o) => !dropEntities.has(o.id));
+          hole.props = hole.props.filter((p) => !dropEntities.has(p.id));
+          hole.bumpers = (hole.bumpers ?? []).filter((b) => !dropEntities.has(b.id));
+          hole.wallOpenings = (hole.wallOpenings ?? []).filter(
+            (w) => !dropEntities.has(w.id)
+          );
+          for (const gid of dropGroups) {
+            pruneDeletedIdFromGroups(hole, gid);
+          }
+          for (const eid of dropEntities) {
+            pruneDeletedIdFromGroups(hole, eid);
+          }
+          if (this.activeEditGroupId && dropGroups.has(this.activeEditGroupId)) {
+            this.activeEditGroupId = null;
+          }
+          this.selection = null;
+          this.multiSelection = [];
+          anyDeleted = true;
+        },
+        true,
+        'delete:multi'
+      );
+      return anyDeleted;
+    }
     const sel = this.selection;
     if (sel.kind === 'tee' || sel.kind === 'cup') return false;
 
@@ -3593,12 +4164,42 @@ export class CourseDesignerEngine {
         const before = hole.props.length;
         hole.props = hole.props.filter((p) => p.id !== sel.id);
         deleted = hole.props.length < before;
+      } else if (sel.kind === 'solid') {
+        const before = hole.solids?.length ?? 0;
+        hole.solids = (hole.solids ?? []).filter((s) => s.id !== sel.id);
+        deleted = (hole.solids?.length ?? 0) < before;
+      } else if (sel.kind === 'group') {
+        const desc = collectGroupDescendantIds(hole, sel.id);
+        const dropGroups = new Set<string>([sel.id, ...desc.childGroupIds]);
+        const dropEntities = desc.entityIds;
+        hole.solids = (hole.solids ?? []).filter((s) => !dropEntities.has(s.id));
+        hole.pieces = hole.pieces.filter((p) => !dropEntities.has(p.id));
+        hole.splines = hole.splines.filter((s) => !dropEntities.has(s.id));
+        hole.polygons = hole.polygons.filter((p) => !dropEntities.has(p.id));
+        hole.obstacles = hole.obstacles.filter((o) => !dropEntities.has(o.id));
+        hole.props = hole.props.filter((p) => !dropEntities.has(p.id));
+        hole.bumpers = (hole.bumpers ?? []).filter((b) => !dropEntities.has(b.id));
+        hole.wallOpenings = (hole.wallOpenings ?? []).filter(
+          (w) => !dropEntities.has(w.id)
+        );
+        for (const gid of dropGroups) {
+          pruneDeletedIdFromGroups(hole, gid);
+        }
+        if (this.activeEditGroupId && dropGroups.has(this.activeEditGroupId)) {
+          this.activeEditGroupId = null;
+        }
+        deleted = true;
       }
       if (deleted) {
         if (deletedAnchorId && sel.kind !== 'elevation') {
           reparentChildrenOnDelete(hole, deletedAnchorId, prevAnchor);
         }
+        const delGroupId = getGroupableIdFromSelection(sel);
+        if (delGroupId && sel.kind !== 'group') {
+          pruneDeletedIdFromGroups(hole, delGroupId);
+        }
         this.selection = null;
+        this.multiSelection = [];
       }
     });
     return deleted;

@@ -22,6 +22,7 @@ export const SURFACE_PALETTE: Record<SurfaceMaterialId, SurfacePaletteEntry> = {
 
 export interface MaterialLibrary {
   surfaces: Record<SurfaceMaterialId, THREE.MeshLambertMaterial>;
+  solids: THREE.MeshLambertMaterial;
   skirt: THREE.MeshLambertMaterial;
   cliffEdge: THREE.MeshLambertMaterial;
   cupInner: THREE.MeshLambertMaterial;
@@ -173,6 +174,14 @@ export function createMaterialLibrary(
     }
   }
 
+  const solids = applyCameraOcclusionFade(
+    new THREE.MeshLambertMaterial({
+      color: 0xffffff,
+      vertexColors: true,
+      flatShading: true,
+    })
+  );
+
   const skirt = applyCameraOcclusionFade(
     new THREE.MeshLambertMaterial({
       color: new THREE.Color(terrainColorHex),
@@ -213,6 +222,7 @@ export function createMaterialLibrary(
 
   return {
     surfaces,
+    solids,
     skirt,
     cliffEdge,
     cupInner,
@@ -222,6 +232,7 @@ export function createMaterialLibrary(
       for (const mat of Object.values(surfaces)) {
         mat.dispose();
       }
+      solids.dispose();
       turfMap?.dispose();
       boostMap?.dispose();
       skirt.dispose();

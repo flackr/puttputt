@@ -11,10 +11,16 @@ import {
   type HoleDefinition,
   type ObstacleKind,
   type PropKind,
+  type SolidMaterialPreset,
+  type SolidShapeKind,
   type SplineMouthKind,
   type SplineProfileKind,
   type WeatherEffectKind,
 } from '../course/schema.ts';
+import {
+  SOLID_MATERIAL_PRESETS,
+  SOLID_SHAPE_CATALOG,
+} from '../course/solid-geometry.ts';
 import { COURSE_THEMES } from '../course/storage.ts';
 import { isPondPolygon } from '../course/water-builder.ts';
 import {
@@ -50,6 +56,7 @@ const TOOL_BUTTONS: Array<{ id: DesignerToolMode; icon: string; label: string }>
   { id: 'place_polygon', icon: '⬟', label: 'Shapes' },
   { id: 'place_bumper', icon: '🪵', label: 'Walls' },
   { id: 'sculpt', icon: '⛰', label: 'Sculpt' },
+  { id: 'place_solid', icon: '🧊', label: 'Solids' },
   { id: 'place_obstacle', icon: '🚧', label: 'Obstacles' },
   { id: 'place_prop', icon: '🌴', label: 'Props' },
   { id: 'move_tee', icon: '🟢', label: 'Tee' },
@@ -377,6 +384,36 @@ function renderSubPalette(state: AppUiState): string {
     `;
   }
 
+  if (snap.tool === 'place_solid') {
+    const shapeChips = SOLID_SHAPE_CATALOG.map(
+      (s) =>
+        `<button class="des-sub-btn ${snap.solidShape === s.id ? 'active' : ''}" data-des-solid-shape="${s.id}">${s.icon} ${esc(s.label)}</button>`
+    ).join('');
+    const presetOpts = Object.values(SOLID_MATERIAL_PRESETS)
+      .map(
+        (p) =>
+          `<option value="${p.id}" ${snap.solidPreset === p.id ? 'selected' : ''}>${esc(p.label)}</option>`
+      )
+      .join('');
+    return `
+      <div class="des-sub-section">
+        <div class="des-sub-title">Composable 3D Solids</div>
+        <div class="des-chip-grid">${shapeChips}</div>
+        <label class="des-inline-field" style="margin-top:8px;">
+          <span>Preset</span>
+          <select id="des-solid-preset" class="select-input compact">${presetOpts}</select>
+        </label>
+        <label class="des-inline-field" style="margin-top:6px;">
+          <span>Color</span>
+          <input id="des-solid-color" type="color" value="${esc(snap.solidColor)}" style="height:26px;width:54px;border:none;background:transparent;cursor:pointer;" />
+        </label>
+        <p class="muted small" style="margin-top:6px;">
+          Click anywhere to place. Shift+Click multiple solids/objects and press <strong>Ctrl+G</strong> to group them!
+        </p>
+      </div>
+    `;
+  }
+
   if (snap.tool === 'place_prop') {
     const chips = PROP_PRESETS.map(
       (p) =>
@@ -511,16 +548,59 @@ function renderAnchorCard(
 
 function renderSelectionInspector(state: AppUiState): string {
   const snap = state.designer.snapshot;
-  if (!snap || !snap.selection) {
-    return `<p class="muted small">Select any 3D handle in the viewport to fine-tune its position, angle, size, rails, or speed.</p>`;
-  }
-  const sel = snap.selection;
+  if (!snap) return '';
   const hole = snap.course.holes[snap.activeHoleIndex];
   if (!hole) return '';
 
+  const editGroupBanner = snap.activeEditGroupId
+    ? `<div class="des-sel-card" style="padding:6px 8px;">
+         <div class="des-sel-header">
+           <span>📂 Editing Inside Group</span>
+           <button class="chip-btn" data-action="des-exit-group">↑ Exit Group</button>
+         </div>
+       </div>`
+    : '';
+
+  if (snap.multiSelection.length > 1) {
+    return `
+      ${editGroupBanner}
+      <div class="des-sel-card">
+        <div class="des-sel-header">
+          <strong>🧩 ${snap.multiSelection.length} Objects Selected</strong>
+          <button class="text-btn danger-text" data-action="des-delete-sel">Delete All</button>
+        </div>
+        <p class="muted small">Drag any selected object to move all together, or group them into a reusable hierarchy.</p>
+        <div class="des-hole-ops" style="margin-top:6px;">
+          <button class="chip-btn chip-accent" data-action="des-group-sel" title="Group selected objects (Ctrl+G)">📦 Group (Ctrl+G)</button>
+          <button class="chip-btn" data-action="des-copy-sel" title="Copy selected objects (Ctrl+C)">📋 Copy</button>
+        </div>
+      </div>
+    `;
+  }
+
+  if (!snap.selection) {
+    return `${editGroupBanner}<p class="muted small">Select any 3D handle to edit. Shift+Click multiple objects to group (<strong>Ctrl+G</strong>), or <strong>Ctrl+C / Ctrl+V</strong> to copy &amp; paste across courses.</p>${
+      snap.clipboardKind
+        ? `<div class="des-hole-ops" style="margin-top:6px;"><button class="chip-btn" data-action="des-paste">📥 Paste ${snap.clipboardKind === 'hole' ? 'Hole' : 'Objects'}</button></div>`
+        : ''
+    }`;
+  }
+  const sel = snap.selection;
+
   const mainCard = renderSelectionInspectorCard(hole, sel);
-  if (!mainCard) return '';
-  return `${mainCard}${renderAnchorCard(hole, sel, snap.tool === 'pick_anchor')}`;
+  if (!mainCard) return editGroupBanner;
+  const clipRow =
+    sel.kind !== 'tee' && sel.kind !== 'cup' && sel.kind !== 'hole_elevation'
+      ? `<div class="des-hole-ops" style="margin-top:6px;">
+           <button class="chip-btn" data-action="des-copy-sel" title="Copy selection (Ctrl+C)">📋 Copy</button>
+           ${
+             snap.clipboardKind
+               ? `<button class="chip-btn" data-action="des-paste" title="Paste clipboard (Ctrl+V)">📥 Paste</button>`
+               : ''
+           }
+         </div>`
+      : '';
+  return `${editGroupBanner}${mainCard}${clipRow}${renderAnchorCard(hole, sel, snap.tool === 'pick_anchor')}`;
 }
 
 function renderSelectionInspectorCard(
@@ -1388,6 +1468,92 @@ function renderSelectionInspectorCard(
     `;
   }
 
+  if (sel.kind === 'solid') {
+    const solid = hole.solids?.find((item) => item.id === sel.id);
+    if (!solid) return '';
+    const shapeOpts = SOLID_SHAPE_CATALOG.map(
+      (s) =>
+        `<option value="${s.id}" ${solid.shape === s.id ? 'selected' : ''}>${s.icon} ${esc(s.label)}</option>`
+    ).join('');
+    const presetOpts = Object.values(SOLID_MATERIAL_PRESETS)
+      .map(
+        (p) =>
+          `<option value="${p.id}" ${(solid.materialPreset ?? 'wood_bumper') === p.id ? 'selected' : ''}>${esc(p.label)}</option>`
+      )
+      .join('');
+    const presetDefault =
+      SOLID_MATERIAL_PRESETS[solid.materialPreset ?? 'wood_bumper'] ??
+      SOLID_MATERIAL_PRESETS.wood_bumper;
+    return `
+      <div class="des-sel-card">
+        <div class="des-sel-header">
+          <strong>🧊 Solid (${esc(solid.shape)})</strong>
+          <button class="text-btn danger-text" data-action="des-delete-sel">Delete</button>
+        </div>
+        <label class="des-inline-field">
+          <span>Shape</span>
+          <select class="select-input compact" data-sel-str="shape">${shapeOpts}</select>
+        </label>
+        <label class="des-inline-field">
+          <span>Material</span>
+          <select class="select-input compact" data-sel-str="materialPreset">${presetOpts}</select>
+        </label>
+        <label class="des-inline-field">
+          <span>Color</span>
+          <input type="color" value="${esc(solid.color)}" data-sel-str="color" style="height:26px;width:54px;border:none;background:transparent;cursor:pointer;" />
+        </label>
+        <div class="des-num-grid">
+          ${numField('Bounce', 'restitution', solid.restitution ?? presetDefault.restitution, 0.05)}
+          ${numField('Friction', 'friction', solid.friction ?? presetDefault.friction, 0.05)}
+        </div>
+        ${checkField('Playable Surface (Ball Can Rest)', 'playable', solid.playable ?? presetDefault.playable)}
+        <div class="des-num-grid">
+          ${numField('X', 'x', solid.position[0])}
+          ${numField('Y', 'y', solid.position[1])}
+          ${numField('Z', 'z', solid.position[2])}
+          ${numField('Scale X', 'scaleX', solid.scale[0], 0.1)}
+          ${numField('Scale Y', 'scaleY', solid.scale[1], 0.1)}
+          ${numField('Scale Z', 'scaleZ', solid.scale[2], 0.1)}
+          ${numField('Yaw°', 'yawDeg', solid.yawDeg ?? 0, 15)}
+          ${numField('Pitch°', 'pitchDeg', solid.pitchDeg ?? 0, 15)}
+          ${numField('Roll°', 'rollDeg', solid.rollDeg ?? 0, 15)}
+        </div>
+      </div>
+    `;
+  }
+
+  if (sel.kind === 'group') {
+    const grp = hole.groups?.find((item) => item.id === sel.id);
+    if (!grp) return '';
+    const sc = grp.scale ?? [1, 1, 1];
+    const avgSc = Number(((sc[0] + sc[1] + sc[2]) / 3).toFixed(2));
+    return `
+      <div class="des-sel-card">
+        <div class="des-sel-header">
+          <strong>📦 ${esc(grp.name)} (${grp.memberIds.length})</strong>
+          <button class="text-btn danger-text" data-action="des-delete-sel">Delete</button>
+        </div>
+        <input type="text" class="text-input compact" value="${esc(grp.name)}" maxlength="32" data-sel-str="name" aria-label="Group Name" />
+        <div class="des-hole-ops" style="margin-top:6px;">
+          <button class="chip-btn" data-action="des-enter-group" title="Edit individual members inside this group">📂 Enter</button>
+          <button class="chip-btn" data-action="des-ungroup-sel" title="Ungroup members (Ctrl+Shift+G)">🔓 Ungroup</button>
+        </div>
+        <div class="des-num-grid" style="margin-top:6px;">
+          ${numField('X', 'x', grp.position[0])}
+          ${numField('Y', 'y', grp.position[1])}
+          ${numField('Z', 'z', grp.position[2])}
+          ${numField('Yaw°', 'yawDeg', grp.yawDeg ?? 0, 15)}
+          ${numField('Pitch°', 'pitchDeg', grp.pitchDeg ?? 0, 15)}
+          ${numField('Roll°', 'rollDeg', grp.rollDeg ?? 0, 15)}
+          ${numField('Scale', 'scaleUniform', avgSc, 0.1)}
+          ${numField('Scale X', 'scaleX', sc[0], 0.1)}
+          ${numField('Scale Y', 'scaleY', sc[1], 0.1)}
+          ${numField('Scale Z', 'scaleZ', sc[2], 0.1)}
+        </div>
+      </div>
+    `;
+  }
+
   return '';
 }
 
@@ -1584,6 +1750,10 @@ export function renderDesignerStudioHtml(
             : '<div class="muted small">Using auto-framed default view.</div>'
         }
         <div class="des-hole-ops">
+          <button class="chip-btn" data-action="des-copy-hole" title="Copy entire hole (paste into this or another course)">📋 Copy Hole</button>
+          <button class="chip-btn" data-action="des-paste" ${snap.clipboardKind ? '' : 'disabled'} title="Paste copied objects or hole after current hole (Ctrl+V)">📥 Paste</button>
+        </div>
+        <div class="des-hole-ops">
           <button class="chip-btn" data-action="des-dup-hole">Duplicate</button>
           <button class="chip-btn" data-action="des-move-left" ${snap.activeHoleIndex === 0 ? 'disabled' : ''}>◀</button>
           <button class="chip-btn" data-action="des-move-right" ${snap.activeHoleIndex >= course.holes.length - 1 ? 'disabled' : ''}>▶</button>
@@ -1718,6 +1888,27 @@ export function attachDesignerEvents(
             handlers.designerFixIssue?.(actionEl.dataset.issueId);
           }
           return;
+        case 'des-group-sel':
+          handlers.designerGroupSelection?.();
+          return;
+        case 'des-ungroup-sel':
+          handlers.designerUngroupSelected?.();
+          return;
+        case 'des-enter-group':
+          handlers.designerEnterGroup?.();
+          return;
+        case 'des-exit-group':
+          handlers.designerExitGroup?.();
+          return;
+        case 'des-copy-sel':
+          handlers.designerCopySelection?.();
+          return;
+        case 'des-copy-hole':
+          handlers.designerCopyHole?.();
+          return;
+        case 'des-paste':
+          handlers.designerPaste?.();
+          return;
       }
     }
 
@@ -1810,6 +2001,14 @@ export function attachDesignerEvents(
     const propBtn = target.closest<HTMLElement>('[data-des-prop]');
     if (propBtn?.dataset.desProp) {
       handlers.designerSetPropKind?.(propBtn.dataset.desProp as PropKind);
+      return;
+    }
+
+    const solidShapeBtn = target.closest<HTMLElement>('[data-des-solid-shape]');
+    if (solidShapeBtn?.dataset.desSolidShape) {
+      handlers.designerSetSolidOptions?.({
+        shape: solidShapeBtn.dataset.desSolidShape as SolidShapeKind,
+      });
       return;
     }
 
@@ -1982,6 +2181,20 @@ export function attachDesignerEvents(
       handlers.designerUpdateCourseMeta?.({
         theme: sel.value as CourseThemeId,
       });
+      return;
+    }
+
+    if (el.id === 'des-solid-preset') {
+      const sel = el as HTMLSelectElement;
+      handlers.designerSetSolidOptions?.({
+        preset: sel.value as SolidMaterialPreset,
+      });
+      return;
+    }
+
+    if (el.id === 'des-solid-color') {
+      const input = el as HTMLInputElement;
+      handlers.designerSetSolidOptions?.({ color: input.value });
       return;
     }
 

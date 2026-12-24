@@ -1,0 +1,555 @@
+import { detCos, detHypot, detSin } from '../core/det-math.ts';
+import type {
+  PhysicsTriangle,
+  SurfaceMaterialId,
+  Vec3Tuple,
+} from '../core/types.ts';
+import type {
+  SolidMaterialPreset,
+  SolidPrimitive,
+  SolidShapeKind,
+} from './schema.ts';
+
+export interface SolidShapeSpec {
+  id: SolidShapeKind;
+  label: string;
+  icon: string;
+  defaultScale: Vec3Tuple;
+}
+
+export const SOLID_SHAPE_CATALOG: readonly SolidShapeSpec[] = [
+  { id: 'box', label: 'Box', icon: '🧊', defaultScale: [1.0, 0.5, 1.0] },
+  { id: 'cylinder', label: 'Cylinder', icon: '🛢', defaultScale: [0.8, 0.9, 0.8] },
+  { id: 'sphere', label: 'Sphere', icon: '⚪', defaultScale: [0.8, 0.8, 0.8] },
+  { id: 'cone', label: 'Cone', icon: '🔺', defaultScale: [0.8, 1.0, 0.8] },
+  { id: 'wedge', label: 'Wedge', icon: '📐', defaultScale: [1.2, 0.5, 1.4] },
+  { id: 'pyramid', label: 'Pyramid', icon: '🔻', defaultScale: [1.0, 0.9, 1.0] },
+  { id: 'arch', label: 'Arch', icon: '🌉', defaultScale: [1.8, 1.4, 0.55] },
+  { id: 'torus', label: 'Ring', icon: '⭕', defaultScale: [1.4, 1.4, 0.4] },
+];
+
+export interface SolidMaterialPresetSpec {
+  id: SolidMaterialPreset;
+  label: string;
+  color: string;
+  restitution: number;
+  friction: number;
+  playable: boolean;
+  baseMaterial: SurfaceMaterialId;
+}
+
+export const SOLID_MATERIAL_PRESETS: Record<
+  SolidMaterialPreset,
+  SolidMaterialPresetSpec
+> = {
+  wood_bumper: {
+    id: 'wood_bumper',
+    label: 'Wood Bumper',
+    color: '#b67b4b',
+    restitution: 0.62,
+    friction: 0.25,
+    playable: false,
+    baseMaterial: 'wood_bumper',
+  },
+  stone: {
+    id: 'stone',
+    label: 'Stone',
+    color: '#8e99a4',
+    restitution: 0.76,
+    friction: 0.28,
+    playable: false,
+    baseMaterial: 'stone',
+  },
+  elastic_bumper: {
+    id: 'elastic_bumper',
+    label: 'Bouncy Rubber',
+    color: '#ef4444',
+    restitution: 1.05,
+    friction: 0.2,
+    playable: false,
+    baseMaterial: 'elastic_bumper',
+  },
+  fairway: {
+    id: 'fairway',
+    label: 'Turf (Playable)',
+    color: '#46b864',
+    restitution: 0.36,
+    friction: 0.16,
+    playable: true,
+    baseMaterial: 'fairway',
+  },
+  ice: {
+    id: 'ice',
+    label: 'Ice (Slippery)',
+    color: '#a5e4ff',
+    restitution: 0.42,
+    friction: 0.03,
+    playable: true,
+    baseMaterial: 'ice',
+  },
+  sand: {
+    id: 'sand',
+    label: 'Sand (Soft)',
+    color: '#e9cf96',
+    restitution: 0.08,
+    friction: 0.65,
+    playable: true,
+    baseMaterial: 'sand',
+  },
+  boost: {
+    id: 'boost',
+    label: 'Super Bounce',
+    color: '#f59e0b',
+    restitution: 1.35,
+    friction: 0.12,
+    playable: false,
+    baseMaterial: 'elastic_bumper',
+  },
+  custom: {
+    id: 'custom',
+    label: 'Custom',
+    color: '#38bdf8',
+    restitution: 0.65,
+    friction: 0.22,
+    playable: false,
+    baseMaterial: 'stone',
+  },
+};
+
+export function resolveSolidPhysics(solid: SolidPrimitive): {
+  material: SurfaceMaterialId;
+  restitution: number;
+  friction: number;
+  playable: boolean;
+  color: string;
+} {
+  const preset =
+    SOLID_MATERIAL_PRESETS[solid.materialPreset ?? 'wood_bumper'] ??
+    SOLID_MATERIAL_PRESETS.wood_bumper;
+  const playable = solid.playable ?? preset.playable;
+  const restitution = Math.max(
+    0,
+    Math.min(1.8, solid.restitution ?? preset.restitution)
+  );
+  const friction = Math.max(
+    0.005,
+    Math.min(3.0, solid.friction ?? preset.friction)
+  );
+  const material: SurfaceMaterialId = playable
+    ? preset.playable
+      ? preset.baseMaterial
+      : 'fairway'
+    : restitution >= 0.9
+      ? 'elastic_bumper'
+      : preset.baseMaterial === 'fairway' ||
+          preset.baseMaterial === 'ice' ||
+          preset.baseMaterial === 'sand'
+        ? 'stone'
+        : preset.baseMaterial;
+  const color =
+    typeof solid.color === 'string' && /^#[0-9a-fA-F]{6}$/.test(solid.color)
+      ? solid.color
+      : preset.color;
+  return { material, restitution, friction, playable, color };
+}
+
+function makeTransform(solid: SolidPrimitive): (local: Vec3Tuple) => Vec3Tuple {
+  const [px, py, pz] = solid.position;
+  const sx = Math.max(0.04, solid.scale[0]);
+  const sy = Math.max(0.04, solid.scale[1]);
+  const sz = Math.max(0.04, solid.scale[2]);
+  const yaw = ((solid.yawDeg ?? 0) * Math.PI) / 180;
+  const pitch = ((solid.pitchDeg ?? 0) * Math.PI) / 180;
+  const roll = ((solid.rollDeg ?? 0) * Math.PI) / 180;
+
+  // Euler YXZ matching Three.js camera/object convention:
+  // v' = Ry(yaw) * Rx(pitch) * Rz(roll) * (v * scale) + pos
+  const cy = detCos(yaw);
+  const syr = detSin(yaw);
+  const cx = detCos(pitch);
+  const sxr = detSin(pitch);
+  const cz = detCos(roll);
+  const szr = detSin(roll);
+
+  // Combined 3x3 rotation matrix rows
+  const m00 = cy * cz + syr * sxr * szr;
+  const m01 = -cy * szr + syr * sxr * cz;
+  const m02 = syr * cx;
+  const m10 = cx * szr;
+  const m11 = cx * cz;
+  const m12 = -sxr;
+  const m20 = -syr * cz + cy * sxr * szr;
+  const m21 = syr * szr + cy * sxr * cz;
+  const m22 = cy * cx;
+
+  return (local: Vec3Tuple): Vec3Tuple => {
+    const x = local[0] * sx;
+    const y = local[1] * sy;
+    const z = local[2] * sz;
+    return [
+      px + m00 * x + m01 * y + m02 * z,
+      py + m10 * x + m11 * y + m12 * z,
+      pz + m20 * x + m21 * y + m22 * z,
+    ];
+  };
+}
+
+function pushSolidTri(
+  out: PhysicsTriangle[],
+  a: Vec3Tuple,
+  b: Vec3Tuple,
+  c: Vec3Tuple,
+  meta: {
+    material: SurfaceMaterialId;
+    color: string;
+    restitution: number;
+    friction: number;
+    playable: boolean;
+    smoothSeam?: boolean;
+  }
+): void {
+  const abx = b[0] - a[0];
+  const aby = b[1] - a[1];
+  const abz = b[2] - a[2];
+  const acx = c[0] - a[0];
+  const acy = c[1] - a[1];
+  const acz = c[2] - a[2];
+  const nx = aby * acz - abz * acy;
+  const ny = abz * acx - abx * acz;
+  const nz = abx * acy - aby * acx;
+  const len = detHypot(nx, ny, nz);
+  if (len < 1e-7) return;
+  out.push({
+    a: [a[0], a[1], a[2]],
+    b: [b[0], b[1], b[2]],
+    c: [c[0], c[1], c[2]],
+    normal: [nx / len, ny / len, nz / len],
+    material: meta.material,
+    customColor: meta.color,
+    customRestitution: meta.restitution,
+    customFriction: meta.friction,
+    ...(meta.smoothSeam ? { smoothSeam: true } : {}),
+    ...(!meta.playable ? { nonWalkable: true, offCourse: true } : {}),
+  });
+}
+
+function pushSolidQuad(
+  out: PhysicsTriangle[],
+  a: Vec3Tuple,
+  b: Vec3Tuple,
+  c: Vec3Tuple,
+  d: Vec3Tuple,
+  meta: {
+    material: SurfaceMaterialId;
+    color: string;
+    restitution: number;
+    friction: number;
+    playable: boolean;
+    smoothSeam?: boolean;
+  }
+): void {
+  pushSolidTri(out, a, b, c, meta);
+  pushSolidTri(out, a, c, d, meta);
+}
+
+/**
+ * Compiles a deterministic low-poly 3D SolidPrimitive into outward-facing
+ * `PhysicsTriangle[]` (local bottom rests at y = 0 so placed shapes sit flush).
+ */
+export function buildSolidTriangles(solid: SolidPrimitive): PhysicsTriangle[] {
+  const out: PhysicsTriangle[] = [];
+  const xf = makeTransform(solid);
+  const phys = resolveSolidPhysics(solid);
+  const meta = {
+    material: phys.material,
+    color: phys.color,
+    restitution: phys.restitution,
+    friction: phys.friction,
+    playable: phys.playable,
+  };
+
+  switch (solid.shape) {
+    case 'box': {
+      const b0 = xf([-0.5, 0, 0.5]);
+      const b1 = xf([0.5, 0, 0.5]);
+      const b2 = xf([0.5, 0, -0.5]);
+      const b3 = xf([-0.5, 0, -0.5]);
+      const t0 = xf([-0.5, 1, 0.5]);
+      const t1 = xf([0.5, 1, 0.5]);
+      const t2 = xf([0.5, 1, -0.5]);
+      const t3 = xf([-0.5, 1, -0.5]);
+      // Top (+Y), Bottom (-Y), Front (+Z), Right (+X), Back (-Z), Left (-X)
+      pushSolidQuad(out, t0, t1, t2, t3, meta);
+      pushSolidQuad(out, b3, b2, b1, b0, meta);
+      pushSolidQuad(out, b0, b1, t1, t0, meta);
+      pushSolidQuad(out, b1, b2, t2, t1, meta);
+      pushSolidQuad(out, b2, b3, t3, t2, meta);
+      pushSolidQuad(out, b3, b0, t0, t3, meta);
+      break;
+    }
+
+    case 'wedge': {
+      // Ramp rising from z=+0.5 (y=0) to z=-0.5 (y=1)
+      const f0 = xf([-0.5, 0, 0.5]);
+      const f1 = xf([0.5, 0, 0.5]);
+      const b0 = xf([-0.5, 0, -0.5]);
+      const b1 = xf([0.5, 0, -0.5]);
+      const t0 = xf([-0.5, 1, -0.5]);
+      const t1 = xf([0.5, 1, -0.5]);
+      // Sloped ramp face (smoothSeam for seamless ball roll-up!)
+      pushSolidQuad(out, f0, f1, t1, t0, { ...meta, smoothSeam: true });
+      // Back vertical face (-Z)
+      pushSolidQuad(out, b1, b0, t0, t1, meta);
+      // Bottom (-Y)
+      pushSolidQuad(out, b0, b1, f1, f0, meta);
+      // Left (-X) and Right (+X) triangular cheeks
+      pushSolidTri(out, b0, f0, t0, meta);
+      pushSolidTri(out, f1, b1, t1, meta);
+      break;
+    }
+
+    case 'pyramid': {
+      const b0 = xf([-0.5, 0, 0.5]);
+      const b1 = xf([0.5, 0, 0.5]);
+      const b2 = xf([0.5, 0, -0.5]);
+      const b3 = xf([-0.5, 0, -0.5]);
+      const apex = xf([0, 1, 0]);
+      pushSolidQuad(out, b3, b2, b1, b0, meta);
+      pushSolidTri(out, b0, b1, apex, meta);
+      pushSolidTri(out, b1, b2, apex, meta);
+      pushSolidTri(out, b2, b3, apex, meta);
+      pushSolidTri(out, b3, b0, apex, meta);
+      break;
+    }
+
+    case 'cylinder': {
+      const segs = 12;
+      const botCenter = xf([0, 0, 0]);
+      const topCenter = xf([0, 1, 0]);
+      const botRing: Vec3Tuple[] = [];
+      const topRing: Vec3Tuple[] = [];
+      for (let i = 0; i < segs; i++) {
+        const a = (i / segs) * Math.PI * 2;
+        const x = detCos(a) * 0.5;
+        const z = -detSin(a) * 0.5;
+        botRing.push(xf([x, 0, z]));
+        topRing.push(xf([x, 1, z]));
+      }
+      for (let i = 0; i < segs; i++) {
+        const next = (i + 1) % segs;
+        pushSolidQuad(
+          out,
+          botRing[i],
+          botRing[next],
+          topRing[next],
+          topRing[i],
+          { ...meta, smoothSeam: true }
+        );
+        pushSolidTri(out, topCenter, topRing[i], topRing[next], meta);
+        pushSolidTri(out, botCenter, botRing[next], botRing[i], meta);
+      }
+      break;
+    }
+
+    case 'cone': {
+      const segs = 12;
+      const botCenter = xf([0, 0, 0]);
+      const apex = xf([0, 1, 0]);
+      const botRing: Vec3Tuple[] = [];
+      for (let i = 0; i < segs; i++) {
+        const a = (i / segs) * Math.PI * 2;
+        const x = detCos(a) * 0.5;
+        const z = -detSin(a) * 0.5;
+        botRing.push(xf([x, 0, z]));
+      }
+      for (let i = 0; i < segs; i++) {
+        const next = (i + 1) % segs;
+        pushSolidTri(out, botRing[i], botRing[next], apex, {
+          ...meta,
+          smoothSeam: true,
+        });
+        pushSolidTri(out, botCenter, botRing[next], botRing[i], meta);
+      }
+      break;
+    }
+
+    case 'sphere': {
+      const rings = 7;
+      const segs = 12;
+      const south = xf([0, 0, 0]);
+      const north = xf([0, 1, 0]);
+      const rows: Vec3Tuple[][] = [];
+      for (let r = 1; r < rings; r++) {
+        const phi = (r / rings) * Math.PI; // 0 (north) .. PI (south)
+        const y = 0.5 + 0.5 * detCos(phi);
+        const rad = 0.5 * detSin(phi);
+        const row: Vec3Tuple[] = [];
+        for (let s = 0; s < segs; s++) {
+          const theta = (s / segs) * Math.PI * 2;
+          row.push(xf([detCos(theta) * rad, y, -detSin(theta) * rad]));
+        }
+        rows.push(row);
+      }
+      // North cap (outward normal points +Y)
+      for (let s = 0; s < segs; s++) {
+        const next = (s + 1) % segs;
+        pushSolidTri(out, north, rows[0][s], rows[0][next], {
+          ...meta,
+          smoothSeam: true,
+        });
+      }
+      // Middle bands
+      for (let r = 0; r < rows.length - 1; r++) {
+        const upper = rows[r];
+        const lower = rows[r + 1];
+        for (let s = 0; s < segs; s++) {
+          const next = (s + 1) % segs;
+          pushSolidQuad(out, lower[s], lower[next], upper[next], upper[s], {
+            ...meta,
+            smoothSeam: true,
+          });
+        }
+      }
+      // South cap (outward normal points -Y)
+      const lastRow = rows[rows.length - 1];
+      for (let s = 0; s < segs; s++) {
+        const next = (s + 1) % segs;
+        pushSolidTri(out, south, lastRow[next], lastRow[s], {
+          ...meta,
+          smoothSeam: true,
+        });
+      }
+      break;
+    }
+
+    case 'arch': {
+      // Hollow navigable archway: outer x in [-0.5, 0.5], y in [0, 1], z in [-0.5, 0.5],
+      // with open semicircular tunnel underneath (inner half-width 0.30, pillar top y = 0.52)
+      const innerR = 0.3;
+      const outerR = 0.5;
+      const springY = 0.5;
+      const arcSegs = 8;
+
+      // Cross-section path from bottom-left pillar up around arch to bottom-right pillar
+      const innerPts: Array<[number, number]> = [[-innerR, 0]];
+      const outerPts: Array<[number, number]> = [[-outerR, 0]];
+      for (let i = 0; i <= arcSegs; i++) {
+        const ang = Math.PI - (i / arcSegs) * Math.PI; // PI (left) -> 0 (right)
+        innerPts.push([detCos(ang) * innerR, springY + detSin(ang) * innerR]);
+        outerPts.push([detCos(ang) * outerR, springY + detSin(ang) * outerR]);
+      }
+      innerPts.push([innerR, 0]);
+      outerPts.push([outerR, 0]);
+
+      const count = innerPts.length;
+      for (let i = 0; i < count - 1; i++) {
+        const [ix0, iy0] = innerPts[i];
+        const [ix1, iy1] = innerPts[i + 1];
+        const [ox0, oy0] = outerPts[i];
+        const [ox1, oy1] = outerPts[i + 1];
+
+        const fIn0 = xf([ix0, iy0, 0.5]);
+        const fIn1 = xf([ix1, iy1, 0.5]);
+        const fOut0 = xf([ox0, oy0, 0.5]);
+        const fOut1 = xf([ox1, oy1, 0.5]);
+
+        const bIn0 = xf([ix0, iy0, -0.5]);
+        const bIn1 = xf([ix1, iy1, -0.5]);
+        const bOut0 = xf([ox0, oy0, -0.5]);
+        const bOut1 = xf([ox1, oy1, -0.5]);
+
+        // Front face (+Z)
+        pushSolidQuad(out, fOut0, fIn0, fIn1, fOut1, meta);
+        // Back face (-Z)
+        pushSolidQuad(out, bIn0, bOut0, bOut1, bIn1, meta);
+        // Outer perimeter
+        pushSolidQuad(out, bOut0, fOut0, fOut1, bOut1, {
+          ...meta,
+          smoothSeam: true,
+        });
+        // Inner tunnel lining
+        pushSolidQuad(out, fIn0, bIn0, bIn1, fIn1, {
+          ...meta,
+          smoothSeam: true,
+        });
+      }
+
+      // Bottom caps of left & right pillar feet
+      pushSolidQuad(
+        out,
+        xf([-outerR, 0, -0.5]),
+        xf([-innerR, 0, -0.5]),
+        xf([-innerR, 0, 0.5]),
+        xf([-outerR, 0, 0.5]),
+        meta
+      );
+      pushSolidQuad(
+        out,
+        xf([innerR, 0, -0.5]),
+        xf([outerR, 0, -0.5]),
+        xf([outerR, 0, 0.5]),
+        xf([innerR, 0, 0.5]),
+        meta
+      );
+      break;
+    }
+
+    case 'torus': {
+      // Standing upright ring in XY plane resting at y = 0 (center at y = 0.5)
+      const majorSegs = 14;
+      const minorSegs = 8;
+      const R = 0.36;
+      const r = 0.14;
+      const rings: Vec3Tuple[][] = [];
+      for (let i = 0; i < majorSegs; i++) {
+        const u = (i / majorSegs) * Math.PI * 2;
+        const cu = detCos(u);
+        const su = detSin(u);
+        const ring: Vec3Tuple[] = [];
+        for (let j = 0; j < minorSegs; j++) {
+          const v = (j / minorSegs) * Math.PI * 2;
+          const cv = detCos(v);
+          const sv = detSin(v);
+          const radial = R + r * cv;
+          const x = radial * cu;
+          const y = 0.5 + radial * su;
+          const z = r * sv * 2.5; // Scale Z relative to solid.scale[2]
+          ring.push(xf([x, y, z]));
+        }
+        rings.push(ring);
+      }
+      for (let i = 0; i < majorSegs; i++) {
+        const nextI = (i + 1) % majorSegs;
+        for (let j = 0; j < minorSegs; j++) {
+          const nextJ = (j + 1) % minorSegs;
+          pushSolidQuad(
+            out,
+            rings[i][j],
+            rings[nextI][j],
+            rings[nextI][nextJ],
+            rings[i][nextJ],
+            { ...meta, smoothSeam: true }
+          );
+        }
+      }
+      break;
+    }
+  }
+
+  return out;
+}
+
+export function getSolidCenter(solid: SolidPrimitive): Vec3Tuple {
+  return [
+    solid.position[0],
+    solid.position[1] + Math.max(0.04, solid.scale[1]) * 0.5,
+    solid.position[2],
+  ];
+}
+
+export function getSolidBoundingRadius(solid: SolidPrimitive): number {
+  return Math.max(
+    0.25,
+    detHypot(solid.scale[0] * 0.5, solid.scale[1] * 0.5, solid.scale[2] * 0.5)
+  );
+}

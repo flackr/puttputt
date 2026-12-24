@@ -5,9 +5,11 @@ import type {
   Vec3Tuple,
 } from '../core/types.ts';
 import {
+  BALL_OVERLAP_IGNORE_EPS,
   BALL_SEPARATION_EPS,
   makeBallPairKey,
-  resolveBallCollisions,
+  resolveSweptBallPairCollision,
+  sweepSphereAgainstSphere,
   type BallCollisionPairEvent,
 } from './ball-collision.ts';
 import { closestPointOnTriangle, TriangleBVH } from './bvh.ts';
@@ -164,6 +166,48 @@ export interface PhysicsWorldConfig {
   resetWhenStoppedOffGreen?: boolean;
 }
 
+interface BallStepAcc {
+  prevPosX: number;
+  prevPosY: number;
+  prevPosZ: number;
+  bestGroundPriority: number;
+  bestGroundNy: number;
+  groundCustomFriction: number | undefined;
+  maxBounceSpeed: number;
+  bounceMaterial: SurfaceMaterialId;
+  hitHazard: boolean;
+  hitWaterHazard: boolean;
+  hitDynamicObstacle: boolean;
+  touchedWater: boolean;
+  waterFlowX: number;
+  waterFlowY: number;
+  waterFlowZ: number;
+  waterFlowSpeedSq: number;
+  skimmedThisStep: boolean;
+}
+
+function createBallStepAcc(): BallStepAcc {
+  return {
+    prevPosX: 0,
+    prevPosY: 0,
+    prevPosZ: 0,
+    bestGroundPriority: -1,
+    bestGroundNy: 0,
+    groundCustomFriction: undefined,
+    maxBounceSpeed: 0,
+    bounceMaterial: 'fairway',
+    hitHazard: false,
+    hitWaterHazard: false,
+    hitDynamicObstacle: false,
+    touchedWater: false,
+    waterFlowX: 0,
+    waterFlowY: 0,
+    waterFlowZ: 0,
+    waterFlowSpeedSq: -1,
+    skimmedThisStep: false,
+  };
+}
+
 function isPlayableGreenMaterial(material: SurfaceMaterialId): boolean {
   return (
     material === 'fairway' ||
@@ -207,6 +251,7 @@ export class PhysicsWorld {
   };
   private readonly scratchCollisionEvents: BallCollisionPairEvent[] = [];
   private readonly scratchBallList: BallState[] = [];
+  private readonly scratchStepAccs: BallStepAcc[] = [];
   private readonly ignoredCollisionPairs = new Set<string>();
   private readonly eventListeners = new Set<(ev: PhysicsEvent) => void>();
 
@@ -661,15 +706,16 @@ export class PhysicsWorld {
   }
 
   /**
-   * Scans all in-play, non-sunk balls and marks any currently intersecting/touching
-   * pairs as ignored until they cleanly separate (e.g. if a previous putt barely
-   * cleared the tee or a ball reset onto another ball's resting lie).
+   * Scans all in-play, non-sunk balls and marks any genuinely penetrating/overlapping
+   * pairs (`dist < 2 * BALL_RADIUS - eps`) as ignored until they cleanly separate.
+   * Adjacent/touching balls (`dist >= 2 * BALL_RADIUS - eps`) are NOT ignored so a
+   * player shooting straight into a ball resting directly in front of them always hits it.
    */
   markOverlappingPairsIgnored(): void {
     this.ignoredCollisionPairs.clear();
     if (!this.ballCollisions || this.balls.size < 2) return;
-    const sepDist = BALL_RADIUS * 2 + BALL_SEPARATION_EPS;
-    const sepDistSq = sepDist * sepDist;
+    const overlapDist = BALL_RADIUS * 2 - BALL_OVERLAP_IGNORE_EPS;
+    const overlapDistSq = overlapDist * overlapDist;
     this.scratchBallList.length = 0;
     for (const b of this.balls.values()) {
       if (!b.sunk && b.inPlay) {
@@ -683,7 +729,7 @@ export class PhysicsWorld {
         const dx = b.position[0] - a.position[0];
         const dy = b.position[1] - a.position[1];
         const dz = b.position[2] - a.position[2];
-        if (dx * dx + dy * dy + dz * dz < sepDistSq) {
+        if (dx * dx + dy * dy + dz * dz < overlapDistSq) {
           this.ignoredCollisionPairs.add(makeBallPairKey(a.id, b.id));
         }
       }
@@ -692,17 +738,57 @@ export class PhysicsWorld {
 
   private markOverlappingPairsForBall(target: BallState): void {
     if (!this.ballCollisions || target.sunk || !target.inPlay) return;
-    const sepDist = BALL_RADIUS * 2 + BALL_SEPARATION_EPS;
-    const sepDistSq = sepDist * sepDist;
+    const overlapDist = BALL_RADIUS * 2 - BALL_OVERLAP_IGNORE_EPS;
+    const overlapDistSq = overlapDist * overlapDist;
     for (const other of this.balls.values()) {
       if (other.id === target.id || other.sunk || !other.inPlay) continue;
       const dx = other.position[0] - target.position[0];
       const dy = other.position[1] - target.position[1];
       const dz = other.position[2] - target.position[2];
-      if (dx * dx + dy * dy + dz * dz < sepDistSq) {
+      if (dx * dx + dy * dy + dz * dz < overlapDistSq) {
         this.ignoredCollisionPairs.add(makeBallPairKey(target.id, other.id));
       }
     }
+  }
+
+  /**
+   * Returns true if two balls are currently allowed to collide with each other.
+   * Respects `sunk`, `inCup`, `inPlay`, `teeGhost` (stationary tee balls or two
+   * tee-zone balls ignore each other, while a moving ball leaving the tee DOES
+   * collide with non-tee balls resting outside the tee zone!), and `ignoredCollisionPairs`.
+   */
+  private canBallsCollide(a: BallState, b: BallState): boolean {
+    if (a.sunk || a.inCup || !a.inPlay || b.sunk || b.inCup || !b.inPlay) {
+      return false;
+    }
+    if ((a.teeGhost && a.atRest) || (b.teeGhost && b.atRest)) {
+      return false;
+    }
+    if (a.teeGhost && b.teeGhost) {
+      return false;
+    }
+    if (this.ignoredCollisionPairs.size > 0) {
+      const key = makeBallPairKey(a.id, b.id);
+      if (this.ignoredCollisionPairs.has(key)) {
+        const dx = b.position[0] - a.position[0];
+        const dy = b.position[1] - a.position[1];
+        const dz = b.position[2] - a.position[2];
+        const sepDist = BALL_RADIUS * 2 + BALL_SEPARATION_EPS;
+        if (dx * dx + dy * dy + dz * dz >= sepDist * sepDist) {
+          this.ignoredCollisionPairs.delete(key);
+        } else {
+          return false;
+        }
+      }
+    }
+    return true;
+  }
+
+  private getStepAcc(index: number): BallStepAcc {
+    while (this.scratchStepAccs.length <= index) {
+      this.scratchStepAccs.push(createBallStepAcc());
+    }
+    return this.scratchStepAccs[index];
   }
 
   /**
@@ -834,6 +920,9 @@ export class PhysicsWorld {
 
   /**
    * Steps the entire physics world forward by one fixed substep `dt` (typically 1/240 s).
+   * When `ballCollisions` is enabled with 2+ balls, runs unified continuous swept TOI
+   * across BOTH walls/triangles AND moving/stationary balls, always stepping all balls
+   * to the single earliest collision first so fast shots can never tunnel through a ball.
    */
   step(dt: number): void {
     for (const ball of this.balls.values()) {
@@ -846,39 +935,605 @@ export class PhysicsWorld {
       if (ball.splashCooldown > 0) {
         ball.splashCooldown = Math.max(0, ball.splashCooldown - dt);
       }
-      if (ball.sunk || ball.atRest || !ball.inPlay) continue;
-      this.stepSingleBall(ball, dt);
     }
 
     if (this.ballCollisions && this.balls.size > 1) {
-      this.scratchCollisionEvents.length = 0;
-      this.scratchBallList.length = 0;
-      for (const ball of this.balls.values()) {
-        if (ball.teeGhost) {
-          if (!this.isIntersectingTee(ball.position)) {
-            ball.teeGhost = false;
-            this.markOverlappingPairsForBall(ball);
-          } else {
-            continue;
+      this.stepCoupledBalls(dt);
+      return;
+    }
+
+    for (const ball of this.balls.values()) {
+      if (ball.teeGhost && !this.isIntersectingTee(ball.position)) {
+        ball.teeGhost = false;
+      }
+      if (ball.sunk || ball.atRest || !ball.inPlay) continue;
+      this.stepSingleBall(ball, dt);
+    }
+  }
+
+  private resetStepAcc(ball: BallState, acc: BallStepAcc): void {
+    acc.prevPosX = ball.position[0];
+    acc.prevPosY = ball.position[1];
+    acc.prevPosZ = ball.position[2];
+    acc.bestGroundPriority = -1;
+    acc.bestGroundNy = 0;
+    acc.groundCustomFriction = undefined;
+    acc.maxBounceSpeed = 0;
+    acc.bounceMaterial = 'fairway';
+    acc.hitHazard = false;
+    acc.hitWaterHazard = false;
+    acc.hitDynamicObstacle = false;
+    acc.touchedWater = false;
+    acc.waterFlowX = 0;
+    acc.waterFlowY = 0;
+    acc.waterFlowZ = 0;
+    acc.waterFlowSpeedSq = -1;
+    acc.skimmedThisStep = false;
+  }
+
+  private applyGravityAndClamp(ball: BallState, dt: number): void {
+    ball.velocity[1] -= GRAVITY * dt;
+    const spd = detHypot3(
+      ball.velocity[0],
+      ball.velocity[1],
+      ball.velocity[2]
+    );
+    if (spd > MAX_BALL_SPEED) {
+      const s = MAX_BALL_SPEED / spd;
+      ball.velocity[0] *= s;
+      ball.velocity[1] *= s;
+      ball.velocity[2] *= s;
+    }
+    ball.grounded = false;
+  }
+
+  private recordWaterFlowAcc(acc: BallStepAcc, flow?: Vec3Tuple): void {
+    acc.touchedWater = true;
+    const fx = flow ? flow[0] : 0;
+    const fy = flow ? flow[1] : 0;
+    const fz = flow ? flow[2] : 0;
+    const fSq = fx * fx + fy * fy + fz * fz;
+    if (fSq > acc.waterFlowSpeedSq) {
+      acc.waterFlowSpeedSq = fSq;
+      acc.waterFlowX = fx;
+      acc.waterFlowY = fy;
+      acc.waterFlowZ = fz;
+    }
+  }
+
+  private recordGroundContactAcc(
+    ball: BallState,
+    acc: BallStepAcc,
+    nx: number,
+    ny: number,
+    nz: number,
+    material: SurfaceMaterialId,
+    offCourse = false,
+    customFriction?: number
+  ): void {
+    if (ny <= 0.45) return;
+    const playable = !offCourse && isPlayableGreenMaterial(material);
+    const priority = playable
+      ? 2
+      : material === 'rough' || material === 'dirt'
+        ? 1
+        : 0;
+    if (
+      !ball.grounded ||
+      priority > acc.bestGroundPriority ||
+      (priority === acc.bestGroundPriority && ny > acc.bestGroundNy)
+    ) {
+      ball.grounded = true;
+      acc.bestGroundPriority = priority;
+      acc.bestGroundNy = ny;
+      ball.groundNormal[0] = nx;
+      ball.groundNormal[1] = ny;
+      ball.groundNormal[2] = nz;
+      ball.groundMaterial = material;
+      ball.groundOffCourse = !playable;
+      acc.groundCustomFriction = customFriction;
+    }
+  }
+
+  /**
+   * Resolves a single swept sphere-triangle impact right at the contact position
+   * (already advanced to `hitT` and nudged out by `SKIN_EPS`).
+   */
+  private applySweptTriangleHit(
+    ball: BallState,
+    acc: BallStepAcc,
+    tri: PhysicsTriangle,
+    isDynamicHit: boolean,
+    nx: number,
+    ny: number,
+    nz: number
+  ): void {
+    if (isDynamicHit) {
+      acc.hitDynamicObstacle = true;
+    }
+    const props = SURFACE_PHYSICS[tri.material];
+    if (props.isHazard) {
+      acc.hitHazard = true;
+      if (tri.material === 'water') {
+        acc.hitWaterHazard = true;
+      }
+    }
+
+    // Compute moving-obstacle surface velocity at contact point (zero for static surfaces)
+    let ovx = 0;
+    let ovy = 0;
+    let ovz = 0;
+    if (tri.motion) {
+      const m = tri.motion;
+      const rx = ball.position[0] - nx * BALL_RADIUS - m.pivot[0];
+      const ry = ball.position[1] - ny * BALL_RADIUS - m.pivot[1];
+      const rz = ball.position[2] - nz * BALL_RADIUS - m.pivot[2];
+      ovx = m.linearVel[0] + (m.angularVel[1] * rz - m.angularVel[2] * ry);
+      ovy = m.linearVel[1] + (m.angularVel[2] * rx - m.angularVel[0] * rz);
+      ovz = m.linearVel[2] + (m.angularVel[0] * ry - m.angularVel[1] * rx);
+    }
+
+    const relVn =
+      (ball.velocity[0] - ovx) * nx +
+      (ball.velocity[1] - ovy) * ny +
+      (ball.velocity[2] - ovz) * nz;
+    if (tri.material === 'water') {
+      this.recordWaterFlowAcc(acc, tri.waterFlow);
+      if (relVn < 0) {
+        const impactSpeed = -relVn;
+        const horizSpeed = detHypot2(ball.velocity[0], ball.velocity[2]);
+        const canSkim =
+          !ball.inWater &&
+          ny > 0.72 &&
+          horizSpeed >= 2.8 &&
+          impactSpeed <= horizSpeed * 0.55;
+        if (canSkim) {
+          const skipUp = Math.max(
+            0.72,
+            impactSpeed * 0.48 + horizSpeed * 0.14
+          );
+          ball.velocity[0] *= 0.8;
+          ball.velocity[2] *= 0.8;
+          ball.velocity[1] = Math.max(ball.velocity[1], skipUp);
+          acc.skimmedThisStep = true;
+          if (ball.splashCooldown <= 0) {
+            ball.splashCooldown = 0.06;
+            this.emit({
+              type: 'water_splash',
+              ballId: ball.id,
+              position: [ball.position[0], ball.position[1], ball.position[2]],
+              intensity: Math.min(1, horizSpeed / 6.5),
+              skimmed: true,
+            });
+          }
+        } else {
+          const wasInWater = ball.inWater;
+          ball.inWater = true;
+          ball.velocity[0] -= relVn * nx;
+          ball.velocity[1] -= relVn * ny;
+          ball.velocity[2] -= relVn * nz;
+          if (!wasInWater) {
+            const entrySpeed = detHypot3(
+              ball.velocity[0],
+              ball.velocity[1],
+              ball.velocity[2]
+            );
+            ball.velocity[0] *= 0.58;
+            ball.velocity[1] *= 0.58;
+            ball.velocity[2] *= 0.58;
+            if (ball.splashCooldown <= 0) {
+              ball.splashCooldown = 0.12;
+              this.emit({
+                type: 'water_splash',
+                ballId: ball.id,
+                position: [
+                  ball.position[0],
+                  ball.position[1],
+                  ball.position[2],
+                ],
+                intensity: Math.max(
+                  0.22,
+                  Math.min(1, (entrySpeed + impactSpeed) / 4.2)
+                ),
+                skimmed: false,
+              });
+            }
           }
         }
-        this.scratchBallList.push(ball);
       }
-      if (this.scratchBallList.length > 1) {
-        this.scratchBallList.sort((a, b) => {
-          const ka = a.ownerId ?? a.id;
-          const kb = b.ownerId ?? b.id;
-          return ka < kb ? -1 : ka > kb ? 1 : 0;
-        });
-        resolveBallCollisions(
-          this.scratchBallList,
-          this.scratchCollisionEvents,
-          this.ignoredCollisionPairs
+    } else if (relVn < 0) {
+      const impactSpeed = -relVn;
+      const relSpeed = detHypot3(
+        ball.velocity[0] - ovx,
+        ball.velocity[1] - ovy,
+        ball.velocity[2] - ovz
+      );
+      const isSmoothGrazing =
+        Boolean(tri.smoothSeam) &&
+        !isDynamicHit &&
+        relSpeed > 0.25 &&
+        ((tri.normal[1] < 0.75 && impactSpeed < relSpeed * 0.25) ||
+          (tri.material === 'wood_bumper' && impactSpeed < relSpeed * 0.12));
+      const restFactor = isSmoothGrazing
+        ? 0
+        : impactSpeed <= 0.25
+          ? 0
+          : impactSpeed >= 0.3
+            ? 1
+            : (impactSpeed - 0.25) / 0.05;
+      const baseRestitution =
+        tri.customRestitution !== undefined
+          ? tri.customRestitution
+          : props.restitution;
+      const restitution = restFactor * baseRestitution;
+
+      ball.velocity[0] -= (1 + restitution) * relVn * nx;
+      ball.velocity[1] -= (1 + restitution) * relVn * ny;
+      ball.velocity[2] -= (1 + restitution) * relVn * nz;
+
+      if (!isSmoothGrazing && impactSpeed > 0.35 && props.tangentialDamping > 0) {
+        const dampFactor =
+          impactSpeed >= 0.42 ? 1 : (impactSpeed - 0.35) / 0.07;
+        const newRelVn =
+          (ball.velocity[0] - ovx) * nx +
+          (ball.velocity[1] - ovy) * ny +
+          (ball.velocity[2] - ovz) * nz;
+        const tvx = ball.velocity[0] - ovx - newRelVn * nx;
+        const tvy = ball.velocity[1] - ovy - newRelVn * ny;
+        const tvz = ball.velocity[2] - ovz - newRelVn * nz;
+        const damp = props.tangentialDamping * dampFactor;
+        ball.velocity[0] -= tvx * damp;
+        ball.velocity[1] -= tvy * damp;
+        ball.velocity[2] -= tvz * damp;
+      }
+
+      if (impactSpeed > acc.maxBounceSpeed) {
+        acc.maxBounceSpeed = impactSpeed;
+        acc.bounceMaterial = tri.material;
+      }
+    }
+
+    if (ny > 0.45 && !(tri.material === 'water' && acc.skimmedThisStep)) {
+      this.recordGroundContactAcc(
+        ball,
+        acc,
+        nx,
+        ny,
+        nz,
+        tri.material,
+        Boolean(tri.offCourse),
+        tri.customFriction
+      );
+    }
+  }
+
+  /**
+   * Unified earliest-collision-first continuous swept TOI step for 2+ balls when
+   * `ballCollisions` is enabled. Traces rays against BOTH static/dynamic triangles
+   * AND all collidable balls, always advancing every moving ball synchronously to
+   * the earliest hit (wall OR ball) before resolving and continuing `remainingDt`.
+   */
+  private stepCoupledBalls(dt: number): void {
+    this.scratchBallList.length = 0;
+    this.scratchCollisionEvents.length = 0;
+
+    for (const ball of this.balls.values()) {
+      if (ball.teeGhost && !this.isIntersectingTee(ball.position)) {
+        ball.teeGhost = false;
+      }
+      if (ball.sunk || !ball.inPlay) continue;
+      this.scratchBallList.push(ball);
+    }
+
+    const n = this.scratchBallList.length;
+    if (n === 0) return;
+
+    // Canonical owner order guarantees identical multi-ball tie-breaking across all peers
+    this.scratchBallList.sort((a, b) => {
+      const ka = a.ownerId ?? a.id;
+      const kb = b.ownerId ?? b.id;
+      return ka < kb ? -1 : ka > kb ? 1 : 0;
+    });
+
+    let anyMoving = false;
+    for (let i = 0; i < n; i++) {
+      const b = this.scratchBallList[i];
+      const acc = this.getStepAcc(i);
+      this.resetStepAcc(b, acc);
+      if (!b.atRest) {
+        anyMoving = true;
+        this.applyGravityAndClamp(b, dt);
+      }
+    }
+
+    const SKIN_EPS = 0.00025;
+    const combinedRadius = BALL_RADIUS * 2;
+    const staticCount = this.bvh.triangles.length;
+
+    if (anyMoving) {
+      let remainingDt = dt;
+      const maxToiIters = Math.max(8, n * 4);
+
+      for (let iter = 0; iter < maxToiIters && remainingDt > 1e-7; iter++) {
+        let hasMover = false;
+        for (let i = 0; i < n; i++) {
+          if (!this.scratchBallList[i].atRest) {
+            hasMover = true;
+            break;
+          }
+        }
+        if (!hasMover) break;
+
+        let bestKind: 0 | 1 | 2 = 0; // 0 = none, 1 = triangle, 2 = ball-ball
+        let bestT = 1.0001;
+        let bestTriBallIdx = -1;
+        let bestTriIndex = -1;
+        let bestTriNx = 0;
+        let bestTriNy = 1;
+        let bestTriNz = 0;
+        let bestBallAIdx = -1;
+        let bestBallBIdx = -1;
+
+        // A. Earliest swept ball-vs-triangle hit across all moving balls
+        const pad = BALL_RADIUS + 0.015;
+        for (let i = 0; i < n; i++) {
+          const b = this.scratchBallList[i];
+          if (b.atRest) continue;
+          const dx = b.velocity[0] * remainingDt;
+          const dy = b.velocity[1] * remainingDt;
+          const dz = b.velocity[2] * remainingDt;
+          if (dx * dx + dy * dy + dz * dz < 1e-14) continue;
+
+          const p0x = b.position[0];
+          const p0y = b.position[1];
+          const p0z = b.position[2];
+          const scaleT = bestT < 1 ? bestT : 1;
+          const p1x = p0x + dx * scaleT;
+          const p1y = p0y + dy * scaleT;
+          const p1z = p0z + dz * scaleT;
+
+          this.candidateIndices.length = 0;
+          this.bvh.queryAABB(
+            Math.min(p0x, p1x) - pad,
+            Math.min(p0y, p1y) - pad,
+            Math.min(p0z, p1z) - pad,
+            Math.max(p0x, p1x) + pad,
+            Math.max(p0y, p1y) + pad,
+            Math.max(p0z, p1z) + pad,
+            this.candidateIndices
+          );
+
+          this.scratchHit.t = bestT;
+          this.scratchHit.triIndex = -1;
+
+          for (let c = 0; c < this.candidateIndices.length; c++) {
+            const triIdx = this.candidateIndices[c];
+            sweepSphereAgainstTriangle(
+              p0x,
+              p0y,
+              p0z,
+              dx,
+              dy,
+              dz,
+              BALL_RADIUS,
+              this.bvh.triangles[triIdx],
+              triIdx,
+              this.scratchHit
+            );
+          }
+
+          for (let d = 0; d < this.dynamicTriangles.length; d++) {
+            sweepSphereAgainstTriangle(
+              p0x,
+              p0y,
+              p0z,
+              dx,
+              dy,
+              dz,
+              BALL_RADIUS,
+              this.dynamicTriangles[d],
+              staticCount + d,
+              this.scratchHit
+            );
+          }
+
+          if (this.scratchHit.triIndex >= 0 && this.scratchHit.t < bestT) {
+            bestT = this.scratchHit.t;
+            bestKind = 1;
+            bestTriBallIdx = i;
+            bestTriIndex = this.scratchHit.triIndex;
+            bestTriNx = this.scratchHit.normalX;
+            bestTriNy = this.scratchHit.normalY;
+            bestTriNz = this.scratchHit.normalZ;
+          }
+        }
+
+        // B. Earliest swept ball-vs-ball hit across all collidable pairs
+        for (let i = 0; i < n; i++) {
+          const a = this.scratchBallList[i];
+          for (let j = i + 1; j < n; j++) {
+            const b = this.scratchBallList[j];
+            if (a.atRest && b.atRest) continue;
+            if (!this.canBallsCollide(a, b)) continue;
+
+            const dax = a.atRest ? 0 : a.velocity[0] * remainingDt;
+            const day = a.atRest ? 0 : a.velocity[1] * remainingDt;
+            const daz = a.atRest ? 0 : a.velocity[2] * remainingDt;
+            const dbx = b.atRest ? 0 : b.velocity[0] * remainingDt;
+            const dby = b.atRest ? 0 : b.velocity[1] * remainingDt;
+            const dbz = b.atRest ? 0 : b.velocity[2] * remainingDt;
+
+            const tBall = sweepSphereAgainstSphere(
+              a.position[0],
+              a.position[1],
+              a.position[2],
+              dax,
+              day,
+              daz,
+              b.position[0],
+              b.position[1],
+              b.position[2],
+              dbx,
+              dby,
+              dbz,
+              combinedRadius,
+              bestT
+            );
+            if (tBall >= 0 && tBall < bestT) {
+              bestT = tBall;
+              bestKind = 2;
+              bestBallAIdx = i;
+              bestBallBIdx = j;
+            }
+          }
+        }
+
+        if (bestKind === 0 || bestT > 1) {
+          // Free path for all moving balls over the rest of this substep!
+          for (let i = 0; i < n; i++) {
+            const b = this.scratchBallList[i];
+            if (b.atRest) continue;
+            b.position[0] += b.velocity[0] * remainingDt;
+            b.position[1] += b.velocity[1] * remainingDt;
+            b.position[2] += b.velocity[2] * remainingDt;
+            if (b.teeGhost && !this.isIntersectingTee(b.position)) {
+              b.teeGhost = false;
+            }
+          }
+          break;
+        }
+
+        // Advance ALL moving balls synchronously to the exact earliest TOI
+        const hitT = Math.max(0, bestT);
+        const advanceDt = remainingDt * hitT;
+        if (advanceDt > 0) {
+          for (let i = 0; i < n; i++) {
+            const b = this.scratchBallList[i];
+            if (b.atRest) continue;
+            b.position[0] += b.velocity[0] * advanceDt;
+            b.position[1] += b.velocity[1] * advanceDt;
+            b.position[2] += b.velocity[2] * advanceDt;
+            if (b.teeGhost && !this.isIntersectingTee(b.position)) {
+              b.teeGhost = false;
+            }
+          }
+        }
+
+        if (bestKind === 1) {
+          const hitBall = this.scratchBallList[bestTriBallIdx];
+          const hitAcc = this.getStepAcc(bestTriBallIdx);
+          const isDynamicHit = bestTriIndex >= staticCount;
+          const tri = isDynamicHit
+            ? this.dynamicTriangles[bestTriIndex - staticCount]
+            : this.bvh.triangles[bestTriIndex];
+
+          let nx = bestTriNx;
+          let ny = bestTriNy;
+          let nz = bestTriNz;
+          const alignWithFace =
+            nx * tri.normal[0] + ny * tri.normal[1] + nz * tri.normal[2];
+          if (tri.smoothSeam && alignWithFace > 0.62) {
+            nx = tri.normal[0];
+            ny = tri.normal[1];
+            nz = tri.normal[2];
+          }
+
+          hitBall.position[0] += nx * SKIN_EPS;
+          hitBall.position[1] += ny * SKIN_EPS;
+          hitBall.position[2] += nz * SKIN_EPS;
+
+          this.applySweptTriangleHit(
+            hitBall,
+            hitAcc,
+            tri,
+            isDynamicHit,
+            nx,
+            ny,
+            nz
+          );
+        } else {
+          const ballA = this.scratchBallList[bestBallAIdx];
+          const ballB = this.scratchBallList[bestBallBIdx];
+          const aWasAtRest = ballA.atRest;
+          const bWasAtRest = ballB.atRest;
+          const collided = resolveSweptBallPairCollision(
+            ballA,
+            ballB,
+            SKIN_EPS,
+            this.scratchCollisionEvents
+          );
+          if (collided) {
+            if (aWasAtRest) {
+              ballA.sleepTimer = 0;
+              ballA.slowSettleTimer = 0;
+              ballA.stuckTimer = 0;
+              ballA.grounded = false;
+            }
+            if (bWasAtRest) {
+              ballB.sleepTimer = 0;
+              ballB.slowSettleTimer = 0;
+              ballB.stuckTimer = 0;
+              ballB.grounded = false;
+            }
+          }
+        }
+
+        remainingDt *= 1 - hitT;
+      }
+    }
+
+    // Emit swept TOI ball_hit events in chronological order before post-TOI wall/bounce emits
+    for (let i = 0; i < this.scratchCollisionEvents.length; i++) {
+      this.emit({ type: 'ball_hit', pair: this.scratchCollisionEvents[i] });
+    }
+    this.scratchCollisionEvents.length = 0;
+
+    // Finish phases 3–6 (resting depenetration, cup, water, friction, sleep, OOB) for every moving ball
+    for (let i = 0; i < n; i++) {
+      const b = this.scratchBallList[i];
+      if (b.sunk || b.atRest || !b.inPlay) continue;
+      this.finishBallAfterToi(b, this.getStepAcc(i), dt);
+    }
+
+    // Safety-net discrete separation/impulse pass in case wall depenetration nudged
+    // two balls into micro-overlap at the end of the substep
+    const minDistSq = combinedRadius * combinedRadius;
+    for (let i = 0; i < n; i++) {
+      const a = this.scratchBallList[i];
+      for (let j = i + 1; j < n; j++) {
+        const b = this.scratchBallList[j];
+        if (a.atRest && b.atRest) continue;
+        if (!this.canBallsCollide(a, b)) continue;
+        const dx = b.position[0] - a.position[0];
+        const dy = b.position[1] - a.position[1];
+        const dz = b.position[2] - a.position[2];
+        const distSq = dx * dx + dy * dy + dz * dz;
+        if (distSq >= minDistSq || distSq < 1e-12) continue;
+        const aWasAtRest = a.atRest;
+        const bWasAtRest = b.atRest;
+        const collided = resolveSweptBallPairCollision(
+          a,
+          b,
+          0,
+          this.scratchCollisionEvents
         );
+        if (collided) {
+          if (aWasAtRest) {
+            a.sleepTimer = 0;
+            a.slowSettleTimer = 0;
+            a.stuckTimer = 0;
+          }
+          if (bWasAtRest) {
+            b.sleepTimer = 0;
+            b.slowSettleTimer = 0;
+            b.stuckTimer = 0;
+          }
+        }
       }
-      for (const pair of this.scratchCollisionEvents) {
-        this.emit({ type: 'ball_hit', pair });
-      }
+    }
+
+    for (let i = 0; i < this.scratchCollisionEvents.length; i++) {
+      this.emit({ type: 'ball_hit', pair: this.scratchCollisionEvents[i] });
     }
   }
 
@@ -970,90 +1625,9 @@ export class PhysicsWorld {
   }
 
   private stepSingleBall(ball: BallState, dt: number): void {
-    const prevPosX = ball.position[0];
-    const prevPosY = ball.position[1];
-    const prevPosZ = ball.position[2];
-
-    // 1. Apply gravity
-    ball.velocity[1] -= GRAVITY * dt;
-
-    // Clamp extreme velocities for numerical stability
-    const spd = detHypot3(
-      ball.velocity[0],
-      ball.velocity[1],
-      ball.velocity[2]
-    );
-    if (spd > MAX_BALL_SPEED) {
-      const s = MAX_BALL_SPEED / spd;
-      ball.velocity[0] *= s;
-      ball.velocity[1] *= s;
-      ball.velocity[2] *= s;
-    }
-
-    ball.grounded = false;
-    let bestGroundPriority = -1;
-    let bestGroundNy = 0;
-    let groundCustomFriction: number | undefined;
-    let maxBounceSpeed = 0;
-    let bounceMaterial: SurfaceMaterialId = 'fairway';
-    let hitHazard = false;
-    let hitWaterHazard = false;
-    let hitDynamicObstacle = false;
-    let touchedWater = false;
-    let waterFlowX = 0;
-    let waterFlowY = 0;
-    let waterFlowZ = 0;
-    let waterFlowSpeedSq = -1;
-    let skimmedThisStep = false;
-
-    const recordWaterFlow = (flow?: Vec3Tuple) => {
-      touchedWater = true;
-      const fx = flow ? flow[0] : 0;
-      const fy = flow ? flow[1] : 0;
-      const fz = flow ? flow[2] : 0;
-      const fSq = fx * fx + fy * fy + fz * fz;
-      if (fSq > waterFlowSpeedSq) {
-        waterFlowSpeedSq = fSq;
-        waterFlowX = fx;
-        waterFlowY = fy;
-        waterFlowZ = fz;
-      }
-    };
-
-    const recordGroundContact = (
-      nx: number,
-      ny: number,
-      nz: number,
-      material: SurfaceMaterialId,
-      offCourse = false,
-      customFriction?: number
-    ) => {
-      if (ny <= 0.45) return;
-      // Strongly prefer actual playable ground surfaces over curb/wall bevels so a
-      // ball resting right against a wood bumper on a banked ramp stays ON the green!
-      // (Sand/ice/boost are imprinted directly into the fairway mesh so they never overlap.)
-      const playable = !offCourse && isPlayableGreenMaterial(material);
-      const priority = playable
-        ? 2
-        : material === 'rough' || material === 'dirt'
-          ? 1
-          : 0;
-      if (
-        !ball.grounded ||
-        priority > bestGroundPriority ||
-        (priority === bestGroundPriority && ny > bestGroundNy)
-      ) {
-        ball.grounded = true;
-        bestGroundPriority = priority;
-        bestGroundNy = ny;
-        ball.groundNormal[0] = nx;
-        ball.groundNormal[1] = ny;
-        ball.groundNormal[2] = nz;
-        ball.groundMaterial = material;
-        ball.groundOffCourse = !playable;
-        groundCustomFriction = customFriction;
-      }
-    };
+    const acc = this.getStepAcc(0);
+    this.resetStepAcc(ball, acc);
+    this.applyGravityAndClamp(ball, dt);
 
     // 2. Continuous Swept Sphere-Triangle TOI Loop:
     // Traces the exact ray from previous position to next position, resolves
@@ -1125,27 +1699,21 @@ export class PhysicsWorld {
       }
 
       if (this.scratchHit.triIndex < 0 || this.scratchHit.t > 1) {
-        // Free path for the rest of this substep!
         ball.position[0] = p1x;
         ball.position[1] = p1y;
         ball.position[2] = p1z;
         break;
       }
 
-      // Advance ball right to the exact point of impact on the ray (minus tiny skin margin)
       const hitT = Math.max(0, this.scratchHit.t);
       const isDynamicHit = this.scratchHit.triIndex >= staticCount;
       const tri = isDynamicHit
         ? this.dynamicTriangles[this.scratchHit.triIndex - staticCount]
         : this.bvh.triangles[this.scratchHit.triIndex];
-      if (isDynamicHit) {
-        hitDynamicObstacle = true;
-      }
       let nx = this.scratchHit.normalX;
       let ny = this.scratchHit.normalY;
       let nz = this.scratchHit.normalZ;
 
-      // Smooth-seam suppression when rolling smoothly across coplanar/curved shared edges
       const alignWithFace =
         nx * tri.normal[0] + ny * tri.normal[1] + nz * tri.normal[2];
       if (tri.smoothSeam && alignWithFace > 0.62) {
@@ -1158,170 +1726,22 @@ export class PhysicsWorld {
       ball.position[1] = p0y + dy * hitT + ny * SKIN_EPS;
       ball.position[2] = p0z + dz * hitT + nz * SKIN_EPS;
 
-      const props = SURFACE_PHYSICS[tri.material];
-      if (props.isHazard) {
-        hitHazard = true;
-        if (tri.material === 'water') {
-          hitWaterHazard = true;
-        }
-      }
-
-      // Compute moving-obstacle surface velocity at contact point (zero for static surfaces)
-      let ovx = 0;
-      let ovy = 0;
-      let ovz = 0;
-      if (tri.motion) {
-        const m = tri.motion;
-        const rx = ball.position[0] - nx * BALL_RADIUS - m.pivot[0];
-        const ry = ball.position[1] - ny * BALL_RADIUS - m.pivot[1];
-        const rz = ball.position[2] - nz * BALL_RADIUS - m.pivot[2];
-        ovx = m.linearVel[0] + (m.angularVel[1] * rz - m.angularVel[2] * ry);
-        ovy = m.linearVel[1] + (m.angularVel[2] * rx - m.angularVel[0] * rz);
-        ovz = m.linearVel[2] + (m.angularVel[0] * ry - m.angularVel[1] * rx);
-      }
-
-      // Apply impact bounce / restitution right at the collision point using relative velocity
-      const relVn =
-        (ball.velocity[0] - ovx) * nx +
-        (ball.velocity[1] - ovy) * ny +
-        (ball.velocity[2] - ovz) * nz;
-      if (tri.material === 'water') {
-        recordWaterFlow(tri.waterFlow);
-        if (relVn < 0) {
-          const impactSpeed = -relVn;
-          const horizSpeed = detHypot2(ball.velocity[0], ball.velocity[2]);
-          const canSkim =
-            !ball.inWater &&
-            ny > 0.72 &&
-            horizSpeed >= 2.8 &&
-            impactSpeed <= horizSpeed * 0.55;
-          if (canSkim) {
-            // Fast shallow impact -> skim / skip cleanly across the water surface!
-            const skipUp = Math.max(
-              0.72,
-              impactSpeed * 0.48 + horizSpeed * 0.14
-            );
-            ball.velocity[0] *= 0.8;
-            ball.velocity[2] *= 0.8;
-            ball.velocity[1] = Math.max(ball.velocity[1], skipUp);
-            skimmedThisStep = true;
-            if (ball.splashCooldown <= 0) {
-              ball.splashCooldown = 0.06;
-              this.emit({
-                type: 'water_splash',
-                ballId: ball.id,
-                position: [ball.position[0], ball.position[1], ball.position[2]],
-                intensity: Math.min(1, horizSpeed / 6.5),
-                skimmed: true,
-              });
-            }
-          } else {
-            // Slower or steeper entry -> plunge into water with heavy entry resistance
-            const wasInWater = ball.inWater;
-            ball.inWater = true;
-            // Cancel inward normal without concrete bounce
-            ball.velocity[0] -= relVn * nx;
-            ball.velocity[1] -= relVn * ny;
-            ball.velocity[2] -= relVn * nz;
-            if (!wasInWater) {
-              const entrySpeed = detHypot3(
-                ball.velocity[0],
-                ball.velocity[1],
-                ball.velocity[2]
-              );
-              ball.velocity[0] *= 0.58;
-              ball.velocity[1] *= 0.58;
-              ball.velocity[2] *= 0.58;
-              if (ball.splashCooldown <= 0) {
-                ball.splashCooldown = 0.12;
-                this.emit({
-                  type: 'water_splash',
-                  ballId: ball.id,
-                  position: [
-                    ball.position[0],
-                    ball.position[1],
-                    ball.position[2],
-                  ],
-                  intensity: Math.max(
-                    0.22,
-                    Math.min(1, (entrySpeed + impactSpeed) / 4.2)
-                  ),
-                  skimmed: false,
-                });
-              }
-            }
-          }
-        }
-      } else if (relVn < 0) {
-        const impactSpeed = -relVn;
-        const relSpeed = detHypot3(
-          ball.velocity[0] - ovx,
-          ball.velocity[1] - ovy,
-          ball.velocity[2] - ovz
-        );
-        // Grazing facet transition along a smooth curved track/loop/half-pipe (`smoothSeam`):
-        // redirect smoothly along the curved tangent without artificial facet bounce-off!
-        const isSmoothGrazing =
-          Boolean(tri.smoothSeam) &&
-          !isDynamicHit &&
-          relSpeed > 0.25 &&
-          ((tri.normal[1] < 0.75 && impactSpeed < relSpeed * 0.25) ||
-            (tri.material === 'wood_bumper' && impactSpeed < relSpeed * 0.12));
-        // Smooth linear restitution ramp across [0.25, 0.30] m/s eliminates the
-        // discontinuous step-function cliff at 0.25 m/s while preserving crisp
-        // bounces above 0.30 m/s and chatter-free rolling below 0.25 m/s.
-        const restFactor = isSmoothGrazing
-          ? 0
-          : impactSpeed <= 0.25
-            ? 0
-            : impactSpeed >= 0.3
-              ? 1
-              : (impactSpeed - 0.25) / 0.05;
-        const baseRestitution =
-          tri.customRestitution !== undefined
-            ? tri.customRestitution
-            : props.restitution;
-        const restitution = restFactor * baseRestitution;
-
-        ball.velocity[0] -= (1 + restitution) * relVn * nx;
-        ball.velocity[1] -= (1 + restitution) * relVn * ny;
-        ball.velocity[2] -= (1 + restitution) * relVn * nz;
-
-        if (!isSmoothGrazing && impactSpeed > 0.35 && props.tangentialDamping > 0) {
-          const dampFactor =
-            impactSpeed >= 0.42 ? 1 : (impactSpeed - 0.35) / 0.07;
-          const newRelVn =
-            (ball.velocity[0] - ovx) * nx +
-            (ball.velocity[1] - ovy) * ny +
-            (ball.velocity[2] - ovz) * nz;
-          const tvx = ball.velocity[0] - ovx - newRelVn * nx;
-          const tvy = ball.velocity[1] - ovy - newRelVn * ny;
-          const tvz = ball.velocity[2] - ovz - newRelVn * nz;
-          const damp = props.tangentialDamping * dampFactor;
-          ball.velocity[0] -= tvx * damp;
-          ball.velocity[1] -= tvy * damp;
-          ball.velocity[2] -= tvz * damp;
-        }
-
-        if (impactSpeed > maxBounceSpeed) {
-          maxBounceSpeed = impactSpeed;
-          bounceMaterial = tri.material;
-        }
-      }
-
-      if (ny > 0.45 && !(tri.material === 'water' && skimmedThisStep)) {
-        recordGroundContact(
-          nx,
-          ny,
-          nz,
-          tri.material,
-          Boolean(tri.offCourse),
-          tri.customFriction
-        );
-      }
+      this.applySweptTriangleHit(ball, acc, tri, isDynamicHit, nx, ny, nz);
 
       remainingDt *= 1 - hitT;
     }
+
+    this.finishBallAfterToi(ball, acc, dt);
+  }
+
+  private finishBallAfterToi(
+    ball: BallState,
+    acc: BallStepAcc,
+    dt: number
+  ): void {
+    const prevPosX = acc.prevPosX;
+    const prevPosY = acc.prevPosY;
+    const prevPosZ = acc.prevPosZ;
 
     // 3. Resting-contact & multi-corner depenetration pass (keeps grounded balls
     //    flush on slopes & corners and tracks `grounded` reliably every substep).
@@ -1379,7 +1799,7 @@ export class PhysicsWorld {
         if (alignWithFace < -0.15) continue;
 
         if (isDynamicTri) {
-          hitDynamicObstacle = true;
+          acc.hitDynamicObstacle = true;
         }
 
         if (tri.smoothSeam && (tri.normal[1] > 0.5 || tri.normal[1] < 0.25) && alignWithFace > 0.55) {
@@ -1397,9 +1817,9 @@ export class PhysicsWorld {
 
         const props = SURFACE_PHYSICS[tri.material];
         if (props.isHazard) {
-          hitHazard = true;
+          acc.hitHazard = true;
           if (tri.material === 'water') {
-            hitWaterHazard = true;
+            acc.hitWaterHazard = true;
           }
         }
 
@@ -1421,8 +1841,8 @@ export class PhysicsWorld {
           (ball.velocity[1] - ovy) * ny +
           (ball.velocity[2] - ovz) * nz;
         if (tri.material === 'water') {
-          if (!skimmedThisStep) {
-            recordWaterFlow(tri.waterFlow);
+          if (!acc.skimmedThisStep) {
+            this.recordWaterFlowAcc(acc, tri.waterFlow);
             if (relVn < 0) {
               ball.velocity[0] -= relVn * nx;
               ball.velocity[1] -= relVn * ny;
@@ -1457,14 +1877,16 @@ export class PhysicsWorld {
           ball.velocity[0] -= (1 + restitution) * relVn * nx;
           ball.velocity[1] -= (1 + restitution) * relVn * ny;
           ball.velocity[2] -= (1 + restitution) * relVn * nz;
-          if (impactSpeed > maxBounceSpeed) {
-            maxBounceSpeed = impactSpeed;
-            bounceMaterial = tri.material;
+          if (impactSpeed > acc.maxBounceSpeed) {
+            acc.maxBounceSpeed = impactSpeed;
+            acc.bounceMaterial = tri.material;
           }
         }
 
-        if (ny > 0.45 && !(tri.material === 'water' && skimmedThisStep)) {
-          recordGroundContact(
+        if (ny > 0.45 && !(tri.material === 'water' && acc.skimmedThisStep)) {
+          this.recordGroundContactAcc(
+            ball,
+            acc,
             nx,
             ny,
             nz,
@@ -1476,12 +1898,12 @@ export class PhysicsWorld {
       }
     }
 
-    if (maxBounceSpeed > 0.28) {
+    if (acc.maxBounceSpeed > 0.28) {
       this.emit({
         type: 'bounce',
         ballId: ball.id,
-        speed: maxBounceSpeed,
-        material: bounceMaterial,
+        speed: acc.maxBounceSpeed,
+        material: acc.bounceMaterial,
       });
     }
 
@@ -1491,8 +1913,8 @@ export class PhysicsWorld {
 
     // 4b. Deterministic Water Physics (skimming, heavy drag, river current carry, still-water OOB)
     const onWaterSurface =
-      !skimmedThisStep &&
-      (touchedWater || (ball.grounded && ball.groundMaterial === 'water'));
+      !acc.skimmedThisStep &&
+      (acc.touchedWater || (ball.grounded && ball.groundMaterial === 'water'));
     if (onWaterSurface && !inCup) {
       if (!ball.inWater) {
         const horizSpeed = detHypot2(ball.velocity[0], ball.velocity[2]);
@@ -1538,17 +1960,17 @@ export class PhysicsWorld {
         const WATER_DRAG_RATE = 4.6;
         const decay = detExp(-WATER_DRAG_RATE * dt);
         ball.velocity[0] =
-          waterFlowX + (ball.velocity[0] - waterFlowX) * decay;
+          acc.waterFlowX + (ball.velocity[0] - acc.waterFlowX) * decay;
         ball.velocity[2] =
-          waterFlowZ + (ball.velocity[2] - waterFlowZ) * decay;
-        if (waterFlowY < -0.25) {
+          acc.waterFlowZ + (ball.velocity[2] - acc.waterFlowZ) * decay;
+        if (acc.waterFlowY < -0.25) {
           // Waterfall cascade pushes the ball cleanly down the drop
           ball.velocity[1] =
-            waterFlowY + (ball.velocity[1] - waterFlowY) * decay;
+            acc.waterFlowY + (ball.velocity[1] - acc.waterFlowY) * decay;
         }
 
         const flowSpeed =
-          waterFlowSpeedSq > 0 ? Math.sqrt(waterFlowSpeedSq) : 0;
+          acc.waterFlowSpeedSq > 0 ? Math.sqrt(acc.waterFlowSpeedSq) : 0;
         const actualSpeed =
           detHypot3(
             ball.position[0] - prevPosX,
@@ -1597,8 +2019,8 @@ export class PhysicsWorld {
 
       if (tSpeed > 1e-6) {
         const effectiveMu =
-          groundCustomFriction !== undefined
-            ? groundCustomFriction
+          acc.groundCustomFriction !== undefined
+            ? acc.groundCustomFriction
             : computeEffectiveRollingFriction(props, tSpeed);
         const frictionDecel = (effectiveMu * GRAVITY * ny + 0.11 * tSpeed) * dt;
         if (props.boostAccel && tSpeed > 0.025) {
@@ -1654,7 +2076,7 @@ export class PhysicsWorld {
       const effectiveSpeed = Math.max(currSpeed, actualSpeed);
 
       if (
-        !hitDynamicObstacle &&
+        !acc.hitDynamicObstacle &&
         effectiveSpeed < SLEEP_SPEED_THRESHOLD &&
         slopeSin < props.staticSlopeThreshold
       ) {
@@ -1663,7 +2085,7 @@ export class PhysicsWorld {
         ball.sleepTimer = 0;
       }
 
-      if (!hitDynamicObstacle && effectiveSpeed < SLOW_SETTLE_SPEED_THRESHOLD) {
+      if (!acc.hitDynamicObstacle && effectiveSpeed < SLOW_SETTLE_SPEED_THRESHOLD) {
         ball.slowSettleTimer += dt;
       } else {
         ball.slowSettleTimer = 0;
@@ -1781,14 +2203,14 @@ export class PhysicsWorld {
 
     // 6. Immediate out-of-bounds / water hazard reset (+1 stroke penalty)
     if (
-      hitHazard ||
+      acc.hitHazard ||
       ball.position[1] < this.oobMinY ||
       (typeof this.waterLevel === 'number' &&
         ball.position[1] < this.waterLevel + BALL_RADIUS)
     ) {
-      const reason: 'fall' | 'water' | 'hazard' = hitWaterHazard
+      const reason: 'fall' | 'water' | 'hazard' = acc.hitWaterHazard
         ? 'water'
-        : hitHazard
+        : acc.hitHazard
           ? 'hazard'
           : typeof this.waterLevel === 'number' &&
               ball.position[1] < this.waterLevel + BALL_RADIUS

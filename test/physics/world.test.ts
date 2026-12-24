@@ -1279,4 +1279,159 @@ describe('Deterministic 240 Hz mini-golf physics & cup cutouts', () => {
     expect(putter.faceNormal[0]).toBeCloseTo(-Math.sin(rad30), 4);
     expect(putter.faceNormal[2]).toBeCloseTo(-Math.cos(rad30), 4);
   });
+
+  it('prevents max-speed (14 m/s) shots from tunneling through stationary or glancing balls via continuous swept TOI', () => {
+    const world = new PhysicsWorld({
+      triangles: makeFlatGreen(24),
+      cups: [],
+      oobMinY: -2,
+      ballCollisions: true,
+    });
+    const hits: PhysicsEvent[] = [];
+    world.onEvent((ev) => {
+      if (ev.type === 'ball_hit') hits.push(ev);
+    });
+
+    // 1. Direct max-speed shot (14 m/s -> 0.0583 m/step > 2*BALL_RADIUS = 0.0427 m!)
+    //    Place target at multiple sub-step phase offsets to guarantee zero tunneling at ANY phase.
+    for (let offsetIdx = 0; offsetIdx < 5; offsetIdx++) {
+      const targetZ = -(0.22 + offsetIdx * 0.011);
+      const w = new PhysicsWorld({
+        triangles: makeFlatGreen(24),
+        cups: [],
+        oobMinY: -2,
+        ballCollisions: true,
+      });
+      const shooter = w.spawnBall('shooter', [0, 0, 0]);
+      const target = w.spawnBall('target', [0, 0, targetZ]);
+      let hitCount = 0;
+      w.onEvent((ev) => {
+        if (ev.type === 'ball_hit') hitCount++;
+      });
+
+      w.applyBallImpulse('shooter', [0, 0, -14.0]);
+      stepSeconds(w, 0.06);
+
+      expect(hitCount).toBeGreaterThanOrEqual(1);
+      // Target should be launched strongly along -Z while shooter stays behind it!
+      expect(target.position[2]).toBeLessThan(targetZ - 0.35);
+      expect(shooter.position[2]).toBeGreaterThan(target.position[2]);
+    }
+
+    // 2. High-speed glancing shot (10 m/s, 85% off-center) catches outer edge cleanly
+    const shooter = world.spawnBall('a', [0, 0, 0.5]);
+    const target = world.spawnBall('b', [BALL_RADIUS * 2 * 0.85, 0, 0]);
+    world.applyBallImpulse('a', [0, 0, -10.0]);
+    stepSeconds(world, 0.12);
+
+    expect(hits.length).toBeGreaterThanOrEqual(1);
+    expect(target.atRest).toBe(false);
+    expect(target.position[0]).toBeGreaterThan(BALL_RADIUS * 2 * 0.85 + 0.05);
+    expect(shooter.position[0]).toBeLessThan(-0.02);
+  });
+
+  it('resolves head-on simultaneous max-speed (28 m/s closing) ball collisions without pass-through', () => {
+    const world = new PhysicsWorld({
+      triangles: makeFlatGreen(24),
+      cups: [],
+      oobMinY: -2,
+      ballCollisions: true,
+    });
+    const a = world.spawnBall('alice', [-0.4, 0, 0]);
+    const b = world.spawnBall('bob', [0.4, 0, 0]);
+    let hitCount = 0;
+    world.onEvent((ev) => {
+      if (ev.type === 'ball_hit') hitCount++;
+    });
+
+    world.applyBallImpulse('alice', [14.0, 0, 0]);
+    world.applyBallImpulse('bob', [-14.0, 0, 0]);
+    stepSeconds(world, 0.08);
+
+    expect(hitCount).toBeGreaterThanOrEqual(1);
+    // Both balls rebound cleanly back to their own sides (never crossing past each other!)
+    expect(a.velocity[0]).toBeLessThan(-5.0);
+    expect(b.velocity[0]).toBeGreaterThan(5.0);
+    expect(a.position[0]).toBeLessThan(b.position[0]);
+  });
+
+  it('steps to the earliest collision first when a ball sits directly in front of a wall', () => {
+    const tris = makeFlatGreen(12);
+    // Vertical bumper wall at z = -1.0 facing +Z
+    pushQuad(
+      tris,
+      [-4, 0, -1.0],
+      [4, 0, -1.0],
+      [4, 0.5, -1.0],
+      [-4, 0.5, -1.0],
+      'wood_bumper',
+      false
+    );
+    const world = new PhysicsWorld({
+      triangles: tris,
+      cups: [],
+      oobMinY: -2,
+      ballCollisions: true,
+    });
+
+    const events: string[] = [];
+    world.onEvent((ev) => {
+      if (ev.type === 'ball_hit') events.push('ball_hit');
+      if (ev.type === 'bounce' && ev.material === 'wood_bumper') {
+        events.push(`wall:${ev.ballId}`);
+      }
+    });
+
+    // Blocker sits right in front of the wall; shooter fires at 12 m/s straight into it
+    const blocker = world.spawnBall('blocker', [0, 0, -1.0 + BALL_RADIUS + 0.015]);
+    const shooter = world.spawnBall('shooter', [0, 0, -0.5]);
+
+    world.applyBallImpulse('shooter', [0, 0, -12.0]);
+    stepSeconds(world, 0.08);
+
+    // First event MUST be ball_hit (shooter -> blocker), then blocker hits the wall!
+    expect(events[0]).toBe('ball_hit');
+    expect(events).toContain('wall:blocker');
+    expect(blocker.atRest).toBe(false);
+    expect(shooter.position[2]).toBeGreaterThan(blocker.position[2]);
+  });
+
+  it('collides when shooting into an adjacent/touching ball or a non-tee ball right outside the tee zone', () => {
+    // 1. Two balls resting touching (dist = 2*BALL_RADIUS) -> shooting forward hits front ball!
+    const world1 = new PhysicsWorld({
+      triangles: makeFlatGreen(12),
+      cups: [],
+      oobMinY: -2,
+      ballCollisions: true,
+    });
+    const back = world1.spawnBall('back', [0, 0, 0]);
+    const front = world1.spawnBall('front', [0, 0, -BALL_RADIUS * 2 - 0.0002]);
+    world1.applyBallImpulse('back', [0, 0, -4.0]);
+    stepSeconds(world1, 0.15);
+
+    expect(front.atRest).toBe(false);
+    expect(front.position[2]).toBeLessThan(-0.35);
+    expect(back.position[2]).toBeGreaterThan(front.position[2]);
+
+    // 2. Shooting off the tee into a non-tee ball resting 0.06 m ahead (just outside teeClearZone!)
+    const teePos: [number, number, number] = [0, 0, 1.0];
+    const world2 = new PhysicsWorld({
+      triangles: makeFlatGreen(12),
+      cups: [],
+      oobMinY: -2,
+      ballCollisions: true,
+      teeClearZonePosition: teePos,
+    });
+    const onTee = world2.spawnBall('on-tee', teePos);
+    const ahead = world2.spawnBall('ahead', [0, 0, 1.0 - 0.06]);
+    expect(onTee.teeGhost).toBe(true);
+    expect(ahead.teeGhost).toBe(false);
+
+    world2.applyBallImpulse('on-tee', [0, 0, -6.0]);
+    stepSeconds(world2, 0.15);
+
+    expect(ahead.atRest).toBe(false);
+    expect(ahead.position[2]).toBeLessThan(0.5);
+    expect(onTee.position[2]).toBeGreaterThan(ahead.position[2]);
+  });
 });

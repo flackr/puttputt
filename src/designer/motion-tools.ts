@@ -1,15 +1,23 @@
+import type { Vec3Tuple } from '../core/types.ts';
 import type {
   HoleDefinition,
   MotionEasingKind,
   MotionKeyframe,
   MotionPath,
 } from '../course/schema.ts';
-import type { EvaluatedMotionPose } from '../physics/motion-path.ts';
+import {
+  hasActiveMotionPath,
+  type EvaluatedMotionPose,
+} from '../physics/motion-path.ts';
 
 export interface MotionOwnerHandle {
   id: string;
   label: string;
   basePose: EvaluatedMotionPose;
+  /** Whether the base entity schema supports yaw rotation (Node #1 Yaw editing) */
+  supportsYaw: boolean;
+  /** Whether the base entity schema supports full yaw/pitch/roll rotation (Node #1 Pitch/Roll editing) */
+  supportsFullRotation: boolean;
   getMotion: () => MotionPath | undefined;
   setMotion: (m: MotionPath | undefined) => void;
 }
@@ -32,6 +40,8 @@ export function findMotionOwnerInHole(
         rotation: [grp.yawDeg ?? 0, grp.pitchDeg ?? 0, grp.rollDeg ?? 0],
         scale: [1, 1, 1],
       },
+      supportsYaw: true,
+      supportsFullRotation: true,
       getMotion: () => grp.motion,
       setMotion: (m) => {
         grp.motion = m;
@@ -48,6 +58,8 @@ export function findMotionOwnerInHole(
         rotation: [solid.yawDeg ?? 0, solid.pitchDeg ?? 0, solid.rollDeg ?? 0],
         scale: [1, 1, 1],
       },
+      supportsYaw: true,
+      supportsFullRotation: true,
       getMotion: () => solid.motion,
       setMotion: (m) => {
         solid.motion = m;
@@ -64,6 +76,8 @@ export function findMotionOwnerInHole(
         rotation: [piece.yawDeg ?? 0, 0, 0],
         scale: [1, 1, 1],
       },
+      supportsYaw: true,
+      supportsFullRotation: false,
       getMotion: () => piece.motion,
       setMotion: (m) => {
         piece.motion = m;
@@ -80,6 +94,8 @@ export function findMotionOwnerInHole(
         rotation: [0, 0, 0],
         scale: [1, 1, 1],
       },
+      supportsYaw: false,
+      supportsFullRotation: false,
       getMotion: () => sp.motion,
       setMotion: (m) => {
         sp.motion = m;
@@ -96,6 +112,8 @@ export function findMotionOwnerInHole(
         rotation: [0, 0, 0],
         scale: [1, 1, 1],
       },
+      supportsYaw: false,
+      supportsFullRotation: false,
       getMotion: () => poly.motion,
       setMotion: (m) => {
         poly.motion = m;
@@ -112,6 +130,8 @@ export function findMotionOwnerInHole(
         rotation: [obs.yawDeg ?? 0, 0, 0],
         scale: [1, 1, 1],
       },
+      supportsYaw: true,
+      supportsFullRotation: false,
       getMotion: () => obs.motion,
       setMotion: (m) => {
         obs.motion = m;
@@ -128,6 +148,8 @@ export function findMotionOwnerInHole(
         rotation: [prop.yawDeg ?? 0, 0, 0],
         scale: [1, 1, 1],
       },
+      supportsYaw: true,
+      supportsFullRotation: false,
       getMotion: () => prop.motion,
       setMotion: (m) => {
         prop.motion = m;
@@ -144,6 +166,8 @@ export function findMotionOwnerInHole(
         rotation: [0, 0, 0],
         scale: [1, 1, 1],
       },
+      supportsYaw: false,
+      supportsFullRotation: false,
       getMotion: () => bm.motion,
       setMotion: (m) => {
         bm.motion = m;
@@ -173,15 +197,7 @@ export function listAllMotionOwnersInHole(
 }
 
 export function createDefaultMotionPath(basePose: EvaluatedMotionPose): MotionPath {
-  const k0: MotionKeyframe = {
-    position: [...basePose.position],
-    rotation: [...basePose.rotation],
-    scale: [1, 1, 1],
-    durationSec: 2.0,
-    delaySec: 0,
-    easing: 'ease-in-out',
-  };
-  const k1: MotionKeyframe = {
+  const k2: MotionKeyframe = {
     position: [
       Number((basePose.position[0] + 2.0).toFixed(3)),
       basePose.position[1],
@@ -197,8 +213,71 @@ export function createDefaultMotionPath(basePose: EvaluatedMotionPose): MotionPa
     enabled: true,
     alternate: true,
     phaseSec: 0,
-    keyframes: [k0, k1],
+    startDelaySec: 0,
+    keyframes: [k2],
   };
+}
+
+/**
+ * Resolves the pose of motion node `nodeIndex` (0 = base/start pose, 1..k = `keyframes[nodeIndex - 1]`).
+ */
+export function getMotionNodePose(
+  owner: MotionOwnerHandle,
+  nodeIndex: number
+): EvaluatedMotionPose | null {
+  const motion = owner.getMotion();
+  if (!motion) return null;
+  if (nodeIndex === 0) {
+    return {
+      position: [...owner.basePose.position],
+      rotation: [...owner.basePose.rotation],
+      scale: [...owner.basePose.scale],
+    };
+  }
+  const kf = motion.keyframes[nodeIndex - 1];
+  if (!kf) return null;
+  return {
+    position: [...kf.position],
+    rotation: [...kf.rotation],
+    scale: [...kf.scale],
+  };
+}
+
+export function getMotionCentroid(
+  basePos: Vec3Tuple,
+  motion?: MotionPath | null
+): Vec3Tuple | null {
+  if (!motion || motion.keyframes.length === 0) return null;
+  let sx = basePos[0];
+  let sy = basePos[1];
+  let sz = basePos[2];
+  const n = motion.keyframes.length + 1;
+  for (let i = 0; i < motion.keyframes.length; i++) {
+    sx += motion.keyframes[i].position[0];
+    sy += motion.keyframes[i].position[1];
+    sz += motion.keyframes[i].position[2];
+  }
+  return [
+    Number((sx / n).toFixed(3)),
+    Number((sy / n).toFixed(3)),
+    Number((sz / n).toFixed(3)),
+  ];
+}
+
+/**
+ * Returns the 3D Designer handle position for an object: the average (centroid) of
+ * its base pose (Node #1) plus its target keyframe positions when it has an active
+ * motion path, or its static `basePos` otherwise.
+ */
+export function getEntityHandlePosition(
+  basePos: Vec3Tuple,
+  motion?: MotionPath | null
+): Vec3Tuple {
+  if (hasActiveMotionPath(motion)) {
+    const centroid = getMotionCentroid(basePos, motion);
+    if (centroid) return centroid;
+  }
+  return basePos;
 }
 
 export const MOTION_EASING_OPTIONS: ReadonlyArray<{

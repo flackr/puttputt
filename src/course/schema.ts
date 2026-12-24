@@ -93,7 +93,12 @@ export interface MotionPath {
   alternate?: boolean;
   /** Phase offset in seconds for synchronizing or offsetting copied moving objects */
   phaseSec?: number;
-  /** Ordered keyframe nodes along the motion path (index 0 = base/start pose) */
+  /** Dwell pause in seconds at the object's base pose (Node #1 / Start) before departing */
+  startDelaySec?: number;
+  /**
+   * Ordered target keyframe nodes (Node #2, #3, ...) along the motion path.
+   * The object's own base position & orientation always acts as Node #1 (Start).
+   */
   keyframes: MotionKeyframe[];
 }
 

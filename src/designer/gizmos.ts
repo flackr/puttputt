@@ -13,11 +13,22 @@ import type {
   PlacementSnapPreview,
 } from './editor-state.ts';
 import {
+  collectGroupDescendantIds,
   getEntityWorldBounds,
   getGroupableIdFromSelection,
   getGroupBounds,
 } from './grouping.ts';
-import { findMotionOwnerInHole } from './motion-tools.ts';
+import {
+  findMotionOwnerInHole,
+  getEntityHandlePosition,
+  getMotionNodePose,
+  listAllMotionOwnersInHole,
+} from './motion-tools.ts';
+import {
+  hasActiveMotionPath,
+  writePoseMatrix,
+} from '../physics/motion-path.ts';
+import type { MovingObstacleController } from '../physics/moving-obstacles.ts';
 import { collectHoleSockets } from './piece-palette.ts';
 import {
   collectBumperSnapPoints,
@@ -194,13 +205,16 @@ export class DesignerGizmos {
     opacity: 0.95,
     depthTest: false,
   });
-  private readonly matMotionReturnLine = new THREE.LineBasicMaterial({
-    color: 0xa855f7,
-    transparent: true,
-    opacity: 0.52,
-    depthTest: false,
-  });
   private activeMultiIds = new Set<string>();
+  private readonly animatedGizmoRoots: Array<{
+    ownerId: string;
+    group: THREE.Group;
+    invBaseMat: THREE.Matrix4;
+  }> = [];
+  private readonly entityRootGroup = new Map<string, THREE.Group>();
+  private readonly motionRootIds = new Set<string>();
+  private readonly scratchPoseMat = new THREE.Matrix4();
+  private readonly scratchMatElems = new Float64Array(16);
 
   // Reusable billboarded circular "+" / "-" modifier hover preview gizmo (zero per-frame allocations!)
   private readonly ctrlPreviewGroup = new THREE.Group();
@@ -467,6 +481,9 @@ export class DesignerGizmos {
 
   private clearDynamic(): void {
     this.pickables.length = 0;
+    this.animatedGizmoRoots.length = 0;
+    this.entityRootGroup.clear();
+    this.motionRootIds.clear();
     while (this.dynamicGroup.children.length > 0) {
       this.dynamicGroup.remove(this.dynamicGroup.children[0]);
     }
@@ -474,6 +491,109 @@ export class DesignerGizmos {
       geo.dispose();
     }
     this.lineGeos.length = 0;
+  }
+
+  private parentFor(
+    entityId: string | null | undefined,
+    keepRootStatic = false
+  ): THREE.Group {
+    if (!entityId) return this.dynamicGroup;
+    if (keepRootStatic && this.motionRootIds.has(entityId)) {
+      return this.dynamicGroup;
+    }
+    return this.entityRootGroup.get(entityId) ?? this.dynamicGroup;
+  }
+
+  private buildAnimatedGizmoRoots(hole: HoleDefinition): void {
+    const owners = listAllMotionOwnersInHole(hole);
+    if (owners.length === 0) return;
+
+    // Collect only top-level active motion roots (ignore children inside an already-animated ancestor)
+    const activeOwners = owners.filter((o) => hasActiveMotionPath(o.getMotion()));
+    if (activeOwners.length === 0) return;
+
+    const anchorMap = new Map<string, string>();
+    for (const s of hole.solids ?? []) if (s.anchorId) anchorMap.set(s.id, s.anchorId);
+    for (const p of hole.pieces) if (p.anchorId) anchorMap.set(p.id, p.anchorId);
+    for (const sp of hole.splines) if (sp.anchorId) anchorMap.set(sp.id, sp.anchorId);
+    for (const poly of hole.polygons) if (poly.anchorId) anchorMap.set(poly.id, poly.anchorId);
+    for (const obs of hole.obstacles) if (obs.anchorId) anchorMap.set(obs.id, obs.anchorId);
+    for (const pr of hole.props) if (pr.anchorId) anchorMap.set(pr.id, pr.anchorId);
+    for (const bm of hole.bumpers ?? []) if (bm.anchorId) anchorMap.set(bm.id, bm.anchorId);
+    for (const g of hole.groups ?? []) if (g.anchorId) anchorMap.set(g.id, g.anchorId);
+    if (hole.tee.anchorId) anchorMap.set('tee', hole.tee.anchorId);
+    for (const c of hole.cups) if (c.anchorId) anchorMap.set(c.id, c.anchorId);
+
+    const claimed = new Set<string>();
+    for (const owner of activeOwners) {
+      if (claimed.has(owner.id)) continue;
+      const members = new Set<string>([owner.id]);
+      let grew = true;
+      while (grew) {
+        grew = false;
+        for (const id of Array.from(members)) {
+          const desc = collectGroupDescendantIds(hole, id);
+          for (const e of desc.entityIds) {
+            if (!members.has(e)) {
+              members.add(e);
+              grew = true;
+            }
+          }
+          for (const cg of desc.childGroupIds) {
+            if (!members.has(cg)) {
+              members.add(cg);
+              grew = true;
+            }
+          }
+        }
+        for (const [childId, parentId] of anchorMap) {
+          if (members.has(parentId) && !members.has(childId)) {
+            members.add(childId);
+            grew = true;
+          }
+        }
+      }
+
+      const grp = new THREE.Group();
+      grp.matrixAutoUpdate = false;
+      this.dynamicGroup.add(grp);
+
+      writePoseMatrix(owner.basePose, this.scratchMatElems);
+      const baseMat = new THREE.Matrix4().fromArray(this.scratchMatElems);
+      const invBaseMat = baseMat.clone().invert();
+
+      this.animatedGizmoRoots.push({
+        ownerId: owner.id,
+        group: grp,
+        invBaseMat,
+      });
+      this.motionRootIds.add(owner.id);
+      for (const mId of members) {
+        claimed.add(mId);
+        this.entityRootGroup.set(mId, grp);
+      }
+    }
+  }
+
+  /**
+   * Synchronizes all animated gizmo subtrees (wireframes, vertices, spline points,
+   * child handles) with the live transforms from `MovingObstacleController` with
+   * zero per-frame heap allocations.
+   */
+  syncAnimatedGizmos(movingObstacles: MovingObstacleController | null): void {
+    if (!movingObstacles || this.animatedGizmoRoots.length === 0) return;
+    for (let i = 0; i < this.animatedGizmoRoots.length; i++) {
+      const entry = this.animatedGizmoRoots[i];
+      if (
+        movingObstacles.getMotionWorldMatrix(entry.ownerId, this.scratchPoseMat)
+      ) {
+        entry.group.matrix.multiplyMatrices(
+          this.scratchPoseMat,
+          entry.invBaseMat
+        );
+        entry.group.updateMatrixWorld(true);
+      }
+    }
   }
 
   private isSameSelection(
@@ -497,7 +617,8 @@ export class DesignerGizmos {
     activeSelection: DesignerSelection | null,
     baseMat: THREE.Material,
     small = false,
-    yOffset = 0.24
+    yOffset = 0.24,
+    parent: THREE.Group = this.dynamicGroup
   ): void {
     const selected =
       this.isSameSelection(activeSelection, selection) ||
@@ -517,7 +638,7 @@ export class DesignerGizmos {
       action: 'move_xz',
     };
     mesh.userData = data;
-    this.dynamicGroup.add(mesh);
+    parent.add(mesh);
     this.pickables.push(mesh);
 
     if (selected) {
@@ -525,7 +646,7 @@ export class DesignerGizmos {
       ring.position.set(pos[0], pos[1] + 0.03, pos[2]);
       ring.scale.setScalar(1.55);
       ring.renderOrder = 25;
-      this.dynamicGroup.add(ring);
+      parent.add(ring);
     }
   }
 
@@ -540,7 +661,8 @@ export class DesignerGizmos {
     action: GizmoActionKind,
     shape: 'cone' | 'octa' | 'torus' | 'bar',
     mat: THREE.Material,
-    stemFrom?: Vec3Tuple
+    stemFrom?: Vec3Tuple,
+    parent: THREE.Group = this.dynamicGroup
   ): void {
     const geo =
       shape === 'cone'
@@ -559,7 +681,7 @@ export class DesignerGizmos {
       action,
     };
     mesh.userData = data;
-    this.dynamicGroup.add(mesh);
+    parent.add(mesh);
     this.pickables.push(mesh);
 
     if (stemFrom) {
@@ -570,7 +692,7 @@ export class DesignerGizmos {
       this.lineGeos.push(stemGeo);
       const stem = new THREE.Line(stemGeo, this.matLine);
       stem.renderOrder = 27;
-      this.dynamicGroup.add(stem);
+      parent.add(stem);
     }
   }
 
@@ -578,7 +700,10 @@ export class DesignerGizmos {
     hole: HoleDefinition,
     selection: DesignerSelection
   ): void {
-    const addElevArrow = (base: Vec3Tuple): void => {
+    const addElevArrow = (
+      base: Vec3Tuple,
+      parent: THREE.Group = this.dynamicGroup
+    ): void => {
       const top: Vec3Tuple = [base[0], base[1] + 0.78, base[2]];
       this.addActionHandle(
         top,
@@ -587,11 +712,17 @@ export class DesignerGizmos {
         'move_y',
         'cone',
         this.matTee,
-        [base[0], base[1] + 0.22, base[2]]
+        [base[0], base[1] + 0.22, base[2]],
+        parent
       );
     };
 
-    const addYawKnob = (base: Vec3Tuple, yawDeg: number, dist = 1.15): void => {
+    const addYawKnob = (
+      base: Vec3Tuple,
+      yawDeg: number,
+      dist = 1.15,
+      parent: THREE.Group = this.dynamicGroup
+    ): void => {
       const rad = (yawDeg * Math.PI) / 180;
       const fx = -Math.sin(rad);
       const fz = -Math.cos(rad);
@@ -607,28 +738,33 @@ export class DesignerGizmos {
         'rotate_yaw',
         'torus',
         this.matSpline,
-        [base[0], base[1] + 0.24, base[2]]
+        [base[0], base[1] + 0.24, base[2]],
+        parent
       );
     };
 
     if (selection.kind === 'tee') {
-      addElevArrow(hole.tee.position);
-      addYawKnob(hole.tee.position, hole.tee.yawDeg, 0.95);
+      const p = this.parentFor('tee', false);
+      addElevArrow(hole.tee.position, p);
+      addYawKnob(hole.tee.position, hole.tee.yawDeg, 0.95, p);
       return;
     }
 
     if (selection.kind === 'cup') {
       const cup =
         hole.cups.find((c) => c.id === selection.id) ?? hole.cups[0];
-      if (cup) addElevArrow(cup.position);
+      if (cup) addElevArrow(cup.position, this.parentFor(cup.id, false));
       return;
     }
 
     if (selection.kind === 'piece') {
       const p = hole.pieces.find((x) => x.id === selection.id);
       if (!p) return;
-      addElevArrow(p.position);
-      addYawKnob(p.position, p.yawDeg, 1.1);
+      const pHandle = getEntityHandlePosition(p.position, p.motion);
+      const rootParent = this.parentFor(p.id, true);
+      const animParent = this.parentFor(p.id, false);
+      addElevArrow(pHandle, rootParent);
+      addYawKnob(pHandle, p.yawDeg, 1.1, rootParent);
       if (p.kind !== 'green_pad' && p.kind !== 'walkway_connector') {
         const built = buildModularPiece(p, { deferCurbs: true });
         const exitSocket = built.sockets.find((s) => s.name === 'exit');
@@ -642,7 +778,8 @@ export class DesignerGizmos {
             'piece_exit',
             'octa',
             this.matPiece,
-            [ex[0], ex[1] + 0.04, ex[2]]
+            [ex[0], ex[1] + 0.04, ex[2]],
+            animParent
           );
           // ▲ Exit rise (deltaY) arrow right above exit!
           this.addActionHandle(
@@ -652,7 +789,8 @@ export class DesignerGizmos {
             'piece_rise',
             'cone',
             this.matTee,
-            [ex[0], ex[1] + 0.26, ex[2]]
+            [ex[0], ex[1] + 0.26, ex[2]],
+            animParent
           );
         }
         // Side Width (▬ horizontal) & Bank (▲ vertical) handles on right/left edges at midpoint!
@@ -680,7 +818,9 @@ export class DesignerGizmos {
             selection,
             'piece_width',
             'bar',
-            this.matBumper
+            this.matBumper,
+            undefined,
+            animParent
           );
           this.addActionHandle(
             [leftMid[0], leftMid[1] + 0.52, leftMid[2]],
@@ -689,7 +829,8 @@ export class DesignerGizmos {
             'piece_bank',
             'cone',
             this.matElevation,
-            [leftMid[0], leftMid[1] + 0.08, leftMid[2]]
+            [leftMid[0], leftMid[1] + 0.08, leftMid[2]],
+            animParent
           );
         }
       }
@@ -699,8 +840,15 @@ export class DesignerGizmos {
     if (selection.kind === 'spline') {
       const sp = hole.splines.find((x) => x.id === selection.id);
       if (sp && sp.points.length > 0) {
-        const mid = sp.points[Math.floor(sp.points.length / 2)].position;
-        addElevArrow(mid);
+        if (hasActiveMotionPath(sp.motion)) {
+          addElevArrow(
+            getEntityHandlePosition(sp.points[0].position, sp.motion),
+            this.dynamicGroup
+          );
+        } else {
+          const mid = sp.points[Math.floor(sp.points.length / 2)].position;
+          addElevArrow(mid, this.parentFor(sp.id, false));
+        }
       }
       return;
     }
@@ -708,14 +856,19 @@ export class DesignerGizmos {
     if (selection.kind === 'spline_point' && selection.subIndex !== undefined) {
       const sp = hole.splines.find((x) => x.id === selection.id);
       const pt = sp?.points[selection.subIndex];
-      if (pt) addElevArrow(pt.position);
+      if (sp && pt) addElevArrow(pt.position, this.parentFor(sp.id, false));
       return;
     }
 
     if (selection.kind === 'polygon') {
       const poly = hole.polygons.find((x) => x.id === selection.id);
       if (!poly) return;
-      addElevArrow(poly.position);
+      const rootParent = this.parentFor(poly.id, true);
+      const animParent = this.parentFor(poly.id, false);
+      addElevArrow(
+        getEntityHandlePosition(poly.position, poly.motion),
+        rootParent
+      );
       // Tilt X & Tilt Z bars at +X and +Z offsets for visual plane tilting!
       const tiltXSlope = Math.tan(((poly.tiltXDeg ?? 0) * Math.PI) / 180);
       const tiltZSlope = Math.tan(((poly.tiltZDeg ?? 0) * Math.PI) / 180);
@@ -744,7 +897,8 @@ export class DesignerGizmos {
         'poly_tilt_x',
         'bar',
         this.matElevation,
-        [poly.position[0], poly.position[1] + 0.26, poly.position[2]]
+        [poly.position[0], poly.position[1] + 0.26, poly.position[2]],
+        animParent
       );
       this.addActionHandle(
         [tzPos[0], tzPos[1] + 0.36, tzPos[2]],
@@ -753,7 +907,8 @@ export class DesignerGizmos {
         'poly_tilt_z',
         'bar',
         this.matSpline,
-        [poly.position[0], poly.position[1] + 0.26, poly.position[2]]
+        [poly.position[0], poly.position[1] + 0.26, poly.position[2]],
+        animParent
       );
       return;
     }
@@ -766,7 +921,10 @@ export class DesignerGizmos {
         const tiltZSlope = Math.tan(((poly.tiltZDeg ?? 0) * Math.PI) / 180);
         const wy =
           poly.position[1] + (v.y ?? 0) + v.x * tiltXSlope + v.z * tiltZSlope;
-        addElevArrow([poly.position[0] + v.x, wy, poly.position[2] + v.z]);
+        addElevArrow(
+          [poly.position[0] + v.x, wy, poly.position[2] + v.z],
+          this.parentFor(poly.id, false)
+        );
       }
       return;
     }
@@ -774,7 +932,7 @@ export class DesignerGizmos {
     if (selection.kind === 'bumper_point' && selection.subIndex !== undefined) {
       const bm = hole.bumpers?.find((x) => x.id === selection.id);
       const pt = bm?.points[selection.subIndex];
-      if (pt) addElevArrow(pt);
+      if (bm && pt) addElevArrow(pt, this.parentFor(bm.id, false));
       return;
     }
 
@@ -791,11 +949,14 @@ export class DesignerGizmos {
           ? hole.elevationNodes?.[selection.subIndex]
           : poly?.elevationNodes?.[selection.subIndex];
       if (node) {
+        const parent = poly
+          ? this.parentFor(poly.id, false)
+          : this.dynamicGroup;
         const baseY = poly ? poly.position[1] : (node.baseY ?? 0);
         const cx = poly ? poly.position[0] + node.x : node.x;
         const cy = baseY + node.deltaY;
         const cz = poly ? poly.position[2] + node.z : node.z;
-        addElevArrow([cx, cy, cz]);
+        addElevArrow([cx, cy, cz], parent);
         // ◆ Radius handle sitting right on the purple radius ring!
         const rPos: Vec3Tuple = [cx + node.radius, baseY, cz];
         this.addActionHandle(
@@ -804,7 +965,9 @@ export class DesignerGizmos {
           selection,
           'sculpt_radius',
           'octa',
-          this.matElevation
+          this.matElevation,
+          undefined,
+          parent
         );
       }
       return;
@@ -813,9 +976,12 @@ export class DesignerGizmos {
     if (selection.kind === 'obstacle') {
       const obs = hole.obstacles.find((x) => x.id === selection.id);
       if (!obs) return;
-      addElevArrow(obs.position);
+      const obsHandle = getEntityHandlePosition(obs.position, obs.motion);
+      const rootParent = this.parentFor(obs.id, true);
+      const animParent = this.parentFor(obs.id, false);
+      addElevArrow(obsHandle, rootParent);
       if (obs.kind !== 'sliding_gate' && obs.kind !== 'bumper_pin') {
-        addYawKnob(obs.position, obs.yawDeg ?? 0, 1.0);
+        addYawKnob(obsHandle, obs.yawDeg ?? 0, 1.0, rootParent);
       }
       if (
         obs.radius !== undefined ||
@@ -836,7 +1002,8 @@ export class DesignerGizmos {
           'obstacle_radius',
           'octa',
           this.matObstacle,
-          [obs.position[0], obs.position[1] + 0.24, obs.position[2]]
+          [obs.position[0], obs.position[1] + 0.24, obs.position[2]],
+          animParent
         );
       }
       return;
@@ -845,8 +1012,10 @@ export class DesignerGizmos {
     if (selection.kind === 'prop') {
       const pr = hole.props.find((x) => x.id === selection.id);
       if (pr) {
-        addElevArrow(pr.position);
-        addYawKnob(pr.position, pr.yawDeg ?? 0, 0.95);
+        const prHandle = getEntityHandlePosition(pr.position, pr.motion);
+        const rootParent = this.parentFor(pr.id, true);
+        addElevArrow(prHandle, rootParent);
+        addYawKnob(prHandle, pr.yawDeg ?? 0, 0.95, rootParent);
       }
       return;
     }
@@ -854,15 +1023,21 @@ export class DesignerGizmos {
     if (selection.kind === 'solid') {
       const solid = hole.solids?.find((x) => x.id === selection.id);
       if (solid) {
-        addElevArrow([
-          solid.position[0],
-          solid.position[1] + Math.max(0.2, solid.scale[1]),
-          solid.position[2],
-        ]);
+        const sHandle = getEntityHandlePosition(solid.position, solid.motion);
+        const rootParent = this.parentFor(solid.id, true);
+        addElevArrow(
+          [
+            sHandle[0],
+            sHandle[1] + Math.max(0.2, solid.scale[1]),
+            sHandle[2],
+          ],
+          rootParent
+        );
         addYawKnob(
-          solid.position,
+          sHandle,
           solid.yawDeg ?? 0,
-          Math.max(0.85, Math.max(solid.scale[0], solid.scale[2]) * 0.65)
+          Math.max(0.85, Math.max(solid.scale[0], solid.scale[2]) * 0.65),
+          rootParent
         );
       }
       return;
@@ -871,9 +1046,13 @@ export class DesignerGizmos {
     if (selection.kind === 'group') {
       const grp = hole.groups?.find((x) => x.id === selection.id);
       if (grp) {
+        const gHandle = getEntityHandlePosition(grp.position, grp.motion);
+        const rootParent = this.parentFor(grp.id, true);
         const bounds = getGroupBounds(hole, grp.id);
-        const topY = bounds ? bounds.max[1] : grp.position[1] + 0.6;
-        addElevArrow([grp.position[0], topY, grp.position[2]]);
+        const topY = bounds
+          ? gHandle[1] + Math.max(0.6, bounds.max[1] - grp.position[1])
+          : gHandle[1] + 0.6;
+        addElevArrow([gHandle[0], topY, gHandle[2]], rootParent);
         const span = bounds
           ? Math.max(
               1.1,
@@ -883,17 +1062,19 @@ export class DesignerGizmos {
               ) * 0.62
             )
           : 1.2;
-        addYawKnob(grp.position, grp.yawDeg ?? 0, span);
+        addYawKnob(gHandle, grp.yawDeg ?? 0, span, rootParent);
       }
       return;
     }
 
     if (selection.kind === 'motion_node' && selection.subIndex !== undefined) {
       const owner = findMotionOwnerInHole(hole, selection.id);
-      const kf = owner?.getMotion()?.keyframes[selection.subIndex];
-      if (kf) {
-        addElevArrow(kf.position);
-        addYawKnob(kf.position, kf.rotation[0], 0.95);
+      const pose = owner ? getMotionNodePose(owner, selection.subIndex) : null;
+      if (owner && pose) {
+        addElevArrow(pose.position);
+        if (selection.subIndex > 0 || owner.supportsYaw) {
+          addYawKnob(pose.position, pose.rotation[0], 0.95);
+        }
       }
     }
   }
@@ -924,10 +1105,12 @@ export class DesignerGizmos {
     }
     if (!visible || !hole) return;
 
+    this.buildAnimatedGizmoRoots(hole);
+
     // 1. Magnetic sockets on modular pieces & splines
     if (tool === 'place_piece' || tool === 'place_spline' || tool === 'select') {
       const sockets = collectHoleSockets(hole);
-      for (const { socket } of sockets) {
+      for (const { pieceId, socket } of sockets) {
         if (socket.name !== 'entry' && socket.name !== 'exit') continue;
         const ring = new THREE.Mesh(this.socketRingGeo, this.matSocket);
         ring.position.set(
@@ -936,7 +1119,7 @@ export class DesignerGizmos {
           socket.position[2]
         );
         ring.renderOrder = 20;
-        this.dynamicGroup.add(ring);
+        this.parentFor(pieceId, false).add(ring);
       }
     }
 
@@ -948,7 +1131,7 @@ export class DesignerGizmos {
         ring.position.set(s.position[0], s.position[1] + 0.04, s.position[2]);
         ring.scale.setScalar(0.85);
         ring.renderOrder = 20;
-        this.dynamicGroup.add(ring);
+        this.parentFor(s.bumperId, false).add(ring);
       }
     }
 
@@ -959,7 +1142,8 @@ export class DesignerGizmos {
       selection,
       this.matTee,
       false,
-      0.26
+      0.26,
+      this.parentFor('tee', false)
     );
     for (const cup of hole.cups) {
       this.addHandle(
@@ -968,24 +1152,38 @@ export class DesignerGizmos {
         selection,
         this.matCup,
         false,
-        0.26
+        0.26,
+        this.parentFor(cup.id, false)
       );
     }
 
-    // 3. Modular pieces (center handle)
+    // 3. Modular pieces (center handle — at motion centroid when root, animated when child)
     for (const piece of hole.pieces) {
       this.addHandle(
-        piece.position,
+        getEntityHandlePosition(piece.position, piece.motion),
         { kind: 'piece', id: piece.id },
         selection,
         this.matPiece,
         false,
-        0.28
+        0.28,
+        this.parentFor(piece.id, true)
       );
     }
 
-    // 4. Splines (polyline + every control point handle)
+    // 4. Splines (polyline + every control point handle animate with spline's motion root!)
     for (const sp of hole.splines) {
+      const spParent = this.parentFor(sp.id, false);
+      if (hasActiveMotionPath(sp.motion) && sp.points.length > 0) {
+        this.addHandle(
+          getEntityHandlePosition(sp.points[0].position, sp.motion),
+          { kind: 'spline', id: sp.id },
+          selection,
+          this.matSpline,
+          false,
+          0.32,
+          this.dynamicGroup
+        );
+      }
       if (sp.points.length >= 2) {
         const linePts = sp.points.map(
           (pt) => new THREE.Vector3(pt.position[0], pt.position[1] + 0.22, pt.position[2])
@@ -994,7 +1192,7 @@ export class DesignerGizmos {
         this.lineGeos.push(geo);
         const line = new THREE.Line(geo, this.matLine);
         line.renderOrder = 21;
-        this.dynamicGroup.add(line);
+        spParent.add(line);
       }
       for (let i = 0; i < sp.points.length; i++) {
         this.addHandle(
@@ -1003,20 +1201,23 @@ export class DesignerGizmos {
           selection,
           this.matSpline,
           true,
-          0.22
+          0.22,
+          spParent
         );
       }
     }
 
-    // 5. Polygons (center handle + vertex handles + elevation node pins & radius rings)
+    // 5. Polygons (center handle at motion centroid when root; outline/verts/curves animate!)
     for (const poly of hole.polygons) {
+      const polyParent = this.parentFor(poly.id, false);
       this.addHandle(
-        poly.position,
+        getEntityHandlePosition(poly.position, poly.motion),
         { kind: 'polygon', id: poly.id },
         selection,
         this.matPolygon,
         false,
-        0.28
+        0.28,
+        this.parentFor(poly.id, true)
       );
 
       const showVerts =
@@ -1053,7 +1254,7 @@ export class DesignerGizmos {
           this.lineGeos.push(geo);
           const line = new THREE.Line(geo, this.matLine);
           line.renderOrder = 20;
-          this.dynamicGroup.add(line);
+          polyParent.add(line);
         }
 
         // Highlight active polygon draw insertion edge & starting vertex side!
@@ -1084,7 +1285,7 @@ export class DesignerGizmos {
           this.lineGeos.push(activeGeo);
           const activeLine = new THREE.Line(activeGeo, this.matBumperLine);
           activeLine.renderOrder = 25;
-          this.dynamicGroup.add(activeLine);
+          polyParent.add(activeLine);
 
           // Glowing side-direction dot 28% along the chosen wall from the starting vertex
           const dx = nx - sx;
@@ -1099,7 +1300,7 @@ export class DesignerGizmos {
           );
           sideDot.scale.setScalar(0.85);
           sideDot.renderOrder = 26;
-          this.dynamicGroup.add(sideDot);
+          polyParent.add(sideDot);
         }
 
         for (let i = 0; i < poly.vertices.length; i++) {
@@ -1113,7 +1314,8 @@ export class DesignerGizmos {
             selection,
             this.matPolygon,
             true,
-            0.18
+            0.18,
+            polyParent
           );
 
           // Draggable cyan Bézier curve handle + tangent legs on curved edges!
@@ -1139,7 +1341,7 @@ export class DesignerGizmos {
             this.lineGeos.push(cGeo);
             const cLine = new THREE.Line(cGeo, this.matLine);
             cLine.renderOrder = 21;
-            this.dynamicGroup.add(cLine);
+            polyParent.add(cLine);
 
             this.addHandle(
               [cx, cy, cz],
@@ -1147,7 +1349,8 @@ export class DesignerGizmos {
               selection,
               this.matSpline,
               true,
-              0.22
+              0.22,
+              polyParent
             );
           }
         }
@@ -1165,19 +1368,20 @@ export class DesignerGizmos {
             selection,
             this.matElevation,
             true,
-            0.22
+            0.22,
+            polyParent
           );
 
           const pin = new THREE.Mesh(this.pinGeo, this.matElevation);
           pin.position.set(wx, poly.position[1] + 0.21, wz);
           pin.renderOrder = 20;
-          this.dynamicGroup.add(pin);
+          polyParent.add(pin);
 
           const rRing = new THREE.Mesh(this.radiusRingGeo, this.matElevationRing);
           rRing.position.set(wx, poly.position[1] + 0.03, wz);
           rRing.scale.setScalar(Math.max(0.3, node.radius));
           rRing.renderOrder = 20;
-          this.dynamicGroup.add(rRing);
+          polyParent.add(rRing);
         }
       }
     }
@@ -1215,6 +1419,7 @@ export class DesignerGizmos {
     // 6. Standalone Line & Spline Bumper Walls
     if (hole.bumpers) {
       for (const bm of hole.bumpers) {
+        const bmParent = this.parentFor(bm.id, false);
         if (bm.points.length >= 2) {
           const linePts = bm.points.map(
             (pt) => new THREE.Vector3(pt[0], pt[1] + 0.2, pt[2])
@@ -1226,7 +1431,7 @@ export class DesignerGizmos {
           this.lineGeos.push(geo);
           const line = new THREE.Line(geo, this.matBumperLine);
           line.renderOrder = 21;
-          this.dynamicGroup.add(line);
+          bmParent.add(line);
         }
         for (let i = 0; i < bm.points.length; i++) {
           this.addHandle(
@@ -1235,7 +1440,8 @@ export class DesignerGizmos {
             selection,
             this.matBumper,
             true,
-            0.2
+            0.2,
+            bmParent
           );
         }
       }
@@ -1244,6 +1450,7 @@ export class DesignerGizmos {
     // 6b. Two-point perimeter wall openings (Remove Wall spans with draggable A/B handles!)
     if (hole.wallOpenings) {
       for (const op of hole.wallOpenings) {
+        const opParent = this.parentFor(op.ownerId, false);
         const geo = new THREE.BufferGeometry().setFromPoints([
           new THREE.Vector3(op.pointA[0], op.pointA[1] + 0.16, op.pointA[2]),
           new THREE.Vector3(op.pointB[0], op.pointB[1] + 0.16, op.pointB[2]),
@@ -1251,7 +1458,7 @@ export class DesignerGizmos {
         this.lineGeos.push(geo);
         const line = new THREE.Line(geo, this.matOpeningLine);
         line.renderOrder = 22;
-        this.dynamicGroup.add(line);
+        opParent.add(line);
 
         this.addHandle(
           op.pointA,
@@ -1259,7 +1466,8 @@ export class DesignerGizmos {
           selection,
           this.matCup,
           true,
-          0.18
+          0.18,
+          opParent
         );
         this.addHandle(
           op.pointB,
@@ -1267,7 +1475,8 @@ export class DesignerGizmos {
           selection,
           this.matCup,
           true,
-          0.18
+          0.18,
+          opParent
         );
       }
     }
@@ -1289,6 +1498,7 @@ export class DesignerGizmos {
 
     // 7. Obstacles (with two-point span handles on sliding gates!)
     for (const obs of hole.obstacles) {
+      const obsAnimParent = this.parentFor(obs.id, false);
       if (obs.kind === 'sliding_gate') {
         let pA = obs.pointA;
         let pB = obs.pointB;
@@ -1307,7 +1517,7 @@ export class DesignerGizmos {
         this.lineGeos.push(geo);
         const line = new THREE.Line(geo, this.matBumperLine);
         line.renderOrder = 21;
-        this.dynamicGroup.add(line);
+        obsAnimParent.add(line);
 
         this.addHandle(
           pA,
@@ -1315,7 +1525,8 @@ export class DesignerGizmos {
           selection,
           this.matObstacle,
           true,
-          0.3
+          0.3,
+          obsAnimParent
         );
         this.addHandle(
           pB,
@@ -1323,45 +1534,49 @@ export class DesignerGizmos {
           selection,
           this.matObstacle,
           true,
-          0.3
+          0.3,
+          obsAnimParent
         );
       }
 
       this.addHandle(
-        obs.position,
+        getEntityHandlePosition(obs.position, obs.motion),
         { kind: 'obstacle', id: obs.id },
         selection,
         this.matObstacle,
         false,
-        0.34
+        0.34,
+        this.parentFor(obs.id, true)
       );
     }
 
     // 7. Props
     for (const prop of hole.props) {
       this.addHandle(
-        prop.position,
+        getEntityHandlePosition(prop.position, prop.motion),
         { kind: 'prop', id: prop.id },
         selection,
         this.matProp,
         true,
-        0.38
+        0.38,
+        this.parentFor(prop.id, true)
       );
     }
 
     // 7b. Composable 3D Solids
     for (const solid of hole.solids ?? []) {
       this.addHandle(
-        solid.position,
+        getEntityHandlePosition(solid.position, solid.motion),
         { kind: 'solid', id: solid.id },
         selection,
         this.matSpline,
         true,
-        Math.max(0.28, solid.scale[1] * 0.5)
+        Math.max(0.28, solid.scale[1] * 0.5),
+        this.parentFor(solid.id, true)
       );
     }
 
-    // 7c. Hierarchical Groups (central pivot handle + wireframe bounding box when selected)
+    // 7c. Hierarchical Groups (central pivot handle at motion centroid; wireframe box animates!)
     const multiIds = new Set<string>(
       (multiSelection ?? [])
         .map((s) => getGroupableIdFromSelection(s))
@@ -1369,15 +1584,17 @@ export class DesignerGizmos {
     );
     for (const grp of hole.groups ?? []) {
       const isGrpSelected =
-        (selection?.kind === 'group' && selection.id === grp.id) ||
+        ((selection?.kind === 'group' || selection?.kind === 'motion_node') &&
+          selection.id === grp.id) ||
         multiIds.has(grp.id);
       this.addHandle(
-        grp.position,
+        getEntityHandlePosition(grp.position, grp.motion),
         { kind: 'group', id: grp.id },
         selection,
         this.matElevation,
         true,
-        0.55
+        0.55,
+        this.parentFor(grp.id, true)
       );
       if (isGrpSelected) {
         const b = getGroupBounds(hole, grp.id);
@@ -1410,20 +1627,19 @@ export class DesignerGizmos {
           this.lineGeos.push(geo);
           const boxLines = new THREE.LineSegments(geo, this.matAnchorParentLine);
           boxLines.renderOrder = 29;
-          this.dynamicGroup.add(boxLines);
+          this.parentFor(grp.id, false).add(boxLines);
         }
       }
     }
 
     // 7d. Bright yellow 3D wireframe bounding boxes around EVERY Shift-selected object
-    //     so multi-selection is immediately unmistakable in the 3D viewport!
+    //     (attached to each object's animated root so multi-select wireframes animate too!)
     if (multiIds.size > 1) {
       const boxEdges: Array<[number, number]> = [
         [0, 1], [1, 2], [2, 3], [3, 0],
         [4, 5], [5, 6], [6, 7], [7, 4],
         [0, 4], [1, 5], [2, 6], [3, 7],
       ];
-      const boxPts: THREE.Vector3[] = [];
       for (const id of multiIds) {
         const b = getEntityWorldBounds(hole, id);
         if (!b) continue;
@@ -1440,19 +1656,18 @@ export class DesignerGizmos {
           [x1, y1, z1],
           [x0, y1, z1],
         ];
+        const boxPts: THREE.Vector3[] = [];
         for (const [a, c] of boxEdges) {
           boxPts.push(
             new THREE.Vector3(corners[a][0], corners[a][1], corners[a][2]),
             new THREE.Vector3(corners[c][0], corners[c][1], corners[c][2])
           );
         }
-      }
-      if (boxPts.length > 0) {
         const geo = new THREE.BufferGeometry().setFromPoints(boxPts);
         this.lineGeos.push(geo);
-        const multiBoxes = new THREE.LineSegments(geo, this.matMultiBoxLine);
-        multiBoxes.renderOrder = 30;
-        this.dynamicGroup.add(multiBoxes);
+        const multiBox = new THREE.LineSegments(geo, this.matMultiBoxLine);
+        multiBox.renderOrder = 30;
+        this.parentFor(id, false).add(multiBox);
       }
     }
 
@@ -1467,54 +1682,34 @@ export class DesignerGizmos {
         const owner = findMotionOwnerInHole(hole, motionOwnerId);
         const motion = owner?.getMotion();
         if (owner && motion && motion.keyframes.length >= 1) {
-          const kfs = motion.keyframes;
-          if (kfs.length >= 2) {
-            const pathPts = kfs.map(
-              (kf) =>
-                new THREE.Vector3(
-                  kf.position[0],
-                  kf.position[1] + 0.28,
-                  kf.position[2]
-                )
-            );
-            const pathGeo = new THREE.BufferGeometry().setFromPoints(pathPts);
-            this.lineGeos.push(pathGeo);
-            const pathLine = new THREE.Line(pathGeo, this.matMotionLine);
-            pathLine.renderOrder = 32;
-            this.dynamicGroup.add(pathLine);
+          const allNodePositions: Vec3Tuple[] = [
+            owner.basePose.position,
+            ...motion.keyframes.map((kf) => kf.position),
+          ];
+          const pathPts = allNodePositions.map(
+            (p) => new THREE.Vector3(p[0], p[1] + 0.28, p[2])
+          );
+          const pathGeo = new THREE.BufferGeometry().setFromPoints(pathPts);
+          this.lineGeos.push(pathGeo);
+          const pathLine = new THREE.Line(pathGeo, this.matMotionLine);
+          pathLine.renderOrder = 32;
+          this.dynamicGroup.add(pathLine);
 
-            // When looping (not alternating), show a softer return segment from last -> first
-            if (!motion.alternate) {
-              const retGeo = new THREE.BufferGeometry().setFromPoints([
-                pathPts[pathPts.length - 1].clone(),
-                pathPts[0].clone(),
-              ]);
-              this.lineGeos.push(retGeo);
-              const retLine = new THREE.Line(retGeo, this.matMotionReturnLine);
-              retLine.renderOrder = 31;
-              this.dynamicGroup.add(retLine);
-            }
-          }
-
-          for (let k = 0; k < kfs.length; k++) {
-            const kf = kfs[k];
+          for (let k = 0; k < allNodePositions.length; k++) {
+            const pos = allNodePositions[k];
             // Vertical locator pin down to exact keyframe Y
             const stemGeo = new THREE.BufferGeometry().setFromPoints([
-              new THREE.Vector3(kf.position[0], kf.position[1], kf.position[2]),
-              new THREE.Vector3(
-                kf.position[0],
-                kf.position[1] + 0.28,
-                kf.position[2]
-              ),
+              new THREE.Vector3(pos[0], pos[1], pos[2]),
+              new THREE.Vector3(pos[0], pos[1] + 0.28, pos[2]),
             ]);
             this.lineGeos.push(stemGeo);
             const stem = new THREE.Line(stemGeo, this.matMotionLine);
             stem.renderOrder = 31;
             this.dynamicGroup.add(stem);
 
-            // Clickable & draggable keyframe handle
+            // Clickable & draggable keyframe handle (0 = base/start pose, 1..k = target keyframes)
             this.addHandle(
-              kf.position,
+              pos,
               { kind: 'motion_node', id: owner.id, subIndex: k },
               selection,
               this.matMotionNode,
@@ -1534,9 +1729,15 @@ export class DesignerGizmos {
         const byId = new Map(allObjs.map((o) => [o.id, o]));
         const selObj = byId.get(selAnchorId);
         if (selObj) {
+          const selRoot = this.entityRootGroup.get(selObj.id);
           if (selObj.anchorId) {
             const parentObj = byId.get(selObj.anchorId);
             if (parentObj) {
+              const parentRoot = this.entityRootGroup.get(parentObj.id);
+              const sharedParent =
+                selRoot && selRoot === parentRoot
+                  ? selRoot
+                  : this.dynamicGroup;
               const geo = new THREE.BufferGeometry().setFromPoints([
                 new THREE.Vector3(
                   selObj.position[0],
@@ -1552,7 +1753,7 @@ export class DesignerGizmos {
               this.lineGeos.push(geo);
               const tether = new THREE.Line(geo, this.matAnchorParentLine);
               tether.renderOrder = 27;
-              this.dynamicGroup.add(tether);
+              sharedParent.add(tether);
 
               const parentRing = new THREE.Mesh(
                 this.ringGeo,
@@ -1565,11 +1766,14 @@ export class DesignerGizmos {
               );
               parentRing.scale.setScalar(1.4);
               parentRing.renderOrder = 26;
-              this.dynamicGroup.add(parentRing);
+              this.parentFor(parentObj.id, false).add(parentRing);
             }
           }
           for (const obj of allObjs) {
             if (obj.anchorId !== selAnchorId) continue;
+            const childRoot = this.entityRootGroup.get(obj.id);
+            const sharedParent =
+              selRoot && selRoot === childRoot ? selRoot : this.dynamicGroup;
             const geo = new THREE.BufferGeometry().setFromPoints([
               new THREE.Vector3(
                 selObj.position[0],
@@ -1585,7 +1789,7 @@ export class DesignerGizmos {
             this.lineGeos.push(geo);
             const childTether = new THREE.Line(geo, this.matAnchorChildLine);
             childTether.renderOrder = 26;
-            this.dynamicGroup.add(childTether);
+            sharedParent.add(childTether);
           }
         }
       }
@@ -2364,7 +2568,6 @@ export class DesignerGizmos {
     this.matMultiBoxLine.dispose();
     this.matMotionNode.dispose();
     this.matMotionLine.dispose();
-    this.matMotionReturnLine.dispose();
     this.gridHelper.geometry.dispose();
   }
 }

@@ -582,29 +582,45 @@ function renderMotionCard(
       ? (sel.subIndex ?? -1)
       : -1;
   const kfs = motion.keyframes;
+  const totalNodes = 1 + kfs.length;
 
-  const nodeRows = kfs
-    .map((kf, idx) => {
-      const active = idx === activeNodeIdx;
+  const startDelay = motion.startDelaySec ?? 0;
+  const startDurTag =
+    startDelay > 0.001
+      ? `Start (Base) +${Number(startDelay.toFixed(1))}s`
+      : 'Start (Base)';
+  const startRow = `
+    <button class="chip-btn ${activeNodeIdx === 0 ? 'chip-accent' : ''}"
+      style="width:100%;justify-content:space-between;display:flex;align-items:center;padding:4px 8px;text-align:left;"
+      data-motion-select-node="${esc(owner.id)}:0"
+      title="Click to inspect &amp; edit Node #1 (object base pose)">
+      <span><strong>#1</strong> (${owner.basePose.position[0].toFixed(1)}, ${owner.basePose.position[1].toFixed(1)}, ${owner.basePose.position[2].toFixed(1)})</span>
+      <span class="muted small">${startDurTag}</span>
+    </button>
+  `;
+
+  const targetRows = kfs
+    .map((kf, kfIdx) => {
+      const nodeIdx = kfIdx + 1;
+      const active = nodeIdx === activeNodeIdx;
       const delayTag =
         (kf.delaySec ?? 0) > 0.001
           ? ` +${Number((kf.delaySec ?? 0).toFixed(1))}s`
           : '';
-      const durTag =
-        idx === 0 && motion.alternate
-          ? `${Number((kf.delaySec ?? 0).toFixed(1))}s`
-          : `${Number((kf.durationSec ?? 0).toFixed(1))}s${delayTag}`;
+      const durTag = `${Number((kf.durationSec ?? 0).toFixed(1))}s${delayTag} • ${esc(kf.easing ?? 'ease-in-out')}`;
       return `
         <button class="chip-btn ${active ? 'chip-accent' : ''}"
           style="width:100%;justify-content:space-between;display:flex;align-items:center;padding:4px 8px;text-align:left;"
-          data-motion-select-node="${esc(owner.id)}:${idx}"
-          title="Click to inspect &amp; edit Node #${idx + 1} pose">
-          <span><strong>#${idx + 1}</strong> (${kf.position[0].toFixed(1)}, ${kf.position[1].toFixed(1)}, ${kf.position[2].toFixed(1)})</span>
-          <span class="muted small">${durTag} • ${esc(kf.easing ?? 'ease-in-out')}</span>
+          data-motion-select-node="${esc(owner.id)}:${nodeIdx}"
+          title="Click to inspect &amp; edit Node #${nodeIdx + 1} pose">
+          <span><strong>#${nodeIdx + 1}</strong> (${kf.position[0].toFixed(1)}, ${kf.position[1].toFixed(1)}, ${kf.position[2].toFixed(1)})</span>
+          <span class="muted small">${durTag}</span>
         </button>
       `;
     })
     .join('');
+
+  const nodeRows = `${startRow}${targetRows}`;
 
   return `
     <div class="des-sel-card">
@@ -616,7 +632,7 @@ function renderMotionCard(
         <button class="chip-btn ${motionPreviewPlaying ? 'chip-live' : 'chip-accent'}" data-action="des-motion-preview">
           ${motionPreviewPlaying ? '⏸ Pause' : '▶ Preview'}
         </button>
-        <button class="chip-btn" data-motion-add-node="${esc(owner.id)}" data-motion-after="${activeNodeIdx >= 0 ? activeNodeIdx : kfs.length - 1}">+ Node</button>
+        <button class="chip-btn" data-motion-add-node="${esc(owner.id)}" data-motion-after="${activeNodeIdx >= 0 ? activeNodeIdx : totalNodes - 1}">+ Node</button>
         ${
           sel.kind === 'motion_node'
             ? `<button class="chip-btn" data-motion-select-owner="${esc(owner.id)}" title="Back to base object properties">← Object</button>`
@@ -637,7 +653,7 @@ function renderMotionCard(
           <input type="number" step="0.25" value="${Number((motion.phaseSec ?? 0).toFixed(2))}" data-motion-phase="${esc(owner.id)}" />
         </label>
       </div>
-      <div class="des-sub-title" style="margin-top:6px;">Keyframes (${kfs.length})</div>
+      <div class="des-sub-title" style="margin-top:6px;">Keyframes (${totalNodes})</div>
       <div class="stack-xs">${nodeRows}</div>
     </div>
   `;
@@ -1674,8 +1690,32 @@ function renderSelectionInspectorCard(
   if (sel.kind === 'motion_node' && sel.subIndex !== undefined) {
     const owner = findMotionOwnerInHole(hole, sel.id);
     const motion = owner?.getMotion();
-    const kf = motion?.keyframes[sel.subIndex];
-    if (!owner || !motion || !kf) return '';
+    if (!owner || !motion) return '';
+    if (sel.subIndex === 0) {
+      const bp = owner.basePose;
+      return `
+        <div class="des-sel-card">
+          <div class="des-sel-header">
+            <strong>🎬 Node #1 (Start) • ${esc(owner.label)}</strong>
+            <button class="text-btn danger-text" data-motion-remove-node="${esc(owner.id)}:0">Delete</button>
+          </div>
+          <div class="muted small" style="margin-bottom:6px;">Start pose uses the object's base position${owner.supportsYaw ? ' &amp; orientation' : ''}.</div>
+          <div class="des-num-grid">
+            ${numField('Delay (s)', 'delaySec', motion.startDelaySec ?? 0, 0.25)}
+          </div>
+          <div class="des-num-grid" style="margin-top:6px;">
+            ${numField('X', 'x', bp.position[0])}
+            ${numField('Y', 'y', bp.position[1])}
+            ${numField('Z', 'z', bp.position[2])}
+            ${owner.supportsYaw ? numField('Yaw°', 'yawDeg', bp.rotation[0], 15) : ''}
+            ${owner.supportsFullRotation ? numField('Pitch°', 'pitchDeg', bp.rotation[1], 15) : ''}
+            ${owner.supportsFullRotation ? numField('Roll°', 'rollDeg', bp.rotation[2], 15) : ''}
+          </div>
+        </div>
+      `;
+    }
+    const kf = motion.keyframes[sel.subIndex - 1];
+    if (!kf) return '';
     const easingOpts = MOTION_EASING_OPTIONS.map(
       (opt) =>
         `<option value="${opt.id}" ${(kf.easing ?? 'ease-in-out') === opt.id ? 'selected' : ''}>${esc(opt.label)}</option>`

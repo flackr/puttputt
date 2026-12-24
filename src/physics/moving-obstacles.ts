@@ -21,6 +21,8 @@ import {
 export interface AnimatedMotionAssemblySpec {
   ownerId: string;
   motion: MotionPath;
+  /** Base pose of the animated root acting as Node #1 (Start) */
+  basePose?: EvaluatedMotionPose;
   /** Local-space triangles (already inverse-transformed by the owner's base pose) */
   localTriangles: PhysicsTriangle[];
 }
@@ -28,6 +30,8 @@ export interface AnimatedMotionAssemblySpec {
 export interface AnimatedMotionAssemblyVisual {
   ownerId: string;
   motion: MotionPath;
+  /** Base pose of the animated root acting as Node #1 (Start) */
+  basePose?: EvaluatedMotionPose;
   /** Local-space Three.js Group containing batched meshes & props of the assembly */
   visualPivot: THREE.Group;
   disposables: Array<{ dispose(): void }>;
@@ -36,6 +40,7 @@ export interface AnimatedMotionAssemblyVisual {
 interface MotionPhysicsEntry {
   ownerId: string;
   motion: MotionPath;
+  basePose?: EvaluatedMotionPose;
   localTriangles: PhysicsTriangle[];
   worldTriangles: PhysicsTriangle[];
   surfaceMotion: DynamicSurfaceMotion;
@@ -478,6 +483,7 @@ export class MovingObstaclePhysics {
       this.motionEntries.push({
         ownerId: spec.ownerId,
         motion: spec.motion,
+        basePose: spec.basePose,
         localTriangles: spec.localTriangles,
         worldTriangles,
         surfaceMotion,
@@ -674,11 +680,17 @@ export class MovingObstaclePhysics {
         me.surfaceMotion.angularVel[1] = 0;
         me.surfaceMotion.angularVel[2] = 0;
       } else {
-        evaluateMotionPoseAt(me.motion, elapsedSec, this.scratchPose);
+        evaluateMotionPoseAt(
+          me.motion,
+          elapsedSec,
+          this.scratchPose,
+          me.basePose
+        );
         evaluateMotionPoseAt(
           me.motion,
           elapsedSec + VEL_DT,
-          this.scratchPoseNext
+          this.scratchPoseNext,
+          me.basePose
         );
         const vx =
           (this.scratchPoseNext.position[0] - this.scratchPose.position[0]) /
@@ -699,16 +711,28 @@ export class MovingObstaclePhysics {
           me.surfaceMotion.linearVel[1] = 0;
           me.surfaceMotion.linearVel[2] = 0;
         }
+        const wrapDegDelta = (delta: number): number => {
+          let d = delta % 360;
+          if (d > 180) d -= 360;
+          if (d < -180) d += 360;
+          return d;
+        };
         const ax =
-          ((this.scratchPoseNext.rotation[1] - this.scratchPose.rotation[1]) *
+          (wrapDegDelta(
+            this.scratchPoseNext.rotation[1] - this.scratchPose.rotation[1]
+          ) *
             DEG2RAD) /
           VEL_DT;
         const ay =
-          ((this.scratchPoseNext.rotation[0] - this.scratchPose.rotation[0]) *
+          (wrapDegDelta(
+            this.scratchPoseNext.rotation[0] - this.scratchPose.rotation[0]
+          ) *
             DEG2RAD) /
           VEL_DT;
         const az =
-          ((this.scratchPoseNext.rotation[2] - this.scratchPose.rotation[2]) *
+          (wrapDegDelta(
+            this.scratchPoseNext.rotation[2] - this.scratchPose.rotation[2]
+          ) *
             DEG2RAD) /
           VEL_DT;
         const aMagSq = ax * ax + ay * ay + az * az;
@@ -1030,6 +1054,22 @@ export class MovingObstacleController {
   }
 
   /**
+   * Writes the live world transform matrix of a `MotionPath` assembly into `out`
+   * (zero heap allocations) so 3D Designer gizmos & wireframes can animate in lock-step.
+   */
+  getMotionWorldMatrix(ownerId: string, out: THREE.Matrix4): boolean {
+    for (let i = 0; i < this.motionVisuals.length; i++) {
+      const mv = this.motionVisuals[i];
+      if (mv.ownerId === ownerId) {
+        mv.visualPivot.updateMatrix();
+        out.copy(mv.visualPivot.matrix);
+        return true;
+      }
+    }
+    return false;
+  }
+
+  /**
    * Creates a lightweight headless `MovingObstaclePhysics` evaluator with identical
    * geometry & timing for independent Simultaneous-mode remote putt simulations.
    */
@@ -1075,7 +1115,12 @@ export class MovingObstacleController {
         this.scratchVisPose.scale[1] = override.scale[1];
         this.scratchVisPose.scale[2] = override.scale[2];
       } else {
-        evaluateMotionPoseAt(mv.motion, elapsedSec, this.scratchVisPose);
+        evaluateMotionPoseAt(
+          mv.motion,
+          elapsedSec,
+          this.scratchVisPose,
+          mv.basePose
+        );
       }
       mv.visualPivot.position.set(
         this.scratchVisPose.position[0],

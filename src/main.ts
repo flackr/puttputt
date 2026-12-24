@@ -2022,6 +2022,7 @@ async function boot(): Promise<void> {
       snap.polygonInsertAnchor,
       snap.multiSelection
     );
+    designerGizmos.syncAnimatedGizmos(activeHole.movingObstacles);
     if (designerDragActive && !forceFullRefresh) {
       store.updateDesigner({ snapshot: snap });
     } else {
@@ -2060,6 +2061,7 @@ async function boot(): Promise<void> {
         snap.polygonInsertAnchor,
         snap.multiSelection
       );
+      designerGizmos.syncAnimatedGizmos(activeHole.movingObstacles);
       store.updateDesigner({ snapshot: snap });
     }
   });
@@ -5055,6 +5057,9 @@ async function boot(): Promise<void> {
     ) {
       activeHole.movingObstacles.update(liveObstacleSec);
       physics.syncRidingBalls();
+      if (currentState.mode === 'designer' && designerGizmos.group.visible) {
+        designerGizmos.syncAnimatedGizmos(activeHole.movingObstacles);
+      }
     }
 
     const followBallSetting = currentState.settings.followBall;

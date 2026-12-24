@@ -59,14 +59,6 @@ describe('Moving surfaces: ball physics, resting anchors, collisions, and player
       phaseSec: 0,
       keyframes: [
         {
-          position: [0, 0, 0],
-          rotation: [0, 0, 0],
-          scale: [1, 1, 1],
-          durationSec: 4.0,
-          easing: 'linear',
-          delaySec: 0,
-        },
-        {
           position: [4, 1.2, 0],
           rotation: [0, 0, 0],
           scale: [1, 1, 1],
@@ -127,14 +119,6 @@ describe('Moving surfaces: ball physics, resting anchors, collisions, and player
       phaseSec: 0,
       keyframes: [
         {
-          position: [0, 0, 0],
-          rotation: [0, 0, 0],
-          scale: [1, 1, 1],
-          durationSec: 4.0,
-          easing: 'linear',
-          delaySec: 0,
-        },
-        {
           position: [8, 0, 0],
           rotation: [0, 0, 0],
           scale: [1, 1, 1],
@@ -189,14 +173,6 @@ describe('Moving surfaces: ball physics, resting anchors, collisions, and player
       keyframes: [
         {
           position: [0, 0, 0],
-          rotation: [0, 0, 0],
-          scale: [1, 1, 1],
-          durationSec: 2.0,
-          easing: 'linear',
-          delaySec: 0,
-        },
-        {
-          position: [0, 0, 0],
           rotation: [90, 0, 0],
           scale: [1, 1, 1],
           durationSec: 2.0,
@@ -233,14 +209,6 @@ describe('Moving surfaces: ball physics, resting anchors, collisions, and player
       keyframes: [
         {
           position: [0, 0, 0],
-          rotation: [0, 0, 0],
-          scale: [1, 1, 1],
-          durationSec: 1.0,
-          easing: 'linear',
-          delaySec: 0,
-        },
-        {
-          position: [0, 0, 0],
           rotation: [0, 30, 0],
           scale: [1, 1, 1],
           durationSec: 1.0,
@@ -272,14 +240,6 @@ describe('Moving surfaces: ball physics, resting anchors, collisions, and player
       alternate: false,
       phaseSec: 0,
       keyframes: [
-        {
-          position: [0, 0, 0],
-          rotation: [0, 0, 0],
-          scale: [1, 1, 1],
-          durationSec: 4.0,
-          easing: 'linear',
-          delaySec: 0,
-        },
         {
           position: [4, 0, 0],
           rotation: [0, 0, 0],
@@ -386,17 +346,9 @@ describe('Moving surfaces: ball physics, resting anchors, collisions, and player
     ).toBe(true);
 
     const turntableMotion: MotionPath = {
-      alternate: false,
+      alternate: true,
       phaseSec: 0,
       keyframes: [
-        {
-          position: [0, 0, 0],
-          rotation: [0, 0, 0],
-          scale: [1, 1, 1],
-          durationSec: 2.0,
-          easing: 'linear',
-          delaySec: 0,
-        },
         {
           position: [2, 0.5, 0],
           rotation: [90, 0, 0],
@@ -463,5 +415,31 @@ describe('Moving surfaces: ball physics, resting anchors, collisions, and player
       deltaRotate
     );
     expect(deltaRotate.dYaw).toBeCloseTo(Math.PI / 2, 2);
+  });
+
+  it('maintains smooth constant angular velocity across the 360° -> 0° jump on continuous non-alternating spinners', () => {
+    const spinnerMotion: MotionPath = {
+      alternate: false,
+      phaseSec: 0,
+      keyframes: [
+        {
+          position: [0, 0, 0],
+          rotation: [360, 0, 0],
+          scale: [1, 1, 1],
+          durationSec: 4.0,
+          easing: 'linear',
+          delaySec: 0,
+        },
+      ],
+    };
+    const obs = new MovingObstaclePhysics(
+      [],
+      [makeMovingAssembly('spinner', spinnerMotion, 2, 2)]
+    );
+    const expectedOmega = (Math.PI * 2) / 4.0;
+    // Sample right across the 4.0s wrap boundary (t = 3.999s)
+    obs.update(3.999);
+    const m = obs.dynamicTriangles[0].motion;
+    expect(m?.angularVel[1]).toBeCloseTo(expectedOmega, 2);
   });
 });

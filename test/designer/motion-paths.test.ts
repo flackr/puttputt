@@ -1,3 +1,4 @@
+import * as THREE from 'three';
 import { compileHole } from '../../src/course/compiler.ts';
 import type {
   CourseDefinition,
@@ -6,6 +7,7 @@ import type {
 } from '../../src/course/schema.ts';
 import { createNewCustomCourse } from '../../src/course/storage.ts';
 import { CourseDesignerEngine } from '../../src/designer/editor-state.ts';
+import { DesignerGizmos } from '../../src/designer/gizmos.ts';
 import {
   computeMotionCycleDuration,
   evalMotionEasing,
@@ -51,19 +53,17 @@ describe('Deterministic Motion Path Solver', () => {
   });
 
   test('evaluates duration, delay, alternate ping-pong, loop wrap, and phaseSec accurately', () => {
+    const basePose: EvaluatedMotionPose = {
+      position: [0, 0, 0],
+      rotation: [0, 0, 0],
+      scale: [1, 1, 1],
+    };
     const pingPong: MotionPath = {
       enabled: true,
       alternate: true,
       phaseSec: 0,
+      startDelaySec: 1,
       keyframes: [
-        {
-          position: [0, 0, 0],
-          rotation: [0, 0, 0],
-          scale: [1, 1, 1],
-          durationSec: 2,
-          delaySec: 1,
-          easing: 'linear',
-        },
         {
           position: [4, 2, 0],
           rotation: [180, 0, 0],
@@ -75,7 +75,7 @@ describe('Deterministic Motion Path Solver', () => {
       ],
     };
 
-    // Forward: delay0(1) + leg0->1(2) + delay1(1) + reverse leg1->0(2) = 6s
+    // Forward: startDelay(1) + leg base->kf0(2) + delay1(1) + reverse leg kf0->base(2) = 6s
     expect(computeMotionCycleDuration(pingPong)).toBeCloseTo(6, 5);
 
     const out: EvaluatedMotionPose = {
@@ -84,49 +84,42 @@ describe('Deterministic Motion Path Solver', () => {
       scale: [1, 1, 1],
     };
     // During initial dwell [0, 1]
-    evaluateMotionPoseAt(pingPong, 0.5, out);
+    evaluateMotionPoseAt(pingPong, 0.5, out, basePose);
     expect(out.position).toEqual([0, 0, 0]);
     expect(out.rotation[0]).toBeCloseTo(0, 4);
     expect(out.scale).toEqual([1, 1, 1]);
 
-    // Halfway from node 0 -> node 1 at t = 2.0s
-    evaluateMotionPoseAt(pingPong, 2.0, out);
+    // Halfway from base -> node 2 at t = 2.0s
+    evaluateMotionPoseAt(pingPong, 2.0, out, basePose);
     expect(out.position[0]).toBeCloseTo(2, 4);
     expect(out.position[1]).toBeCloseTo(1, 4);
     expect(out.rotation[0]).toBeCloseTo(90, 4);
     expect(out.scale[0]).toBeCloseTo(1.5, 4);
     expect(out.scale[2]).toBeCloseTo(0.75, 4);
 
-    // Dwelling at node 1 at t = 3.5s
-    evaluateMotionPoseAt(pingPong, 3.5, out);
+    // Dwelling at node 2 at t = 3.5s
+    evaluateMotionPoseAt(pingPong, 3.5, out, basePose);
     expect(out.position[0]).toBeCloseTo(4, 4);
     expect(out.rotation[0]).toBeCloseTo(180, 4);
 
-    // Halfway reversing node 1 -> node 0 at t = 5.0s
-    evaluateMotionPoseAt(pingPong, 5.0, out);
+    // Halfway reversing node 2 -> base at t = 5.0s
+    evaluateMotionPoseAt(pingPong, 5.0, out, basePose);
     expect(out.position[0]).toBeCloseTo(2, 4);
     expect(out.rotation[0]).toBeCloseTo(90, 4);
 
     // Phase offset shifts elapsed time forward by phaseSec
     const phased: MotionPath = { ...pingPong, phaseSec: 2.0 };
-    evaluateMotionPoseAt(phased, 0, out);
+    evaluateMotionPoseAt(phased, 0, out, basePose);
     expect(out.position[0]).toBeCloseTo(2, 4);
     expect(out.rotation[0]).toBeCloseTo(90, 4);
 
-    // Non-alternating loop wraps back using kf[0].durationSec
-    const loopPath: MotionPath = {
+    // Non-alternating loop animates basePose -> last node, then jumps back to basePose
+    // (enabling continuous 0° -> 360° spinners with a single target keyframe!)
+    const spinnerPath: MotionPath = {
       enabled: true,
       alternate: false,
       phaseSec: 0,
       keyframes: [
-        {
-          position: [0, 0, 0],
-          rotation: [0, 0, 0],
-          scale: [1, 1, 1],
-          durationSec: 1,
-          delaySec: 0,
-          easing: 'linear',
-        },
         {
           position: [2, 0, 0],
           rotation: [360, 0, 0],
@@ -137,14 +130,14 @@ describe('Deterministic Motion Path Solver', () => {
         },
       ],
     };
-    expect(computeMotionCycleDuration(loopPath)).toBeCloseTo(3, 5);
-    evaluateMotionPoseAt(loopPath, 1.0, out);
+    expect(computeMotionCycleDuration(spinnerPath)).toBeCloseTo(2, 5);
+    evaluateMotionPoseAt(spinnerPath, 1.0, out, basePose);
     expect(out.position[0]).toBeCloseTo(1, 4);
     expect(out.rotation[0]).toBeCloseTo(180, 4);
-    // Return leg t in [2, 3]
-    evaluateMotionPoseAt(loopPath, 2.5, out);
-    expect(out.position[0]).toBeCloseTo(1, 4);
-    expect(out.rotation[0]).toBeCloseTo(180, 4);
+    // After 2.0s it jumps cleanly back to basePose and continues forward (t = 2.5s -> 90°, x = 0.5)
+    evaluateMotionPoseAt(spinnerPath, 2.5, out, basePose);
+    expect(out.position[0]).toBeCloseTo(0.5, 4);
+    expect(out.rotation[0]).toBeCloseTo(90, 4);
   });
 });
 
@@ -198,14 +191,6 @@ describe('Compiled Motion Assemblies & Physics Integration', () => {
           alternate: true,
           phaseSec: 0,
           keyframes: [
-            {
-              position: [-1.5, 0, 0],
-              rotation: [0, 0, 0],
-              scale: [1, 1, 1],
-              durationSec: 1.0,
-              delaySec: 0,
-              easing: 'linear',
-            },
             {
               position: [1.5, 0, 0],
               rotation: [0, 0, 0],
@@ -313,7 +298,7 @@ describe('CourseDesignerEngine Motion Path Workflow', () => {
     const groupId = engine.groupSelection()!;
     expect(groupId).toBeTruthy();
 
-    // Add a motion path -> automatically creates 2 nodes and selects Node #2
+    // Add a motion path -> base pose acts as Node #1, creates target Node #2 (keyframes[0]) and selects Node #2 (subIndex: 1)
     expect(engine.addMotionPathToSelected()).toBe(true);
     let snap = engine.getSnapshot();
     expect(snap.selection).toEqual({
@@ -325,7 +310,7 @@ describe('CourseDesignerEngine Motion Path Workflow', () => {
     // While inspecting Node #2 in Edit Mode, preview overrides snap the group to Node #2's pose
     const node2Before = engine
       .getActiveHole()
-      .groups?.find((g) => g.id === groupId)?.motion?.keyframes[1];
+      .groups?.find((g) => g.id === groupId)?.motion?.keyframes[0];
     expect(node2Before).toBeDefined();
     const overridesNode2 = engine.getMotionPreviewOverrides();
     expect(overridesNode2?.get(groupId)?.position).toEqual(node2Before?.position);
@@ -345,18 +330,18 @@ describe('CourseDesignerEngine Motion Path Workflow', () => {
     ).toBe(true);
 
     const grp = engine.getActiveHole().groups!.find((g) => g.id === groupId)!;
-    expect(grp.motion!.keyframes[1].position).toEqual([3.5, 1.4, -1.25]);
-    expect(grp.motion!.keyframes[1].durationSec).toBe(3.5);
-    expect(grp.motion!.keyframes[1].delaySec).toBe(0.75);
-    expect(grp.motion!.keyframes[1].easing).toBe('ease-out');
-    expect(grp.motion!.keyframes[1].rotation[0]).toBe(90);
-    expect(grp.motion!.keyframes[1].rotation[1]).toBe(15);
-    expect(grp.motion!.keyframes[1].scale[0]).toBe(1.5);
+    expect(grp.motion!.keyframes[0].position).toEqual([3.5, 1.4, -1.25]);
+    expect(grp.motion!.keyframes[0].durationSec).toBe(3.5);
+    expect(grp.motion!.keyframes[0].delaySec).toBe(0.75);
+    expect(grp.motion!.keyframes[0].easing).toBe('ease-out');
+    expect(grp.motion!.keyframes[0].rotation[0]).toBe(90);
+    expect(grp.motion!.keyframes[0].rotation[1]).toBe(15);
+    expect(grp.motion!.keyframes[0].scale[0]).toBe(1.5);
 
-    // Add a 3rd keyframe node, update alternate & phaseSec
+    // Add a 3rd node (2nd target keyframe), update alternate & phaseSec
     const idx3 = engine.addMotionKeyframe(groupId, 1);
     expect(idx3).toBe(2);
-    expect(grp.motion!.keyframes.length).toBe(3);
+    expect(grp.motion!.keyframes.length).toBe(2);
 
     expect(
       engine.updateMotionPathSettings(groupId, {
@@ -367,32 +352,67 @@ describe('CourseDesignerEngine Motion Path Workflow', () => {
     expect(grp.motion!.alternate).toBe(false);
     expect(grp.motion!.phaseSec).toBe(1.25);
 
-    // Toggling preview playback clears overrides so live animation runs
-    engine.setMotionPreviewPlaying(true);
-    expect(engine.getMotionPreviewOverrides()).toBeNull();
-
-    // Selecting Node #1 pauses preview and snaps to Node #1
+    // Selecting Node #1 (subIndex: 0) freezes THAT owner at its base pose
     engine.selectMotionKeyframe(groupId, 0);
-    expect(engine.getSnapshot().motionPreviewPlaying).toBe(false);
     expect(engine.getMotionPreviewOverrides()?.get(groupId)?.position).toEqual(
-      grp.motion!.keyframes[0].position
+      grp.position
     );
 
-    // Moving the base group shifts its entire motion path along with it!
+    // Moving Node #1 directly moves the group's OWN base position & members while keeping Node #2+ fixed!
+    const node2PosBeforeNode1Move = [...grp.motion!.keyframes[0].position];
+    const solidABeforeX = engine
+      .getActiveHole()
+      .solids!.find((s) => s.id === solidA.id)!.position[0];
+    const grpBeforeNode1MoveX = grp.position[0];
+    engine.moveSelectedTo([-3.0, grp.position[1], 1.0], true);
+    expect(grp.position[0]).toBeCloseTo(-3.0, 2);
+    expect(grp.position[2]).toBeCloseTo(1.0, 2);
+    expect(
+      engine.getActiveHole().solids!.find((s) => s.id === solidA.id)!.position[0]
+    ).toBeCloseTo(solidABeforeX + (grp.position[0] - grpBeforeNode1MoveX), 2);
+    // Target Node #2 stayed untouched!
+    expect(grp.motion!.keyframes[0].position).toEqual(node2PosBeforeNode1Move);
+
+    // Setting Delay on Node #1 updates startDelaySec
+    expect(engine.updateSelected({ delaySec: 0.5 })).toBe(true);
+    expect(grp.motion!.startDelaySec).toBe(0.5);
+
+    // Selecting back to the base group (no node selected) animates live by default (overrides === null)!
     engine.setSelection({ kind: 'group', id: groupId });
+    expect(engine.getSnapshot().motionPreviewPlaying).toBe(true);
+    expect(engine.getMotionPreviewOverrides()).toBeNull();
+
+    // Pausing shows actual time-0 animation pose (including phaseSec & startDelaySec)
+    engine.setMotionPreviewPlaying(false);
+    const expectedT0: EvaluatedMotionPose = {
+      position: [0, 0, 0],
+      rotation: [0, 0, 0],
+      scale: [1, 1, 1],
+    };
+    evaluateMotionPoseAt(grp.motion!, 0, expectedT0, {
+      position: [...grp.position],
+      rotation: [grp.yawDeg ?? 0, grp.pitchDeg ?? 0, grp.rollDeg ?? 0],
+      scale: [1, 1, 1],
+    });
+    expect(engine.getMotionPreviewOverrides()?.get(groupId)?.position).toEqual(
+      expectedT0.position
+    );
+    engine.setMotionPreviewPlaying(true);
+
+    // Moving the base group via its motion centroid handle shifts base pose AND all target keyframes together!
     const grpBeforeX = grp.position[0];
     const kf0BeforeX = grp.motion!.keyframes[0].position[0];
-    const kf1BeforeX = grp.motion!.keyframes[1].position[0];
-    engine.moveSelectedTo([grpBeforeX + 2, grp.position[1], grp.position[2]], true);
+    const allXs = [grp.position[0], ...grp.motion!.keyframes.map((k) => k.position[0])];
+    const centroidBeforeX = allXs.reduce((s, x) => s + x, 0) / allXs.length;
+    engine.moveSelectedTo(
+      [centroidBeforeX + 2, grp.position[1], grp.position[2]],
+      true
+    );
     const movedGrp = engine.getActiveHole().groups!.find((g) => g.id === groupId)!;
     const actualDx = movedGrp.position[0] - grpBeforeX;
     expect(actualDx).toBeGreaterThan(1.5);
     expect(movedGrp.motion!.keyframes[0].position[0]).toBeCloseTo(
       kf0BeforeX + actualDx,
-      2
-    );
-    expect(movedGrp.motion!.keyframes[1].position[0]).toBeCloseTo(
-      kf1BeforeX + actualDx,
       2
     );
 
@@ -402,26 +422,42 @@ describe('CourseDesignerEngine Motion Path Workflow', () => {
     expect(pasted?.kind).toBe('objects');
     expect(engine.getActiveHole().groups!.length).toBe(2);
     const pastedGrp = engine.getActiveHole().groups![1];
-    expect(pastedGrp.motion?.keyframes.length).toBe(3);
+    expect(pastedGrp.motion?.keyframes.length).toBe(2);
     expect(pastedGrp.motion?.phaseSec).toBe(1.25);
     expect(pastedGrp.motion?.keyframes[0].position[0]).not.toBeCloseTo(
       movedGrp.motion!.keyframes[0].position[0],
       2
     );
 
-    // Removing a node and undoing restores it cleanly
-    expect(engine.removeMotionKeyframe(groupId, 2)).toBe(true);
-    expect(
-      engine.getActiveHole().groups!.find((g) => g.id === groupId)!.motion!
-        .keyframes.length
-    ).toBe(2);
+    // Removing Node #1 promotes Node #2 into the group's base position (and is undoable)!
+    const promotedPos = [...movedGrp.motion!.keyframes[0].position];
+    expect(engine.removeMotionKeyframe(groupId, 0)).toBe(true);
+    const afterPromote = engine
+      .getActiveHole()
+      .groups!.find((g) => g.id === groupId)!;
+    expect(afterPromote.position[0]).toBeCloseTo(promotedPos[0], 2);
+    expect(afterPromote.position[1]).toBeCloseTo(promotedPos[1], 2);
+    expect(afterPromote.position[2]).toBeCloseTo(promotedPos[2], 2);
+    expect(afterPromote.motion!.keyframes.length).toBe(1);
     expect(engine.undo()).toBe(true);
     expect(
       engine.getActiveHole().groups!.find((g) => g.id === groupId)!.motion!
         .keyframes.length
-    ).toBe(3);
+    ).toBe(2);
 
-    // Removing the entire motion path works & is undoable
+    // Removing Node #3 (subIndex 2) and undoing restores it cleanly
+    expect(engine.removeMotionKeyframe(groupId, 2)).toBe(true);
+    expect(
+      engine.getActiveHole().groups!.find((g) => g.id === groupId)!.motion!
+        .keyframes.length
+    ).toBe(1);
+    expect(engine.undo()).toBe(true);
+    expect(
+      engine.getActiveHole().groups!.find((g) => g.id === groupId)!.motion!
+        .keyframes.length
+    ).toBe(2);
+
+    // Removing the entire motion path leaves the object at its Node #1 (base) pose & is undoable
     engine.setSelection({ kind: 'group', id: groupId });
     expect(engine.removeMotionPathFromSelected()).toBe(true);
     expect(
@@ -431,9 +467,161 @@ describe('CourseDesignerEngine Motion Path Workflow', () => {
     expect(
       engine.getActiveHole().groups!.find((g) => g.id === groupId)!.motion
         ?.keyframes.length
-    ).toBe(3);
+    ).toBe(2);
 
     snap = engine.getSnapshot();
     expect(snap.canRedo).toBe(true);
+  });
+
+  test('DesignerGizmos animates group wireframes, polygon vertices, and child handles with the live motion pose', () => {
+    const course = createNewCustomCourse('Animated Gizmo Test', 'Tester');
+    const hole = course.holes[0];
+    hole.polygons.push({
+      id: 'poly-moving',
+      position: [4, 0.2, 0],
+      surface: 'fairway',
+      thickness: 0.2,
+      vertices: [
+        { x: -1, z: -1 },
+        { x: 1, z: -1 },
+        { x: 1, z: 1 },
+        { x: -1, z: 1 },
+      ],
+    });
+    hole.groups = [
+      {
+        id: 'grp-moving',
+        name: 'Moving Platform',
+        position: [4, 0.2, 0],
+        yawDeg: 0,
+        memberIds: ['poly-moving'],
+        motion: {
+          alternate: true,
+          phaseSec: 0,
+          keyframes: [
+            {
+              position: [8, 0.2, 0],
+              rotation: [0, 0, 0],
+              scale: [1, 1, 1],
+              durationSec: 2,
+              delaySec: 0,
+              easing: 'linear',
+            },
+          ],
+        },
+      },
+    ];
+
+    const compiled = compileHole(hole, course.environment);
+    const gizmos = new DesignerGizmos();
+    gizmos.rebuild(
+      hole,
+      { kind: 'group', id: 'grp-moving' },
+      'select',
+      true
+    );
+
+    // At t = 0, object is at Node #1 (x = 4, NOT basePos x = 0)
+    compiled.movingObstacles.update(0);
+    gizmos.syncAnimatedGizmos(compiled.movingObstacles);
+    gizmos.group.updateMatrixWorld(true);
+
+    // Find the group wireframe LineSegments & polygon vertex handles in world space
+    const worldVertexXs = (obj: THREE.Object3D): number[] => {
+      const xs: number[] = [];
+      const v = new THREE.Vector3();
+      obj.traverse((child) => {
+        if (child instanceof THREE.LineSegments && child.renderOrder === 29) {
+          const pos = child.geometry.getAttribute('position');
+          if (!pos) return;
+          for (let i = 0; i < pos.count; i++) {
+            v.fromBufferAttribute(pos, i).applyMatrix4(child.matrixWorld);
+            xs.push(v.x);
+          }
+        }
+      });
+      return xs;
+    };
+
+    const polyVertWorldXs = (): number[] => {
+      const xs: number[] = [];
+      const v = new THREE.Vector3();
+      gizmos.group.traverse((child) => {
+        const sel = (child.userData as { selection?: { kind?: string; id?: string } })
+          ?.selection;
+        if (sel?.kind === 'polygon_vertex' && sel.id === 'poly-moving') {
+          child.getWorldPosition(v);
+          xs.push(v.x);
+        }
+      });
+      return xs;
+    };
+
+    const groupHandleWorldX = (): number => {
+      const v = new THREE.Vector3();
+      let found = NaN;
+      gizmos.group.traverse((child) => {
+        const sel = (child.userData as { selection?: { kind?: string; id?: string }; action?: string })
+          ?.selection;
+        const action = (child.userData as { action?: string })?.action;
+        if (sel?.kind === 'group' && sel.id === 'grp-moving' && action === 'move_xz') {
+          child.getWorldPosition(v);
+          found = v.x;
+        }
+      });
+      return found;
+    };
+
+    // At t = 0: wireframe box & polygon vertices are centered around x = 4 (3..5), never x = 0!
+    const boxXsT0 = worldVertexXs(gizmos.group);
+    expect(boxXsT0.length).toBeGreaterThan(0);
+    expect(Math.min(...boxXsT0)).toBeCloseTo(3, 2);
+    expect(Math.max(...boxXsT0)).toBeCloseTo(5, 2);
+    const vertXsT0 = polyVertWorldXs();
+    expect(vertXsT0.length).toBe(4);
+    expect(Math.min(...vertXsT0)).toBeCloseTo(3, 2);
+    expect(Math.max(...vertXsT0)).toBeCloseTo(5, 2);
+    // Primary group handle stays at centroid (4 + 8) / 2 = 6
+    expect(groupHandleWorldX()).toBeCloseTo(6, 2);
+
+    // At t = 1.0 (halfway from x = 4 to x = 8): wireframe & vertices move to x = 6 (5..7)!
+    compiled.movingObstacles.update(1.0);
+    gizmos.syncAnimatedGizmos(compiled.movingObstacles);
+    gizmos.group.updateMatrixWorld(true);
+    const boxXsT1 = worldVertexXs(gizmos.group);
+    expect(Math.min(...boxXsT1)).toBeCloseTo(5, 2);
+    expect(Math.max(...boxXsT1)).toBeCloseTo(7, 2);
+    const vertXsT1 = polyVertWorldXs();
+    expect(Math.min(...vertXsT1)).toBeCloseTo(5, 2);
+    expect(Math.max(...vertXsT1)).toBeCloseTo(7, 2);
+    // Primary centroid handle remains steady at x = 6
+    expect(groupHandleWorldX()).toBeCloseTo(6, 2);
+
+    // Selecting Node #2 snaps wireframe & vertices to Node #2 (x = 8 -> 7..9)
+    const overrides = new Map([
+      [
+        'grp-moving',
+        {
+          position: [8, 0.2, 0] as [number, number, number],
+          rotation: [0, 0, 0] as [number, number, number],
+          scale: [1, 1, 1] as [number, number, number],
+        },
+      ],
+    ]);
+    compiled.movingObstacles.setPreviewOverrides(overrides);
+    gizmos.rebuild(
+      hole,
+      { kind: 'motion_node', id: 'grp-moving', subIndex: 1 },
+      'select',
+      true
+    );
+    gizmos.syncAnimatedGizmos(compiled.movingObstacles);
+    gizmos.group.updateMatrixWorld(true);
+    const boxXsNode2 = worldVertexXs(gizmos.group);
+    expect(Math.min(...boxXsNode2)).toBeCloseTo(7, 2);
+    expect(Math.max(...boxXsNode2)).toBeCloseTo(9, 2);
+
+    gizmos.dispose();
+    compiled.dispose();
   });
 });

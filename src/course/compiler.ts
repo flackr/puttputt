@@ -2721,11 +2721,13 @@ function buildMotionAssemblies(
     specs.push({
       ownerId: root.id,
       motion: root.motion,
+      basePose: root.basePose,
       localTriangles: localColliderTris,
     });
     visuals.push({
       ownerId: root.id,
       motion: root.motion,
+      basePose: root.basePose,
       visualPivot,
       disposables,
     });

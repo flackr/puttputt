@@ -163,7 +163,8 @@ export interface SharedRoomState {
 ```
 
 ### Why This Mapping Works Cleanly
-- **Scores, turns, rules, committed resting balls, and custom course payloads** live in `ordered` so every peer agrees on exact turn order, hole transitions, disturbed-ball handoffs, and final scores, with automatic broadcaster failover if the host disconnects (`room.onBroadcasterChange`).
+- **Scores, turns, rules, custom course payloads, and hole/match resets** live in `ordered` so every peer agrees on exact turn order, hole transitions, and final scores with zero scorecard blips, with automatic broadcaster failover if the host disconnects (`room.onBroadcasterChange`).
+- **`committedBalls`** uses `eventual` for owner-only lies (Simultaneous mode, Clubhouse, and Turn-Based with `ballCollisions: false`) to avoid unnecessary broadcaster round-trips, and `ordered` for Turn-Based + `ballCollisions: true` (where `disturbedBalls` must stay causally ordered with `activeTurnClientId`) as well as host hole/match tee resets.
 - **Player roster/customization and deterministic `puttEvents`** live in `eventual` (owner-keyed per `clientId`) for direct low-latency P2P propagation without broadcaster round-trips — especially important in Simultaneous + Ball Collisions mode to minimize rollback jumps (`puttEvents` are ordered deterministically by `obstacleTimeSec` and guarded by `matchId` + `holeIndex`).
 - **Avatar poses** stream over `transient` (`maxRetransmits: 0`) at 20 Hz with client-side interpolation—zero head-of-line blocking and minimal bandwidth. Rolling balls are NOT streamed over the network; every peer simulates every putt locally at 240 Hz from a single `PuttEvent`!
 

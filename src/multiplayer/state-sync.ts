@@ -212,8 +212,8 @@ export const DEFAULT_MATCH_STATE: RoomMatchState = {
 /**
  * Headless-testable Lobby shared-state synchronization manager.
  * Enforces Lobby's consistency discipline:
- *  - ordered: config, selected course, match flow, authoritative scores, committed resting balls, shotReplay & hole/match puttEvents resets
- *  - eventual: player roster/customization & low-latency deterministic puttEvents
+ *  - ordered: config, selected course, match flow, authoritative scores, Turn-Based+Collisions committedBalls, shotReplay & hole/match resets
+ *  - eventual: player roster/customization, low-latency deterministic puttEvents & owner-only committedBalls (Simultaneous, Clubhouse, Turn-Based without collisions)
  *  - transient: high-frequency 3D avatar head/putter poses (~20 Hz)
  */
 export class RoomStateSync {
@@ -1288,8 +1288,14 @@ export class RoomStateSync {
   }
 
   /**
-   * Ordered tier: commit a player's resting/sunk ball position & hole score,
-   * optionally updating `activeTurnClientId` in Turn-Based mode.
+   * Commits a player's resting/sunk ball position & hole score, optionally
+   * updating `activeTurnClientId` in Turn-Based mode.
+   *
+   * `scores` and `match` always use `ordered` (avoiding scorecard blips on hole
+   * transitions). `committedBalls` uses `eventual` whenever only the owner writes
+   * their own lie (Simultaneous mode, Clubhouse, or Turn-Based with collisions
+   * off) and `ordered` in Turn-Based + Collisions (where `disturbedBalls` must be
+   * causally ordered with `activeTurnClientId`).
    */
   async commitBallAndScore(params: {
     clientId?: string;
@@ -1355,7 +1361,15 @@ export class RoomStateSync {
       ...(resolvedAlias ? { alias: resolvedAlias } : {}),
     };
 
-    await this.state.ordered.at('committedBalls').at(cid).set(committed);
+    const useEventualBallCommit =
+      !(params.disturbedBalls && params.disturbedBalls.length > 0) &&
+      (params.holeIndex < 0 ||
+        preSnap.config.mode === 'simultaneous' ||
+        !preSnap.config.ballCollisions);
+    const ballTier = useEventualBallCommit
+      ? this.state.eventual
+      : this.state.ordered;
+    await ballTier.at('committedBalls').at(cid).set(committed);
 
     if (params.disturbedBalls && params.disturbedBalls.length > 0) {
       const snap = this.getSnapshot();

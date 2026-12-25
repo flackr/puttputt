@@ -489,7 +489,16 @@ describe('Lobby client, room state sync & 3D spatial voice', () => {
     expect(sync.getPuttEvents()['client-bob']).toBeUndefined();
     unsubTier();
 
-    // Authoritative ordered commit updates committedBalls, scores, disturbedBalls, and advances active turn
+    const ballTiers: Array<string | undefined> = [];
+    const scoreTiers: Array<string | undefined> = [];
+    const unsubBallTier = room.state
+      .at('committedBalls')
+      .on((_node, change) => ballTiers.push(change.consistency));
+    const unsubScoreTier = room.state
+      .at('scores')
+      .on((_node, change) => scoreTiers.push(change.consistency));
+
+    // Turn-Based + Collisions: both committedBalls (including disturbedBalls) and scores stay ordered
     await sync.commitBallAndScore({
       holeIndex: 0,
       position: [0.2, 0.02, -1.5],
@@ -503,6 +512,43 @@ describe('Lobby client, room state sync & 3D spatial voice', () => {
         { clientId: 'client-bob', position: [0.4, 0.02, 1.0], sunk: false },
       ],
     });
+    expect(ballTiers).toEqual(['ordered', 'ordered']);
+    expect(scoreTiers).toEqual(['ordered']);
+
+    // Turn-Based with collisions OFF: committedBalls uses eventual, scores stays ordered
+    await sync.updateConfig({ mode: 'turn_based', ballCollisions: false });
+    ballTiers.length = 0;
+    scoreTiers.length = 0;
+    await sync.commitBallAndScore({
+      holeIndex: 0,
+      position: [0.3, 0.02, -1.0],
+      atRest: true,
+      sunk: false,
+      strokeCount: 3,
+      recordScore: true,
+      nextTurnClientId: 'client-bob',
+    });
+    expect(ballTiers).toEqual(['eventual']);
+    expect(scoreTiers).toEqual(['ordered']);
+
+    // Simultaneous mode (even with collisions ON): owner-only committedBalls uses eventual, scores stays ordered
+    await sync.updateConfig({ mode: 'simultaneous', ballCollisions: true });
+    ballTiers.length = 0;
+    scoreTiers.length = 0;
+    await sync.commitBallAndScore({
+      holeIndex: 0,
+      position: [0.2, 0.02, -1.5],
+      atRest: true,
+      sunk: true,
+      strokeCount: 2,
+      strokeId: emitted.strokeId,
+      recordScore: true,
+    });
+    expect(ballTiers).toEqual(['eventual']);
+    expect(scoreTiers).toEqual(['ordered']);
+
+    unsubBallTier();
+    unsubScoreTier();
 
     const snap = sync.getSnapshot();
     expect(snap.committedBalls['client-alice'].sunk).toBe(true);

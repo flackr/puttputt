@@ -3385,6 +3385,10 @@ async function boot(): Promise<void> {
       loadedMatchReplay = null;
       loadedMatchReplayCourse = null;
       enterClubhouseOverview();
+    } else {
+      // Restore Desktop/Mobile putting drivers (especially touchSwing & motionSwing)
+      // that were disabled when the replay began!
+      syncPuttingDrivers(store.getState().putting.active);
     }
   };
 
@@ -4282,13 +4286,22 @@ async function boot(): Promise<void> {
     const st = store.getState();
     const isMobile = st.platform === 'mobile';
     const isMotion = isMobile && st.settings.mobileSwingMode === 'motion';
-    const useFlatDrivers = puttingActive && !st.inXr && !st.putting.placingBall;
+    const useFlatDrivers =
+      puttingActive &&
+      !st.inXr &&
+      !st.putting.placingBall &&
+      !replayPlayer.isActive();
 
     mouseSwing.setEnabled(useFlatDrivers && !isMobile);
     touchSwing.setEnabled(useFlatDrivers && isMobile, isMotion);
     motionSwing.setEnabled(useFlatDrivers && isMobile && isMotion);
 
-    if (puttingActive && !st.inXr && !st.putting.walkMode) {
+    if (
+      puttingActive &&
+      !st.inXr &&
+      !st.putting.walkMode &&
+      !replayPlayer.isActive()
+    ) {
       cameraRig.enterPuttingMode(isMotion && !st.putting.placingBall);
     }
   };

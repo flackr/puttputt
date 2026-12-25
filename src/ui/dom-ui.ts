@@ -1856,15 +1856,21 @@ export class DomUiController {
     `;
   }
 
+  private getEventElement(target: EventTarget | null): Element | null {
+    if (!target) return null;
+    if (target instanceof Element) return target;
+    return (target as Node).parentElement ?? null;
+  }
+
   private readonly onClick = (e: MouseEvent): void => {
-    const target = e.target as HTMLElement | null;
+    const target = this.getEventElement(e.target);
     if (!target) return;
 
     const state = this.store.getState();
     const handlers = this.store.getHandlers();
 
     // Backdrop click-to-close on live Scorecard modal
-    if (target.dataset.closeScorecard === '1') {
+    if (target.getAttribute('data-close-scorecard') === '1') {
       handlers.toggleScorecard?.();
       return;
     }
@@ -2533,7 +2539,7 @@ export class DomUiController {
   };
 
   private readonly onTouchStart = (e: TouchEvent): void => {
-    const target = e.target as HTMLElement | null;
+    const target = this.getEventElement(e.target);
     const touchPad = target?.closest<HTMLElement>('#touch-putt-pad');
     if (touchPad) {
       e.preventDefault();
@@ -2556,7 +2562,7 @@ export class DomUiController {
   };
 
   private readonly onPointerDown = (e: PointerEvent): void => {
-    const target = e.target as HTMLElement | null;
+    const target = this.getEventElement(e.target);
     const motionArmBtn = target?.closest<HTMLElement>('#motion-arm-btn');
     if (!motionArmBtn) return;
     e.preventDefault();
@@ -2573,7 +2579,7 @@ export class DomUiController {
   };
 
   private readonly onContextOrSelectStart = (e: Event): void => {
-    const target = e.target as HTMLElement | null;
+    const target = this.getEventElement(e.target);
     if (target?.closest('#motion-arm-btn, #touch-putt-pad')) {
       e.preventDefault();
     }

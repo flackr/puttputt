@@ -1660,7 +1660,8 @@ async function boot(): Promise<void> {
             cupPos,
             activeHole.tee.position,
             nextScores,
-            nextCommitted
+            nextCommitted,
+            cid
           )
         : undefined;
 
@@ -1671,7 +1672,9 @@ async function boot(): Promise<void> {
       nextTurnClientId !== cid;
     localShotWentOob = false;
     localBall.oobOffCourse = localOffCourse;
-    if (!localOffCourse && !finished) {
+    if (localOffCourse) {
+      localBall.inPlay = false;
+    } else if (!finished) {
       localBall.inPlay = true;
     }
 

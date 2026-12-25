@@ -844,4 +844,188 @@ describe('Scorecard, Solo round loop & Multiplayer match rules', () => {
       })
     ).toBe(true);
   });
+
+  it('lets every player tee off in order and loops through players tied on the tee (breaking ties by fewer putts)', () => {
+    const order = ['p1', 'p2', 'p3'];
+    const cup: [number, number, number] = [0, 0, -5];
+    const tee: [number, number, number] = [0, 2, 5];
+    const teeBall: [number, number, number] = [
+      tee[0],
+      tee[1] + BALL_RADIUS + 0.001,
+      tee[2],
+    ];
+
+    // 1. Even if p1 bounces BEHIND the tee (farther than tee pad), p2 and p3
+    // still get their opening tee shots in turnOrder before p1 shoots again.
+    const p1BehindTee = {
+      p1: {
+        holeIndex: 0,
+        position: [0, 2, 7] as [number, number, number],
+        atRest: true,
+        sunk: false,
+        strokeCount: 1,
+        lastStrokeId: 'p1-0-1',
+      },
+      p2: {
+        holeIndex: 0,
+        position: teeBall,
+        atRest: true,
+        sunk: false,
+        strokeCount: 0,
+        lastStrokeId: null,
+      },
+      p3: {
+        holeIndex: 0,
+        position: teeBall,
+        atRest: true,
+        sunk: false,
+        strokeCount: 0,
+        lastStrokeId: null,
+      },
+    };
+    expect(
+      pickNextTurnPlayer(order, 0, 3, 5, cup, tee, {}, p1BehindTee, 'p1')
+    ).toBe('p2');
+
+    // 2. If all players go OOB back onto the tee repeatedly, turns loop
+    // cleanly p1 -> p2 -> p3 -> p1 -> p2 -> p3 instead of sticking on p1.
+    const balls = {
+      p1: {
+        holeIndex: 0,
+        position: teeBall,
+        atRest: true,
+        sunk: false,
+        strokeCount: 2,
+        lastStrokeId: 'p1-0-1',
+      },
+      p2: {
+        holeIndex: 0,
+        position: teeBall,
+        atRest: true,
+        sunk: false,
+        strokeCount: 0,
+        lastStrokeId: null,
+      },
+      p3: {
+        holeIndex: 0,
+        position: teeBall,
+        atRest: true,
+        sunk: false,
+        strokeCount: 0,
+        lastStrokeId: null,
+      },
+    };
+    expect(
+      pickNextTurnPlayer(order, 0, 3, 5, cup, tee, {}, balls, 'p1')
+    ).toBe('p2');
+
+    balls.p2 = { ...balls.p2, strokeCount: 2, lastStrokeId: 'p2-0-1' };
+    expect(
+      pickNextTurnPlayer(order, 0, 3, 5, cup, tee, {}, balls, 'p2')
+    ).toBe('p3');
+
+    balls.p3 = { ...balls.p3, strokeCount: 2, lastStrokeId: 'p3-0-1' };
+    expect(
+      pickNextTurnPlayer(order, 0, 3, 5, cup, tee, {}, balls, 'p3')
+    ).toBe('p1');
+
+    // Round 2 of all-OOB on the tee: p1 now has 4 strokes, p2 & p3 have 2 -> p2 goes next!
+    balls.p1 = { ...balls.p1, strokeCount: 4, lastStrokeId: 'p1-0-2' };
+    expect(
+      pickNextTurnPlayer(order, 0, 3, 5, cup, tee, {}, balls, 'p1')
+    ).toBe('p2');
+
+    // p2 now has 4 strokes, p3 has 2 -> p3 goes next!
+    balls.p2 = { ...balls.p2, strokeCount: 4, lastStrokeId: 'p2-0-2' };
+    expect(
+      pickNextTurnPlayer(order, 0, 3, 5, cup, tee, {}, balls, 'p2')
+    ).toBe('p3');
+
+    // p3 now has 4 strokes -> all tied at 4 -> loops back to p1!
+    balls.p3 = { ...balls.p3, strokeCount: 4, lastStrokeId: 'p3-0-2' };
+    expect(
+      pickNextTurnPlayer(order, 0, 3, 5, cup, tee, {}, balls, 'p3')
+    ).toBe('p1');
+
+    // 3. Distance tie-breaker prefers fewer putts even away from the tee:
+    // p1 (3 strokes) and p3 (1 stroke) are equidistant from the cup, while p2 is closer.
+    const sameDistFairway = {
+      p1: {
+        holeIndex: 0,
+        position: [3, 0, -5] as [number, number, number],
+        atRest: true,
+        sunk: false,
+        strokeCount: 3,
+        lastStrokeId: 'p1-0-3',
+      },
+      p2: {
+        holeIndex: 0,
+        position: [0, 0, -4] as [number, number, number],
+        atRest: true,
+        sunk: false,
+        strokeCount: 1,
+        lastStrokeId: 'p2-0-1',
+      },
+      p3: {
+        holeIndex: 0,
+        position: [-3, 0, -5] as [number, number, number],
+        atRest: true,
+        sunk: false,
+        strokeCount: 1,
+        lastStrokeId: 'p3-0-1',
+      },
+    };
+    expect(
+      pickNextTurnPlayer(order, 0, 3, 5, cup, tee, {}, sameDistFairway, 'p2')
+    ).toBe('p3');
+
+    // Once p3 also has 3 strokes (tied in both distance and strokes), rotation after p3 picks p1.
+    sameDistFairway.p3 = { ...sameDistFairway.p3, strokeCount: 3 };
+    expect(
+      pickNextTurnPlayer(order, 0, 3, 5, cup, tee, {}, sameDistFairway, 'p3')
+    ).toBe('p1');
+
+    // 4. When distances differ after everyone has teed off, furthest from cup still goes next.
+    const distinctDist = {
+      ...sameDistFairway,
+      p1: { ...sameDistFairway.p1, position: [4, 0, -5] as [number, number, number] },
+    };
+    expect(
+      pickNextTurnPlayer(order, 0, 3, 5, cup, tee, {}, distinctDist, 'p1')
+    ).toBe('p1');
+
+    // 5. If the active player leaves mid-hole while remaining players are tied on the tee,
+    // reconciliation preserves turn rotation instead of resetting to index 0.
+    const afterP2Leaves = reconcileMatchProgress({
+      mode: 'turn_based',
+      turnOrder: ['p1', 'p2', 'p3'],
+      presentPlayerIds: ['p1', 'p3'],
+      activeTurnClientId: 'p2',
+      holeIndex: 0,
+      par: 3,
+      maxStrokesOverPar: 5,
+      cupPosition: cup,
+      teePosition: tee,
+      scores: {},
+      committedBalls: {
+        p1: {
+          holeIndex: 0,
+          position: teeBall,
+          atRest: true,
+          sunk: false,
+          strokeCount: 2,
+          lastStrokeId: 'p1-0-1',
+        },
+        p3: {
+          holeIndex: 0,
+          position: teeBall,
+          atRest: true,
+          sunk: false,
+          strokeCount: 2,
+          lastStrokeId: 'p3-0-1',
+        },
+      },
+    });
+    expect(afterP2Leaves.nextTurnClientId).toBe('p3');
+  });
 });

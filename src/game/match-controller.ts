@@ -65,10 +65,66 @@ export function isHoleComplete(
   );
 }
 
+const TURN_DISTANCE_TIE_EPS_M = 0.025;
+
+function getPlayerHoleStrokes(
+  clientId: string,
+  holeIndex: number,
+  scores: Readonly<Record<string, PlayerHoleScores>>,
+  committedBalls: Readonly<Record<string, CommittedBallState>>
+): number {
+  const scoreStrokes = scores[clientId]?.strokesByHole?.[holeIndex] ?? 0;
+  const ball = committedBalls[clientId];
+  const ballStrokes =
+    ball && ball.holeIndex === holeIndex ? ball.strokeCount : 0;
+  return Math.max(scoreStrokes, ballStrokes);
+}
+
+function hasPlayerTakenStrokeOnHole(
+  clientId: string,
+  holeIndex: number,
+  scores: Readonly<Record<string, PlayerHoleScores>>,
+  committedBalls: Readonly<Record<string, CommittedBallState>>
+): boolean {
+  if (getPlayerHoleStrokes(clientId, holeIndex, scores, committedBalls) > 0) {
+    return true;
+  }
+  const ball = committedBalls[clientId];
+  return Boolean(
+    ball && ball.holeIndex === holeIndex && ball.lastStrokeId !== null
+  );
+}
+
+function buildRotatedTurnOrder(
+  turnOrder: readonly string[],
+  currentTurnClientId?: string | null
+): string[] {
+  if (turnOrder.length <= 1 || !currentTurnClientId) {
+    return [...turnOrder];
+  }
+  const curIdx = turnOrder.indexOf(currentTurnClientId);
+  if (curIdx < 0) {
+    return [...turnOrder];
+  }
+  const rotated: string[] = [];
+  for (let offset = 1; offset <= turnOrder.length; offset++) {
+    rotated.push(turnOrder[(curIdx + offset) % turnOrder.length]);
+  }
+  return rotated;
+}
+
 /**
- * Classic mini-golf honor order for Turn-Based mode:
- * Picks the unfinished player FURTHEST from the cup. Ties (e.g., all players
- * on the tee at hole start) follow `turnOrder` deterministically.
+ * Turn-Based player selection:
+ * 1. Opening tee-off round: every unfinished player who has not yet taken a
+ *    stroke on this hole putts in `turnOrder` (rotating past `currentTurnClientId`)
+ *    before anyone takes a second stroke — even if an earlier player went OOB
+ *    or ended up farther from the cup than the tee pad.
+ * 2. Once all unfinished players have teed off, classic mini-golf honor order
+ *    picks the unfinished player FURTHEST from the cup.
+ * 3. Distance ties (within ~2.5 cm, e.g., multiple players back on the tee
+ *    after OOB) go to the player with FEWER putts on this hole, and equal-putt
+ *    ties continue looping through `turnOrder` starting after
+ *    `currentTurnClientId`.
  * Returns `null` when every player has finished the hole.
  */
 export function pickNextTurnPlayer(
@@ -79,12 +135,18 @@ export function pickNextTurnPlayer(
   cupPosition: Vec3Tuple,
   teePosition: Vec3Tuple,
   scores: Readonly<Record<string, PlayerHoleScores>>,
-  committedBalls: Readonly<Record<string, CommittedBallState>>
+  committedBalls: Readonly<Record<string, CommittedBallState>>,
+  currentTurnClientId?: string | null
 ): string | null {
-  let bestClientId: string | null = null;
-  let bestDistSq = -1;
+  const rotatedOrder = buildRotatedTurnOrder(turnOrder, currentTurnClientId);
+  const unfinished: Array<{
+    clientId: string;
+    dist: number;
+    strokes: number;
+    hasTakenStroke: boolean;
+  }> = [];
 
-  for (const cid of turnOrder) {
+  for (const cid of rotatedOrder) {
     if (
       isPlayerFinishedOnHole(
         cid,
@@ -104,15 +166,40 @@ export function pickNextTurnPlayer(
     const dx = pos[0] - cupPosition[0];
     const dy = pos[1] - cupPosition[1];
     const dz = pos[2] - cupPosition[2];
-    const distSq = dx * dx + dy * dy + dz * dz;
+    const dist = Math.hypot(dx, dy, dz);
+    const strokes = getPlayerHoleStrokes(cid, holeIndex, scores, committedBalls);
+    const hasTakenStroke = hasPlayerTakenStrokeOnHole(
+      cid,
+      holeIndex,
+      scores,
+      committedBalls
+    );
+    unfinished.push({ clientId: cid, dist, strokes, hasTakenStroke });
+  }
 
-    if (distSq > bestDistSq + 1e-4) {
-      bestDistSq = distSq;
-      bestClientId = cid;
+  if (unfinished.length === 0) return null;
+
+  // Phase 1: Every unfinished player gets their opening tee shot in order.
+  const nextUnteed = unfinished.find((p) => !p.hasTakenStroke);
+  if (nextUnteed) {
+    return nextUnteed.clientId;
+  }
+
+  // Phase 2: Furthest from cup; tie-break by fewest putts, then rotated turnOrder.
+  let maxDist = -1;
+  for (const p of unfinished) {
+    if (p.dist > maxDist) maxDist = p.dist;
+  }
+
+  let best: (typeof unfinished)[number] | null = null;
+  for (const p of unfinished) {
+    if (p.dist < maxDist - TURN_DISTANCE_TIE_EPS_M) continue;
+    if (!best || p.strokes < best.strokes) {
+      best = p;
     }
   }
 
-  return bestClientId;
+  return best?.clientId ?? unfinished[0].clientId;
 }
 
 /**
@@ -297,6 +384,26 @@ export function reconcileMatchProgress(params: {
     );
 
   if (!activePresent || activeFinished) {
+    let rotationAnchor: string | null = activePresent
+      ? params.activeTurnClientId
+      : null;
+    if (!activePresent && params.activeTurnClientId && activeRoster.length > 0) {
+      const oldIdx = params.turnOrder.indexOf(params.activeTurnClientId);
+      if (oldIdx >= 0) {
+        const rosterSet = new Set(activeRoster);
+        for (let offset = 1; offset <= params.turnOrder.length; offset++) {
+          const prevCid =
+            params.turnOrder[
+              (oldIdx - offset + params.turnOrder.length) %
+                params.turnOrder.length
+            ];
+          if (rosterSet.has(prevCid)) {
+            rotationAnchor = prevCid;
+            break;
+          }
+        }
+      }
+    }
     const nextTurnClientId = pickNextTurnPlayer(
       activeRoster,
       params.holeIndex,
@@ -305,7 +412,8 @@ export function reconcileMatchProgress(params: {
       params.cupPosition,
       params.teePosition,
       params.scores,
-      params.committedBalls
+      params.committedBalls,
+      rotationAnchor
     );
     return {
       activeRoster,

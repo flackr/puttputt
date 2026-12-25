@@ -219,6 +219,7 @@ export interface DesignerSnapshot {
   splineProfile: SplineProfileKind;
   splineEntryHole: boolean;
   splineWalkwayHub: boolean;
+  splineLavaRiver: boolean;
   polygonPreset: PolygonPresetId;
   polygonDrawMode: 'draw' | 'preset';
   polygonCurveEdge: boolean;
@@ -289,6 +290,7 @@ export class CourseDesignerEngine {
   private splineProfile: SplineProfileKind = 'flat';
   private splineEntryHole = false;
   private splineWalkwayHub = false;
+  private splineLavaRiver = false;
   private polygonPreset: PolygonPresetId = 'fairway_green';
   private polygonDrawMode: 'draw' | 'preset' = 'draw';
   private polygonCurveEdge = false;
@@ -373,6 +375,7 @@ export class CourseDesignerEngine {
       splineProfile: this.splineProfile,
       splineEntryHole: this.splineEntryHole,
       splineWalkwayHub: this.splineWalkwayHub,
+      splineLavaRiver: this.splineLavaRiver,
       polygonPreset: this.polygonPreset,
       polygonDrawMode: this.polygonDrawMode,
       polygonCurveEdge: this.polygonCurveEdge,
@@ -595,11 +598,13 @@ export class CourseDesignerEngine {
   setSplineProfile(
     profile: SplineProfileKind,
     entryHole = false,
-    walkwayHub = false
+    walkwayHub = false,
+    lavaRiver = false
   ): void {
     this.splineProfile = profile;
     this.splineEntryHole = isPipeSplineProfile(profile) && entryHole;
     this.splineWalkwayHub = profile === 'walkway' && walkwayHub;
+    this.splineLavaRiver = profile === 'river' && lavaRiver;
     this.tool = 'place_spline';
     this.emit(false);
   }
@@ -2228,6 +2233,7 @@ export class CourseDesignerEngine {
 
       const created = createSplineAt(pt, this.splineProfile, {
         entryHole: this.splineEntryHole,
+        lavaRiver: this.splineLavaRiver,
       });
       let snappedOwnerId: string | undefined;
       if (
@@ -2491,8 +2497,10 @@ export class CourseDesignerEngine {
             : this.polygonPreset === 'ice_overlay' ||
                 this.polygonPreset === 'frozen_pond'
               ? 'ice'
-              : this.polygonPreset === 'pond'
-                ? 'water'
+              : this.polygonPreset === 'lava_pond'
+                ? 'lava'
+                : this.polygonPreset === 'pond'
+                  ? 'water'
                 : this.polygonPreset === 'boost_overlay'
                   ? 'boost'
                   : this.polygonPreset === 'island_lawn' ||
@@ -4064,7 +4072,11 @@ export class CourseDesignerEngine {
             if (profile === 'walkway' && !sp.surface) {
               sp.surface = 'wood_bumper';
             } else if (profile === 'river') {
-              if (sp.surface !== 'water' && sp.surface !== 'ice') {
+              if (
+                sp.surface !== 'water' &&
+                sp.surface !== 'ice' &&
+                sp.surface !== 'lava'
+              ) {
                 sp.surface = 'water';
               }
               if (sp.recessionDepth === undefined) sp.recessionDepth = 0.45;
@@ -4217,7 +4229,11 @@ export class CourseDesignerEngine {
             }
             if (recessionDepth !== undefined) {
               const clamped = Math.max(0, Math.min(4.0, recessionDepth));
-              if (clamped <= 0.005 && poly.surface !== 'water') {
+              if (
+                clamped <= 0.005 &&
+                poly.surface !== 'water' &&
+                poly.surface !== 'lava'
+              ) {
                 delete poly.recessionDepth;
               } else {
                 poly.recessionDepth = Number(clamped.toFixed(3));
@@ -4232,12 +4248,13 @@ export class CourseDesignerEngine {
             }
             if (surface !== undefined) {
               poly.surface = surface as typeof poly.surface;
-              if (surface === 'water') {
+              if (surface === 'water' || surface === 'lava') {
                 if (poly.recessionDepth === undefined) {
                   poly.recessionDepth = 0.55;
                 }
                 if (!poly.bankStyle) {
-                  poly.bankStyle = 'terrain';
+                  poly.bankStyle =
+                    surface === 'lava' ? 'rock_wall' : 'terrain';
                 }
                 poly.thickness = Math.max(0.2, poly.recessionDepth);
               } else if (
@@ -4251,7 +4268,11 @@ export class CourseDesignerEngine {
             if (fillMaterial === 'none') {
               delete poly.fillMaterial;
               delete poly.fillElevation;
-            } else if (fillMaterial === 'water' || fillMaterial === 'ice') {
+            } else if (
+              fillMaterial === 'water' ||
+              fillMaterial === 'ice' ||
+              fillMaterial === 'lava'
+            ) {
               poly.fillMaterial = fillMaterial;
               if (typeof poly.fillElevation !== 'number') {
                 poly.fillElevation = Number((poly.position[1] - 0.18).toFixed(3));

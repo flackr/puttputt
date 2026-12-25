@@ -7,6 +7,7 @@ import {
 import type { HoleDefinition } from '../../src/course/schema.ts';
 import { CourseDesignerEngine } from '../../src/designer/editor-state.ts';
 import { PhysicsWorld, type PhysicsEvent } from '../../src/physics/world.ts';
+import { WaterEffectsManager } from '../../src/scene/water-effects.ts';
 
 function makeBaseHole(overrides: Partial<HoleDefinition> = {}): HoleDefinition {
   return {
@@ -1309,5 +1310,268 @@ describe('Ponds, Frozen Ponds, Rivers, Waterfalls & Rock Walls', () => {
     });
     expect(roughInConcave.length).toBe(0);
     compiledCombined.dispose();
+  });
+
+  it('compiles Lava Ponds, Lava Rivers/Lavafalls, and Lava Basin Fills with spitting lava emitters', () => {
+    const hole = makeBaseHole({
+      polygons: [
+        {
+          id: 'island',
+          position: [0, -0.06, 0],
+          surface: 'rough',
+          thickness: 2.6,
+          vertices: [
+            { x: -7, z: 7 },
+            { x: 7, z: 7 },
+            { x: 7, z: -7 },
+            { x: -7, z: -7 },
+          ],
+        },
+        {
+          id: 'upper-mesa',
+          position: [0, 1.8, -5.5],
+          surface: 'rough',
+          thickness: 2.2,
+          vertices: [
+            { x: -3.5, z: 2.0 },
+            { x: 3.5, z: 2.0 },
+            { x: 3.5, z: -2.0 },
+            { x: -3.5, z: -2.0 },
+          ],
+        },
+        {
+          id: 'lava-pond-1',
+          position: [0, -0.1, 0.5],
+          surface: 'lava',
+          recessionDepth: 0.55,
+          bankStyle: 'rock_wall',
+          vertices: [
+            { x: -2.0, z: 1.5 },
+            { x: 2.0, z: 1.5 },
+            { x: 2.0, z: -1.5 },
+            { x: -2.0, z: -1.5 },
+          ],
+        },
+      ],
+      splines: [
+        {
+          id: 'lava-river-1',
+          profile: 'river',
+          surface: 'lava',
+          recessionDepth: 0.45,
+          flowSpeed: 0.9,
+          bankStyle: 'rock_wall',
+          points: [
+            { position: [0, 1.72, -6.2], width: 1.2 },
+            { position: [0, 1.65, -3.7], width: 1.25 },
+            { position: [0, -0.1, -2.5], width: 1.3 },
+            { position: [0, -0.1, -0.9], width: 1.35 },
+          ],
+        },
+      ],
+    });
+
+    const compiled = compileHole(hole);
+    const lavaTris = compiled.staticTriangles.filter(
+      (t) => t.material === 'lava'
+    );
+    expect(lavaTris.length).toBeGreaterThanOrEqual(8);
+
+    // Terrain strictly inside the lava pond footprint is cleanly carved out
+    const roughInsidePond = compiled.staticTriangles.filter((t) => {
+      if (t.material !== 'rough') return false;
+      const cx = (t.a[0] + t.b[0] + t.c[0]) / 3;
+      const cz = (t.a[2] + t.b[2] + t.c[2]) / 3;
+      return Math.abs(cx) < 1.85 && cz > -0.85 && cz < 1.85;
+    });
+    expect(roughInsidePond.length).toBe(0);
+
+    // Lava pond emitter registered with exact area (~4m x 3m = 12 m^2)
+    expect(compiled.lavaPonds.length).toBe(1);
+    expect(compiled.lavaPonds[0].surfaceY).toBeCloseTo(-0.1, 3);
+    expect(compiled.lavaPonds[0].totalArea).toBeCloseTo(12.0, 1);
+
+    // Lava river flow path, lavafall, and volcanic audio sources tagged with material: 'lava'
+    expect(compiled.riverFlowPaths.length).toBeGreaterThanOrEqual(1);
+    expect(compiled.riverFlowPaths.every((p) => p.material === 'lava')).toBe(
+      true
+    );
+    const maxLavaFlow = Math.max(
+      ...compiled.riverFlowPaths[0].points.map((pt) => pt.flowSpeed)
+    );
+    expect(maxLavaFlow).toBeGreaterThan(0.15);
+    expect(maxLavaFlow).toBeLessThanOrEqual(1.56);
+    expect(compiled.waterfalls.length).toBeGreaterThanOrEqual(1);
+    expect(compiled.waterfalls.every((w) => w.material === 'lava')).toBe(true);
+    expect(
+      compiled.waterAudioSources.some((a) => a.material === 'lava')
+    ).toBe(true);
+
+    // Lava river generates flow-aligned UVs and separate surface:lava_flow mesh for downstream scrolling
+    const lavaFlowMesh = compiled.renderGroup.getObjectByName(
+      'surface:lava_flow'
+    );
+    expect(lavaFlowMesh).toBeDefined();
+    compiled.updateLava(2.5);
+
+    // WaterEffectsManager emits 3D spitting lava globs from both lava ponds and lava rivers
+    const fx = new WaterEffectsManager();
+    fx.setWaterfalls(compiled.waterfalls);
+    fx.setFlowPaths(compiled.riverFlowPaths);
+    fx.setLavaPonds(compiled.lavaPonds);
+    let sawActiveGlobs = false;
+    for (let i = 0; i < 60; i++) {
+      fx.update(0.05);
+      const globMesh = fx.group.getObjectByName('lava-spatter-globs') as
+        | { visible: boolean; count: number }
+        | undefined;
+      if (globMesh && globMesh.visible && globMesh.count > 0) {
+        sawActiveGlobs = true;
+        break;
+      }
+    }
+    expect(sawActiveGlobs).toBe(true);
+    fx.dispose();
+
+    // River-only lava (no lava ponds) also emits globs carrying downstream river flow velocity
+    const riverOnlyFx = new WaterEffectsManager();
+    riverOnlyFx.setFlowPaths(compiled.riverFlowPaths);
+    riverOnlyFx.setLavaPonds([]);
+    let sawRiverGlobs = false;
+    for (let i = 0; i < 60; i++) {
+      riverOnlyFx.update(0.05);
+      const globMesh = riverOnlyFx.group.getObjectByName('lava-spatter-globs') as
+        | { visible: boolean; count: number }
+        | undefined;
+      if (globMesh && globMesh.visible && globMesh.count > 0) {
+        sawRiverGlobs = true;
+        break;
+      }
+    }
+    expect(sawRiverGlobs).toBe(true);
+    riverOnlyFx.dispose();
+    compiled.dispose();
+
+    // Basin fill with fillMaterial: 'lava' also emits lava triangles + lava pond emitter
+    const craterHole = makeBaseHole({
+      polygons: [
+        {
+          id: 'crater',
+          position: [0, 0, 0],
+          surface: 'fairway',
+          thickness: 0.4,
+          subdivisionSpacing: 0.6,
+          fillMaterial: 'lava',
+          fillElevation: -0.25,
+          vertices: [
+            { x: -3, z: 3 },
+            { x: 3, z: 3 },
+            { x: 3, z: -3 },
+            { x: -3, z: -3 },
+          ],
+          elevationNodes: [{ id: 'dip', x: 0, z: 0, deltaY: -0.6, radius: 2.0 }],
+        },
+      ],
+    });
+    const compiledCrater = compileHole(craterHole);
+    expect(
+      compiledCrater.staticTriangles.some((t) => t.material === 'lava')
+    ).toBe(true);
+    expect(compiledCrater.lavaPonds.length).toBe(1);
+    compiledCrater.dispose();
+  });
+
+  it('treats lava as an immediate hazard with lava splash (no skimming even at high speed) and supports designer presets', () => {
+    const hole = makeBaseHole({
+      polygons: [
+        {
+          id: 'island',
+          position: [0, -0.06, 0],
+          surface: 'rough',
+          thickness: 2.6,
+          vertices: [
+            { x: -6, z: 6 },
+            { x: 6, z: 6 },
+            { x: 6, z: -6 },
+            { x: -6, z: -6 },
+          ],
+        },
+        {
+          id: 'fairway-pad',
+          position: [0, 0, 2.8],
+          surface: 'fairway',
+          thickness: 0.25,
+          vertices: [
+            { x: -1.5, z: 1.2 },
+            { x: 1.5, z: 1.2 },
+            { x: 1.5, z: -1.0 },
+            { x: -1.5, z: -1.0 },
+          ],
+        },
+        {
+          id: 'lava-pool',
+          position: [0, -0.04, 0],
+          surface: 'lava',
+          recessionDepth: 0.5,
+          bankStyle: 'none',
+          vertices: [
+            { x: -2.0, z: 1.4 },
+            { x: 2.0, z: 1.4 },
+            { x: 2.0, z: -1.4 },
+            { x: -2.0, z: -1.4 },
+          ],
+        },
+      ],
+    });
+
+    const compiled = compileHole(hole);
+    const events: PhysicsEvent[] = [];
+    const world = new PhysicsWorld({
+      triangles: compiled.staticTriangles,
+      cups: [],
+      oobMinY: -4,
+    });
+    world.onEvent((ev) => events.push(ev));
+    const ball = world.spawnBall('b1', [0, 0, 2.5]);
+    // Strike fast toward lava (> 3.5 m/s would skim across water, but melts in lava!)
+    ball.atRest = false;
+    ball.velocity = [0, 0, -4.5];
+    ball.strokes = 1;
+
+    for (let i = 0; i < 180; i++) {
+      world.step(1 / 60);
+      if (events.some((e) => e.type === 'oob')) break;
+    }
+
+    const lavaSplash = events.find(
+      (e) => e.type === 'water_splash' && e.material === 'lava'
+    );
+    const lavaOob = events.find(
+      (e) => e.type === 'oob' && e.reason === 'lava'
+    );
+    expect(lavaSplash).toBeDefined();
+    expect(lavaOob).toBeDefined();
+    expect(ball.strokes).toBe(2);
+    compiled.dispose();
+
+    // Designer presets create Lava Pond and Lava River cleanly
+    const designer = new CourseDesignerEngine();
+    designer.setPolygonDrawOptions({ mode: 'preset' });
+    designer.setPolygonPreset('lava_pond');
+    const lavaPondId = designer.placePolygonAt([1, 0, 1], true);
+    const placedPond = designer
+      .getActiveHole()
+      .polygons.find((p) => p.id === lavaPondId);
+    expect(placedPond?.surface).toBe('lava');
+    expect(placedPond?.bankStyle).toBe('rock_wall');
+
+    designer.setSplineProfile('river', false, false, true);
+    const lavaRiverId = designer.placeOrExtendSplineAt([-2, 0.5, -2], true);
+    const placedRiver = designer
+      .getActiveHole()
+      .splines.find((s) => s.id === lavaRiverId);
+    expect(placedRiver?.profile).toBe('river');
+    expect(placedRiver?.surface).toBe('lava');
+    expect(placedRiver?.bankStyle).toBe('rock_wall');
   });
 });

@@ -119,7 +119,7 @@ export type PhysicsEvent =
   | {
       type: 'oob';
       ballId: string;
-      reason: 'fall' | 'water' | 'hazard' | 'off_green' | 'manual';
+      reason: 'fall' | 'water' | 'lava' | 'hazard' | 'off_green' | 'manual';
     }
   | { type: 'rest'; ballId: string; position: Vec3Tuple }
   | { type: 'ball_hit'; pair: BallCollisionPairEvent }
@@ -129,6 +129,7 @@ export type PhysicsEvent =
       position: Vec3Tuple;
       intensity: number;
       skimmed: boolean;
+      material?: 'water' | 'lava';
     };
 
 export interface BallSnapshot {
@@ -204,6 +205,7 @@ interface BallStepAcc {
   bounceMaterial: SurfaceMaterialId;
   hitHazard: boolean;
   hitWaterHazard: boolean;
+  hitLavaHazard: boolean;
   hitDynamicObstacle: boolean;
   hitDynamicSideObstacle: boolean;
   touchedWater: boolean;
@@ -230,6 +232,7 @@ function createBallStepAcc(): BallStepAcc {
     bounceMaterial: 'fairway',
     hitHazard: false,
     hitWaterHazard: false,
+    hitLavaHazard: false,
     hitDynamicObstacle: false,
     hitDynamicSideObstacle: false,
     touchedWater: false,
@@ -810,7 +813,7 @@ export class PhysicsWorld {
     for (let i = 0; i < this.dynamicTriangles.length; i++) {
       const tri = this.dynamicTriangles[i];
       if (!tri.motion?.ownerId || !tri.motion.invWorldMatrix) continue;
-      if (tri.normal[1] <= 0.45 || tri.material === 'water') continue;
+      if (tri.normal[1] <= 0.45 || tri.material === 'water' || tri.material === 'lava') continue;
       closestPointOnTriangle(
         bx,
         by,
@@ -1380,6 +1383,7 @@ export class PhysicsWorld {
     acc.bounceMaterial = 'fairway';
     acc.hitHazard = false;
     acc.hitWaterHazard = false;
+    acc.hitLavaHazard = false;
     acc.hitDynamicObstacle = false;
     acc.hitDynamicSideObstacle = false;
     acc.touchedWater = false;
@@ -1486,6 +1490,8 @@ export class PhysicsWorld {
       acc.hitHazard = true;
       if (tri.material === 'water') {
         acc.hitWaterHazard = true;
+      } else if (tri.material === 'lava') {
+        acc.hitLavaHazard = true;
       }
     }
 
@@ -2062,7 +2068,7 @@ export class PhysicsWorld {
 
   private resetBallOob(
     ball: BallState,
-    reason: 'fall' | 'water' | 'hazard' | 'off_green' | 'manual'
+    reason: 'fall' | 'water' | 'lava' | 'hazard' | 'off_green' | 'manual'
   ): void {
     if (ball.lastSafeRidingOwnerId) {
       const safeMotion = this.dynamicMotionById.get(ball.lastSafeRidingOwnerId);
@@ -2322,6 +2328,8 @@ export class PhysicsWorld {
           acc.hitHazard = true;
           if (tri.material === 'water') {
             acc.hitWaterHazard = true;
+          } else if (tri.material === 'lava') {
+            acc.hitLavaHazard = true;
           }
         }
 
@@ -2769,22 +2777,25 @@ export class PhysicsWorld {
       (typeof this.waterLevel === 'number' &&
         ball.position[1] < this.waterLevel + BALL_RADIUS)
     ) {
-      const reason: 'fall' | 'water' | 'hazard' = acc.hitWaterHazard
-        ? 'water'
-        : acc.hitHazard
-          ? 'hazard'
-          : typeof this.waterLevel === 'number' &&
-              ball.position[1] < this.waterLevel + BALL_RADIUS
-            ? 'water'
-            : 'fall';
-      if (reason === 'water' && ball.splashCooldown <= 0) {
+      const reason: 'fall' | 'water' | 'lava' | 'hazard' = acc.hitLavaHazard
+        ? 'lava'
+        : acc.hitWaterHazard
+          ? 'water'
+          : acc.hitHazard
+            ? 'hazard'
+            : typeof this.waterLevel === 'number' &&
+                ball.position[1] < this.waterLevel + BALL_RADIUS
+              ? 'water'
+              : 'fall';
+      if ((reason === 'water' || reason === 'lava') && ball.splashCooldown <= 0) {
         ball.splashCooldown = 0.12;
         this.emit({
           type: 'water_splash',
           ballId: ball.id,
           position: [ball.position[0], ball.position[1], ball.position[2]],
-          intensity: 0.9,
+          intensity: reason === 'lava' ? 1.0 : 0.9,
           skimmed: false,
+          ...(reason === 'lava' ? { material: 'lava' as const } : {}),
         });
       }
       this.resetBallOob(ball, reason);

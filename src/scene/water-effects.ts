@@ -1,8 +1,10 @@
 import * as THREE from 'three';
 import type { Vec3Tuple } from '../core/types.ts';
 import type {
+  CompiledLavaPond,
   CompiledRiverFlowPath,
   CompiledWaterfall,
+  LiquidVisualKind,
 } from '../course/water-builder.ts';
 
 interface WaterParticle {
@@ -29,6 +31,35 @@ interface RippleSlot {
   age: number;
   life: number;
   maxScale: number;
+}
+
+interface LavaGlob {
+  active: boolean;
+  age: number;
+  life: number;
+  surfaceY: number;
+  x: number;
+  y: number;
+  z: number;
+  vx: number;
+  vy: number;
+  vz: number;
+  rx: number;
+  ry: number;
+  vrx: number;
+  vry: number;
+  baseScale: number;
+  hotness: number;
+}
+
+interface LavaPondEmitter {
+  pond: CompiledLavaPond;
+  timer: number;
+}
+
+interface LavaRiverEmitter {
+  pathIndex: number;
+  timer: number;
 }
 
 interface FlowStreakState {
@@ -87,6 +118,7 @@ const MAX_FLOW_STREAKS = 112;
 const STREAK_SEGMENTS = 5;
 const VERTS_PER_STREAK = (STREAK_SEGMENTS + 1) * 2;
 const TRIS_PER_STREAK = STREAK_SEGMENTS * 2;
+const MAX_LAVA_GLOBS = 64;
 
 /**
  * Lightweight VR-budget water splash, waterfall mist, and animated river flow-line manager.
@@ -139,10 +171,40 @@ export class WaterEffectsManager {
     flowSpeed: 1,
     isWaterfall: false,
   };
+  private readonly scratchSampleNext: SampledFlowPoint = {
+    px: 0,
+    py: 0,
+    pz: 0,
+    rx: 1,
+    rz: 0,
+    nx: 0,
+    ny: 1,
+    nz: 0,
+    width: 1,
+    flowSpeed: 1,
+    isWaterfall: false,
+  };
   private flowElapsed = 0;
 
   private waterfalls: CompiledWaterfall[] = [];
   private waterfallEmitAcc = 0;
+
+  // Pooled 3D glowing molten lava globs (1 single InstancedMesh draw call!)
+  private readonly lavaGlobs: LavaGlob[] = [];
+  private readonly lavaGlobGeo: THREE.IcosahedronGeometry;
+  private readonly lavaGlobMat: THREE.MeshBasicMaterial;
+  private readonly lavaGlobMesh: THREE.InstancedMesh;
+  private nextLavaGlobCursor = 0;
+  private lavaPonds: LavaPondEmitter[] = [];
+  private lavaRivers: LavaRiverEmitter[] = [];
+  private lavaFallGlobAcc = 0;
+  private readonly scratchMat4 = new THREE.Matrix4();
+  private readonly scratchPos = new THREE.Vector3();
+  private readonly scratchScale = new THREE.Vector3();
+  private readonly scratchEuler = new THREE.Euler();
+  private readonly scratchQuat = new THREE.Quaternion();
+  private readonly scratchColor = new THREE.Color();
+  private readonly scratchXZ: [number, number] = [0, 0];
 
   constructor() {
     this.group.name = 'water-effects';
@@ -259,17 +321,81 @@ export class WaterEffectsManager {
     this.flowMesh.renderOrder = 2;
     this.flowMesh.name = 'water-flow-lines';
     this.group.add(this.flowMesh);
+
+    // Pooled 3D glowing molten lava droplets (1 single InstancedMesh draw call!)
+    this.lavaGlobGeo = new THREE.IcosahedronGeometry(0.056, 0);
+    this.lavaGlobMat = new THREE.MeshBasicMaterial({
+      color: 0xffffff,
+      toneMapped: false,
+    });
+    this.lavaGlobMesh = new THREE.InstancedMesh(
+      this.lavaGlobGeo,
+      this.lavaGlobMat,
+      MAX_LAVA_GLOBS
+    );
+    this.lavaGlobMesh.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
+    this.lavaGlobMesh.frustumCulled = false;
+    this.lavaGlobMesh.visible = false;
+    this.lavaGlobMesh.count = 0;
+    this.lavaGlobMesh.name = 'lava-spatter-globs';
+    this.scratchColor.setRGB(1, 0.55, 0.08);
+    for (let i = 0; i < MAX_LAVA_GLOBS; i++) {
+      this.lavaGlobs.push({
+        active: false,
+        age: 0,
+        life: 0.8,
+        surfaceY: 0,
+        x: 0,
+        y: -999,
+        z: 0,
+        vx: 0,
+        vy: 0,
+        vz: 0,
+        rx: 0,
+        ry: 0,
+        vrx: 0,
+        vry: 0,
+        baseScale: 1,
+        hotness: 1,
+      });
+      this.lavaGlobMesh.setColorAt(i, this.scratchColor);
+    }
+    if (this.lavaGlobMesh.instanceColor) {
+      this.lavaGlobMesh.instanceColor.setUsage(THREE.DynamicDrawUsage);
+    }
+    this.group.add(this.lavaGlobMesh);
   }
 
   setWaterfalls(waterfalls: readonly CompiledWaterfall[]): void {
     this.waterfalls = [...waterfalls];
     this.waterfallEmitAcc = 0;
+    this.lavaFallGlobAcc = 0;
     this.clearParticles();
+  }
+
+  setLavaPonds(ponds: readonly CompiledLavaPond[]): void {
+    this.lavaPonds = ponds
+      .filter((p) => p.trianglesXZ.length > 0 && p.totalArea > 1e-3)
+      .map((pond, i) => ({
+        pond,
+        // Stagger initial pop timers so lava ponds visibly spit soon after load
+        timer: 0.18 + ((i * 0.31) % 0.55) + Math.random() * 0.25,
+      }));
+    this.clearLavaGlobs();
   }
 
   setFlowPaths(paths: readonly CompiledRiverFlowPath[]): void {
     this.flowPaths = paths.filter((p) => p.points.length >= 2 && p.totalLength > 0.3);
     this.streaks.length = 0;
+    this.lavaRivers = [];
+    for (let i = 0; i < this.flowPaths.length; i++) {
+      if (this.flowPaths[i].material === 'lava') {
+        this.lavaRivers.push({
+          pathIndex: i,
+          timer: 0.22 + ((i * 0.37) % 0.6) + Math.random() * 0.3,
+        });
+      }
+    }
 
     let totalLen = 0;
     for (let i = 0; i < this.flowPaths.length; i++) {
@@ -438,9 +564,11 @@ export class WaterEffectsManager {
         // Smooth pointed taper & alpha envelope along the ribbon
         const profile = Math.sin(u * Math.PI);
         const wfBoost = sample.isWaterfall ? 1.75 : 1.0;
+        const isLavaPath = path.material === 'lava';
         const hw = st.halfWidth * wfBoost * (0.25 + 0.75 * profile);
         const sway =
-          Math.sin(tNow * 1.4 + st.phase + u * 2.4) * 0.025;
+          Math.sin(tNow * (isLavaPath ? 0.5 : 1.4) + st.phase + u * 2.4) *
+          (isLavaPath ? 0.015 : 0.025);
         const lateral = (st.laneU + sway) * sample.width;
         const lift = sample.isWaterfall ? 0.028 : 0.018;
 
@@ -452,7 +580,13 @@ export class WaterEffectsManager {
           Math.max(0, edgeFade) *
           profile *
           st.alphaScale *
-          (sample.isWaterfall ? 0.76 : 0.46);
+          (isLavaPath
+            ? sample.isWaterfall
+              ? 0.72
+              : 0.56
+            : sample.isWaterfall
+              ? 0.76
+              : 0.46);
 
         const vLeft = baseV + k * 2;
         const vRight = vLeft + 1;
@@ -467,22 +601,34 @@ export class WaterEffectsManager {
         posArr[pR + 1] = cy;
         posArr[pR + 2] = cz + sample.rz * hw;
 
+        const cr = isLavaPath ? 1.0 : 0.94;
+        const cg = isLavaPath ? (sample.isWaterfall ? 0.74 : 0.62) : 0.985;
+        const cb = isLavaPath ? (sample.isWaterfall ? 0.14 : 0.06) : 1.0;
+
         const cL = vLeft * 4;
-        colArr[cL] = 0.94;
-        colArr[cL + 1] = 0.985;
-        colArr[cL + 2] = 1.0;
+        colArr[cL] = cr;
+        colArr[cL + 1] = cg;
+        colArr[cL + 2] = cb;
         colArr[cL + 3] = alpha;
 
         const cR = vRight * 4;
-        colArr[cR] = 0.94;
-        colArr[cR + 1] = 0.985;
-        colArr[cR + 2] = 1.0;
+        colArr[cR] = cr;
+        colArr[cR + 1] = cg;
+        colArr[cR + 2] = cb;
         colArr[cR + 3] = alpha;
       }
     }
 
     this.flowPosAttr.needsUpdate = true;
     this.flowColorAttr.needsUpdate = true;
+  }
+
+  clearLavaGlobs(): void {
+    for (let i = 0; i < MAX_LAVA_GLOBS; i++) {
+      this.lavaGlobs[i].active = false;
+    }
+    this.lavaGlobMesh.count = 0;
+    this.lavaGlobMesh.visible = false;
   }
 
   clearParticles(): void {
@@ -495,6 +641,114 @@ export class WaterEffectsManager {
       r.active = false;
       r.mesh.visible = false;
     }
+    this.clearLavaGlobs();
+  }
+
+  private allocLavaGlob(): LavaGlob {
+    for (let tries = 0; tries < MAX_LAVA_GLOBS; tries++) {
+      const idx = (this.nextLavaGlobCursor + tries) % MAX_LAVA_GLOBS;
+      if (!this.lavaGlobs[idx].active) {
+        this.nextLavaGlobCursor = (idx + 1) % MAX_LAVA_GLOBS;
+        return this.lavaGlobs[idx];
+      }
+    }
+    const idx = this.nextLavaGlobCursor;
+    this.nextLavaGlobCursor = (idx + 1) % MAX_LAVA_GLOBS;
+    return this.lavaGlobs[idx];
+  }
+
+  private samplePointInLavaPond(
+    pond: CompiledLavaPond,
+    outXZ: [number, number]
+  ): void {
+    const tris = pond.trianglesXZ;
+    const cum = pond.cumulativeAreas;
+    const target = Math.random() * pond.totalArea;
+    let lo = 0;
+    let hi = cum.length - 1;
+    while (lo < hi) {
+      const mid = (lo + hi) >> 1;
+      if (cum[mid] < target) lo = mid + 1;
+      else hi = mid;
+    }
+    const tri = tris[lo];
+    let r1 = Math.random();
+    let r2 = Math.random();
+    if (r1 + r2 > 1) {
+      r1 = 1 - r1;
+      r2 = 1 - r2;
+    }
+    const r0 = 1 - r1 - r2;
+    outXZ[0] = tri[0] * r0 + tri[2] * r1 + tri[4] * r2;
+    outXZ[1] = tri[1] * r0 + tri[3] * r1 + tri[5] * r2;
+  }
+
+  private spawnLavaSpitBurst(
+    x: number,
+    surfaceY: number,
+    z: number,
+    globCount: number,
+    power = 1.0,
+    baseVx = 0,
+    baseVy = 0,
+    baseVz = 0,
+    dropMargin = 0.03
+  ): void {
+    for (let i = 0; i < globCount; i++) {
+      const g = this.allocLavaGlob();
+      const ang = Math.random() * Math.PI * 2;
+      const radial = (0.18 + Math.random() * 0.68) * power;
+      g.active = true;
+      g.age = 0;
+      g.life = 0.75 + Math.random() * 0.45;
+      g.surfaceY = surfaceY - dropMargin;
+      g.x = x + (Math.random() - 0.5) * 0.08;
+      g.y = surfaceY + 0.03;
+      g.z = z + (Math.random() - 0.5) * 0.08;
+      g.vx = baseVx + Math.cos(ang) * radial;
+      g.vy = baseVy + (2.6 + Math.random() * 1.85) * power;
+      g.vz = baseVz + Math.sin(ang) * radial;
+      g.rx = Math.random() * Math.PI * 2;
+      g.ry = Math.random() * Math.PI * 2;
+      g.vrx = (Math.random() - 0.5) * 9.0;
+      g.vry = (Math.random() - 0.5) * 9.0;
+      g.baseScale = 0.7 + Math.random() * 0.8;
+      g.hotness = 0.75 + Math.random() * 0.25;
+    }
+
+    const sparkCount = Math.max(3, Math.round(globCount * 1.6));
+    for (let i = 0; i < sparkCount; i++) {
+      const p = this.allocParticle();
+      const ang = Math.random() * Math.PI * 2;
+      const radial = (0.2 + Math.random() * 0.7) * power;
+      p.active = true;
+      p.age = 0;
+      p.life = 0.4 + Math.random() * 0.42;
+      p.x = x + (Math.random() - 0.5) * 0.09;
+      p.y = surfaceY + 0.03;
+      p.z = z + (Math.random() - 0.5) * 0.09;
+      p.vx = baseVx + Math.cos(ang) * radial;
+      p.vy = baseVy + (1.1 + Math.random() * 1.55) * power;
+      p.vz = baseVz + Math.sin(ang) * radial;
+      p.gravity = 3.2;
+      p.drag = 1.25;
+      const hot = Math.random();
+      p.r = 1.0;
+      p.g = 0.42 + hot * 0.52;
+      p.b = 0.05 + hot * 0.28;
+    }
+
+    const slot = this.ripples[this.nextRippleCursor];
+    this.nextRippleCursor = (this.nextRippleCursor + 1) % this.ripples.length;
+    slot.active = true;
+    slot.age = 0;
+    slot.life = 0.55;
+    slot.maxScale = 3.6 + power * 1.8;
+    slot.mat.color.setHex(0xffa424);
+    slot.mesh.position.set(x, surfaceY + 0.012, z);
+    slot.mesh.scale.setScalar(1);
+    slot.mat.opacity = 0.78;
+    slot.mesh.visible = true;
   }
 
   private allocParticle(): WaterParticle {
@@ -512,14 +766,26 @@ export class WaterEffectsManager {
 
   /**
    * Fires a stylized splash droplet burst + expanding ripple ring when a ball
-   * skims across or plunges into water.
+   * skims across or plunges into water, or a fiery molten burst when hitting lava.
    */
   spawnBallSplash(
     position: Vec3Tuple,
     intensity: number,
-    skimmed: boolean
+    skimmed: boolean,
+    material: LiquidVisualKind = 'water'
   ): void {
     const power = Math.max(0.2, Math.min(1.2, intensity));
+    if (material === 'lava') {
+      this.spawnLavaSpitBurst(
+        position[0],
+        position[1],
+        position[2],
+        Math.round(6 + power * 4),
+        Math.max(0.85, power * 1.1)
+      );
+      return;
+    }
+
     const count = skimmed
       ? Math.round(10 + power * 10)
       : Math.round(18 + power * 16);
@@ -552,6 +818,7 @@ export class WaterEffectsManager {
     slot.age = 0;
     slot.life = skimmed ? 0.42 : 0.68;
     slot.maxScale = skimmed ? 4.2 + power * 2.2 : 6.0 + power * 3.8;
+    slot.mat.color.setHex(0xe0f7ff);
     slot.mesh.position.set(position[0], position[1] + 0.008, position[2]);
     slot.mesh.scale.setScalar(1);
     slot.mat.opacity = skimmed ? 0.65 : 0.8;
@@ -571,9 +838,17 @@ export class WaterEffectsManager {
         const path = this.flowPaths[st.pathIndex];
         if (!path) continue;
         this.sampleFlowPathInto(path, st.s, sample);
+        const isLavaPath = path.material === 'lava';
+        const speedMul = isLavaPath
+          ? st.isWaterfallDedicated
+            ? 0.34
+            : 0.28
+          : st.isWaterfallDedicated
+            ? 0.92
+            : 0.72;
         const visualSpeed = Math.max(
-          0.45,
-          sample.flowSpeed * (st.isWaterfallDedicated ? 0.92 : 0.72)
+          isLavaPath ? 0.1 : 0.45,
+          sample.flowSpeed * speedMul
         );
         st.s += visualSpeed * safeDt;
         const span = Math.max(0.1, st.maxS - st.minS);
@@ -584,22 +859,34 @@ export class WaterEffectsManager {
       this.rebuildFlowRibbonGeometry();
     }
 
-    // 2. Emit continuous frothy spray & buoyant mist from waterfall bases
+    // 2. Emit continuous frothy spray/mist from waterfalls (or fiery embers/spatter from lavafalls!)
     if (this.waterfalls.length > 0) {
       const emitRatePerWaterfall = 36;
       this.waterfallEmitAcc += safeDt * emitRatePerWaterfall;
+      this.lavaFallGlobAcc += safeDt * 1.4;
       const toEmit = Math.min(8, Math.floor(this.waterfallEmitAcc));
-      if (toEmit > 0) {
-        this.waterfallEmitAcc -= toEmit;
+      const emitLavaGlob = this.lavaFallGlobAcc >= 1;
+      if (emitLavaGlob) this.lavaFallGlobAcc -= Math.floor(this.lavaFallGlobAcc);
+      if (toEmit > 0 || emitLavaGlob) {
+        if (toEmit > 0) this.waterfallEmitAcc -= toEmit;
         for (let w = 0; w < this.waterfalls.length; w++) {
           const wf = this.waterfalls[w];
+          const isLavaWf = wf.material === 'lava';
           const fx = wf.flowDir[0];
           const fz = wf.flowDir[1];
           const rx = -fz;
           const rz = fx;
           const dropBoost = Math.min(1.5, 0.72 + wf.dropHeight * 0.32);
 
-          for (let k = 0; k < toEmit; k++) {
+          if (isLavaWf && emitLavaGlob) {
+            const span = (Math.random() - 0.5) * wf.width * 0.8;
+            const gx = wf.basePos[0] + rx * span + fx * 0.14;
+            const gz = wf.basePos[2] + rz * span + fz * 0.14;
+            this.spawnLavaSpitBurst(gx, wf.basePos[1], gz, 2, 0.85 * dropBoost);
+          }
+
+          const count = isLavaWf ? Math.ceil(toEmit * 0.55) : toEmit;
+          for (let k = 0; k < count; k++) {
             const p = this.allocParticle();
             const span = (Math.random() - 0.5) * wf.width * 0.92;
             const isMist = Math.random() < 0.55;
@@ -616,11 +903,92 @@ export class WaterEffectsManager {
             p.vx = fx * fwd + rx * spread;
             p.vy = (isMist ? 0.65 : 1.15) * dropBoost + Math.random() * 0.7;
             p.vz = fz * fwd + rz * spread;
-            p.gravity = isMist ? 1.35 : 6.0;
+            p.gravity = isMist ? (isLavaWf ? -0.35 : 1.35) : 6.0;
             p.drag = isMist ? 1.7 : 0.6;
-            p.r = isMist ? 0.94 : 0.84;
-            p.g = isMist ? 0.985 : 0.95;
-            p.b = 1.0;
+            if (isLavaWf) {
+              const hot = Math.random();
+              p.r = 1.0;
+              p.g = isMist ? 0.42 + hot * 0.35 : 0.6 + hot * 0.36;
+              p.b = isMist ? 0.06 : 0.08 + hot * 0.24;
+            } else {
+              p.r = isMist ? 0.94 : 0.84;
+              p.g = isMist ? 0.985 : 0.95;
+              p.b = 1.0;
+            }
+          }
+        }
+      }
+    }
+
+    // 2b. Periodically spit occasional bits of glowing molten lava from lava ponds!
+    if (this.lavaPonds.length > 0) {
+      for (let i = 0; i < this.lavaPonds.length; i++) {
+        const em = this.lavaPonds[i];
+        em.timer -= safeDt;
+        if (em.timer <= 0) {
+          this.samplePointInLavaPond(em.pond, this.scratchXZ);
+          const globCount = 2 + Math.floor(Math.random() * 3); // 2..4 molten globs
+          const power = 0.8 + Math.random() * 0.45;
+          this.spawnLavaSpitBurst(
+            this.scratchXZ[0],
+            em.pond.surfaceY,
+            this.scratchXZ[1],
+            globCount,
+            power
+          );
+          const areaFactor = Math.sqrt(Math.max(1, em.pond.totalArea / 4.0));
+          const baseInterval = Math.max(0.55, 1.55 / areaFactor);
+          em.timer = baseInterval * (0.65 + Math.random() * 0.85);
+        }
+      }
+    }
+
+    // 2c. Periodically emit molten lava globs from flowing lava rivers & lavafalls
+    //     inheriting the exact downstream flow velocity at the emission point!
+    if (this.lavaRivers.length > 0) {
+      const sA = this.scratchSample;
+      const sB = this.scratchSampleNext;
+      for (let i = 0; i < this.lavaRivers.length; i++) {
+        const em = this.lavaRivers[i];
+        em.timer -= safeDt;
+        if (em.timer <= 0) {
+          const path = this.flowPaths[em.pathIndex];
+          if (path && path.totalLength > 0.3) {
+            const s = Math.random() * path.totalLength;
+            const eps = Math.min(0.14, path.totalLength * 0.25);
+            const s0 = Math.max(0, Math.min(path.totalLength - eps, s));
+            const s1 = Math.min(path.totalLength, s0 + eps);
+            this.sampleFlowPathInto(path, s0, sA);
+            this.sampleFlowPathInto(path, s1, sB);
+            const tx = sB.px - sA.px;
+            const ty = sB.py - sA.py;
+            const tz = sB.pz - sA.pz;
+            const tLen = Math.hypot(tx, ty, tz) || 1;
+            const flowSpeed = sA.flowSpeed;
+            const flowVx = (tx / tLen) * flowSpeed;
+            const flowVy = (ty / tLen) * flowSpeed;
+            const flowVz = (tz / tLen) * flowSpeed;
+            const lateral = (Math.random() - 0.5) * sA.width * 0.7;
+            const gx = sA.px + sA.rx * lateral;
+            const gz = sA.pz + sA.rz * lateral;
+            const globCount = 1 + Math.floor(Math.random() * 3); // 1..3 globs
+            const power = 0.7 + Math.random() * 0.35;
+            this.spawnLavaSpitBurst(
+              gx,
+              sA.py,
+              gz,
+              globCount,
+              power,
+              flowVx,
+              Math.max(-0.5, flowVy),
+              flowVz,
+              sA.isWaterfall ? 0.9 : 0.25
+            );
+            const lenFactor = Math.sqrt(Math.max(1, path.totalLength / 4.0));
+            const baseInterval = Math.max(0.6, 1.5 / lenFactor);
+            em.timer = baseInterval * (0.65 + Math.random() * 0.85);
+          } else {
+            em.timer = 1.2;
           }
         }
       }
@@ -675,6 +1043,59 @@ export class WaterEffectsManager {
       r.mesh.scale.setScalar(scale);
       r.mat.opacity = 0.72 * (1 - u);
     }
+
+    // 5. Step 3D glowing molten lava globs (single InstancedMesh, zero allocations!)
+    let activeGlobCount = 0;
+    for (let i = 0; i < MAX_LAVA_GLOBS; i++) {
+      const g = this.lavaGlobs[i];
+      if (!g.active) continue;
+      g.age += safeDt;
+      g.vy -= 9.2 * safeDt;
+      g.x += g.vx * safeDt;
+      g.y += g.vy * safeDt;
+      g.z += g.vz * safeDt;
+      g.rx += g.vrx * safeDt;
+      g.ry += g.vry * safeDt;
+      if (g.age >= g.life || (g.vy < 0 && g.y < g.surfaceY)) {
+        g.active = false;
+        continue;
+      }
+      const u = g.age / g.life;
+      const shrink = 1 - u * 0.38;
+      const stretch = 1 + Math.min(0.6, Math.abs(g.vy) * 0.18);
+      const sx = g.baseScale * shrink * (1 / Math.sqrt(stretch));
+      const sy = g.baseScale * shrink * stretch;
+      this.scratchPos.set(g.x, g.y, g.z);
+      this.scratchEuler.set(g.rx, g.ry, 0);
+      this.scratchQuat.setFromEuler(this.scratchEuler);
+      this.scratchScale.set(sx, sy, sx);
+      this.scratchMat4.compose(
+        this.scratchPos,
+        this.scratchQuat,
+        this.scratchScale
+      );
+      this.lavaGlobMesh.setMatrixAt(activeGlobCount, this.scratchMat4);
+      // Cool smoothly from blazing incandescent gold-yellow -> fiery orange-red
+      const heat = Math.max(0, g.hotness * (1 - u * 0.75));
+      this.scratchColor.setRGB(
+        1.0,
+        0.26 + heat * 0.68,
+        0.04 + Math.max(0, heat - 0.45) * 0.65
+      );
+      this.lavaGlobMesh.setColorAt(activeGlobCount, this.scratchColor);
+      activeGlobCount++;
+    }
+    if (activeGlobCount > 0) {
+      this.lavaGlobMesh.count = activeGlobCount;
+      this.lavaGlobMesh.visible = true;
+      this.lavaGlobMesh.instanceMatrix.needsUpdate = true;
+      if (this.lavaGlobMesh.instanceColor) {
+        this.lavaGlobMesh.instanceColor.needsUpdate = true;
+      }
+    } else if (this.lavaGlobMesh.visible) {
+      this.lavaGlobMesh.count = 0;
+      this.lavaGlobMesh.visible = false;
+    }
   }
 
   dispose(): void {
@@ -684,6 +1105,8 @@ export class WaterEffectsManager {
     this.rippleGeo.dispose();
     this.flowGeo.dispose();
     this.flowMat.dispose();
+    this.lavaGlobGeo.dispose();
+    this.lavaGlobMat.dispose();
     for (const r of this.ripples) {
       r.mat.dispose();
     }

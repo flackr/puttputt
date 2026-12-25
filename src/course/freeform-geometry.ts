@@ -4424,7 +4424,7 @@ export function evalElevationForTarget(
  */
 export function applyPolygonBasinFill(
   triangles: readonly PhysicsTriangle[],
-  fillMaterial: 'water' | 'ice',
+  fillMaterial: 'water' | 'ice' | 'lava',
   fillElevation: number
 ): PhysicsTriangle[] {
   const out: PhysicsTriangle[] = [];

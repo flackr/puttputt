@@ -86,6 +86,7 @@ import {
   isPondPolygon,
   resolveRiverPondConnections,
   sampleRiverSplineFrames,
+  type CompiledLavaPond,
   type CompiledRiverFlowPath,
   type CompiledWaterAudioSource,
   type CompiledWaterfall,
@@ -127,6 +128,8 @@ export interface CompiledHole {
   waterfalls: CompiledWaterfall[];
   waterAudioSources: CompiledWaterAudioSource[];
   riverFlowPaths: CompiledRiverFlowPath[];
+  lavaPonds: CompiledLavaPond[];
+  updateLava(elapsedSec: number): void;
   boardMountTransform: {
     position: THREE.Vector3;
     quaternion: THREE.Quaternion;
@@ -581,6 +584,7 @@ interface CachedPostCupLayer {
   waterVisuals: CompiledWaterVisuals;
   /** Pre-built GPU BufferGeometries owned by the cache (disposed on eviction/clear) */
   surfaceGeos: Array<{ matId: SurfaceMaterialId; geo: THREE.BufferGeometry }>;
+  lavaFlowGeo: THREE.BufferGeometry | null;
   solidsGeo: THREE.BufferGeometry | null;
   skirtGeo: THREE.BufferGeometry | null;
   cliffEdgeGeo: THREE.BufferGeometry | null;
@@ -796,7 +800,8 @@ function triListGroundBoxXZ(tris: readonly PhysicsTriangle[]): XZBox | null {
 function buildBufferGeometryFromTriangles(
   triangles: PhysicsTriangle[],
   smoothSlopeShading = false,
-  uvScale = 0
+  uvScale = 0,
+  triplanarUvs = false
 ): THREE.BufferGeometry {
   const positions = new Float32Array(triangles.length * 9);
   const normals = new Float32Array(triangles.length * 9);
@@ -871,8 +876,21 @@ function buildBufferGeometryFromTriangles(
 
       if (uvs) {
         const uvOff = i * 6 + vIdx * 2;
-        uvs[uvOff] = v[0] * effectiveUvScale;
-        uvs[uvOff + 1] = v[2] * effectiveUvScale;
+        if (t.uvs) {
+          uvs[uvOff] = t.uvs[vIdx][0];
+          uvs[uvOff + 1] = t.uvs[vIdx][1];
+        } else if (triplanarUvs && Math.abs(t.normal[1]) < 0.5) {
+          if (Math.abs(t.normal[0]) > Math.abs(t.normal[2])) {
+            uvs[uvOff] = v[2] * effectiveUvScale;
+            uvs[uvOff + 1] = v[1] * effectiveUvScale;
+          } else {
+            uvs[uvOff] = v[0] * effectiveUvScale;
+            uvs[uvOff + 1] = v[1] * effectiveUvScale;
+          }
+        } else {
+          uvs[uvOff] = v[0] * effectiveUvScale;
+          uvs[uvOff + 1] = v[2] * effectiveUvScale;
+        }
       }
 
       const n = normalAccum ? (normalAccum.get(vKey(v)) ?? t.normal) : t.normal;
@@ -2886,6 +2904,7 @@ export function compileHole(
     waterfalls: [],
     audioSources: [],
     flowPaths: [],
+    lavaPonds: [],
   };
   let cutTriangles: PhysicsTriangle[] = [];
   let cutSkirtTriangles: PhysicsTriangle[] = [];
@@ -3911,20 +3930,60 @@ export function compileHole(
     }
   }
 
-  // 4b. Apply per-polygon flat Water Trap / Ice Sheet basin fills AFTER elevation sculpting
-  //     so depressed valleys/bowls cleanly fill with motionless elevated water or mirror-flat ice!
+  // 4b. Apply per-polygon flat Water Trap / Lava Pool / Ice Sheet basin fills AFTER elevation sculpting
+  //     so depressed valleys/bowls cleanly fill with motionless water, glowing lava, or mirror-flat ice!
+  const basinLavaPonds: CompiledLavaPond[] = [];
   for (const poly of hole.polygons) {
     if (
-      (poly.fillMaterial === 'water' || poly.fillMaterial === 'ice') &&
+      (poly.fillMaterial === 'water' ||
+        poly.fillMaterial === 'ice' ||
+        poly.fillMaterial === 'lava') &&
       typeof poly.fillElevation === 'number' &&
       Number.isFinite(poly.fillElevation)
     ) {
       const tris = ownerTriangles.get(poly.id);
       if (tris && tris.length > 0) {
-        ownerTriangles.set(
-          poly.id,
-          applyPolygonBasinFill(tris, poly.fillMaterial, poly.fillElevation)
+        const filled = applyPolygonBasinFill(
+          tris,
+          poly.fillMaterial,
+          poly.fillElevation
         );
+        ownerTriangles.set(poly.id, filled);
+        if (poly.fillMaterial === 'lava') {
+          const lavaTrisXZ: Array<
+            [number, number, number, number, number, number]
+          > = [];
+          const cumAreas: number[] = [];
+          let areaSum = 0;
+          for (const t of filled) {
+            if (t.material !== 'lava') continue;
+            const triArea =
+              Math.abs(
+                (t.b[0] - t.a[0]) * (t.c[2] - t.a[2]) -
+                  (t.c[0] - t.a[0]) * (t.b[2] - t.a[2])
+              ) * 0.5;
+            if (triArea > 1e-4) {
+              areaSum += triArea;
+              lavaTrisXZ.push([
+                t.a[0],
+                t.a[2],
+                t.b[0],
+                t.b[2],
+                t.c[0],
+                t.c[2],
+              ]);
+              cumAreas.push(areaSum);
+            }
+          }
+          if (lavaTrisXZ.length > 0 && areaSum > 1e-3) {
+            basinLavaPonds.push({
+              surfaceY: poly.fillElevation,
+              trianglesXZ: lavaTrisXZ,
+              cumulativeAreas: cumAreas,
+              totalArea: areaSum,
+            });
+          }
+        }
       }
     }
   }
@@ -3949,7 +4008,10 @@ export function compileHole(
       staticTriangles.push(...wt.waterSurfaceTriangles);
       skirtTriangles.push(...wt.waterSkirtTriangles);
       waterRockWallTriangles.push(...wt.waterRockWallTriangles);
-      waterVisuals = wt.waterVisuals;
+      waterVisuals = {
+        ...wt.waterVisuals,
+        lavaPonds: [...wt.waterVisuals.lavaPonds, ...basinLavaPonds],
+      };
     } else {
       const waterRockCurbs: CurbSegment[] = [];
       const pondPerimeters = new Map<string, Array<{ x: number; z: number }>>();
@@ -4039,7 +4101,8 @@ export function compileHole(
           fallbackFloorY,
           surfTris,
           skTris,
-          waterRockCurbs
+          waterRockCurbs,
+          waterVisuals
         );
         waterSurfaceTriangles.push(...surfTris);
         waterSkirtTriangles.push(...skTris);
@@ -4105,11 +4168,22 @@ export function compileHole(
         };
         cache.lastWaterKey = waterTerrainKey;
       }
+      if (basinLavaPonds.length > 0) {
+        waterVisuals = {
+          ...waterVisuals,
+          lavaPonds: [...waterVisuals.lavaPonds, ...basinLavaPonds],
+        };
+      }
     }
-  } else if (cache) {
-    cache.waterTerrain = null;
-    cacheStats.waterChanged = cache.lastWaterKey !== '';
-    cache.lastWaterKey = '';
+  } else {
+    if (basinLavaPonds.length > 0) {
+      waterVisuals.lavaPonds.push(...basinLavaPonds);
+    }
+    if (cache) {
+      cache.waterTerrain = null;
+      cacheStats.waterChanged = cache.lastWaterKey !== '';
+      cache.lastWaterKey = '';
+    }
   }
 
   for (const tris of ownerTriangles.values()) {
@@ -4829,6 +4903,7 @@ export function compileHole(
   };
 
   let surfaceGeos: Array<{ matId: SurfaceMaterialId; geo: THREE.BufferGeometry }>;
+  let lavaFlowGeo: THREE.BufferGeometry | null;
   let solidsGeo: THREE.BufferGeometry | null;
   let skirtGeo: THREE.BufferGeometry | null;
   let cliffEdgeGeo: THREE.BufferGeometry | null;
@@ -4837,6 +4912,7 @@ export function compileHole(
 
   if (cachedPostCupRef) {
     surfaceGeos = cachedPostCupRef.surfaceGeos;
+    lavaFlowGeo = cachedPostCupRef.lavaFlowGeo;
     solidsGeo = cachedPostCupRef.solidsGeo;
     skirtGeo = cachedPostCupRef.skirtGeo;
     cliffEdgeGeo = cachedPostCupRef.cliffEdgeGeo;
@@ -4845,10 +4921,15 @@ export function compileHole(
   } else {
     // Batch static course triangles by surface material (keeps VR draw calls low!)
     const buckets = new Map<SurfaceMaterialId, PhysicsTriangle[]>();
+    const lavaFlowTris: PhysicsTriangle[] = [];
     const customColoredSolidTris: PhysicsTriangle[] = [];
     for (const tri of cutTriangles) {
       if (tri.customColor) {
         customColoredSolidTris.push(tri);
+        continue;
+      }
+      if (tri.material === 'lava' && tri.uvs) {
+        lavaFlowTris.push(tri);
         continue;
       }
       let list = buckets.get(tri.material);
@@ -4862,16 +4943,48 @@ export function compileHole(
     const activeGeoSlots = new Set<string>();
     surfaceGeos = [];
     for (const [matId, tris] of buckets.entries()) {
-      const uvScale = matId === 'fairway' ? 1 : matId === 'boost' ? 2 : 0;
+      const uvScale =
+        matId === 'fairway'
+          ? 1
+          : matId === 'boost'
+            ? 2
+            : matId === 'lava'
+              ? 0.55
+              : 0;
+      const triplanar = matId === 'lava';
       const slot = `surface:${matId}`;
       activeGeoSlots.add(slot);
       const geo = cache
         ? cache.getOrBuildGeo(slot, hashTriArrayExact(tris), () =>
-            buildBufferGeometryFromTriangles(tris, matId === 'fairway', uvScale)
+            buildBufferGeometryFromTriangles(
+              tris,
+              matId === 'fairway',
+              uvScale,
+              triplanar
+            )
           )
-        : buildBufferGeometryFromTriangles(tris, matId === 'fairway', uvScale);
+        : buildBufferGeometryFromTriangles(
+            tris,
+            matId === 'fairway',
+            uvScale,
+            triplanar
+          );
       trackOwnedGeo(geo);
       surfaceGeos.push({ matId, geo });
+    }
+
+    if (lavaFlowTris.length > 0) {
+      activeGeoSlots.add('surface:lava_flow');
+      lavaFlowGeo = cache
+        ? cache.getOrBuildGeo(
+            'surface:lava_flow',
+            hashTriArrayExact(lavaFlowTris),
+            () => buildBufferGeometryFromTriangles(lavaFlowTris, false, 0.55)
+          )
+        : buildBufferGeometryFromTriangles(lavaFlowTris, false, 0.55);
+      trackOwnedGeo(lavaFlowGeo);
+    } else {
+      lavaFlowGeo = null;
     }
 
     if (customColoredSolidTris.length > 0) {
@@ -4976,6 +5089,7 @@ export function compileHole(
         sockets,
         waterVisuals,
         surfaceGeos,
+        lavaFlowGeo,
         solidsGeo,
         skirtGeo,
         cliffEdgeGeo,
@@ -4987,13 +5101,21 @@ export function compileHole(
 
   for (const { matId, geo } of surfaceGeos) {
     const mesh = new THREE.Mesh(geo, materials.surfaces[matId]);
-    mesh.receiveShadow = true;
+    mesh.receiveShadow = matId !== 'lava';
     mesh.castShadow =
       matId === 'wood_bumper' ||
       matId === 'elastic_bumper' ||
       matId === 'stone';
     mesh.name = `surface:${matId}`;
     renderGroup.add(mesh);
+  }
+
+  if (lavaFlowGeo) {
+    const lavaFlowMesh = new THREE.Mesh(lavaFlowGeo, materials.lavaFlow);
+    lavaFlowMesh.receiveShadow = false;
+    lavaFlowMesh.castShadow = false;
+    lavaFlowMesh.name = 'surface:lava_flow';
+    renderGroup.add(lavaFlowMesh);
   }
 
   if (solidsGeo) {
@@ -5182,6 +5304,10 @@ export function compileHole(
     waterfalls: waterVisuals.waterfalls,
     waterAudioSources: waterVisuals.audioSources,
     riverFlowPaths: waterVisuals.flowPaths,
+    lavaPonds: waterVisuals.lavaPonds,
+    updateLava(elapsedSec: number): void {
+      materials.updateLava(elapsedSec);
+    },
     boardMountTransform,
     ...(cache ? { cacheStats } : {}),
     dispose(): void {

@@ -41,7 +41,8 @@ export type SurfaceMaterialId =
   | 'stone'
   | 'boost'
   | 'oob'
-  | 'water';
+  | 'water'
+  | 'lava';
 
 export interface CourseDefinition {
   schemaVersion: 1;
@@ -161,8 +162,8 @@ export interface SplineControlPoint {
   - `entryHole` / `entryHoleRadius`: Cuts a circular floor hole into a green at `points[0]` with a smooth curved elbow dropping into the pipe.
 - **Pedestrian Walkways (`profile: 'walkway'`):**
   - Off-course walkways connecting tee/green areas across cliffs and terrain with `walkwaySupports`, `walkwayRailings`, automatic `walkwayStairs` on steep grades, and `walkwayGroundBorder` (`'none' | 'bumper' | 'rock_wall'`). Automatically connect and trim flush against `walkway_connector` pieces and cultivated `dirt` shapes.
-- **Rivers & Waterfalls (`profile: 'river'`):**
-  - Carves recessed channels (`recessionDepth`) cleanly into surrounding terrain polygons, renders animated flowing water (`flowSpeed`), waterfalls over steep elevation drops (with capped cliff transition rock walls), and configurable `bankStyle` (`'terrain' | 'rock_wall' | 'none'`).
+- **Rivers & Waterfalls / Lavafalls (`profile: 'river'`):**
+  - Carves recessed channels (`recessionDepth`) cleanly into surrounding terrain polygons, renders animated flowing water (`surface: 'water'`), molten lava (`surface: 'lava'`), or frozen ice (`surface: 'ice'`) with configurable `flowSpeed`, waterfalls/lavafalls over steep elevation drops (with capped cliff transition rock walls), and configurable `bankStyle` (`'terrain' | 'rock_wall' | 'none'`).
 
 ### 2.4 Freeform Polygons, Cultivated Paths & Ponds (`PolygonSurface`)
 
@@ -193,8 +194,8 @@ export interface ElevationNode {
 ```
 
 - **Cultivated Terrain & Rock Borders:** Polygons support `surface: 'dirt'` (and `'wood_bumper'`) and `borderStyle: 'bumper' | 'rock_wall'` (global or per-edge via `borderStyleToNext`), acting as connecting plazas/edges for walkway splines and `walkway_connector` hubs.
-- **Ponds & Frozen Lakes:** Polygons with `surface: 'water'` or recessed `surface: 'ice'` (`recessionDepth > 0`) use the same terrain-carving and bank pipeline as rivers (`bankStyle: 'terrain' | 'rock_wall' | 'none'`), ensuring clean watertight joins with surrounding ground.
-- **Whole-Polygon Tilt & Basin Fill:** `tiltXDeg` / `tiltZDeg` tilt an entire polygon plane; `fillMaterial: 'water' | 'ice'` + `fillElevation` flood depressed bowls inside a polygon.
+- **Ponds, Lava Ponds & Frozen Lakes:** Polygons with `surface: 'water'`, `surface: 'lava'`, or recessed `surface: 'ice'` (`recessionDepth > 0`) use the same terrain-carving and bank pipeline as rivers (`bankStyle: 'terrain' | 'rock_wall' | 'none'`), ensuring clean watertight joins with surrounding ground. Lava ponds periodically spit glowing molten lava droplets and act as immediate hazards (`+1` stroke).
+- **Whole-Polygon Tilt & Basin Fill:** `tiltXDeg` / `tiltZDeg` tilt an entire polygon plane; `fillMaterial: 'water' | 'lava' | 'ice'` + `fillElevation` flood depressed bowls inside a polygon.
 
 ### 2.5 Composable Solids (`SolidPrimitive`)
 

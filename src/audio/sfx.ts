@@ -121,12 +121,55 @@ export class SoundEffects {
     });
   }
 
-  playSplash(intensity = 0.85, skimmed = false): void {
+  playSplash(
+    intensity = 0.85,
+    skimmed = false,
+    material: 'water' | 'lava' = 'water'
+  ): void {
     const ctx = this.ensureContext();
     if (!ctx) return;
 
     const now = ctx.currentTime;
     const power = Math.max(0.2, Math.min(1.2, intensity));
+    if (material === 'lava') {
+      // Fiery molten sizzle (highpass hiss) + deep viscous bubble plop
+      const dur = 0.44;
+      const bufferSize = Math.floor(ctx.sampleRate * dur);
+      const buffer = ctx.createBuffer(1, bufferSize, ctx.sampleRate);
+      const data = buffer.getChannelData(0);
+      for (let i = 0; i < bufferSize; i++) {
+        const env = Math.exp(-i / (bufferSize * 0.42));
+        data[i] = (Math.random() * 2 - 1) * env;
+      }
+      const src = ctx.createBufferSource();
+      src.buffer = buffer;
+
+      const hissFilter = ctx.createBiquadFilter();
+      hissFilter.type = 'bandpass';
+      hissFilter.Q.value = 0.7;
+      hissFilter.frequency.setValueAtTime(2800, now);
+      hissFilter.frequency.exponentialRampToValueAtTime(950, now + dur * 0.9);
+
+      const hissGain = ctx.createGain();
+      hissGain.gain.setValueAtTime(0.32 * power * this.volume, now);
+      hissGain.gain.exponentialRampToValueAtTime(0.001, now + dur);
+
+      src.connect(hissFilter).connect(hissGain).connect(ctx.destination);
+      src.start(now);
+
+      const osc = ctx.createOscillator();
+      const oscGain = ctx.createGain();
+      osc.type = 'sine';
+      osc.frequency.setValueAtTime(165, now);
+      osc.frequency.exponentialRampToValueAtTime(58, now + 0.16);
+      oscGain.gain.setValueAtTime(0.26 * power * this.volume, now);
+      oscGain.gain.exponentialRampToValueAtTime(0.001, now + 0.18);
+      osc.connect(oscGain).connect(ctx.destination);
+      osc.start(now);
+      osc.stop(now + 0.19);
+      return;
+    }
+
     const dur = skimmed ? 0.16 : 0.34;
     const bufferSize = Math.floor(ctx.sampleRate * dur);
     const buffer = ctx.createBuffer(1, bufferSize, ctx.sampleRate);

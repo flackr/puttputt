@@ -47,6 +47,7 @@ async function run() {
     const waterFx = new WaterEffectsManager();
     waterFx.setWaterfalls(compiled.waterfalls);
     waterFx.setFlowPaths(compiled.riverFlowPaths);
+    waterFx.setLavaPonds(compiled.lavaPonds);
     sceneRenderer.scene.add(waterFx.group);
 
     // Advance animated obstacles, water shader, flow streaks & waterfall mist to `timeSec`
@@ -56,6 +57,7 @@ async function run() {
       waterFx.update(0.033);
     }
     sceneRenderer.updateWater(timeSec);
+    compiled.updateLava(timeSec);
 
     const defaultView = resolveHoleViewpoint(hole, {
       min: [compiled.bounds.min.x, compiled.bounds.min.y, compiled.bounds.min.z],

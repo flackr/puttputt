@@ -129,4 +129,11 @@ export const SURFACE_PHYSICS: Record<SurfaceMaterialId, SurfacePhysicsProps> = {
     tangentialDamping: 0.5,
     isHazard: false,
   },
+  lava: {
+    rollingFriction: 0.7,
+    staticSlopeThreshold: 0.6,
+    restitution: 0.04,
+    tangentialDamping: 0.6,
+    isHazard: true,
+  },
 };

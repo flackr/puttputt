@@ -271,7 +271,8 @@ export interface UiActionHandlers {
   designerSetSplineProfile(
     profile: SplineProfileKind,
     entryHole?: boolean,
-    walkwayHub?: boolean
+    walkwayHub?: boolean,
+    lavaRiver?: boolean
   ): void;
   designerSetPolygonPreset(preset: PolygonPresetId): void;
   designerSetPolygonDrawOptions(opts: {

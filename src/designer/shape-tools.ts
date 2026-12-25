@@ -42,13 +42,14 @@ export type PolygonPresetId =
   | 'boost_overlay'
   | 'pond'
   | 'frozen_pond'
+  | 'lava_pond'
   | 'island_lawn'
   | 'cliff_mesa';
 
 export function createSplineAt(
   pos: Vec3Tuple,
   profile: SplineProfileKind = 'flat',
-  options: { entryHole?: boolean } = {}
+  options: { entryHole?: boolean; lavaRiver?: boolean } = {}
 ): SplineTrack {
   const id = `sp-${Math.random().toString(36).slice(2, 6)}`;
   const [x, y, z] = pos;
@@ -58,6 +59,7 @@ export function createSplineAt(
   const isCliff = profile === 'cliff_ledge';
   const isWalkway = profile === 'walkway';
   const isRiver = profile === 'river';
+  const isLavaRiver = isRiver && Boolean(options.lavaRiver);
   const isPipeHole = isPipe && Boolean(options.entryHole);
   const defaultFillDeg = isTube ? 360 : isHalfPipe ? 180 : undefined;
   const defaultW = isPipeHole
@@ -75,13 +77,15 @@ export function createSplineAt(
   return {
     id,
     profile,
-    surface: isRiver
-      ? 'water'
-      : isTube
-        ? 'stone'
-        : isWalkway
-          ? 'wood_bumper'
-          : 'fairway',
+    surface: isLavaRiver
+      ? 'lava'
+      : isRiver
+        ? 'water'
+        : isTube
+          ? 'stone'
+          : isWalkway
+            ? 'wood_bumper'
+            : 'fairway',
     bumperMaterial: isCliff || isTube || isRiver ? 'stone' : 'wood_bumper',
     samplesPerSegment: isWalkway ? 10 : 14,
     thickness: isCliff ? 3.6 : 0.35,
@@ -102,7 +106,9 @@ export function createSplineAt(
       ? {
           recessionDepth: 0.45,
           flowSpeed: 1.0,
-          bankStyle: 'terrain' as const,
+          bankStyle: (isLavaRiver ? 'rock_wall' : 'terrain') as
+            | 'rock_wall'
+            | 'terrain',
         }
       : {}),
     ...(isWalkway
@@ -396,14 +402,19 @@ export function createPolygonAt(
     };
   }
 
-  if (preset === 'pond' || preset === 'frozen_pond') {
+  if (
+    preset === 'pond' ||
+    preset === 'frozen_pond' ||
+    preset === 'lava_pond'
+  ) {
     const isFrozen = preset === 'frozen_pond';
+    const isLava = preset === 'lava_pond';
     return {
       id,
       position: [x, Number((y - 0.08).toFixed(3)), z],
-      surface: isFrozen ? 'ice' : 'water',
+      surface: isFrozen ? 'ice' : isLava ? 'lava' : 'water',
       recessionDepth: 0.55,
-      bankStyle: isFrozen ? 'rock_wall' : 'terrain',
+      bankStyle: isFrozen || isLava ? 'rock_wall' : 'terrain',
       thickness: 0.55,
       vertices: [
         { x: -1.45, z: 1.15 },
@@ -505,7 +516,8 @@ export function createDrawnPolygonStart(
     preset === 'ice_overlay' ||
     preset === 'boost_overlay';
   const isDirtPath = preset === 'dirt_path';
-  const isPond = preset === 'pond' || preset === 'frozen_pond';
+  const isPond =
+    preset === 'pond' || preset === 'frozen_pond' || preset === 'lava_pond';
   const surface: SurfaceMaterialId =
     preset === 'dirt_path'
       ? 'dirt'
@@ -513,13 +525,15 @@ export function createDrawnPolygonStart(
         ? 'sand'
         : preset === 'ice_overlay' || preset === 'frozen_pond'
           ? 'ice'
-          : preset === 'pond'
-            ? 'water'
-            : preset === 'boost_overlay'
-              ? 'boost'
-              : preset === 'island_lawn' || preset === 'cliff_mesa'
-                ? 'rough'
-                : 'fairway';
+          : preset === 'lava_pond'
+            ? 'lava'
+            : preset === 'pond'
+              ? 'water'
+              : preset === 'boost_overlay'
+                ? 'boost'
+                : preset === 'island_lawn' || preset === 'cliff_mesa'
+                  ? 'rough'
+                  : 'fairway';
 
   const startY =
     preset === 'island_lawn'
@@ -545,7 +559,7 @@ export function createDrawnPolygonStart(
       ? {
           recessionDepth: 0.55,
           bankStyle:
-            preset === 'frozen_pond'
+            preset === 'frozen_pond' || preset === 'lava_pond'
               ? ('rock_wall' as const)
               : ('terrain' as const),
         }

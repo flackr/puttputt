@@ -18,16 +18,19 @@ export const SURFACE_PALETTE: Record<SurfaceMaterialId, SurfacePaletteEntry> = {
   boost: { color: 0xf59e0b },
   oob: { color: 0x5c6b73 },
   water: { color: 0x2b9cd8 },
+  lava: { color: 0xff5a14 },
 };
 
 export interface MaterialLibrary {
   surfaces: Record<SurfaceMaterialId, THREE.MeshLambertMaterial>;
+  lavaFlow: THREE.MeshLambertMaterial;
   solids: THREE.MeshLambertMaterial;
   skirt: THREE.MeshLambertMaterial;
   cliffEdge: THREE.MeshLambertMaterial;
   cupInner: THREE.MeshLambertMaterial;
   cupRim: THREE.MeshLambertMaterial;
   teeMat: THREE.MeshLambertMaterial;
+  updateLava(elapsedSec: number): void;
   dispose(): void;
 }
 
@@ -132,6 +135,83 @@ function createBoostPadTexture(): THREE.DataTexture {
   return tex;
 }
 
+/**
+ * Generates a tileable 128x128 stylized molten magma DataTexture combining dark
+ * cooled basalt crust islands with glowing orange-red veins and bright incandescent
+ * yellow-gold fissures (mobile-safe LinearFilter without mipmaps).
+ */
+function createLavaTextureData(): { data: Uint8Array; size: number } {
+  const size = 128;
+  const data = new Uint8Array(size * size * 4);
+  const TAU = Math.PI * 2;
+
+  for (let y = 0; y < size; y++) {
+    const v = y / size;
+    for (let x = 0; x < size; x++) {
+      const u = x / size;
+      // Smoothly tileable multi-octave domain-warped magma veins
+      const wx =
+        u +
+        0.09 * Math.sin(TAU * (v * 2 + 0.15)) +
+        0.05 * Math.cos(TAU * (u * 3 - v * 2));
+      const wy =
+        v +
+        0.09 * Math.cos(TAU * (u * 2 + 0.4)) +
+        0.05 * Math.sin(TAU * (v * 3 + u * 2));
+
+      const f1 = Math.sin(TAU * wx * 2) * Math.cos(TAU * wy * 2);
+      const f2 = Math.sin(TAU * (wx * 3 + wy * 2 + 0.25)) * 0.55;
+      const f3 = Math.cos(TAU * (wx * 4 - wy * 3 + 0.6)) * 0.35;
+      const ridge = 1 - Math.min(1, Math.abs(f1 + f2 * 0.65 + f3 * 0.45));
+      const heat = Math.max(0, Math.min(1, Math.pow(ridge, 1.35)));
+
+      let r: number;
+      let g: number;
+      let b: number;
+      if (heat < 0.38) {
+        // Cooled dark volcanic crust -> deep magma crimson
+        const t = heat / 0.38;
+        r = Math.round(98 + (195 - 98) * t);
+        g = Math.round(24 + (44 - 24) * t);
+        b = Math.round(14 + (12 - 14) * t);
+      } else if (heat < 0.78) {
+        // Molten bright orange magma
+        const t = (heat - 0.38) / 0.4;
+        r = Math.round(195 + (255 - 195) * t);
+        g = Math.round(44 + (132 - 44) * t);
+        b = Math.round(12 + (18 - 12) * t);
+      } else {
+        // White-hot yellow-gold magma veins
+        const t = (heat - 0.78) / 0.22;
+        r = 255;
+        g = Math.round(132 + (232 - 132) * t);
+        b = Math.round(18 + (112 - 18) * t);
+      }
+
+      const idx = (y * size + x) * 4;
+      data[idx] = r;
+      data[idx + 1] = g;
+      data[idx + 2] = b;
+      data[idx + 3] = 255;
+    }
+  }
+
+  return { data, size };
+}
+
+function wrapLavaDataTexture(data: Uint8Array, size: number): THREE.DataTexture {
+  const tex = new THREE.DataTexture(data, size, size, THREE.RGBAFormat);
+  tex.wrapS = THREE.RepeatWrapping;
+  tex.wrapT = THREE.RepeatWrapping;
+  tex.generateMipmaps = false;
+  tex.minFilter = THREE.LinearFilter;
+  tex.magFilter = THREE.LinearFilter;
+  tex.colorSpace = THREE.SRGBColorSpace;
+  tex.anisotropy = 1;
+  tex.needsUpdate = true;
+  return tex;
+}
+
 export function createMaterialLibrary(
   terrainColorHex = '#7c624c',
   groundColorHex?: string
@@ -139,26 +219,40 @@ export function createMaterialLibrary(
   const surfaces = {} as Record<SurfaceMaterialId, THREE.MeshLambertMaterial>;
   const turfMap = createTurfGridTexture();
   const boostMap = createBoostPadTexture();
+  const lavaPixels = createLavaTextureData();
+  const lavaMap = wrapLavaDataTexture(lavaPixels.data, lavaPixels.size);
+  const lavaFlowMap = wrapLavaDataTexture(lavaPixels.data, lavaPixels.size);
 
   for (const [key, entry] of Object.entries(SURFACE_PALETTE)) {
     const matId = key as SurfaceMaterialId;
     const isFairway = matId === 'fairway';
     const isBoost = matId === 'boost';
     const isWater = matId === 'water';
+    const isLava = matId === 'lava';
     const baseColor =
       matId === 'rough' && groundColorHex
         ? new THREE.Color(groundColorHex)
-        : isFairway || isBoost
+        : isFairway || isBoost || isLava
           ? 0xffffff
           : entry.color;
     surfaces[matId] = new THREE.MeshLambertMaterial({
       // Fairway combines world-space mowed grid texture + strong slope vertex shading;
-      // boost uses crisp omnidirectional speed-diamond tiles; water traps render glossy translucent.
+      // boost uses crisp omnidirectional speed-diamond tiles; water traps render glossy translucent;
+      // lava uses a self-luminous molten magma crust texture.
       color: baseColor,
       ...(isFairway && turfMap ? { map: turfMap } : {}),
       ...(isBoost && boostMap ? { map: boostMap } : {}),
+      ...(isLava && lavaMap
+        ? {
+            map: lavaMap,
+            emissive: new THREE.Color(0xff5a10),
+            emissiveMap: lavaMap,
+            emissiveIntensity: 0.78,
+            side: THREE.DoubleSide,
+          }
+        : {}),
       ...(isWater ? { transparent: true, opacity: 0.78, side: THREE.DoubleSide } : {}),
-      flatShading: !isFairway,
+      flatShading: !isFairway && !isLava,
       vertexColors: isFairway,
     });
     if (
@@ -167,12 +261,22 @@ export function createMaterialLibrary(
       matId === 'stone'
     ) {
       applyCameraOcclusionFade(surfaces[matId]);
-    } else if (matId !== 'water') {
+    } else if (matId !== 'water' && matId !== 'lava') {
       // Playable ground surfaces (fairway, sand, ice, boost, rough, oob) only fade
       // when an elevated hill/ramp/bridge rises ABOVE the ball and blocks aiming!
       applyCameraOcclusionFade(surfaces[matId], { aboveBallOnly: true });
     }
   }
+
+  const lavaFlow = new THREE.MeshLambertMaterial({
+    color: 0xffffff,
+    map: lavaFlowMap,
+    emissive: new THREE.Color(0xff5a10),
+    emissiveMap: lavaFlowMap,
+    emissiveIntensity: 0.8,
+    side: THREE.DoubleSide,
+    flatShading: false,
+  });
 
   const solids = applyCameraOcclusionFade(
     new THREE.MeshLambertMaterial({
@@ -222,19 +326,35 @@ export function createMaterialLibrary(
 
   return {
     surfaces,
+    lavaFlow,
     solids,
     skirt,
     cliffEdge,
     cupInner,
     cupRim,
     teeMat,
+    updateLava(elapsedSec: number): void {
+      // Gentle slow thermal drift on still lava ponds & craters
+      lavaMap.offset.set(
+        (elapsedSec * 0.024 + Math.sin(elapsedSec * 0.35) * 0.012) % 1,
+        (elapsedSec * 0.017 + Math.cos(elapsedSec * 0.28) * 0.01) % 1
+      );
+      // Steady viscous downstream scroll along flowing lava rivers & lavafalls
+      lavaFlowMap.offset.set(
+        Math.sin(elapsedSec * 0.45) * 0.014,
+        -((elapsedSec * 0.16) % 1)
+      );
+    },
     dispose(): void {
       for (const mat of Object.values(surfaces)) {
         mat.dispose();
       }
+      lavaFlow.dispose();
       solids.dispose();
       turfMap?.dispose();
       boostMap?.dispose();
+      lavaMap?.dispose();
+      lavaFlowMap?.dispose();
       skirt.dispose();
       cliffEdge.dispose();
       cupInner.dispose();

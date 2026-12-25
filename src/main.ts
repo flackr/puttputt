@@ -376,6 +376,7 @@ async function boot(): Promise<void> {
   let designerDragActive = false;
   let designerPhysicsDirty = false;
   let lastMountedEnvKey = '';
+  let lastMountedLavaSig = '';
   let lastDesignerGeometryKey = '';
   let lastDesignerPointerNdc: [number, number] | null = null;
   let designerCtrlHoverActive = false;
@@ -878,10 +879,15 @@ async function boot(): Promise<void> {
     } else if (ev.type === 'sunk') {
       sfx.playCupDrop();
     } else if (ev.type === 'water_splash') {
-      waterEffects.spawnBallSplash(ev.position, ev.intensity, ev.skimmed);
-      sfx.playSplash(ev.intensity, ev.skimmed);
+      waterEffects.spawnBallSplash(
+        ev.position,
+        ev.intensity,
+        ev.skimmed,
+        ev.material ?? 'water'
+      );
+      sfx.playSplash(ev.intensity, ev.skimmed, ev.material ?? 'water');
     } else if (ev.type === 'oob') {
-      if (ev.reason !== 'water') {
+      if (ev.reason !== 'water' && ev.reason !== 'lava') {
         sfx.playRimRattle(0.4);
       }
     } else if (ev.type === 'ball_hit') {
@@ -1801,8 +1807,13 @@ async function boot(): Promise<void> {
         }
         emitLocalPuttEvent('putt', ev.speed, ev.sweetSpot);
       } else if (ev.type === 'water_splash') {
-        waterEffects.spawnBallSplash(ev.position, ev.intensity, ev.skimmed);
-        sfx.playSplash(ev.intensity, ev.skimmed);
+        waterEffects.spawnBallSplash(
+          ev.position,
+          ev.intensity,
+          ev.skimmed,
+          ev.material ?? 'water'
+        );
+        sfx.playSplash(ev.intensity, ev.skimmed, ev.material ?? 'water');
       } else if (ev.type === 'bounce') {
         sfx.playBounce(ev.speed, ev.material);
       } else if (ev.type === 'rim') {
@@ -1836,7 +1847,7 @@ async function boot(): Promise<void> {
         if (ev.reason !== 'manual') {
           localShotWentOob = true;
         }
-        if (ev.reason !== 'water') {
+        if (ev.reason !== 'water' && ev.reason !== 'lava') {
           sfx.playRimRattle(0.4);
         }
         ballVisual.clearTrail();
@@ -1859,7 +1870,11 @@ async function boot(): Promise<void> {
           text:
             ev.reason === 'manual'
               ? 'Ball reset to previous lie (+1 stroke).'
-              : ev.reason === 'off_green'
+              : ev.reason === 'lava'
+                ? isTurnBasedHole
+                  ? 'Ball melted in lava (+1 stroke) — returns to last safe lie on your next turn.'
+                  : 'Ball melted in lava (+1 stroke) — returned to last safe lie.'
+                : ev.reason === 'off_green'
                 ? isTurnBasedHole
                   ? 'Ball stopped off the green (+1 stroke) — returns on your next turn.'
                   : 'Ball stopped off the green (+1 stroke) — reset onto the green.'
@@ -2043,10 +2058,17 @@ async function boot(): Promise<void> {
 
     const waterChanged =
       !activeHole.cacheStats || activeHole.cacheStats.waterChanged;
+    const lavaPondSig = activeHole.lavaPonds
+      .map((p) => `${p.surfaceY.toFixed(3)}:${p.totalArea.toFixed(3)}:${p.trianglesXZ.length}`)
+      .join('|');
     if (waterChanged) {
       waterEffects.setWaterfalls(activeHole.waterfalls);
       waterEffects.setFlowPaths(activeHole.riverFlowPaths);
       soundscape.setWaterSources(activeHole.waterAudioSources);
+    }
+    if (waterChanged || lavaPondSig !== lastMountedLavaSig) {
+      lastMountedLavaSig = lavaPondSig;
+      waterEffects.setLavaPonds(activeHole.lavaPonds);
     }
 
     const envKey = `${course.theme}:${JSON.stringify(course.environment)}`;
@@ -5411,12 +5433,12 @@ async function boot(): Promise<void> {
       designerEngine.setMotionPreviewPlaying(!cur);
     },
 
-    designerSetSplineProfile(profile, entryHole, walkwayHub) {
+    designerSetSplineProfile(profile, entryHole, walkwayHub, lavaRiver) {
       designerEngine.setPlaytesting(false);
       store.updatePutting({ active: false, placingBall: false });
       syncPuttingDrivers(false);
       cameraRig.setDesignerOrbitMode(true);
-      designerEngine.setSplineProfile(profile, entryHole, walkwayHub);
+      designerEngine.setSplineProfile(profile, entryHole, walkwayHub, lavaRiver);
     },
 
     designerSetSculptBrush(deltaY, radius, affectGreen, affectIsland) {
@@ -6764,6 +6786,7 @@ async function boot(): Promise<void> {
     }
 
     sceneRenderer.updateWater(elapsedSec);
+    activeHole.updateLava(elapsedSec);
     waterEffects.update(dt);
     if (!presenting) {
       vrBoard.updateXrPointer(sceneRenderer.renderer);

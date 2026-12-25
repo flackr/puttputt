@@ -472,6 +472,7 @@ export class AmbientSoundscape {
       flowSpeed: s.flowSpeed,
       isWaterfall: s.isWaterfall,
       width: s.width,
+      ...(s.material ? { material: s.material } : {}),
     }));
     this.rebuildWaterSourceNodes();
   }
@@ -515,7 +516,18 @@ export class AmbientSoundscape {
 
       const filter = ctx.createBiquadFilter();
       const gain = ctx.createGain();
-      if (spec.isWaterfall) {
+      const isLava = spec.material === 'lava';
+      if (isLava) {
+        // Deep volcanic molten rumble & viscous bubbling simmer
+        filter.type = 'lowpass';
+        filter.frequency.value = spec.isWaterfall
+          ? Math.min(540, 260 + spec.flowSpeed * 42)
+          : Math.min(340, 150 + spec.flowSpeed * 38);
+        filter.Q.value = 1.1;
+        gain.gain.value = spec.isWaterfall
+          ? Math.min(0.42, 0.18 + spec.flowSpeed * 0.045)
+          : Math.min(0.26, 0.08 + spec.flowSpeed * 0.035);
+      } else if (spec.isWaterfall) {
         filter.type = 'lowpass';
         filter.frequency.value = Math.min(2600, 1250 + spec.flowSpeed * 140);
         filter.Q.value = 0.65;

@@ -2,6 +2,7 @@ import { detAtan2, detCos, detHypot, detSin } from '../core/det-math.ts';
 import type {
   PhysicsTriangle,
   SurfaceMaterialId,
+  Vec2Tuple,
   Vec3Tuple,
 } from '../core/types.ts';
 import type { CurbSegment } from './modular-pieces.ts';
@@ -11,6 +12,8 @@ import {
   type SplineTrack,
 } from './schema.ts';
 
+export type LiquidVisualKind = 'water' | 'lava';
+
 export interface CompiledWaterfall {
   topPos: Vec3Tuple;
   basePos: Vec3Tuple;
@@ -18,6 +21,8 @@ export interface CompiledWaterfall {
   dropHeight: number;
   /** Horizontal unit flow direction away from the cliff face */
   flowDir: [number, number];
+  /** Liquid visual kind (defaults to `'water'`) */
+  material?: LiquidVisualKind;
 }
 
 export interface CompiledWaterAudioSource {
@@ -26,6 +31,8 @@ export interface CompiledWaterAudioSource {
   flowSpeed: number;
   isWaterfall: boolean;
   width: number;
+  /** Liquid audio kind (defaults to `'water'`) */
+  material?: LiquidVisualKind;
 }
 
 export interface RiverFlowPathPoint {
@@ -42,6 +49,19 @@ export interface RiverFlowPathPoint {
 export interface CompiledRiverFlowPath {
   points: RiverFlowPathPoint[];
   totalLength: number;
+  /** Liquid visual kind (defaults to `'water'`) */
+  material?: LiquidVisualKind;
+}
+
+export interface CompiledLavaPond {
+  /** World-space lava surface elevation Y */
+  surfaceY: number;
+  /** Triangulated world-space XZ surface triangles `[ax, az, bx, bz, cx, cz]` for exact interior sampling */
+  trianglesXZ: Array<[number, number, number, number, number, number]>;
+  /** Cumulative triangle areas in m^2 (same length as `trianglesXZ`) */
+  cumulativeAreas: number[];
+  /** Total lava surface area in m^2 */
+  totalArea: number;
 }
 
 export interface CompiledWaterVisuals {
@@ -53,6 +73,8 @@ export interface CompiledWaterVisuals {
   audioSources: CompiledWaterAudioSource[];
   /** Ordered downstream river polylines driving animated translucent flow streaks */
   flowPaths: CompiledRiverFlowPath[];
+  /** Compiled lava ponds / lava pools that periodically spit glowing lava bits */
+  lavaPonds: CompiledLavaPond[];
 }
 
 export type TierGroundSampler = (
@@ -99,6 +121,7 @@ function pushTri(
     walkableBase?: boolean;
     offCourse?: boolean;
     waterFlow?: Vec3Tuple;
+    uvs?: [Vec2Tuple, Vec2Tuple, Vec2Tuple];
   }
 ): void {
   const normal = computeTriNormal(a, b, c);
@@ -129,6 +152,15 @@ function pushTri(
           waterFlow: [opts.waterFlow[0], opts.waterFlow[1], opts.waterFlow[2]],
         }
       : {}),
+    ...(opts?.uvs
+      ? {
+          uvs: [
+            [opts.uvs[0][0], opts.uvs[0][1]],
+            [opts.uvs[1][0], opts.uvs[1][1]],
+            [opts.uvs[2][0], opts.uvs[2][1]],
+          ] as [Vec2Tuple, Vec2Tuple, Vec2Tuple],
+        }
+      : {}),
   });
 }
 
@@ -145,10 +177,23 @@ function pushQuad(
     walkableBase?: boolean;
     offCourse?: boolean;
     waterFlow?: Vec3Tuple;
+    uvs?: [Vec2Tuple, Vec2Tuple, Vec2Tuple, Vec2Tuple];
   }
 ): void {
-  pushTri(out, a, b, c, material, opts);
-  pushTri(out, a, c, d, material, opts);
+  if (opts?.uvs) {
+    const { uvs, ...rest } = opts;
+    const [ua, ub, uc, ud] = uvs;
+    pushTri(out, a, b, c, material, { ...rest, uvs: [ua, ub, uc] });
+    pushTri(out, a, c, d, material, { ...rest, uvs: [ua, uc, ud] });
+  } else if (opts) {
+    const { uvs: _unused, ...rest } = opts;
+    void _unused;
+    pushTri(out, a, b, c, material, rest);
+    pushTri(out, a, c, d, material, rest);
+  } else {
+    pushTri(out, a, b, c, material);
+    pushTri(out, a, c, d, material);
+  }
 }
 
 /**
@@ -334,10 +379,10 @@ export function buildRockWallSegments(
 }
 
 /**
- * Returns true if a polygon represents a recessed Pond (open water or frozen ice pond).
+ * Returns true if a polygon represents a recessed Pond (open water, lava pond, or frozen ice pond).
  */
 export function isPondPolygon(poly: PolygonSurface): boolean {
-  if (poly.surface === 'water') return true;
+  if (poly.surface === 'water' || poly.surface === 'lava') return true;
   if (poly.surface === 'ice' && (poly.recessionDepth ?? 0) > 0.01) return true;
   return false;
 }
@@ -479,7 +524,8 @@ interface RiverSegmentFlow {
 function computeRiverFlowProfile(
   frames: readonly RiverSampleFrame[],
   isIce: boolean,
-  flowMult: number
+  flowMult: number,
+  isLava = false
 ): RiverSegmentFlow[] {
   const segCount = Math.max(0, frames.length - 1);
   const out: RiverSegmentFlow[] = [];
@@ -509,9 +555,13 @@ function computeRiverFlowProfile(
   const globalSign: -1 | 1 = endDiff >= 0 ? 1 : -1;
 
   // Base steady current speed driven by overall elevation head of the river
+  // (molten lava flows ~3x more viscously than water, with a much lower steep-drop terminal speed)
+  const viscosity = isLava ? 0.34 : 1.0;
+  const maxFlowSpeed = isLava ? 1.55 : 5.2;
   const baseRiverSpeed =
     Math.min(1.65, Math.max(0.85, 0.72 + Math.sqrt(totalRelief) * 0.55)) *
-    flowMult;
+    flowMult *
+    viscosity;
 
   const rawSpeeds = new Float64Array(segCount);
 
@@ -545,8 +595,11 @@ function computeRiverFlowProfile(
       flowSign = forwardDrop >= backwardDrop ? 1 : -1;
     }
 
-    const slopeBoost = grade * 2.8 * flowMult;
-    rawSpeeds[i] = Math.min(5.2, Math.max(baseRiverSpeed, baseRiverSpeed + slopeBoost));
+    const slopeBoost = grade * 2.8 * flowMult * viscosity;
+    rawSpeeds[i] = Math.min(
+      maxFlowSpeed,
+      Math.max(baseRiverSpeed, baseRiverSpeed + slopeBoost)
+    );
     out.push({ flowSign, flowSpeed: rawSpeeds[i], grade, isWaterfall });
   }
 
@@ -1387,7 +1440,8 @@ export function carveTerrainForWaterAndSunkenShapes(
     const flowProfile = computeRiverFlowProfile(
       frames,
       isIce,
-      Math.max(0, sp.flowSpeed ?? 1.0)
+      Math.max(0, sp.flowSpeed ?? 1.0),
+      sp.surface === 'lava'
     );
 
     // Strictly interior waterfall vertices (both adjacent segments are waterfalls) keep
@@ -1640,7 +1694,8 @@ export function buildPondGeometry(
   fallbackFloorY: number,
   outSurfaceTriangles: PhysicsTriangle[],
   outSkirtTriangles: PhysicsTriangle[],
-  outRockCurbs: CurbSegment[]
+  outRockCurbs: CurbSegment[],
+  outVisuals?: CompiledWaterVisuals
 ): void {
   const n = worldPerimeterXZ.length;
   if (n < 3) return;
@@ -1649,9 +1704,18 @@ export function buildPondGeometry(
   const depth = Math.max(0.15, poly.recessionDepth ?? 0.55);
   const bedY = waterY - depth;
   const isIce = poly.surface === 'ice';
+  const isLava = poly.surface === 'lava';
+  const surfaceMat: SurfaceMaterialId = isIce
+    ? 'ice'
+    : isLava
+      ? 'lava'
+      : 'water';
   const bankStyle = poly.bankStyle ?? 'terrain';
 
-  // 1. Water or Ice top surface sheet at exact `waterY`
+  // 1. Water, Lava, or Ice top surface sheet at exact `waterY`
+  const lavaTrisXZ: Array<[number, number, number, number, number, number]> = [];
+  const lavaCumAreas: number[] = [];
+  let lavaAreaSum = 0;
   for (const [ia, ib, ic] of baseTriangles) {
     const a = worldPerimeterXZ[ia];
     const b = worldPerimeterXZ[ib];
@@ -1662,9 +1726,26 @@ export function buildPondGeometry(
     const nrm = computeTriNormal(p0, p2, p1);
     const vB = nrm[1] >= 0 ? p2 : p1;
     const vC = nrm[1] >= 0 ? p1 : p2;
-    pushTri(outSurfaceTriangles, p0, vB, vC, isIce ? 'ice' : 'water', {
+    pushTri(outSurfaceTriangles, p0, vB, vC, surfaceMat, {
       smoothSeam: true,
-      ...(isIce ? {} : { waterFlow: [0, 0, 0] }),
+      ...(isIce || isLava ? {} : { waterFlow: [0, 0, 0] }),
+    });
+    if (isLava) {
+      const triArea =
+        Math.abs((b.x - a.x) * (c.z - a.z) - (c.x - a.x) * (b.z - a.z)) * 0.5;
+      if (triArea > 1e-4) {
+        lavaAreaSum += triArea;
+        lavaTrisXZ.push([a.x, a.z, b.x, b.z, c.x, c.z]);
+        lavaCumAreas.push(lavaAreaSum);
+      }
+    }
+  }
+  if (isLava && outVisuals && lavaTrisXZ.length > 0 && lavaAreaSum > 1e-3) {
+    outVisuals.lavaPonds.push({
+      surfaceY: waterY,
+      trianglesXZ: lavaTrisXZ,
+      cumulativeAreas: lavaCumAreas,
+      totalArea: lavaAreaSum,
     });
   }
 
@@ -2163,12 +2244,19 @@ export function buildRiverSplineGeometry(
   const startSkirtIdx = outSkirtTriangles.length;
 
   const isIce = spline.surface === 'ice';
+  const isLava = spline.surface === 'lava';
+  const liquidKind: LiquidVisualKind = isLava ? 'lava' : 'water';
+  const riverSurfaceMat: SurfaceMaterialId = isIce
+    ? 'ice'
+    : isLava
+      ? 'lava'
+      : 'water';
   const depth = Math.max(0.12, spline.recessionDepth ?? 0.45);
   const flowMult = Math.max(0, spline.flowSpeed ?? 1.0);
   const bankStyle = spline.bankStyle ?? 'terrain';
   const rockH = Math.max(0.12, spline.bumperHeight ?? 0.18);
 
-  const flowProfile = computeRiverFlowProfile(frames, isIce, flowMult);
+  const flowProfile = computeRiverFlowProfile(frames, isIce, flowMult, isLava);
 
   // Precompute shared per-frame left/right outer bank positions & terrain heights so
   // every adjacent river segment shares IDENTICAL vertices (100% watertight!).
@@ -2284,12 +2372,14 @@ export function buildRiverSplineGeometry(
         width: activeWaterfall.width,
         dropHeight: drop,
         flowDir: activeWaterfall.flowDir,
+        ...(isLava ? { material: 'lava' as const } : {}),
       });
       outVisuals.audioSources.push({
         position: activeWaterfall.basePos,
         flowSpeed: Math.max(3.5, 2.5 + drop * 1.4),
         isWaterfall: true,
         width: activeWaterfall.width,
+        ...(isLava ? { material: 'lava' as const } : {}),
       });
     }
     activeWaterfall = null;
@@ -2298,6 +2388,37 @@ export function buildRiverSplineGeometry(
   let distSinceAudio = 999;
   const firstSegWasWaterfall = flowProfile[0].isWaterfall;
   const lastSegWasWaterfall = flowProfile[m - 2].isWaterfall;
+
+  // Compute monotonic downstream arc-length `downstreamS` for flow-aligned lava texture UVs
+  const downstreamS = new Float64Array(m);
+  if (isLava) {
+    const forwardVotes = flowProfile.reduce(
+      (acc, fp) => acc + (fp.flowSign > 0 ? 1 : fp.flowSign < 0 ? -1 : 0),
+      0
+    );
+    if (forwardVotes >= 0) {
+      for (let i = 0; i < m - 1; i++) {
+        downstreamS[i + 1] =
+          downstreamS[i] +
+          detHypot(
+            frames[i + 1].pos[0] - frames[i].pos[0],
+            frames[i + 1].pos[1] - frames[i].pos[1],
+            frames[i + 1].pos[2] - frames[i].pos[2]
+          );
+      }
+    } else {
+      for (let i = m - 2; i >= 0; i--) {
+        downstreamS[i] =
+          downstreamS[i + 1] +
+          detHypot(
+            frames[i + 1].pos[0] - frames[i].pos[0],
+            frames[i + 1].pos[1] - frames[i].pos[1],
+            frames[i + 1].pos[2] - frames[i].pos[2]
+          );
+      }
+    }
+  }
+  const LAVA_FLOW_UV_SCALE = 0.55;
 
   for (let i = 0; i < m - 1; i++) {
     const f0 = frames[i];
@@ -2326,18 +2447,30 @@ export function buildRiverSplineGeometry(
         ]
       : [0, 0, 0];
 
-    // 1. Water (or Ice) surface quad
+    // 1. Water, Lava, or Ice surface quad
     const waterStart = outSurfaceTriangles.length;
+    const lavaFlowUvs:
+      | [Vec2Tuple, Vec2Tuple, Vec2Tuple, Vec2Tuple]
+      | undefined =
+      isLava && isFlowing
+        ? [
+            [-f0.width * 0.5 * LAVA_FLOW_UV_SCALE, downstreamS[i] * LAVA_FLOW_UV_SCALE],
+            [f0.width * 0.5 * LAVA_FLOW_UV_SCALE, downstreamS[i] * LAVA_FLOW_UV_SCALE],
+            [f1.width * 0.5 * LAVA_FLOW_UV_SCALE, downstreamS[i + 1] * LAVA_FLOW_UV_SCALE],
+            [-f1.width * 0.5 * LAVA_FLOW_UV_SCALE, downstreamS[i + 1] * LAVA_FLOW_UV_SCALE],
+          ]
+        : undefined;
     pushQuad(
       outSurfaceTriangles,
       s0.lWater,
       s0.rWater,
       s1.rWater,
       s1.lWater,
-      isIce ? 'ice' : 'water',
+      riverSurfaceMat,
       {
         smoothSeam: true,
-        ...(isIce ? {} : { waterFlow }),
+        ...(isIce || isLava ? {} : { waterFlow }),
+        ...(lavaFlowUvs ? { uvs: lavaFlowUvs } : {}),
       }
     );
     if (isFlowing) {
@@ -2389,6 +2522,7 @@ export function buildRiverSplineGeometry(
             flowSpeed: fp.flowSpeed,
             isWaterfall: false,
             width: (f0.width + f1.width) * 0.5,
+            ...(isLava ? { material: 'lava' as const } : {}),
           });
         }
       }
@@ -3635,6 +3769,7 @@ export function buildRiverSplineGeometry(
       outVisuals.flowPaths.push({
         points: flowPts,
         totalLength: cumS,
+        ...(liquidKind === 'lava' ? { material: 'lava' as const } : {}),
       });
     }
   }
@@ -3700,7 +3835,11 @@ export function buildRiverSplineGeometry(
       const waterSurf: PhysicsTriangle[] = [];
       const bankSurf: PhysicsTriangle[] = [];
       for (const t of addedSurf) {
-        if (t.material === 'water' || t.material === 'ice') {
+        if (
+          t.material === 'water' ||
+          t.material === 'ice' ||
+          t.material === 'lava'
+        ) {
           waterSurf.push(t);
         } else {
           bankSurf.push(t);

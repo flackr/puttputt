@@ -79,6 +79,7 @@ const POLYGON_PRESETS: Array<{ id: PolygonPresetId; label: string }> = [
   { id: 'boost_overlay', label: 'Boost (Flush)' },
   { id: 'pond', label: '💧 Pond' },
   { id: 'frozen_pond', label: '🧊 Frozen Pond' },
+  { id: 'lava_pond', label: '🌋 Lava Pond' },
   { id: 'island_lawn', label: 'Island Lawn' },
   { id: 'cliff_mesa', label: 'Cliff Land / Mesa' },
 ];
@@ -229,17 +230,21 @@ function renderSubPalette(state: AppUiState): string {
       const active =
         snap.splineProfile === p.id &&
         !(p.id === 'tube' && snap.splineEntryHole) &&
-        !(p.id === 'walkway' && snap.splineWalkwayHub);
+        !(p.id === 'walkway' && snap.splineWalkwayHub) &&
+        !(p.id === 'river' && snap.splineLavaRiver);
       return `<button class="des-sub-btn ${active ? 'active' : ''}" data-des-spline-profile="${p.id}">${esc(p.label)}</button>`;
     }).join('');
     const pipeHoleActive = snap.splineProfile === 'tube' && snap.splineEntryHole;
     const walkwayHubActive =
       snap.splineProfile === 'walkway' && snap.splineWalkwayHub;
+    const lavaRiverActive =
+      snap.splineProfile === 'river' && snap.splineLavaRiver;
     return `
       <div class="des-sub-section">
         <div class="des-sub-title">3D Paths, Walkways &amp; Rivers</div>
         <div class="des-chip-grid">
           ${profileChips}
+          <button class="des-sub-btn ${lavaRiverActive ? 'active' : ''}" data-des-spline-profile="river" data-des-spline-lava="1">🌋 Lava River</button>
           <button class="des-sub-btn ${walkwayHubActive ? 'active' : ''}" data-des-spline-profile="walkway" data-des-spline-hub="1">🪜 Walkway Hub</button>
           <button class="des-sub-btn ${pipeHoleActive ? 'active' : ''}" data-des-spline-profile="tube" data-des-spline-hole="1">🕳 Pipe Hole</button>
         </div>
@@ -1052,6 +1057,7 @@ function renderSelectionInspectorCard(
           <select class="select-input compact" data-sel-str="surface">
             <option value="fairway" ${(sp.surface ?? 'fairway') === 'fairway' ? 'selected' : ''}>Green Fairway</option>
             <option value="water" ${sp.surface === 'water' ? 'selected' : ''}>Water (River)</option>
+            <option value="lava" ${sp.surface === 'lava' ? 'selected' : ''}>Lava (River)</option>
             <option value="wood_bumper" ${sp.surface === 'wood_bumper' ? 'selected' : ''}>Wood Boardwalk</option>
             <option value="dirt" ${sp.surface === 'dirt' ? 'selected' : ''}>Dirt Path</option>
             <option value="stone" ${sp.surface === 'stone' ? 'selected' : ''}>Stone Path</option>
@@ -1289,19 +1295,21 @@ function renderSelectionInspectorCard(
           <label class="des-inline-field">
             <span>Surface</span>
             <select class="select-input compact" data-sel-str="surface">
-              ${(['fairway', 'dirt', 'wood_bumper', 'water', 'sand', 'ice', 'boost', 'rough'] as const)
+              ${(['fairway', 'dirt', 'wood_bumper', 'water', 'lava', 'sand', 'ice', 'boost', 'rough'] as const)
                 .map(
                   (m) =>
                     `<option value="${m}" ${poly.surface === m ? 'selected' : ''}>${
                       m === 'water'
                         ? 'Water (Pond)'
-                        : m === 'dirt'
-                          ? 'Dirt Path (OOB)'
-                          : m === 'wood_bumper'
-                            ? 'Wood (Fast / OOB)'
-                            : m === 'ice' && (poly.recessionDepth ?? 0) > 0.01
-                              ? 'Ice (Frozen Pond)'
-                              : m
+                        : m === 'lava'
+                          ? 'Lava (Pond)'
+                          : m === 'dirt'
+                            ? 'Dirt Path (OOB)'
+                            : m === 'wood_bumper'
+                              ? 'Wood (Fast / OOB)'
+                              : m === 'ice' && (poly.recessionDepth ?? 0) > 0.01
+                                ? 'Ice (Frozen Pond)'
+                                : m
                     }</option>`
                 )
                 .join('')}
@@ -1343,6 +1351,7 @@ function renderSelectionInspectorCard(
             <select class="select-input compact" data-sel-str="fillMaterial">
               <option value="none" ${!poly.fillMaterial ? 'selected' : ''}>None</option>
               <option value="water" ${poly.fillMaterial === 'water' ? 'selected' : ''}>Water Trap</option>
+              <option value="lava" ${poly.fillMaterial === 'lava' ? 'selected' : ''}>Lava Pool</option>
               <option value="ice" ${poly.fillMaterial === 'ice' ? 'selected' : ''}>Ice Sheet</option>
             </select>
           </label>
@@ -2218,7 +2227,8 @@ export function attachDesignerEvents(
       handlers.designerSetSplineProfile?.(
         splineProfBtn.dataset.desSplineProfile as SplineProfileKind,
         splineProfBtn.dataset.desSplineHole === '1',
-        splineProfBtn.dataset.desSplineHub === '1'
+        splineProfBtn.dataset.desSplineHub === '1',
+        splineProfBtn.dataset.desSplineLava === '1'
       );
       return;
     }

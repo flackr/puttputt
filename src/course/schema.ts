@@ -390,9 +390,9 @@ export interface PolygonSurface {
   bumperMaterial?: SurfaceMaterialId;
   /** Border wall style for walled edges ('bumper' wood rails or 'rock_wall' boulders scaled by wall height) */
   borderStyle?: PolygonBorderStyle;
-  /** For ponds (`surface: 'water'`) or frozen ponds (`surface: 'ice'`): depth in meters cut into terrain below surface */
+  /** For ponds (`surface: 'water'` / `'lava'`) or frozen ponds (`surface: 'ice'`): depth in meters cut into terrain below surface */
   recessionDepth?: number;
-  /** For ponds / frozen ponds: surrounding bank/containment style ('terrain' | 'rock_wall' | 'none') */
+  /** For ponds / frozen ponds / lava ponds: surrounding bank/containment style ('terrain' | 'rock_wall' | 'none') */
   bankStyle?: PondBankStyle;
   subdivisionSpacing?: number;
   /** Optional whole-polygon plane tilt along local X axis (degrees, raises +X side when positive) */
@@ -401,8 +401,8 @@ export interface PolygonSurface {
   tiltZDeg?: number;
   vertices: PolygonVertex[];
   elevationNodes?: ElevationNode[];
-  /** Optional flat water trap or frozen ice sheet filling depressed basins of this polygon below `fillElevation` */
-  fillMaterial?: 'water' | 'ice';
+  /** Optional flat water trap, lava pool, or frozen ice sheet filling depressed basins of this polygon below `fillElevation` */
+  fillMaterial?: 'water' | 'ice' | 'lava';
   /** World-space elevation Y of the flat water/ice fill sheet for this polygon */
   fillElevation?: number;
   /** Optional parent object ID this polygon moves/rotates with in the Course Designer */
@@ -836,6 +836,7 @@ const VALID_SURFACES = new Set<string>([
   'boost',
   'oob',
   'water',
+  'lava',
 ]);
 
 const VALID_SOLID_SHAPES = new Set<string>([

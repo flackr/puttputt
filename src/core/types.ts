@@ -18,7 +18,8 @@ export type SurfaceMaterialId =
   | 'stone'
   | 'boost'
   | 'oob'
-  | 'water';
+  | 'water'
+  | 'lava';
 
 export type AppMode = 'clubhouse' | 'playing' | 'designer';
 
@@ -81,4 +82,6 @@ export interface PhysicsTriangle {
   customRestitution?: number;
   /** Optional custom rolling friction override (0.01..2.0) for Solid primitives */
   customFriction?: number;
+  /** Optional explicit per-vertex UVs `[uvA, uvB, uvC]` (e.g., flow-aligned lava rivers) */
+  uvs?: [Vec2Tuple, Vec2Tuple, Vec2Tuple];
 }

@@ -90,29 +90,8 @@ export interface SharedRoomState {
       sunk: boolean;
       strokeCount: number;
       lastStrokeId: string | null;
-    }
-  >;
-  puttEvents: Record<
-    string, // clientId
-    {
-      strokeId: string;
-      seq: number;
-      clientId: string;
-      holeIndex: number;
-      kind: 'putt' | 'drop' | 'reset';
-      hitTimeMs: number;          // Exact room.now() timestamp when strike occurred
-      obstacleTimeSec: number;    // Exact moving-obstacle clock (sec) at strike
-      position: [number, number, number];
-      velocity: [number, number, number];
-      lastSafePosition: [number, number, number];
-      impactSpeed: number;
-      sweetSpot: number;
-      strokeCount: number;
-      otherBalls?: Array<{
-        clientId: string;
-        position: [number, number, number];
-        sunk: boolean;
-      }>;
+      ridingOwnerId?: string | null;
+      ridingLocalPos?: [number, number, number];
     }
   >;
   designer: {
@@ -137,6 +116,33 @@ export interface SharedRoomState {
       platform: 'vr' | 'desktop' | 'mobile';
       ready: boolean;
       voiceJoined: boolean;
+      watchingReplayId?: string | null;
+    }
+  >;
+  puttEvents: Record<
+    string, // clientId (owner-written for lowest P2P latency)
+    {
+      strokeId: string;
+      seq: number;
+      clientId: string;
+      holeIndex: number;
+      matchId?: string;
+      kind: 'putt' | 'drop' | 'reset';
+      hitTimeMs: number;          // Exact room.now() timestamp when strike occurred
+      obstacleTimeSec: number;    // Exact moving-obstacle clock (sec) at strike
+      position: [number, number, number];
+      velocity: [number, number, number];
+      lastSafePosition: [number, number, number];
+      impactSpeed: number;
+      sweetSpot: number;
+      strokeCount: number;
+      otherBalls?: Array<{
+        clientId: string;
+        position: [number, number, number];
+        sunk: boolean;
+        ridingOwnerId?: string | null;
+        ridingLocalPos?: [number, number, number];
+      }>;
     }
   >;
 
@@ -157,15 +163,15 @@ export interface SharedRoomState {
 ```
 
 ### Why This Mapping Works Cleanly
-- **Scores, turns, rules, deterministic putt events, and custom course payloads** live in `ordered` so every peer agrees on exact turn order, hole transitions, stroke initial conditions, and final scores, with automatic broadcaster failover if the host disconnects (`room.onBroadcasterChange`).
-- **Player roster & customization** live in `eventual` (using `.at(clientId).patch(...)` so players never clobber each other's profiles).
+- **Scores, turns, rules, committed resting balls, and custom course payloads** live in `ordered` so every peer agrees on exact turn order, hole transitions, disturbed-ball handoffs, and final scores, with automatic broadcaster failover if the host disconnects (`room.onBroadcasterChange`).
+- **Player roster/customization and deterministic `puttEvents`** live in `eventual` (owner-keyed per `clientId`) for direct low-latency P2P propagation without broadcaster round-trips — especially important in Simultaneous + Ball Collisions mode to minimize rollback jumps (`puttEvents` are ordered deterministically by `obstacleTimeSec` and guarded by `matchId` + `holeIndex`).
 - **Avatar poses** stream over `transient` (`maxRetransmits: 0`) at 20 Hz with client-side interpolation—zero head-of-line blocking and minimal bandwidth. Rolling balls are NOT streamed over the network; every peer simulates every putt locally at 240 Hz from a single `PuttEvent`!
 
 ---
 
 ## 4. Deterministic Local Putt Simulation & Collision Rules
 
-Instead of streaming 25 Hz ball positions or sound events over the network, the striking player emits a single authoritative `PuttEvent` (`state.ordered.puttEvents[clientId]`) containing the exact `hitTimeMs`, `obstacleTimeSec`, post-impact ball `position`/`velocity`/`lastSafePosition`, and (in Turn-Based + Collisions mode) a snapshot of `otherBalls`. Every peer simulates the putt locally at 240 Hz (`MultiplayerPuttSimulator`) and generates all putt, bounce, rim rattle, cup drop, splash, and ball-hit SFX locally for buttery-smooth 60–90+ fps visuals and audio!
+Instead of streaming 25 Hz ball positions or sound events over the network, the striking player emits a single deterministic `PuttEvent` (`state.eventual.puttEvents[clientId]`) containing the exact `hitTimeMs`, `obstacleTimeSec`, post-impact ball `position`/`velocity`/`lastSafePosition`, and (in Turn-Based + Collisions mode) a snapshot of `otherBalls`. Every peer simulates the putt locally at 240 Hz (`MultiplayerPuttSimulator`) and generates all putt, bounce, rim rattle, cup drop, splash, and ball-hit SFX locally for buttery-smooth 60–90+ fps visuals and audio!
 
 ### Mode A: Turn-Based Mode (Optional `ballCollisions: true | false`)
 - **Shooter (Zero Input Lag):** Immediately simulates their own putt locally in real time, advancing moving obstacles by exact `1/240 s` substeps from `obstacleTimeSec`.

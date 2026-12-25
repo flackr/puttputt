@@ -83,16 +83,19 @@ export interface PuttEventBallSnapshot {
 export type PuttEventKind = 'putt' | 'drop' | 'reset';
 
 /**
- * Authoritative deterministic putt event emitted on `state.ordered.puttEvents`
- * at the exact instant of impact (or air drop / manual reset). Every peer uses
- * this single event to simulate the full trajectory & local sound effects at
- * 240 Hz locally without relying on high-frequency network position updates!
+ * Authoritative deterministic putt event emitted on `state.eventual.puttEvents`
+ * at the exact instant of impact (or air drop / manual reset) for minimal P2P
+ * latency (especially important in Simultaneous + Ball Collisions mode). Every
+ * peer uses this single event to simulate the full trajectory & local sound
+ * effects at 240 Hz locally without relying on high-frequency position streams!
  */
 export interface PuttEvent {
   strokeId: string;
   seq: number;
   clientId: string;
   holeIndex: number; // -1 = Clubhouse practice green, 0..N-1 = course hole
+  /** Match identifier this putt belongs to (prevents stale eventual events leaking across matches) */
+  matchId?: string;
   kind: PuttEventKind;
   /** Precise room.now() timestamp (ms) when the hit occurred */
   hitTimeMs: number;
@@ -209,8 +212,8 @@ export const DEFAULT_MATCH_STATE: RoomMatchState = {
 /**
  * Headless-testable Lobby shared-state synchronization manager.
  * Enforces Lobby's consistency discipline:
- *  - ordered: config, selected course, match flow, authoritative scores, committed resting balls & deterministic puttEvents
- *  - eventual: player roster & customization
+ *  - ordered: config, selected course, match flow, authoritative scores, committed resting balls, shotReplay & hole/match puttEvents resets
+ *  - eventual: player roster/customization & low-latency deterministic puttEvents
  *  - transient: high-frequency 3D avatar head/putter poses (~20 Hz)
  */
 export class RoomStateSync {
@@ -307,7 +310,7 @@ export class RoomStateSync {
       try {
         void this.state.eventual.at('players').at(leftClientId).delete();
         void this.state.transient.at('poses').at(leftClientId).delete();
-        void this.state.ordered.at('puttEvents').at(leftClientId).delete();
+        void this.state.eventual.at('puttEvents').at(leftClientId).delete();
       } catch {
         // Ignore if room is closing
       }
@@ -382,7 +385,7 @@ export class RoomStateSync {
         if (!connectedIds.has(cid)) {
           void this.state.eventual.at('players').at(cid).delete();
           void this.state.transient.at('poses').at(cid).delete();
-          void this.state.ordered.at('puttEvents').at(cid).delete();
+          void this.state.eventual.at('puttEvents').at(cid).delete();
         }
       }
     } catch {
@@ -420,8 +423,8 @@ export class RoomStateSync {
   }
 
   /**
-   * Subscribes to deterministic `ordered.puttEvents` updates without triggering
-   * unnecessary UI snapshots.
+   * Subscribes to low-latency deterministic `eventual.puttEvents` updates without
+   * triggering unnecessary UI snapshots.
    */
   onPuttEvents(
     listener: (events: Record<string, PuttEvent>) => void
@@ -497,6 +500,11 @@ export class RoomStateSync {
    * Reads the latest deterministic putt events keyed by shooter `clientId`.
    */
   getPuttEvents(): Record<string, PuttEvent> {
+    const rawMatch =
+      (this.state.at<Partial<RoomMatchState>>('match').get() ??
+        {}) as Partial<RoomMatchState>;
+    const activeMatchId =
+      typeof rawMatch.matchId === 'string' ? rawMatch.matchId : '';
     const raw =
       (this.state.at<Record<string, Partial<PuttEvent>>>('puttEvents').get() ??
         {}) as Record<string, Partial<PuttEvent>>;
@@ -508,6 +516,17 @@ export class RoomStateSync {
         typeof ev.strokeId !== 'string' ||
         !Array.isArray(ev.position) ||
         !Array.isArray(ev.velocity)
+      ) {
+        continue;
+      }
+      const holeIndex = typeof ev.holeIndex === 'number' ? ev.holeIndex : -1;
+      const evMatchId =
+        typeof ev.matchId === 'string' && ev.matchId ? ev.matchId : undefined;
+      if (
+        holeIndex >= 0 &&
+        activeMatchId &&
+        evMatchId &&
+        evMatchId !== activeMatchId
       ) {
         continue;
       }
@@ -552,7 +571,8 @@ export class RoomStateSync {
         strokeId: ev.strokeId,
         seq: typeof ev.seq === 'number' ? ev.seq : 0,
         clientId: typeof ev.clientId === 'string' ? ev.clientId : cid,
-        holeIndex: typeof ev.holeIndex === 'number' ? ev.holeIndex : -1,
+        holeIndex,
+        ...(evMatchId ? { matchId: evMatchId } : {}),
         kind:
           ev.kind === 'drop' || ev.kind === 'reset' ? ev.kind : 'putt',
         hitTimeMs: typeof ev.hitTimeMs === 'number' ? ev.hitTimeMs : 0,
@@ -583,10 +603,11 @@ export class RoomStateSync {
   }
 
   /**
-   * Ordered tier: emits a deterministic putt/drop/reset event containing exact
-   * hit timestamp, obstacle clock, initial ball state, and optional other-ball
-   * snapshot (for Turn-Based + Collisions) so every peer simulates the shot and
-   * generates all sounds locally at 240 Hz!
+   * Eventual tier: emits a deterministic putt/drop/reset event directly over P2P
+   * (skipping ordered broadcaster round-trips to minimize rollback jumps in
+   * Simultaneous + Ball Collisions) containing exact hit timestamp, obstacle clock,
+   * initial ball state, and optional other-ball snapshot so every peer simulates
+   * the shot and generates all sounds locally at 240 Hz!
    */
   publishPuttEvent(params: {
     holeIndex: number;
@@ -603,12 +624,22 @@ export class RoomStateSync {
   }): PuttEvent {
     this.puttSeq++;
     const cid = this.room.clientId;
+    const rawMatch =
+      (this.state.at<Partial<RoomMatchState>>('match').get() ??
+        {}) as Partial<RoomMatchState>;
+    const activeMatchId =
+      params.holeIndex >= 0 &&
+      typeof rawMatch.matchId === 'string' &&
+      rawMatch.matchId
+        ? rawMatch.matchId
+        : undefined;
     const strokeId = `${cid}-${params.holeIndex}-${this.puttSeq}-${Math.round(params.hitTimeMs)}`;
     const payload: PuttEvent = {
       strokeId,
       seq: this.puttSeq,
       clientId: cid,
       holeIndex: params.holeIndex,
+      ...(activeMatchId ? { matchId: activeMatchId } : {}),
       kind: params.kind,
       hitTimeMs: params.hitTimeMs,
       obstacleTimeSec: params.obstacleTimeSec,
@@ -633,12 +664,22 @@ export class RoomStateSync {
                   b.position[2],
                 ] as Vec3Tuple,
                 sunk: b.sunk,
+                ...(b.ridingOwnerId && b.ridingLocalPos
+                  ? {
+                      ridingOwnerId: b.ridingOwnerId,
+                      ridingLocalPos: [
+                        b.ridingLocalPos[0],
+                        b.ridingLocalPos[1],
+                        b.ridingLocalPos[2],
+                      ] as Vec3Tuple,
+                    }
+                  : {}),
               }))
               .sort((a, b) => a.clientId.localeCompare(b.clientId)),
           }
         : {}),
     };
-    void this.state.ordered.at('puttEvents').at(cid).set(payload);
+    void this.state.eventual.at('puttEvents').at(cid).set(payload);
     return payload;
   }
 
@@ -1508,7 +1549,7 @@ export class RoomStateSync {
         .at(this.room.clientId)
         .delete();
       void this.state.transient.at('poses').at(this.room.clientId).delete();
-      void this.state.ordered.at('puttEvents').at(this.room.clientId).delete();
+      void this.state.eventual.at('puttEvents').at(this.room.clientId).delete();
     } catch {
       // Room may already be closed
     }

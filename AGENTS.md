@@ -34,9 +34,9 @@ This file defines the architectural invariants, coding standards, testing expect
    - Never assume microphone permission is granted; support `receiveOnly: true` spatial voice listening and silent play.
 
 6. **Lobby Consistency Discipline**
-   - Use `state.ordered.*` for authoritative match flow (room rules, course selection, turn index, committed strokes/scores, ball-hit events).
-   - Use `state.eventual.*` for player metadata (alias, avatar/ball customization, ready flag).
-   - Use `state.transient.*` ONLY for high-frequency ephemeral poses (avatar head/hand/putter transforms, in-flight ball interpolation state). Never put scores or course definitions in `transient`.
+   - Use `state.ordered.*` for authoritative match flow (room rules, course selection, turn index, committed resting balls & scores, shared designer edits, shot replay broadcasts).
+   - Use `state.eventual.*` for owner-keyed player metadata (alias, avatar/ball customization, ready flag) and low-latency deterministic `puttEvents` (ordered locally by `obstacleTimeSec` and scoped by `matchId`/`holeIndex`).
+   - Use `state.transient.*` ONLY for high-frequency ephemeral poses (avatar head/hand/putter transforms). Never put scores or course definitions in `transient`.
 
 7. **Dual UI Without Logic Duplication**
    - Desktop/Mobile render crisp HTML/CSS overlays; WebXR renders interactive 3D world-space panels.

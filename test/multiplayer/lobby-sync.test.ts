@@ -404,7 +404,7 @@ describe('Lobby client, room state sync & 3D spatial voice', () => {
     spatial.dispose();
   });
 
-  it('publishes deterministic puttEvents on ordered tier without spamming UI and commits scores & turns', async () => {
+  it('publishes deterministic puttEvents on eventual tier without spamming UI and commits scores & turns', async () => {
     const { room } = createMockRoom();
     const sync = new RoomStateSync(room);
     await sync.waitUntilReady();
@@ -436,6 +436,11 @@ describe('Lobby client, room state sync & 3D spatial voice', () => {
       teePosition: [0, 0, 3],
     });
 
+    const puttWriteTiers: Array<string | undefined> = [];
+    const unsubTier = room.state.at('puttEvents').on((_node, change) => {
+      puttWriteTiers.push(change.consistency);
+    });
+
     let uiNotifies = 0;
     const unsub = sync.subscribe(() => {
       uiNotifies++;
@@ -446,7 +451,8 @@ describe('Lobby client, room state sync & 3D spatial voice', () => {
     });
     const beforePutt = uiNotifies;
 
-    // Emitting a deterministic puttEvent notifies putt listeners directly without triggering DOM UI re-renders!
+    // Emitting a deterministic puttEvent writes to eventual tier and notifies putt listeners
+    // directly without triggering DOM UI re-renders!
     const emitted = sync.publishPuttEvent({
       holeIndex: 0,
       kind: 'putt',
@@ -462,14 +468,26 @@ describe('Lobby client, room state sync & 3D spatial voice', () => {
         { clientId: 'client-bob', position: [0.2, 0.022, 1.5], sunk: false },
       ],
     });
+    expect(puttWriteTiers).toEqual(['eventual']);
     expect(uiNotifies).toBe(beforePutt);
     expect(puttEventCalls).toBe(1);
     const stored = sync.getPuttEvents()['client-alice'];
     expect(stored.strokeId).toBe(emitted.strokeId);
+    expect(stored.matchId).toBe(sync.getSnapshot().match.matchId);
     expect(stored.hitTimeMs).toBe(12345);
     expect(stored.obstacleTimeSec).toBeCloseTo(2.345, 5);
     expect(stored.velocity).toEqual([0, 0, -2.5]);
     expect(stored.otherBalls?.[0].clientId).toBe('client-bob');
+
+    // Stale eventual puttEvents from a previous matchId are ignored cleanly
+    await room.state.eventual.at('puttEvents').at('client-bob').set({
+      ...stored,
+      strokeId: 'stale-bob-stroke',
+      clientId: 'client-bob',
+      matchId: 'old-match-id',
+    });
+    expect(sync.getPuttEvents()['client-bob']).toBeUndefined();
+    unsubTier();
 
     // Authoritative ordered commit updates committedBalls, scores, disturbedBalls, and advances active turn
     await sync.commitBallAndScore({

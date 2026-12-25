@@ -824,6 +824,40 @@ export class PhysicsWorld {
     return ball;
   }
 
+  private hasStaticGroundSupport(ball: BallState): boolean {
+    if (this.bvh.triangles.length === 0) return false;
+    const bx = ball.position[0];
+    const by = ball.position[1];
+    const bz = ball.position[2];
+    const maxDist = BALL_RADIUS + 0.045;
+    const maxDistSq = maxDist * maxDist;
+    this.candidateIndices.length = 0;
+    this.bvh.querySphere(bx, by, bz, maxDist, this.candidateIndices);
+    for (let i = 0; i < this.candidateIndices.length; i++) {
+      const tri = this.bvh.triangles[this.candidateIndices[i]];
+      if (tri.normal[1] <= 0.45 || tri.material === 'water' || tri.material === 'lava') {
+        continue;
+      }
+      closestPointOnTriangle(
+        bx,
+        by,
+        bz,
+        tri.a,
+        tri.b,
+        tri.c,
+        this.scratchClosest
+      );
+      const dx = bx - this.scratchClosest[0];
+      const dy = by - this.scratchClosest[1];
+      const dz = bz - this.scratchClosest[2];
+      if (dy < -0.01) continue;
+      if (dx * dx + dy * dy + dz * dz <= maxDistSq) {
+        return true;
+      }
+    }
+    return false;
+  }
+
   private anchorBallToSupportingDynamicSurface(ball: BallState): void {
     if (this.dynamicTriangles.length === 0 || !ball.atRest || ball.sunk) {
       return;
@@ -831,9 +865,13 @@ export class PhysicsWorld {
     const bx = ball.position[0];
     const by = ball.position[1];
     const bz = ball.position[2];
-    const maxDist = BALL_RADIUS + 0.035;
+    const maxDist = BALL_RADIUS + 0.05;
+    const maxHorizDistSq = (BALL_RADIUS + 0.02) * (BALL_RADIUS + 0.02);
     let bestDistSq = maxDist * maxDist;
     let bestTri: PhysicsTriangle | null = null;
+    let bestClosestX = 0;
+    let bestClosestY = 0;
+    let bestClosestZ = 0;
     for (let i = 0; i < this.dynamicTriangles.length; i++) {
       const tri = this.dynamicTriangles[i];
       if (!tri.motion?.ownerId || !tri.motion.invWorldMatrix) continue;
@@ -851,21 +889,86 @@ export class PhysicsWorld {
       const dy = by - this.scratchClosest[1];
       const dz = bz - this.scratchClosest[2];
       if (dy < -0.01) continue;
+      if (dx * dx + dz * dz > maxHorizDistSq) continue;
       const dSq = dx * dx + dy * dy + dz * dz;
       if (dSq <= bestDistSq) {
         bestDistSq = dSq;
         bestTri = tri;
+        bestClosestX = this.scratchClosest[0];
+        bestClosestY = this.scratchClosest[1];
+        bestClosestZ = this.scratchClosest[2];
       }
     }
     const gm = bestTri?.motion;
     const ownerId = gm?.ownerId;
     const im = gm?.invWorldMatrix;
     if (!bestTri || !gm || !ownerId || !im) return;
-    ball.ridingOwnerId = ownerId;
-    transformPointByMatrix4(im, bx, by, bz, ball.ridingLocalPos);
+
+    // Do not steal a ball genuinely resting on a strictly closer static surface
+    if (this.bvh.triangles.length > 0) {
+      let bestStaticDistSq = Infinity;
+      this.candidateIndices.length = 0;
+      this.bvh.querySphere(bx, by, bz, maxDist, this.candidateIndices);
+      for (let i = 0; i < this.candidateIndices.length; i++) {
+        const tri = this.bvh.triangles[this.candidateIndices[i]];
+        if (
+          tri.normal[1] <= 0.45 ||
+          tri.material === 'water' ||
+          tri.material === 'lava'
+        ) {
+          continue;
+        }
+        closestPointOnTriangle(
+          bx,
+          by,
+          bz,
+          tri.a,
+          tri.b,
+          tri.c,
+          this.scratchClosest
+        );
+        const dx = bx - this.scratchClosest[0];
+        const dy = by - this.scratchClosest[1];
+        const dz = bz - this.scratchClosest[2];
+        if (dy < -0.01) continue;
+        const dSq = dx * dx + dy * dy + dz * dz;
+        if (dSq < bestStaticDistSq) {
+          bestStaticDistSq = dSq;
+        }
+      }
+      if (
+        bestStaticDistSq < Infinity &&
+        Math.sqrt(bestStaticDistSq) + 0.002 < Math.sqrt(bestDistSq)
+      ) {
+        return;
+      }
+    }
+
     const nx = bestTri.normal[0];
     const ny = bestTri.normal[1];
     const nz = bestTri.normal[2];
+    const bestDist = Math.sqrt(bestDistSq);
+    if (bestDist > BALL_RADIUS + 0.002) {
+      // Gently seat a slightly hovering ball flush onto the moving platform before anchoring
+      ball.position[0] = bestClosestX + nx * BALL_RADIUS;
+      ball.position[1] = bestClosestY + ny * BALL_RADIUS;
+      ball.position[2] = bestClosestZ + nz * BALL_RADIUS;
+      ball.stuckAnchorPos[0] = ball.position[0];
+      ball.stuckAnchorPos[1] = ball.position[1];
+      ball.stuckAnchorPos[2] = ball.position[2];
+      ball.lastSafePosition[0] = ball.position[0];
+      ball.lastSafePosition[1] = ball.position[1];
+      ball.lastSafePosition[2] = ball.position[2];
+    }
+
+    ball.ridingOwnerId = ownerId;
+    transformPointByMatrix4(
+      im,
+      ball.position[0],
+      ball.position[1],
+      ball.position[2],
+      ball.ridingLocalPos
+    );
     const lnx = im[0] * nx + im[4] * ny + im[8] * nz;
     const lny = im[1] * nx + im[5] * ny + im[9] * nz;
     const lnz = im[2] * nx + im[6] * ny + im[10] * nz;
@@ -891,6 +994,50 @@ export class PhysicsWorld {
       ball.lastSafeRidingLocalPos[1] = ball.ridingLocalPos[1];
       ball.lastSafeRidingLocalPos[2] = ball.ridingLocalPos[2];
     }
+  }
+
+  private attachRestingBallToMovingSurface(
+    ball: BallState,
+    accMotion?: DynamicSurfaceMotion
+  ): void {
+    if (accMotion && accMotion.ownerId && accMotion.invWorldMatrix) {
+      ball.ridingOwnerId = accMotion.ownerId;
+      transformPointByMatrix4(
+        accMotion.invWorldMatrix,
+        ball.position[0],
+        ball.position[1],
+        ball.position[2],
+        ball.ridingLocalPos
+      );
+      const im = accMotion.invWorldMatrix;
+      const nx = ball.groundNormal[0];
+      const ny = ball.groundNormal[1];
+      const nz = ball.groundNormal[2];
+      const lnx = im[0] * nx + im[4] * ny + im[8] * nz;
+      const lny = im[1] * nx + im[5] * ny + im[9] * nz;
+      const lnz = im[2] * nx + im[6] * ny + im[10] * nz;
+      const lnLen = detHypot3(lnx, lny, lnz);
+      if (lnLen > 1e-6) {
+        ball.ridingLocalNormal[0] = lnx / lnLen;
+        ball.ridingLocalNormal[1] = lny / lnLen;
+        ball.ridingLocalNormal[2] = lnz / lnLen;
+      } else {
+        ball.ridingLocalNormal[0] = 0;
+        ball.ridingLocalNormal[1] = 1;
+        ball.ridingLocalNormal[2] = 0;
+      }
+      if (!ball.groundOffCourse) {
+        ball.lastSafeRidingOwnerId = accMotion.ownerId;
+        ball.lastSafeRidingLocalPos[0] = ball.ridingLocalPos[0];
+        ball.lastSafeRidingLocalPos[1] = ball.ridingLocalPos[1];
+        ball.lastSafeRidingLocalPos[2] = ball.ridingLocalPos[2];
+      }
+      return;
+    }
+
+    ball.ridingOwnerId = null;
+    ball.lastSafeRidingOwnerId = null;
+    this.anchorBallToSupportingDynamicSurface(ball);
   }
 
   setDynamicTriangles(triangles: readonly PhysicsTriangle[]): void {
@@ -938,6 +1085,23 @@ export class PhysicsWorld {
       }
 
       if (!ball.atRest) continue;
+
+      // 1b. Safety net: a resting ball with no riding anchor and no static ground
+      //     underneath must either attach to a supporting moving platform or wake up
+      //     so it can never hover in midair after a platform moves away!
+      if (!ball.ridingOwnerId && this.dynamicTriangles.length > 0) {
+        if (!this.hasStaticGroundSupport(ball)) {
+          this.anchorBallToSupportingDynamicSurface(ball);
+          if (!ball.ridingOwnerId) {
+            ball.atRest = false;
+            ball.grounded = false;
+            ball.sleepTimer = 0;
+            ball.slowSettleTimer = 0;
+            ball.stuckTimer = 0;
+            continue;
+          }
+        }
+      }
 
       // 2. Move resting ball with its anchored moving platform
       if (ball.ridingOwnerId) {
@@ -1487,7 +1651,11 @@ export class PhysicsWorld {
     if (
       !ball.grounded ||
       priority > acc.bestGroundPriority ||
-      (priority === acc.bestGroundPriority && ny > acc.bestGroundNy)
+      (priority === acc.bestGroundPriority &&
+        (ny > acc.bestGroundNy + 1e-4 ||
+          (Math.abs(ny - acc.bestGroundNy) <= 1e-4 &&
+            Boolean(motion) &&
+            !acc.groundMotion)))
     ) {
       ball.grounded = true;
       acc.bestGroundPriority = priority;
@@ -3043,38 +3211,7 @@ export class PhysicsWorld {
         ball.lastSafePosition[2] = ball.position[2];
 
         // Anchor resting ball to its supporting moving surface (if any) so it rides smoothly!
-        const gm = acc.groundMotion;
-        if (gm && gm.ownerId && gm.invWorldMatrix) {
-          ball.ridingOwnerId = gm.ownerId;
-          transformPointByMatrix4(
-            gm.invWorldMatrix,
-            ball.position[0],
-            ball.position[1],
-            ball.position[2],
-            ball.ridingLocalPos
-          );
-          const im = gm.invWorldMatrix;
-          const lnx = im[0] * nx + im[4] * ny + im[8] * nz;
-          const lny = im[1] * nx + im[5] * ny + im[9] * nz;
-          const lnz = im[2] * nx + im[6] * ny + im[10] * nz;
-          const lnLen = detHypot3(lnx, lny, lnz);
-          if (lnLen > 1e-6) {
-            ball.ridingLocalNormal[0] = lnx / lnLen;
-            ball.ridingLocalNormal[1] = lny / lnLen;
-            ball.ridingLocalNormal[2] = lnz / lnLen;
-          } else {
-            ball.ridingLocalNormal[0] = 0;
-            ball.ridingLocalNormal[1] = 1;
-            ball.ridingLocalNormal[2] = 0;
-          }
-          ball.lastSafeRidingOwnerId = gm.ownerId;
-          ball.lastSafeRidingLocalPos[0] = ball.ridingLocalPos[0];
-          ball.lastSafeRidingLocalPos[1] = ball.ridingLocalPos[1];
-          ball.lastSafeRidingLocalPos[2] = ball.ridingLocalPos[2];
-        } else {
-          ball.ridingOwnerId = null;
-          ball.lastSafeRidingOwnerId = null;
-        }
+        this.attachRestingBallToMovingSurface(ball, acc.groundMotion);
 
         this.emit({
           type: 'rest',
@@ -3140,6 +3277,7 @@ export class PhysicsWorld {
         ball.lastSafePosition[0] = ball.position[0];
         ball.lastSafePosition[1] = ball.position[1];
         ball.lastSafePosition[2] = ball.position[2];
+        this.attachRestingBallToMovingSurface(ball, acc.groundMotion);
         this.emit({
           type: 'rest',
           ballId: ball.id,

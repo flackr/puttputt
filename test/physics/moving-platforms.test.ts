@@ -669,4 +669,106 @@ describe('Moving surfaces: ball physics, resting anchors, collisions, and player
     world.syncRidingBalls();
     expect(peerBall.position[0]).toBeCloseTo(3.2, 3);
   });
+
+  it('attaches stuck-settled or slightly hovering balls to a moving platform and never lets unattached balls hover in midair', () => {
+    const motion: MotionPath = {
+      alternate: true,
+      phaseSec: 0,
+      keyframes: [
+        {
+          position: [4, 0, 0],
+          rotation: [0, 0, 0],
+          scale: [1, 1, 1],
+          durationSec: 2.0,
+          easing: 'linear',
+          delaySec: 2.0, // pauses at origin for 2s before departing
+        },
+      ],
+    };
+    const obs = new MovingObstaclePhysics(
+      [],
+      [makeMovingAssembly('ferry-delay', motion, 1.5, 1.5)]
+    );
+
+    // 1. Ball settling via stuckTimer on a paused moving platform MUST attach ridingOwnerId!
+    const stuckWorld = new PhysicsWorld({
+      triangles: [],
+      cups: [],
+      oobMinY: -5,
+    });
+    stuckWorld.setDynamicTriangles(obs.dynamicTriangles);
+    const stuckBall = stuckWorld.spawnBall('p1', [0, 0, 0]);
+    stuckWorld.applyBallImpulse('p1', [0.04, 0, 0], true);
+    // Simulate a ball forced into stuckTimer sleep (e.g. micro-oscillating against a seam/bumper)
+    stuckBall.stuckTimer = 1.499;
+    stuckBall.sleepTimer = 0;
+    stuckBall.slowSettleTimer = 0;
+    const dt = 1 / 240;
+    obs.update(0.05);
+    stuckWorld.step(dt);
+    expect(stuckBall.atRest).toBe(true);
+    expect(stuckBall.ridingOwnerId).toBe('ferry-delay');
+
+    // Once delaySec (2.0s) finishes and the ferry moves to x = +2.0m at t = 3.0s, ball rides with it!
+    obs.update(3.0);
+    stuckWorld.syncRidingBalls();
+    expect(stuckBall.atRest).toBe(true);
+    expect(stuckBall.position[0]).toBeGreaterThan(1.9);
+
+    // 2. A ball left resting slightly above (2.5 cm) a moving platform with ridingOwnerId=null
+    //    must automatically seat flush and attach to the platform!
+    obs.update(0);
+    const hoverWorld = new PhysicsWorld({
+      triangles: [],
+      cups: [],
+      oobMinY: -5,
+    });
+    hoverWorld.setDynamicTriangles(obs.dynamicTriangles);
+    const hoverBall = hoverWorld.spawnBall('p2', [0, 0, 0]);
+    hoverBall.ridingOwnerId = null;
+    hoverBall.position[1] = BALL_RADIUS + 0.025; // hovering 2.5 cm above platform
+    hoverWorld.syncRidingBalls();
+    expect(hoverBall.ridingOwnerId).toBe('ferry-delay');
+    expect(hoverBall.position[1]).toBeCloseTo(BALL_RADIUS, 3);
+
+    // 3. A resting unattached ball whose platform has moved completely away MUST wake up and fall!
+    const midairWorld = new PhysicsWorld({
+      triangles: [],
+      cups: [],
+      oobMinY: -5,
+    });
+    midairWorld.setDynamicTriangles(obs.dynamicTriangles);
+    const midairBall = midairWorld.spawnBall('p3', [0, 0, 0]);
+    midairBall.ridingOwnerId = null;
+    // Move ferry completely away (x = +4m) while ball was unattached at x = 0
+    obs.update(4.0);
+    midairWorld.step(dt);
+    expect(midairBall.atRest).toBe(false);
+    // Stepping further lets gravity drop it instead of hovering in midair
+    const yStart = midairBall.position[1];
+    for (let i = 0; i < 60; i++) {
+      midairWorld.step(dt);
+    }
+    expect(midairBall.position[1]).toBeLessThan(yStart - 0.15);
+
+    // 4. Moving platform flush with a static surface at y = 0 still captures & rides resting ball
+    obs.update(0);
+    const flushWorld = new PhysicsWorld({
+      triangles: makePlatformLocalTriangles(6, 4, 0),
+      cups: [],
+      oobMinY: -5,
+    });
+    flushWorld.setDynamicTriangles(obs.dynamicTriangles);
+    const flushBall = flushWorld.spawnBall('p4', [0, 0, 0]);
+    // Match ferry's +2.0 m/s motion with a tiny relative roll so it settles directly on the flush ferry
+    flushWorld.applyBallImpulse('p4', [2.04, 0, 0], true);
+    let t = 0;
+    for (let i = 0; i < 400 && !flushBall.atRest; i++) {
+      t += dt;
+      obs.update(t);
+      flushWorld.step(dt);
+    }
+    expect(flushBall.atRest).toBe(true);
+    expect(flushBall.ridingOwnerId).toBe('ferry-delay');
+  });
 });

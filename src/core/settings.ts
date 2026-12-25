@@ -8,6 +8,7 @@ import type {
 
 export type ShadowQuality = 'off' | 'low' | 'high';
 export type VoiceInputModeSetting = 'voice-activity' | 'open';
+export type VoiceVadModeSetting = 'auto' | 'manual';
 
 export const MIN_VAD_RMS = 0.001;
 export const MAX_VAD_RMS = 0.35;
@@ -47,6 +48,7 @@ export interface UserSettings {
   voiceMasterVolume: number; // 0 .. 2
   spatialVoiceMode: SpatialVoiceMode;
   voiceMode: VoiceInputModeSetting;
+  voiceVadMode: VoiceVadModeSetting;
   voiceVadThreshold: number; // RMS 0.001 .. 0.35
   voiceAudioInputId: string; // '' = System Default
   voiceEchoCancellation: boolean;
@@ -95,6 +97,7 @@ export const DEFAULT_SETTINGS: UserSettings = {
   voiceMasterVolume: 1.0,
   spatialVoiceMode: 'spatial',
   voiceMode: 'voice-activity',
+  voiceVadMode: 'auto',
   voiceVadThreshold: 0.01,
   voiceAudioInputId: '',
   voiceEchoCancellation: true,
@@ -200,6 +203,7 @@ export function sanitizeSettings(raw: unknown): UserSettings {
     spatialVoiceMode:
       obj.spatialVoiceMode === 'global' ? 'global' : 'spatial',
     voiceMode: obj.voiceMode === 'open' ? 'open' : 'voice-activity',
+    voiceVadMode: obj.voiceVadMode === 'manual' ? 'manual' : 'auto',
     voiceVadThreshold:
       typeof obj.voiceVadThreshold === 'number' &&
       Number.isFinite(obj.voiceVadThreshold)

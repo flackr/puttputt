@@ -93,10 +93,15 @@ export class DomUiController {
   }
 
   /**
-   * Updates the live mic input level bar in Settings → Audio in-place without
-   * triggering a full DOM morph.
+   * Updates the live mic input level bar (and adaptive threshold marker/label
+   * when in Auto mode) in Settings → Audio in-place without triggering a full
+   * DOM morph.
    */
-  updateVoiceInputMeter(rms: number, speaking: boolean): void {
+  updateVoiceInputMeter(
+    rms: number,
+    speaking: boolean,
+    effectiveThreshold?: number
+  ): void {
     const fill = this.root.querySelector<HTMLElement>(
       '#setting-voice-meter-fill'
     );
@@ -104,6 +109,30 @@ export class DomUiController {
     const pct = Math.max(0, Math.min(100, rmsToMeterPercent(rms)));
     fill.style.width = `${pct.toFixed(1)}%`;
     fill.classList.toggle('speaking', speaking);
+
+    const s = this.store.getState().settings;
+    if (
+      s.voiceVadMode === 'auto' &&
+      effectiveThreshold !== undefined &&
+      Number.isFinite(effectiveThreshold)
+    ) {
+      const marker = this.root.querySelector<HTMLElement>(
+        '#setting-voice-meter-threshold'
+      );
+      if (marker) {
+        const threshPct = Math.max(
+          0,
+          Math.min(100, rmsToMeterPercent(effectiveThreshold))
+        );
+        marker.style.left = `${threshPct.toFixed(1)}%`;
+      }
+      const label = this.root.querySelector<HTMLElement>(
+        '#setting-voice-vad-label'
+      );
+      if (label) {
+        label.textContent = `Activation Threshold (Auto · ${effectiveThreshold.toFixed(3)})`;
+      }
+    }
   }
 
   private render(state: AppUiState): void {
@@ -1739,7 +1768,12 @@ export class DomUiController {
   private renderAudioSettings(state: AppUiState): string {
     const s = state.settings;
     const voice = state.voice;
-    const vadPct = Math.round(rmsToMeterPercent(s.voiceVadThreshold));
+    const isAutoVad = s.voiceVadMode === 'auto';
+    const displayedVad = isAutoVad
+      ? (voice.effectiveVadThreshold ?? s.voiceVadThreshold)
+      : s.voiceVadThreshold;
+    const vadSliderPct = Math.round(rmsToMeterPercent(s.voiceVadThreshold));
+    const vadMarkerPct = Math.round(rmsToMeterPercent(displayedVad));
     const livePct = Math.max(0, Math.min(100, rmsToMeterPercent(voice.inputLevel)));
     const hasSavedInList =
       !s.voiceAudioInputId ||
@@ -1822,14 +1856,25 @@ export class DomUiController {
             ? `
           <div class="voice-vad-box">
             <label class="field-row">
-              <span>Activation Threshold (${s.voiceVadThreshold.toFixed(3)})</span>
-              <input id="setting-voice-vad" type="range" min="5" max="95" step="1" value="${vadPct}" />
+              <span>Mic Sensitivity</span>
+              <select id="setting-voice-vad-mode" class="select-input">
+                <option value="auto" ${isAutoVad ? 'selected' : ''}>Auto (Adaptive)</option>
+                <option value="manual" ${!isAutoVad ? 'selected' : ''}>Manual</option>
+              </select>
+            </label>
+            <label class="field-row">
+              <span id="setting-voice-vad-label">Activation Threshold (${isAutoVad ? (voice.effectiveVadThreshold !== undefined ? `Auto · ${voice.effectiveVadThreshold.toFixed(3)}` : 'Auto') : s.voiceVadThreshold.toFixed(3)})</span>
+              <input id="setting-voice-vad" type="range" min="5" max="95" step="1" value="${vadSliderPct}" ${isAutoVad ? 'disabled' : ''} />
             </label>
             <div class="voice-meter-track" title="Live microphone level vs. activation threshold">
               <div id="setting-voice-meter-fill" class="voice-meter-fill ${voice.speaking ? 'speaking' : ''}" style="width:${livePct.toFixed(1)}%"></div>
-              <div class="voice-meter-threshold" style="left:${vadPct}%"></div>
+              <div id="setting-voice-meter-threshold" class="voice-meter-threshold" style="left:${vadMarkerPct}%"></div>
             </div>
-            <div class="mic-hint">Lower threshold picks up quieter microphones (default 0.010).</div>
+            <div class="mic-hint">${
+              isAutoVad
+                ? 'Automatically adapts to your mic volume and room noise.'
+                : 'Lower threshold picks up quieter microphones (default 0.010).'
+            }</div>
           </div>
         `
             : ''
@@ -2333,6 +2378,7 @@ export class DomUiController {
     if (el.id === 'setting-voice-vad') {
       const pct = Number((el as HTMLInputElement).value);
       handlers.updateSettings?.({
+        voiceVadMode: 'manual',
         voiceVadThreshold: Number(meterPercentToRms(pct).toFixed(4)),
       });
       return;
@@ -2460,6 +2506,12 @@ export class DomUiController {
       case 'setting-voice-mode':
         handlers.updateSettings?.({
           voiceMode: (el as HTMLSelectElement).value as VoiceInputModeSetting,
+        });
+        return;
+      case 'setting-voice-vad-mode':
+        handlers.updateSettings?.({
+          voiceVadMode:
+            (el as HTMLSelectElement).value === 'manual' ? 'manual' : 'auto',
         });
         return;
       case 'setting-voice-mic':

@@ -76,6 +76,7 @@ describe('Core loop and user settings', () => {
         musicVolume: 0.25,
         spatialVoiceMode: 'global',
         voiceMode: 'open',
+        voiceVadMode: 'manual',
         voiceVadThreshold: 0.008,
         voiceAudioInputId: 'yeti-mic-id',
         voiceEchoCancellation: false,
@@ -100,6 +101,7 @@ describe('Core loop and user settings', () => {
     expect(loaded.musicVolume).toBeCloseTo(0.25, 5);
     expect(loaded.spatialVoiceMode).toBe('global');
     expect(loaded.voiceMode).toBe('open');
+    expect(loaded.voiceVadMode).toBe('manual');
     expect(loaded.voiceVadThreshold).toBeCloseTo(0.008, 5);
     expect(loaded.voiceAudioInputId).toBe('yeti-mic-id');
     expect(loaded.voiceEchoCancellation).toBe(false);
@@ -121,6 +123,7 @@ describe('Core loop and user settings', () => {
       musicVolume: Number.NaN,
       spatialVoiceMode: 'invalid',
       voiceMode: 'push-to-talk',
+      voiceVadMode: 'bogus',
       voiceVadThreshold: -2,
       voiceAudioInputId: 12345,
       voiceEchoCancellation: 'no',
@@ -139,9 +142,11 @@ describe('Core loop and user settings', () => {
     expect(cleaned.musicVolume).toBe(DEFAULT_SETTINGS.musicVolume);
     expect(cleaned.spatialVoiceMode).toBe('spatial');
     expect(cleaned.voiceMode).toBe('voice-activity');
+    expect(cleaned.voiceVadMode).toBe('auto');
     expect(cleaned.voiceVadThreshold).toBe(0.001);
     expect(cleaned.voiceAudioInputId).toBe('');
     expect(cleaned.voiceEchoCancellation).toBe(true);
+    expect(DEFAULT_SETTINGS.voiceVadMode).toBe('auto');
     expect(DEFAULT_SETTINGS.voiceVadThreshold).toBe(0.01);
     expect(meterPercentToRms(rmsToMeterPercent(0.01))).toBeCloseTo(0.01, 4);
   });

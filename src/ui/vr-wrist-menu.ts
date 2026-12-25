@@ -1389,17 +1389,29 @@ export class VrWristMenu {
         {
           id: 's-voice-mode',
           label:
-            s.voiceMode === 'open' ? 'Mic: Open Mic' : 'Mic: Voice Activity',
+            s.voiceMode === 'open'
+              ? 'Mic: Open Mic'
+              : s.voiceVadMode === 'auto'
+                ? 'Mic: Auto VAD'
+                : 'Mic: Manual VAD',
           sublabel: 'Tap to switch gating',
           x: 394,
           y: 376,
           w: 348,
           h: 68,
           accent: '#0ea5e9',
-          onClick: () =>
-            h.updateSettings?.({
-              voiceMode: s.voiceMode === 'open' ? 'voice-activity' : 'open',
-            }),
+          onClick: () => {
+            if (s.voiceMode === 'open') {
+              h.updateSettings?.({
+                voiceMode: 'voice-activity',
+                voiceVadMode: 'auto',
+              });
+            } else if (s.voiceVadMode === 'auto') {
+              h.updateSettings?.({ voiceVadMode: 'manual' });
+            } else {
+              h.updateSettings?.({ voiceMode: 'open' });
+            }
+          },
         },
         // Mic VAD Threshold row (y = 456)
         {
@@ -1414,6 +1426,7 @@ export class VrWristMenu {
           onClick: () => {
             if (s.voiceMode === 'open') return;
             h.updateSettings?.({
+              voiceVadMode: 'manual',
               voiceVadThreshold: Math.max(
                 0.001,
                 Number((s.voiceVadThreshold - 0.005).toFixed(3))
@@ -1433,6 +1446,7 @@ export class VrWristMenu {
           onClick: () => {
             if (s.voiceMode === 'open') return;
             h.updateSettings?.({
+              voiceVadMode: 'manual',
               voiceVadThreshold: Math.min(
                 0.35,
                 Number((s.voiceVadThreshold + 0.005).toFixed(3))
@@ -1670,6 +1684,7 @@ export class VrWristMenu {
       state.settings.musicVolume.toFixed(2),
       state.settings.spatialVoiceMode,
       state.settings.voiceMode,
+      state.settings.voiceVadMode,
       state.settings.voiceVadThreshold.toFixed(3),
       state.settings.voiceMasterVolume.toFixed(2),
       state.settings.shadowQuality,
@@ -1833,11 +1848,15 @@ export class VrWristMenu {
             sub:
               state.settings.voiceMode === 'open'
                 ? 'Open Mic active (always transmitting)'
-                : 'Lower picks up quieter mics',
+                : state.settings.voiceVadMode === 'auto'
+                  ? 'Auto-adapts (tap −/+ for manual)'
+                  : 'Lower picks up quieter mics',
             valueText:
               state.settings.voiceMode === 'open'
                 ? 'Open'
-                : state.settings.voiceVadThreshold.toFixed(3),
+                : state.settings.voiceVadMode === 'auto'
+                  ? 'Auto'
+                  : state.settings.voiceVadThreshold.toFixed(3),
             y: 456,
           },
         ];

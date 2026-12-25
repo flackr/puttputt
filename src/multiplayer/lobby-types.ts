@@ -78,12 +78,15 @@ export interface VoicePeerState {
   effectivePan: number;
 }
 
+export type VoiceVadMode = 'auto' | 'manual';
+
 export interface VoiceConnectOptions {
   mode?: VoiceTransmissionMode;
   muted?: boolean;
   receiveOnly?: boolean;
   stream?: MediaStream;
   audioConstraints?: boolean | MediaTrackConstraints;
+  vadMode?: VoiceVadMode;
   vadThreshold?: number;
   vadHoldMs?: number;
   masterVolume?: number;
@@ -130,12 +133,18 @@ export interface VoiceChatLike {
   readonly pushToTalkActive: boolean;
   readonly inputLevel: number;
   readonly masterVolume: number;
+  readonly vadMode?: VoiceVadMode;
+  readonly effectiveVadThreshold?: number;
   connect(options?: VoiceConnectOptions): Promise<void>;
   disconnect(): void;
   setMuted(muted: boolean): void;
   setMode(mode: VoiceTransmissionMode): void;
   setPushToTalkActive(active: boolean): void;
-  setVadConfig?(config: { threshold?: number; holdMs?: number }): void;
+  setVadConfig?(config: {
+    mode?: VoiceVadMode;
+    threshold?: number;
+    holdMs?: number;
+  }): void;
   setMasterVolume(volume: number): void;
   setPeerAudio(clientId: string, settings: PeerAudioSettings): void;
   setSpatialConfig?(config: SpatialAudioConfig): void;
@@ -145,7 +154,11 @@ export interface VoiceChatLike {
   on(event: 'statechange', listener: () => void): () => void;
   on(
     event: 'level',
-    listener: (level: number, speaking: boolean) => void
+    listener: (
+      level: number,
+      speaking: boolean,
+      effectiveThreshold?: number
+    ) => void
   ): () => void;
   on(
     event: 'participants',

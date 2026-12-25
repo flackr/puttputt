@@ -9,6 +9,7 @@ import type {
   VoiceChatLike,
   VoicePeerState,
   VoiceTransmissionMode,
+  VoiceVadMode,
 } from './lobby-types.ts';
 
 export interface SpatialVoiceSnapshot {
@@ -19,6 +20,7 @@ export interface SpatialVoiceSnapshot {
   spatialMode: SpatialVoiceMode;
   speaking: boolean;
   inputLevel: number;
+  effectiveVadThreshold?: number;
   masterVolume: number;
   participants: VoicePeerState[];
   lastError: string | null;
@@ -31,6 +33,7 @@ export interface VoiceConnectSettings {
   receiveOnly?: boolean;
   mode?: VoiceTransmissionMode;
   masterVolume?: number;
+  vadMode?: VoiceVadMode;
   vadThreshold?: number;
   audioInputId?: string;
   echoCancellation?: boolean;
@@ -66,7 +69,7 @@ export class SpatialVoiceController {
   private lastSpatialTickMs = 0;
   private readonly spatialTickIntervalMs = 33; // ~30 Hz spatial coordinate updates
   private readonly levelListeners = new Set<
-    (rms: number, speaking: boolean) => void
+    (rms: number, speaking: boolean, effectiveThreshold?: number) => void
   >();
   /**
    * Maximum virtual distance (meters) clamped for inverse-distance spatial
@@ -96,10 +99,12 @@ export class SpatialVoiceController {
         this.emitSpeakingIfChanged();
         this.emitIfChanged();
       }),
-      this.voice.on('level', (rms, isSpeaking) => {
+      this.voice.on('level', (rms, isSpeaking, effectiveThreshold) => {
         this.inputLevel = rms;
+        const threshold =
+          effectiveThreshold ?? this.voice.effectiveVadThreshold;
         for (const listener of this.levelListeners) {
-          listener(rms, isSpeaking);
+          listener(rms, isSpeaking, threshold);
         }
         if (isSpeaking !== this.speaking) {
           this.speaking = isSpeaking;
@@ -130,7 +135,13 @@ export class SpatialVoiceController {
     };
   }
 
-  onLevel(listener: (rms: number, speaking: boolean) => void): () => void {
+  onLevel(
+    listener: (
+      rms: number,
+      speaking: boolean,
+      effectiveThreshold?: number
+    ) => void
+  ): () => void {
     this.levelListeners.add(listener);
     return () => {
       this.levelListeners.delete(listener);
@@ -154,6 +165,7 @@ export class SpatialVoiceController {
       spatialMode: this.spatialMode,
       speaking: this.speaking || this.voice.isSpeaking,
       inputLevel: this.inputLevel,
+      effectiveVadThreshold: this.voice.effectiveVadThreshold,
       masterVolume: this.voice.masterVolume,
       participants: this.participants,
       lastError: this.lastError,
@@ -259,6 +271,7 @@ export class SpatialVoiceController {
   async connect(options: VoiceConnectSettings = {}): Promise<void> {
     this.lastError = null;
     const wantReceiveOnly = Boolean(options.receiveOnly);
+    const vadMode: VoiceVadMode = options.vadMode ?? 'auto';
     const vadThreshold = options.vadThreshold ?? 0.01;
     const echoCancellation = options.echoCancellation ?? true;
     const noiseSuppression = options.noiseSuppression ?? true;
@@ -298,6 +311,7 @@ export class SpatialVoiceController {
 
       await this.voice.connect({
         mode: options.mode ?? 'voice-activity',
+        vadMode,
         vadThreshold,
         vadHoldMs: 300,
         receiveOnly: wantReceiveOnly,
@@ -358,6 +372,10 @@ export class SpatialVoiceController {
 
   setVadThreshold(threshold: number): void {
     this.voice.setVadConfig?.({ threshold });
+  }
+
+  setVadConfig(config: { mode?: VoiceVadMode; threshold?: number }): void {
+    this.voice.setVadConfig?.(config);
   }
 
   setPushToTalkActive(active: boolean): void {

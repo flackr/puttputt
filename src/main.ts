@@ -4527,9 +4527,11 @@ async function boot(): Promise<void> {
     unsubVoiceSpeaking = spatialVoice.onSpeakingChange((localSpeaking, peers) => {
       domUi.updateSpeakingIndicators(room.clientId, localSpeaking, peers);
     });
-    unsubVoiceLevel = spatialVoice.onLevel((rms, speaking) => {
-      domUi.updateVoiceInputMeter(rms, speaking);
-    });
+    unsubVoiceLevel = spatialVoice.onLevel(
+      (rms, speaking, effectiveThreshold) => {
+        domUi.updateVoiceInputMeter(rms, speaking, effectiveThreshold);
+      }
+    );
   };
 
   const syncPuttingDrivers = (puttingActive: boolean): void => {
@@ -6012,6 +6014,7 @@ async function boot(): Promise<void> {
         await spatialVoice.connect({
           receiveOnly,
           mode: s.voiceMode,
+          vadMode: s.voiceVadMode,
           vadThreshold: s.voiceVadThreshold,
           masterVolume: s.voiceMasterVolume,
           audioInputId: s.voiceAudioInputId,
@@ -6170,8 +6173,14 @@ async function boot(): Promise<void> {
       if (partial.voiceMode !== undefined) {
         spatialVoice?.setMode(next.voiceMode);
       }
-      if (partial.voiceVadThreshold !== undefined) {
-        spatialVoice?.setVadThreshold(next.voiceVadThreshold);
+      if (
+        partial.voiceVadMode !== undefined ||
+        partial.voiceVadThreshold !== undefined
+      ) {
+        spatialVoice?.setVadConfig({
+          mode: next.voiceVadMode,
+          threshold: next.voiceVadThreshold,
+        });
       }
       if (
         partial.voiceAudioInputId !== undefined ||
@@ -6182,6 +6191,7 @@ async function boot(): Promise<void> {
         void spatialVoice
           ?.applyAudioInputSettings({
             mode: next.voiceMode,
+            vadMode: next.voiceVadMode,
             vadThreshold: next.voiceVadThreshold,
             masterVolume: next.voiceMasterVolume,
             audioInputId: next.voiceAudioInputId,

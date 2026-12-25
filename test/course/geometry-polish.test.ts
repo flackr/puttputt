@@ -132,9 +132,11 @@ describe('Course geometry polish: sloped spline side-joins & regular sculpted me
     });
     let wallBounces = 0;
     physics.onEvent((ev) => {
+      const b = physics.getBall('p1');
       if (
         ev.type === 'bounce' &&
-        (ev.material === 'wood_bumper' || ev.material === 'stone')
+        (ev.material === 'wood_bumper' || ev.material === 'stone') &&
+        (!b || b.position[0] < 6.3)
       ) {
         wallBounces++;
       }

@@ -63,6 +63,7 @@ import {
   type CurbSegment,
   type PieceSocket,
 } from './modular-pieces.ts';
+import { computeSmoothVertexNormals } from './smooth-normals.ts';
 import {
   isPipeSplineProfile,
   resolvePolygonEdgeWallHeight,
@@ -4852,6 +4853,11 @@ export function compileHole(
       pipeHoleVisuals.push({ pos: holePos, normal: holeNormal, radius: holeR });
     }
   }
+
+  // Compute crease-respecting smooth per-vertex normals across curved hills,
+  // banked spline decks, half-pipes, loops, and curved solids (preserving explicit
+  // analytical normals on curved bumper walls) before Tier 3 caching!
+  computeSmoothVertexNormals(cutTriangles);
 
   cutSkirtTriangles = cutTubePortalsFromSkirts(skirtTriangles, hole.splines);
   skirtColliderTriangles = cutSkirtTriangles.map((t) => ({

@@ -17,7 +17,11 @@ import {
   sweepSphereAgainstSphere,
   type BallCollisionPairEvent,
 } from './ball-collision.ts';
-import { closestPointOnTriangle, TriangleBVH } from './bvh.ts';
+import {
+  closestPointOnTriangle,
+  interpolateTriangleSmoothNormal,
+  TriangleBVH,
+} from './bvh.ts';
 import {
   BALL_RADIUS,
   CUP_DEPTH,
@@ -287,6 +291,7 @@ export class PhysicsWorld {
   private readonly balls = new Map<string, BallState>();
   private readonly candidateIndices: number[] = [];
   private readonly scratchClosest: Vec3Tuple = [0, 0, 0];
+  private readonly scratchSmoothNormal: Vec3Tuple = [0, 1, 0];
   private readonly scratchHit: SweptHit = {
     t: 1,
     triIndex: -1,
@@ -1716,10 +1721,43 @@ export class PhysicsWorld {
       ovz = m.linearVel[2] + (m.angularVel[0] * ry - m.angularVel[1] * rx);
     }
 
+    let rnx = nx;
+    let rny = ny;
+    let rnz = nz;
+    let hasSmoothNormal = false;
+    if (
+      tri.smoothNormals &&
+      nx * tri.normal[0] + ny * tri.normal[1] + nz * tri.normal[2] > 0.55
+    ) {
+      closestPointOnTriangle(
+        ball.position[0],
+        ball.position[1],
+        ball.position[2],
+        tri.a,
+        tri.b,
+        tri.c,
+        this.scratchClosest
+      );
+      if (
+        interpolateTriangleSmoothNormal(
+          tri,
+          this.scratchClosest[0],
+          this.scratchClosest[1],
+          this.scratchClosest[2],
+          this.scratchSmoothNormal
+        )
+      ) {
+        rnx = this.scratchSmoothNormal[0];
+        rny = this.scratchSmoothNormal[1];
+        rnz = this.scratchSmoothNormal[2];
+        hasSmoothNormal = true;
+      }
+    }
+
     const relVn =
-      (ball.velocity[0] - ovx) * nx +
-      (ball.velocity[1] - ovy) * ny +
-      (ball.velocity[2] - ovz) * nz;
+      (ball.velocity[0] - ovx) * rnx +
+      (ball.velocity[1] - ovy) * rny +
+      (ball.velocity[2] - ovz) * rnz;
     if (tri.material === 'water') {
       this.recordWaterFlowAcc(acc, tri.waterFlow);
       if (relVn < 0) {
@@ -1727,7 +1765,7 @@ export class PhysicsWorld {
         const horizSpeed = detHypot2(ball.velocity[0], ball.velocity[2]);
         const canSkim =
           !ball.inWater &&
-          ny > 0.72 &&
+          rny > 0.72 &&
           horizSpeed >= 2.8 &&
           impactSpeed <= horizSpeed * 0.55;
         if (canSkim) {
@@ -1807,8 +1845,12 @@ export class PhysicsWorld {
         Boolean(tri.smoothSeam) &&
         !isDynamicHit &&
         relSpeed > 0.25 &&
-        ((tri.normal[1] < 0.75 && impactSpeed < relSpeed * 0.25) ||
-          (tri.material === 'wood_bumper' && impactSpeed < relSpeed * 0.12));
+        (hasSmoothNormal
+          ? tri.normal[1] > 0.45
+            ? impactSpeed < relSpeed * 0.25
+            : impactSpeed < relSpeed * 0.22
+          : (tri.normal[1] < 0.75 && impactSpeed < relSpeed * 0.25) ||
+            (tri.material === 'wood_bumper' && impactSpeed < relSpeed * 0.12));
       const restFactor = isSmoothGrazing
         ? 0
         : impactSpeed <= 0.25
@@ -1822,39 +1864,56 @@ export class PhysicsWorld {
           : props.restitution;
       const restitution = restFactor * baseRestitution;
 
-      ball.velocity[0] -= (1 + restitution) * relVn * nx;
-      ball.velocity[1] -= (1 + restitution) * relVn * ny;
-      ball.velocity[2] -= (1 + restitution) * relVn * nz;
+      ball.velocity[0] -= (1 + restitution) * relVn * rnx;
+      ball.velocity[1] -= (1 + restitution) * relVn * rny;
+      ball.velocity[2] -= (1 + restitution) * relVn * rnz;
 
       if (!isSmoothGrazing && impactSpeed > 0.35 && props.tangentialDamping > 0) {
         const dampFactor =
           impactSpeed >= 0.42 ? 1 : (impactSpeed - 0.35) / 0.07;
         const newRelVn =
-          (ball.velocity[0] - ovx) * nx +
-          (ball.velocity[1] - ovy) * ny +
-          (ball.velocity[2] - ovz) * nz;
-        const tvx = ball.velocity[0] - ovx - newRelVn * nx;
-        const tvy = ball.velocity[1] - ovy - newRelVn * ny;
-        const tvz = ball.velocity[2] - ovz - newRelVn * nz;
+          (ball.velocity[0] - ovx) * rnx +
+          (ball.velocity[1] - ovy) * rny +
+          (ball.velocity[2] - ovz) * rnz;
+        const tvx = ball.velocity[0] - ovx - newRelVn * rnx;
+        const tvy = ball.velocity[1] - ovy - newRelVn * rny;
+        const tvz = ball.velocity[2] - ovz - newRelVn * rnz;
         const damp = props.tangentialDamping * dampFactor;
         ball.velocity[0] -= tvx * damp;
         ball.velocity[1] -= tvy * damp;
         ball.velocity[2] -= tvz * damp;
       }
 
-      if (impactSpeed > acc.maxBounceSpeed) {
+      if (!isSmoothGrazing && impactSpeed > acc.maxBounceSpeed) {
         acc.maxBounceSpeed = impactSpeed;
         acc.bounceMaterial = tri.material;
       }
     }
 
-    if (ny > 0.45 && !(tri.material === 'water' && acc.skimmedThisStep)) {
+    // Zero-bounce non-penetration guard when smooth normal tilts slightly away from geometric face
+    if (
+      hasSmoothNormal &&
+      tri.material !== 'water' &&
+      tri.material !== 'lava'
+    ) {
+      const geomRelVn =
+        (ball.velocity[0] - ovx) * nx +
+        (ball.velocity[1] - ovy) * ny +
+        (ball.velocity[2] - ovz) * nz;
+      if (geomRelVn < 0) {
+        ball.velocity[0] -= geomRelVn * nx;
+        ball.velocity[1] -= geomRelVn * ny;
+        ball.velocity[2] -= geomRelVn * nz;
+      }
+    }
+
+    if (rny > 0.45 && !(tri.material === 'water' && acc.skimmedThisStep)) {
       this.recordGroundContactAcc(
         ball,
         acc,
-        nx,
-        ny,
-        nz,
+        rnx,
+        rny,
+        rnz,
         tri.material,
         Boolean(tri.offCourse),
         tri.customFriction,
@@ -2871,15 +2930,36 @@ export class PhysicsWorld {
           ovz = m.linearVel[2] + (m.angularVel[0] * ry - m.angularVel[1] * rx);
         }
 
+        let rnx = nx;
+        let rny = ny;
+        let rnz = nz;
+        let hasSmoothNormal = false;
+        if (
+          tri.smoothNormals &&
+          alignWithFace > 0.55 &&
+          interpolateTriangleSmoothNormal(
+            tri,
+            this.scratchClosest[0],
+            this.scratchClosest[1],
+            this.scratchClosest[2],
+            this.scratchSmoothNormal
+          )
+        ) {
+          rnx = this.scratchSmoothNormal[0];
+          rny = this.scratchSmoothNormal[1];
+          rnz = this.scratchSmoothNormal[2];
+          hasSmoothNormal = true;
+        }
+
         const relVn =
-          (ball.velocity[0] - ovx) * nx +
-          (ball.velocity[1] - ovy) * ny +
-          (ball.velocity[2] - ovz) * nz;
+          (ball.velocity[0] - ovx) * rnx +
+          (ball.velocity[1] - ovy) * rny +
+          (ball.velocity[2] - ovz) * rnz;
         if (tri.material === 'water') {
           if (!acc.skimmedThisStep) {
             this.recordWaterFlowAcc(acc, tri.waterFlow);
-            if (isFlowingWaterDep && ny > 0.5 && relVn < 0) {
-              ball.velocity[1] -= relVn * ny;
+            if (isFlowingWaterDep && rny > 0.5 && relVn < 0) {
+              ball.velocity[1] -= relVn * rny;
             }
           }
         } else if (tri.material === 'lava') {
@@ -2895,8 +2975,12 @@ export class PhysicsWorld {
             Boolean(tri.smoothSeam) &&
             !isDynamicTri &&
             relSpeed > 0.25 &&
-            ((tri.normal[1] < 0.75 && impactSpeed < relSpeed * 0.25) ||
-              (tri.material === 'wood_bumper' && impactSpeed < relSpeed * 0.12));
+            (hasSmoothNormal
+              ? tri.normal[1] > 0.45
+                ? impactSpeed < relSpeed * 0.25
+                : impactSpeed < relSpeed * 0.22
+              : (tri.normal[1] < 0.75 && impactSpeed < relSpeed * 0.25) ||
+                (tri.material === 'wood_bumper' && impactSpeed < relSpeed * 0.12));
           const restFactor = isSmoothGrazing
             ? 0
             : impactSpeed <= 0.25
@@ -2909,22 +2993,38 @@ export class PhysicsWorld {
               ? tri.customRestitution
               : props.restitution;
           const restitution = restFactor * baseRestitution;
-          ball.velocity[0] -= (1 + restitution) * relVn * nx;
-          ball.velocity[1] -= (1 + restitution) * relVn * ny;
-          ball.velocity[2] -= (1 + restitution) * relVn * nz;
-          if (impactSpeed > acc.maxBounceSpeed) {
+          ball.velocity[0] -= (1 + restitution) * relVn * rnx;
+          ball.velocity[1] -= (1 + restitution) * relVn * rny;
+          ball.velocity[2] -= (1 + restitution) * relVn * rnz;
+          if (!isSmoothGrazing && impactSpeed > acc.maxBounceSpeed) {
             acc.maxBounceSpeed = impactSpeed;
             acc.bounceMaterial = tri.material;
           }
         }
 
-        if (ny > 0.45 && !(tri.material === 'water' && acc.skimmedThisStep)) {
+        if (
+          hasSmoothNormal &&
+          tri.material !== 'water' &&
+          tri.material !== 'lava'
+        ) {
+          const geomRelVn =
+            (ball.velocity[0] - ovx) * nx +
+            (ball.velocity[1] - ovy) * ny +
+            (ball.velocity[2] - ovz) * nz;
+          if (geomRelVn < 0) {
+            ball.velocity[0] -= geomRelVn * nx;
+            ball.velocity[1] -= geomRelVn * ny;
+            ball.velocity[2] -= geomRelVn * nz;
+          }
+        }
+
+        if (rny > 0.45 && !(tri.material === 'water' && acc.skimmedThisStep)) {
           this.recordGroundContactAcc(
             ball,
             acc,
-            nx,
-            ny,
-            nz,
+            rnx,
+            rny,
+            rnz,
             tri.material,
             Boolean(tri.offCourse),
             tri.customFriction,

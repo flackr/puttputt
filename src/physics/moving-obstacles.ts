@@ -11,6 +11,7 @@ import {
   type MotionPath,
   type ObstacleInstance,
 } from '../course/schema.ts';
+import { computeSmoothVertexNormals } from '../course/smooth-normals.ts';
 import { applyCameraOcclusionFade } from '../scene/camera-occlusion.ts';
 import {
   evaluateMotionPoseAt,
@@ -487,6 +488,7 @@ export class MovingObstaclePhysics {
     }
 
     for (const spec of motionAssemblies) {
+      computeSmoothVertexNormals(spec.localTriangles);
       const surfaceMotion: DynamicSurfaceMotion = {
         ownerId: spec.ownerId,
         pivot: [0, 0, 0],
@@ -503,6 +505,15 @@ export class MovingObstaclePhysics {
           b: [lt.b[0], lt.b[1], lt.b[2]],
           c: [lt.c[0], lt.c[1], lt.c[2]],
           normal: [lt.normal[0], lt.normal[1], lt.normal[2]],
+          ...(lt.smoothNormals
+            ? {
+                smoothNormals: [
+                  [lt.smoothNormals[0][0], lt.smoothNormals[0][1], lt.smoothNormals[0][2]],
+                  [lt.smoothNormals[1][0], lt.smoothNormals[1][1], lt.smoothNormals[1][2]],
+                  [lt.smoothNormals[2][0], lt.smoothNormals[2][1], lt.smoothNormals[2][2]],
+                ] as [Vec3Tuple, Vec3Tuple, Vec3Tuple],
+              }
+            : {}),
           material: lt.material,
           ...(lt.smoothSeam ? { smoothSeam: true } : {}),
           ...(lt.nonWalkable ? { nonWalkable: true } : {}),
@@ -854,6 +865,32 @@ export class MovingObstaclePhysics {
           wt.normal[0] = nx / nLen;
           wt.normal[1] = ny / nLen;
           wt.normal[2] = nz / nLen;
+        }
+        if (lt.smoothNormals && wt.smoothNormals) {
+          const im = me.surfaceMotion.invWorldMatrix;
+          for (let sIdx = 0; sIdx < 3; sIdx++) {
+            const ln = lt.smoothNormals[sIdx];
+            const wn = wt.smoothNormals[sIdx];
+            let wnx: number;
+            let wny: number;
+            let wnz: number;
+            if (im) {
+              // Inverse-transpose normal transform (handles non-uniform scale & rotation)
+              wnx = im[0] * ln[0] + im[1] * ln[1] + im[2] * ln[2];
+              wny = im[4] * ln[0] + im[5] * ln[1] + im[6] * ln[2];
+              wnz = im[8] * ln[0] + im[9] * ln[1] + im[10] * ln[2];
+            } else {
+              wnx = m[0] * ln[0] + m[4] * ln[1] + m[8] * ln[2];
+              wny = m[1] * ln[0] + m[5] * ln[1] + m[9] * ln[2];
+              wnz = m[2] * ln[0] + m[6] * ln[1] + m[10] * ln[2];
+            }
+            const snLen = Math.sqrt(wnx * wnx + wny * wny + wnz * wnz);
+            if (snLen > 1e-8) {
+              wn[0] = wnx / snLen;
+              wn[1] = wny / snLen;
+              wn[2] = wnz / snLen;
+            }
+          }
         }
       }
     }

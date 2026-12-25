@@ -280,3 +280,92 @@ export function closestPointOnTriangle(
   out[1] = a[1] + aby * v + acy * w;
   out[2] = a[2] + abz * v + acz * w;
 }
+
+/**
+ * Evaluates a triangle's interpolated per-vertex smooth normal (`tri.smoothNormals`)
+ * at world point `(px, py, pz)` using clamped barycentric coordinates.
+ * Falls back cleanly to `tri.normal` if smooth normals are absent, degenerate, or
+ * deviate too far from the geometric face normal. Zero heap allocations.
+ */
+export function interpolateTriangleSmoothNormal(
+  tri: PhysicsTriangle,
+  px: number,
+  py: number,
+  pz: number,
+  out: Vec3Tuple
+): boolean {
+  const sn = tri.smoothNormals;
+  if (!sn) {
+    out[0] = tri.normal[0];
+    out[1] = tri.normal[1];
+    out[2] = tri.normal[2];
+    return false;
+  }
+
+  const a = tri.a;
+  const b = tri.b;
+  const c = tri.c;
+  const v0x = b[0] - a[0];
+  const v0y = b[1] - a[1];
+  const v0z = b[2] - a[2];
+  const v1x = c[0] - a[0];
+  const v1y = c[1] - a[1];
+  const v1z = c[2] - a[2];
+  const v2x = px - a[0];
+  const v2y = py - a[1];
+  const v2z = pz - a[2];
+
+  const d00 = v0x * v0x + v0y * v0y + v0z * v0z;
+  const d01 = v0x * v1x + v0y * v1y + v0z * v1z;
+  const d11 = v1x * v1x + v1y * v1y + v1z * v1z;
+  const d20 = v2x * v0x + v2y * v0y + v2z * v0z;
+  const d21 = v2x * v1x + v2y * v1y + v2z * v1z;
+  const denom = d00 * d11 - d01 * d01;
+
+  let wB = 1 / 3;
+  let wC = 1 / 3;
+  if (Math.abs(denom) > 1e-12) {
+    wB = (d11 * d20 - d01 * d21) / denom;
+    wC = (d00 * d21 - d01 * d20) / denom;
+    // Clamp barycentric weights to the triangle domain [0, 1]
+    if (wB < 0) wB = 0;
+    else if (wB > 1) wB = 1;
+    if (wC < 0) wC = 0;
+    else if (wC > 1) wC = 1;
+    const sumBC = wB + wC;
+    if (sumBC > 1) {
+      wB /= sumBC;
+      wC /= sumBC;
+    }
+  }
+  const wA = 1 - wB - wC;
+
+  const nA = sn[0];
+  const nB = sn[1];
+  const nC = sn[2];
+  const nx = wA * nA[0] + wB * nB[0] + wC * nC[0];
+  const ny = wA * nA[1] + wB * nB[1] + wC * nC[1];
+  const nz = wA * nA[2] + wB * nB[2] + wC * nC[2];
+  const len = Math.sqrt(nx * nx + ny * ny + nz * nz);
+  if (len <= 1e-6) {
+    out[0] = tri.normal[0];
+    out[1] = tri.normal[1];
+    out[2] = tri.normal[2];
+    return false;
+  }
+  const invLen = 1 / len;
+  const rx = nx * invLen;
+  const ry = ny * invLen;
+  const rz = nz * invLen;
+  // Sanity guard: interpolated normal must stay well aligned with the geometric face
+  if (rx * tri.normal[0] + ry * tri.normal[1] + rz * tri.normal[2] < 0.65) {
+    out[0] = tri.normal[0];
+    out[1] = tri.normal[1];
+    out[2] = tri.normal[2];
+    return false;
+  }
+  out[0] = rx;
+  out[1] = ry;
+  out[2] = rz;
+  return true;
+}

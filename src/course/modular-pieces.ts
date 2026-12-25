@@ -285,8 +285,10 @@ export function buildContinuousCurb(
     heights = rawHeights;
   }
 
-  // Compute exact mitered outer vertex Q[i] for every inner vertex P[i]
+  // Compute exact mitered outer vertex Q[i] and smooth horizontal normal (for curved walls)
+  // for every inner vertex P[i]. Sharp corners (dot < 0.72) stay crisp.
   const outerPts: Vec3Tuple[] = new Array(n);
+  const jointSmoothOut: Array<[number, number] | null> = new Array(n).fill(null);
   const maxMiter = width * 2.2;
 
   for (let i = 0; i < n; i++) {
@@ -324,6 +326,12 @@ export function buildContinuousCurb(
           ox = mx;
           oz = mz;
         }
+        if (dot >= 0.72) {
+          const sLen = detHypot(nAx + nBx, nAz + nBz);
+          if (sLen > 1e-6) {
+            jointSmoothOut[i] = [(nAx + nBx) / sLen, (nAz + nBz) / sLen];
+          }
+        }
       }
     }
 
@@ -353,12 +361,34 @@ export function buildContinuousCurb(
     const o0t: Vec3Tuple = [q0[0], q0[1] + h, q0[2]];
     const o1t: Vec3Tuple = [q1[0], q1[1] + h, q1[2]];
 
+    const smoothOut0 = jointSmoothOut[i];
+    const smoothOut1 = jointSmoothOut[j];
+    const isCurvedSeg = Boolean(smoothOut0 || smoothOut1);
+
     // Inner vertical face (facing inward toward fairway)
-    pushQuad(surfaceTriangles, i0b, i0t, i1t, i1b, material, false);
+    const innerStart = surfaceTriangles.length;
+    pushQuad(surfaceTriangles, i0b, i0t, i1t, i1b, material, isCurvedSeg);
+    if (isCurvedSeg && surfaceTriangles.length >= innerStart + 2) {
+      const o0 = smoothOut0 ?? outs[s];
+      const o1 = smoothOut1 ?? outs[s];
+      const in0: Vec3Tuple = [-o0[0], 0, -o0[1]];
+      const in1: Vec3Tuple = [-o1[0], 0, -o1[1]];
+      surfaceTriangles[innerStart].smoothNormals = [in0, in0, in1];
+      surfaceTriangles[innerStart + 1].smoothNormals = [in0, in1, in1];
+    }
     // Top rail face (+Y)
     pushQuad(surfaceTriangles, i0t, o0t, o1t, i1t, material, false);
     // Outer vertical face (facing outward)
-    pushQuad(surfaceTriangles, o0b, o1b, o1t, o0t, material, false);
+    const outerStart = surfaceTriangles.length;
+    pushQuad(surfaceTriangles, o0b, o1b, o1t, o0t, material, isCurvedSeg);
+    if (isCurvedSeg && surfaceTriangles.length >= outerStart + 2) {
+      const o0 = smoothOut0 ?? outs[s];
+      const o1 = smoothOut1 ?? outs[s];
+      const out0: Vec3Tuple = [o0[0], 0, o0[1]];
+      const out1: Vec3Tuple = [o1[0], 0, o1[1]];
+      surfaceTriangles[outerStart].smoothNormals = [out0, out1, out1];
+      surfaceTriangles[outerStart + 1].smoothNormals = [out0, out1, out0];
+    }
     // Bottom rail cap (-Y) so bumpers are solid when viewed from lower ledges/cliffs
     pushQuad(surfaceTriangles, i0b, i1b, o1b, o0b, material, false);
   }

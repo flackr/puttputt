@@ -63,6 +63,8 @@ export interface PhysicsTriangle {
   b: Vec3Tuple;
   c: Vec3Tuple;
   normal: Vec3Tuple;
+  /** Optional per-vertex analytical/smooth normals `[nA, nB, nC]` for curved hills, bumpers, half-pipes & solids */
+  smoothNormals?: [Vec3Tuple, Vec3Tuple, Vec3Tuple];
   material: SurfaceMaterialId;
   smoothSeam?: boolean;
   /** True for bumper tops/sides/railings so standing foot-height sampling ignores them */

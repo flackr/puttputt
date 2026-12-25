@@ -244,14 +244,23 @@ export function computeCourseHash(course: CourseDefinition): string {
 }
 
 /**
+ * Bump when visual rendering (lighting, water/lava, rock walls, shaders) changes
+ * meaningfully so stale cached custom-course thumbnails automatically refresh the
+ * next time the player loads that course's featured hole.
+ */
+export const CUSTOM_THUMBNAIL_RENDER_VERSION = 2;
+
+/**
  * Computes a deterministic hash strictly of the featured hole, featured hole
- * index, theme, and environment so cached custom course thumbnails are ONLY
- * regenerated when the featured hole's visual output could actually change.
+ * index, theme, environment, and render version so cached custom course
+ * thumbnails are ONLY regenerated when the featured hole's visual output could
+ * actually change.
  */
 export function computeCourseThumbnailHash(course: CourseDefinition): string {
   const featuredIdx = resolveFeaturedHoleIndex(course);
   const featuredHole = course.holes[featuredIdx] ?? null;
   const str = JSON.stringify({
+    renderVersion: CUSTOM_THUMBNAIL_RENDER_VERSION,
     featuredHoleIndex: featuredIdx,
     theme: course.theme,
     environment: course.environment,
@@ -263,6 +272,15 @@ export function computeCourseThumbnailHash(course: CourseDefinition): string {
     hash = Math.imul(hash, 0x01000193);
   }
   return `t${(hash >>> 0).toString(16).padStart(8, '0')}`;
+}
+
+export function doesCustomCourseThumbnailNeedUpdate(
+  course: CourseDefinition,
+  storage?: StorageLike | null
+): boolean {
+  const cached = loadCustomCourseThumbnail(course.id, storage);
+  if (!cached) return true;
+  return cached.hash !== computeCourseThumbnailHash(course);
 }
 
 export function estimateCoursePayloadBytes(course: CourseDefinition): number {

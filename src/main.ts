@@ -28,7 +28,7 @@ import {
   computeCourseThumbnailHash,
   createNewCustomCourse,
   deleteSavedCustomCourse,
-  loadCustomCourseThumbnail,
+  doesCustomCourseThumbnailNeedUpdate,
   loadSavedCustomCourse,
   parseCourseJson,
   saveCustomCourse,
@@ -2238,39 +2238,66 @@ async function boot(): Promise<void> {
       walkPutting: false,
     });
 
-    // If we just mounted the featured hole of a saved custom course anyway (not mid-drag)
-    // and its cached thumbnail is missing or outdated, capture it straight from the loaded scene.
+    // If we just mounted the featured hole of a custom course anyway (not mid-drag),
+    // update its cached thumbnail if missing/outdated — or remember it in session memory
+    // so saving a multiplayer room course later on another hole still gets a fresh thumbnail!
     if (
       !isClubhouse &&
       !options.deferPhysics &&
-      holeIndex === resolveFeaturedHoleIndex(course) &&
-      store.getState().designer.savedCourses.some((c) => c.id === course.id)
+      !getBuiltinCourseById(course.id) &&
+      holeIndex === resolveFeaturedHoleIndex(course)
     ) {
-      if (captureLoadedFeaturedThumbnailIfMatches(course)) {
-        store.refreshSavedCourses();
+      const savedCopy = loadSavedCustomCourse(course.id);
+      const isDesignerMount = options.customHoleIndexTag !== undefined;
+      if (
+        savedCopy &&
+        computeCourseThumbnailHash(savedCopy) ===
+          computeCourseThumbnailHash(course)
+      ) {
+        if (persistFeaturedThumbnailForCourse(course)) {
+          store.refreshSavedCourses();
+        }
+      } else if (!isDesignerMount) {
+        captureSessionFeaturedThumbnailIfMatches(course);
       }
     }
   };
 
+  const sessionCustomThumbnails = new Map<
+    string,
+    { hash: string; dataUrl: string }
+  >();
+
+  const rememberSessionThumbnail = (
+    courseId: string,
+    hash: string,
+    dataUrl: string
+  ): void => {
+    sessionCustomThumbnails.set(courseId, { hash, dataUrl });
+    if (sessionCustomThumbnails.size > 12) {
+      const oldestKey = sessionCustomThumbnails.keys().next().value;
+      if (oldestKey) sessionCustomThumbnails.delete(oldestKey);
+    }
+  };
+
   /**
-   * Captures a custom course's featured-hole screenshot ONLY when that featured
-   * hole is already loaded in the live scene AND the featured hole/environment
-   * has actually changed since the last cached screenshot (never loads a course
-   * just to screenshot it, and never re-renders on unchanged saves).
+   * Captures a featured-hole thumbnail into session memory when that featured hole
+   * is currently loaded in the live scene (used for unsaved room custom courses so
+   * clicking "Save Course" later on another hole still has a crisp thumbnail ready).
    */
-  const captureLoadedFeaturedThumbnailIfMatches = (
+  const captureSessionFeaturedThumbnailIfMatches = (
     course: CourseDefinition
-  ): boolean => {
+  ): { hash: string; dataUrl: string } | null => {
     const featuredIdx = resolveFeaturedHoleIndex(course);
     if (activeCourse.id !== course.id || mountedHoleIndex !== featuredIdx) {
-      return false;
+      return null;
     }
     const hole = course.holes[featuredIdx];
-    if (!hole) return false;
+    if (!hole) return null;
     const thumbHash = computeCourseThumbnailHash(course);
-    const cached = loadCustomCourseThumbnail(course.id);
-    if (cached && cached.hash === thumbHash) {
-      return false;
+    const existing = sessionCustomThumbnails.get(course.id);
+    if (existing && existing.hash === thumbHash) {
+      return existing;
     }
     const dataUrl = captureLoadedSceneThumbnail(
       sceneRenderer.renderer,
@@ -2279,8 +2306,31 @@ async function boot(): Promise<void> {
       activeHole.bounds,
       thumbnailHiddenObjects
     );
-    if (!dataUrl) return false;
-    saveCustomCourseThumbnail(course.id, thumbHash, dataUrl);
+    if (!dataUrl) return null;
+    rememberSessionThumbnail(course.id, thumbHash, dataUrl);
+    return { hash: thumbHash, dataUrl };
+  };
+
+  /**
+   * Persists a custom course's featured-hole screenshot to storage ONLY when the
+   * cached thumbnail is missing or outdated AND we either already captured it
+   * while playing that hole or currently have the featured hole loaded in the scene.
+   */
+  const persistFeaturedThumbnailForCourse = (
+    course: CourseDefinition
+  ): boolean => {
+    if (!doesCustomCourseThumbnailNeedUpdate(course)) {
+      return false;
+    }
+    const thumbHash = computeCourseThumbnailHash(course);
+    const sessionCached = sessionCustomThumbnails.get(course.id);
+    if (sessionCached && sessionCached.hash === thumbHash) {
+      saveCustomCourseThumbnail(course.id, thumbHash, sessionCached.dataUrl);
+      return true;
+    }
+    const captured = captureSessionFeaturedThumbnailIfMatches(course);
+    if (!captured) return false;
+    saveCustomCourseThumbnail(course.id, captured.hash, captured.dataUrl);
     return true;
   };
 
@@ -4767,7 +4817,7 @@ async function boot(): Promise<void> {
         return;
       }
       saveCustomCourse(payload);
-      captureLoadedFeaturedThumbnailIfMatches(payload);
+      persistFeaturedThumbnailForCourse(payload);
       store.refreshSavedCourses();
       store.setStatusBanner({
         kind: 'success',
@@ -5379,7 +5429,7 @@ async function boot(): Promise<void> {
     designerSaveCourse() {
       const course = designerEngine.getCourse();
       saveCustomCourse(course);
-      captureLoadedFeaturedThumbnailIfMatches(course);
+      persistFeaturedThumbnailForCourse(course);
       store.refreshSavedCourses();
       store.setStatusBanner({
         kind: 'success',
@@ -5962,7 +6012,7 @@ async function boot(): Promise<void> {
         return;
       }
       saveCustomCourse(course);
-      captureLoadedFeaturedThumbnailIfMatches(course);
+      persistFeaturedThumbnailForCourse(course);
       store.refreshSavedCourses();
       designerGizmos.rebuild(null, null, 'select', false);
       cameraRig.setDesignerOrbitMode(false);

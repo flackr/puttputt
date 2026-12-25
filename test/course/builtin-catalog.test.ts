@@ -15,6 +15,7 @@ import {
   createNewCustomCourse,
   createStarterHole,
   deleteSavedCustomCourse,
+  doesCustomCourseThumbnailNeedUpdate,
   getCustomCourseThumbnailUrl,
   loadCustomCourseThumbnail,
   parseCourseJson,
@@ -318,6 +319,7 @@ describe('Built-in course catalog & official/featured folder auto-discovery', ()
     expect(thumbHashAfter).not.toBe(thumbHashBefore);
 
     saveCustomCourse(custom, storage);
+    expect(doesCustomCourseThumbnailNeedUpdate(custom, storage)).toBe(true);
     const fakeDataUrl = 'data:image/jpeg;base64,/9j/4AAQSkZJRg==';
     saveCustomCourseThumbnail(
       custom.id,
@@ -325,6 +327,14 @@ describe('Built-in course catalog & official/featured folder auto-discovery', ()
       fakeDataUrl,
       storage
     );
+    expect(doesCustomCourseThumbnailNeedUpdate(custom, storage)).toBe(false);
+
+    // Editing a non-featured hole keeps cached thumbnail valid; editing the featured hole marks it stale
+    custom.holes[1].name = 'Hole 2 Edited Again';
+    expect(doesCustomCourseThumbnailNeedUpdate(custom, storage)).toBe(false);
+    custom.holes[0].name = 'Featured Hole Updated';
+    expect(doesCustomCourseThumbnailNeedUpdate(custom, storage)).toBe(true);
+    custom.holes[0].name = 'Hole 1';
 
     expect(loadCustomCourseThumbnail(custom.id, storage)).toEqual({
       hash: thumbHashAfter,

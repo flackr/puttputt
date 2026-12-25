@@ -62,7 +62,7 @@ export function captureLoadedSceneThumbnail(
   width = CUSTOM_THUMBNAIL_WIDTH,
   height = CUSTOM_THUMBNAIL_HEIGHT
 ): string | null {
-  if (typeof document === 'undefined' || renderer.xr.isPresenting) {
+  if (typeof document === 'undefined') {
     return null;
   }
 
@@ -103,7 +103,11 @@ export function captureLoadedSceneThumbnail(
 
   const prevTarget = renderer.getRenderTarget();
   const prevAutoClear = renderer.autoClear;
+  const prevXrEnabled = renderer.xr.enabled;
   try {
+    // Temporarily disable XR stereo override so offscreen thumbnail capture works
+    // cleanly even when playing a custom course inside a live WebXR session.
+    renderer.xr.enabled = false;
     renderer.autoClear = true;
     renderer.setRenderTarget(rt);
     renderer.clear();
@@ -172,6 +176,7 @@ export function captureLoadedSceneThumbnail(
     for (const item of prevVisibility) {
       item.obj.visible = item.visible;
     }
+    renderer.xr.enabled = prevXrEnabled;
     renderer.setRenderTarget(prevTarget);
     renderer.autoClear = prevAutoClear;
     rt.dispose();

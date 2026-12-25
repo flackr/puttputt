@@ -860,8 +860,16 @@ export class DomUiController {
         : p.sunk && onCourse
           ? `
             <div class="sunk-toast">
-              <strong>⛳ ${escapeHtml(m.lastHoleCallout ?? 'In the Cup!')}</strong>
-              <span>${p.strokes} stroke${p.strokes === 1 ? '' : 's'} • Finishing hole…</span>
+              <strong>${
+                m.lastHoleCallout === 'Stroke Limit'
+                  ? '⛔ Stroke Limit Reached'
+                  : `⛳ ${escapeHtml(m.lastHoleCallout ?? 'In the Cup!')}`
+              }</strong>
+              <span>${p.strokes} stroke${p.strokes === 1 ? '' : 's'} • ${
+                m.lastHoleCallout === 'Stroke Limit'
+                  ? 'Waiting for next hole…'
+                  : 'Finishing hole…'
+              }</span>
             </div>
           `
           : '';
@@ -895,7 +903,7 @@ export class DomUiController {
             }</button>`
           : '';
       const statusBadge = p.sunk
-        ? `⛳ ${escapeHtml(m.lastHoleCallout ?? 'Finished')} (${p.strokes})`
+        ? `${m.lastHoleCallout === 'Stroke Limit' ? '⛔' : '⛳'} ${escapeHtml(m.lastHoleCallout ?? 'Finished')} (${p.strokes})`
         : `Strokes: <strong>${p.strokes}${onCourse ? `/${m.strokeCap}` : ''}</strong>`;
       const hintText = p.walkPutting
         ? p.armed
@@ -962,7 +970,7 @@ export class DomUiController {
       const viewLabel =
         m.spectateView === 'overview' ? '📷 Follow Ball' : '🗺 Hole View';
       const statusBadge = p.sunk
-        ? `⛳ ${escapeHtml(m.lastHoleCallout ?? 'Finished')} (${p.strokes})`
+        ? `${m.lastHoleCallout === 'Stroke Limit' ? '⛔' : '⛳'} ${escapeHtml(m.lastHoleCallout ?? 'Finished')} (${p.strokes})`
         : `Strokes: ${p.strokes}/${m.strokeCap}`;
       const skipBtn =
         !m.isLocalTurn &&

@@ -133,8 +133,8 @@ export class BallVisual {
 
     this.ballMesh.position.set(bx, by, bz);
 
-    // Contact shadow sits right below the ball when on/above turf, hides once sunk inside cup
-    this.shadowMesh.visible = !ball.sunk;
+    // Contact shadow sits right below the ball when on/above turf, hides once sunk or submerging in liquid
+    this.shadowMesh.visible = !ball.sunk && !ball.sinkingLiquid;
     this.shadowMesh.position.set(bx, by - BALL_RADIUS + 0.002, bz);
 
     // Update subtle shot trail while rolling

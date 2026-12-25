@@ -1951,6 +1951,8 @@ export class VrWristMenu {
       m.isLocalTurn ? '1' : '0',
       m.activeTurnAlias ?? '',
       state.putting.strokes,
+      state.putting.sunk ? '1' : '0',
+      m.lastHoleCallout ?? '',
       state.settings.handedness,
       state.settings.gripToPutt ? '1' : '0',
       state.replay.active ? '1' : '0',
@@ -1987,11 +1989,14 @@ export class VrWristMenu {
         : `${m.holeName.slice(0, 26)}  •  Strokes: ${state.putting.strokes}/${m.strokeCap}`;
     ctx.fillText(sub, 22, 52);
 
-    // Replay or Turn status badge
+    // Replay, Finished/Stroke-Limit, or Turn status badge
     const showShotReplayBadge =
       state.replay.active && state.replay.kind === 'shot';
+    const showFinishedBadge =
+      !showShotReplayBadge && m.phase === 'playing' && state.putting.sunk;
     const showTurnBadge =
       !showShotReplayBadge &&
+      !showFinishedBadge &&
       m.phase === 'playing' &&
       m.mode === 'turn_based' &&
       m.isMultiplayer;
@@ -2008,6 +2013,24 @@ export class VrWristMenu {
       ctx.textAlign = 'center';
       ctx.textBaseline = 'middle';
       ctx.fillText(watchText, WRIST_CANVAS_W * 0.5, 105);
+    } else if (showFinishedBadge) {
+      const hitCap = m.lastHoleCallout === 'Stroke Limit';
+      drawRoundRect(ctx, 22, 86, WRIST_CANVAS_W - 44, 38, 10);
+      ctx.fillStyle = hitCap
+        ? 'rgba(245, 158, 11, 0.28)'
+        : 'rgba(34, 197, 94, 0.25)';
+      ctx.fill();
+      ctx.fillStyle = hitCap ? '#fde68a' : '#86efac';
+      ctx.font = 'bold 19px system-ui, sans-serif';
+      ctx.textAlign = 'center';
+      ctx.textBaseline = 'middle';
+      ctx.fillText(
+        hitCap
+          ? '⛔ STROKE LIMIT  •  WAITING'
+          : `⛳ ${(m.lastHoleCallout ?? 'FINISHED').toUpperCase()}`,
+        WRIST_CANVAS_W * 0.5,
+        105
+      );
     } else if (showTurnBadge) {
       const turnText = m.isLocalTurn
         ? '⛳ YOUR TURN'
@@ -2025,7 +2048,8 @@ export class VrWristMenu {
     }
 
     // Mini Live Scorecard Table
-    const tableTop = showShotReplayBadge || showTurnBadge ? 138 : 94;
+    const tableTop =
+      showShotReplayBadge || showFinishedBadge || showTurnBadge ? 138 : 94;
     ctx.fillStyle = 'rgba(255, 255, 255, 0.08)';
     ctx.fillRect(18, tableTop, WRIST_CANVAS_W - 36, 30);
     ctx.fillStyle = '#94a3b8';

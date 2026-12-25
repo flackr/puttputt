@@ -4470,8 +4470,8 @@ export function applyPolygonBasinFill(
 
     // Strictly below basin fill level
     if (maxY <= fillElevation + eps) {
-      if (fillMaterial === 'water') {
-        out.push(t); // keep submerged pond floor visible underneath translucent water
+      if (fillMaterial === 'water' || fillMaterial === 'lava') {
+        out.push(t); // keep submerged pond/basin floor underneath water or lava
       }
       pushUpwardGridTri(
         out,
@@ -4486,8 +4486,8 @@ export function applyPolygonBasinFill(
 
     // Straddles `y = fillElevation`: split cleanly along the exact shoreline contour!
     const triVerts: Vec3Tuple[] = [t.a, t.b, t.c];
-    if (fillMaterial === 'water') {
-      // Keep original bank/pond floor intact underneath the water plane
+    if (fillMaterial === 'water' || fillMaterial === 'lava') {
+      // Keep original bank/pond floor intact underneath the water or lava plane
       out.push(t);
     } else {
       const above = clipByY(triVerts, true);

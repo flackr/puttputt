@@ -87,6 +87,12 @@ export interface BallState {
   waterRestTimer: number;
   /** Accumulated continuous time floating/drifting in water before automatic water OOB */
   waterDriftTimer: number;
+  /** Active liquid when ball is physically sinking below water or lava prior to OOB reset */
+  sinkingLiquid: 'water' | 'lava' | null;
+  /** World Y of the liquid surface the ball is sinking beneath */
+  sinkSurfaceY: number;
+  /** Elapsed sinking duration (sec) inside `sinkingLiquid` */
+  sinkTimer: number;
   /** Brief cooldown preventing duplicate splash events on the same water contact */
   splashCooldown: number;
   /** Moving surface ownerId this resting ball is anchored to (null on static ground or while rolling) */
@@ -157,6 +163,9 @@ export interface BallSnapshot {
   inWater: boolean;
   waterRestTimer: number;
   waterDriftTimer: number;
+  sinkingLiquid: 'water' | 'lava' | null;
+  sinkSurfaceY: number;
+  sinkTimer: number;
   splashCooldown: number;
   ridingOwnerId: string | null;
   ridingLocalPos: Vec3Tuple;
@@ -396,6 +405,9 @@ export class PhysicsWorld {
         inWater: b.inWater,
         waterRestTimer: b.waterRestTimer,
         waterDriftTimer: b.waterDriftTimer,
+        sinkingLiquid: b.sinkingLiquid,
+        sinkSurfaceY: b.sinkSurfaceY,
+        sinkTimer: b.sinkTimer,
         splashCooldown: b.splashCooldown,
         ridingOwnerId: b.ridingOwnerId,
         ridingLocalPos: [
@@ -471,6 +483,9 @@ export class PhysicsWorld {
       b.inWater = sb.inWater;
       b.waterRestTimer = sb.waterRestTimer;
       b.waterDriftTimer = sb.waterDriftTimer;
+      b.sinkingLiquid = sb.sinkingLiquid;
+      b.sinkSurfaceY = sb.sinkSurfaceY;
+      b.sinkTimer = sb.sinkTimer;
       b.splashCooldown = sb.splashCooldown;
       b.ridingOwnerId = sb.ridingOwnerId;
       b.ridingLocalPos[0] = sb.ridingLocalPos[0];
@@ -530,6 +545,9 @@ export class PhysicsWorld {
       inWater: false,
       waterRestTimer: 0,
       waterDriftTimer: 0,
+      sinkingLiquid: null,
+      sinkSurfaceY: 0,
+      sinkTimer: 0,
       splashCooldown: 0,
       ridingOwnerId: null,
       ridingLocalPos: [0, 0, 0],
@@ -582,6 +600,9 @@ export class PhysicsWorld {
     ball.inWater = false;
     ball.waterRestTimer = 0;
     ball.waterDriftTimer = 0;
+    ball.sinkingLiquid = null;
+    ball.sinkSurfaceY = 0;
+    ball.sinkTimer = 0;
     ball.splashCooldown = 0;
     ball.ridingOwnerId = null;
     ball.lastSafeRidingOwnerId = null;
@@ -630,6 +651,9 @@ export class PhysicsWorld {
     ball.inWater = false;
     ball.waterRestTimer = 0;
     ball.waterDriftTimer = 0;
+    ball.sinkingLiquid = null;
+    ball.sinkSurfaceY = 0;
+    ball.sinkTimer = 0;
     ball.splashCooldown = 0;
     ball.ridingOwnerId = null;
     ball.boostTimeUsed = 0;
@@ -1098,7 +1122,16 @@ export class PhysicsWorld {
    * collide with non-tee balls resting outside the tee zone!), and `ignoredCollisionPairs`.
    */
   private canBallsCollide(a: BallState, b: BallState): boolean {
-    if (a.sunk || a.inCup || !a.inPlay || b.sunk || b.inCup || !b.inPlay) {
+    if (
+      a.sunk ||
+      a.inCup ||
+      !a.inPlay ||
+      a.sinkingLiquid !== null ||
+      b.sunk ||
+      b.inCup ||
+      !b.inPlay ||
+      b.sinkingLiquid !== null
+    ) {
       return false;
     }
     if ((a.teeGhost && a.atRest) || (b.teeGhost && b.atRest)) {
@@ -1209,6 +1242,9 @@ export class PhysicsWorld {
     ball.inWater = false;
     ball.waterRestTimer = 0;
     ball.waterDriftTimer = 0;
+    ball.sinkingLiquid = null;
+    ball.sinkSurfaceY = 0;
+    ball.sinkTimer = 0;
     ball.splashCooldown = 0;
     ball.boostTimeUsed = 0;
     ball.rimSoundCooldown = 0;
@@ -1319,6 +1355,9 @@ export class PhysicsWorld {
     ball.inWater = false;
     ball.waterRestTimer = 0;
     ball.waterDriftTimer = 0;
+    ball.sinkingLiquid = null;
+    ball.sinkSurfaceY = 0;
+    ball.sinkTimer = 0;
     ball.splashCooldown = 0;
     ball.boostTimeUsed = 0;
     ball.rimSoundCooldown = 0;
@@ -1545,9 +1584,15 @@ export class PhysicsWorld {
         } else {
           const wasInWater = ball.inWater;
           ball.inWater = true;
-          ball.velocity[0] -= relVn * nx;
-          ball.velocity[1] -= relVn * ny;
-          ball.velocity[2] -= relVn * nz;
+          const wf = tri.waterFlow;
+          const isFlowing = Boolean(
+            wf && wf[0] * wf[0] + wf[1] * wf[1] + wf[2] * wf[2] > 0.0225
+          );
+          if (isFlowing && ny > 0.5 && relVn < 0) {
+            // Flowing river supports vertical weight while carrying ball downstream,
+            // without acting like a brick wall at horizontal pond/river edges!
+            ball.velocity[1] -= relVn * ny;
+          }
           if (!wasInWater) {
             ball.waterRestTimer = 0;
             ball.waterDriftTimer = 0;
@@ -1556,9 +1601,11 @@ export class PhysicsWorld {
               ball.velocity[1],
               ball.velocity[2]
             );
-            ball.velocity[0] *= 0.58;
-            ball.velocity[1] *= 0.58;
-            ball.velocity[2] *= 0.58;
+            if (isFlowing) {
+              ball.velocity[0] *= 0.58;
+              ball.velocity[1] *= 0.58;
+              ball.velocity[2] *= 0.58;
+            }
             if (ball.splashCooldown <= 0) {
               ball.splashCooldown = 0.12;
               this.emit({
@@ -1579,6 +1626,8 @@ export class PhysicsWorld {
           }
         }
       }
+    } else if (tri.material === 'lava') {
+      // Never bounce/stop horizontally on the edge of a lava pool; sink cleanly into it!
     } else if (relVn < 0) {
       const impactSpeed = -relVn;
       const relSpeed = detHypot3(
@@ -1664,6 +1713,10 @@ export class PhysicsWorld {
         ball.teeGhost = false;
       }
       if (ball.sunk || !ball.inPlay) continue;
+      if (ball.sinkingLiquid !== null) {
+        this.stepSinkingBall(ball, dt);
+        continue;
+      }
       this.scratchBallList.push(ball);
     }
 
@@ -2113,6 +2166,9 @@ export class PhysicsWorld {
     ball.inWater = false;
     ball.waterRestTimer = 0;
     ball.waterDriftTimer = 0;
+    ball.sinkingLiquid = null;
+    ball.sinkSurfaceY = 0;
+    ball.sinkTimer = 0;
     ball.splashCooldown = 0;
     ball.boostTimeUsed = 0;
     ball.strokes++;
@@ -2129,7 +2185,296 @@ export class PhysicsWorld {
     this.emit({ type: 'oob', ballId: ball.id, reason });
   }
 
+  private beginSinkingInLiquid(
+    ball: BallState,
+    liquid: 'water' | 'lava',
+    surfaceY: number,
+    emitSplash: boolean,
+    intensity?: number
+  ): void {
+    if (ball.sinkingLiquid !== null) return;
+    ball.sinkingLiquid = liquid;
+    ball.sinkSurfaceY = surfaceY;
+    ball.sinkTimer = 0;
+    ball.inWater = true;
+    ball.grounded = false;
+    ball.ridingOwnerId = null;
+    ball.waterRestTimer = 0;
+    ball.sleepTimer = 0;
+    ball.slowSettleTimer = 0;
+    ball.stuckTimer = 0;
+
+    const entrySpd = detHypot3(
+      ball.velocity[0],
+      ball.velocity[1],
+      ball.velocity[2]
+    );
+    if (liquid === 'lava') {
+      ball.velocity[0] *= 0.45;
+      ball.velocity[2] *= 0.45;
+      ball.velocity[1] = Math.min(ball.velocity[1] * 0.3, -0.16);
+    } else {
+      ball.velocity[0] *= 0.82;
+      ball.velocity[2] *= 0.82;
+      ball.velocity[1] = Math.min(ball.velocity[1] * 0.5, -0.24);
+    }
+
+    if (emitSplash && ball.splashCooldown <= 0) {
+      ball.splashCooldown = 0.12;
+      this.emit({
+        type: 'water_splash',
+        ballId: ball.id,
+        position: [ball.position[0], surfaceY, ball.position[2]],
+        intensity:
+          intensity ??
+          (liquid === 'lava'
+            ? 1.0
+            : Math.max(0.22, Math.min(1, entrySpd / 4.0))),
+        skimmed: false,
+        ...(liquid === 'lava' ? { material: 'lava' as const } : {}),
+      });
+    }
+  }
+
+  private stepSinkingBall(ball: BallState, dt: number): void {
+    const liquid = ball.sinkingLiquid;
+    if (!liquid) return;
+    ball.sinkTimer += dt;
+    ball.grounded = false;
+    const isLava = liquid === 'lava';
+    const subGravity = GRAVITY * (isLava ? 0.35 : 0.55);
+    const horizDrag = isLava ? 6.5 : 2.6;
+    const vertDrag = isLava ? 7.5 : 3.6;
+    const sinkDuration = isLava ? 0.6 : 0.85;
+
+    // Buoyancy-reduced gravity + viscous underwater/molten drag
+    ball.velocity[1] -= subGravity * dt;
+    const hDecay = detExp(-horizDrag * dt);
+    const vDecay = detExp(-vertDrag * dt);
+    ball.velocity[0] *= hDecay;
+    ball.velocity[2] *= hDecay;
+    ball.velocity[1] *= vDecay;
+
+    // Continuous swept collision against solid ground/banks BELOW the liquid surface
+    // (skipping only 'water' and 'lava' sheets so the ball sinks through the surface
+    // and rolls cleanly along the submerged pond bed / underwater banks!)
+    let remainingDt = dt;
+    const SKIN_EPS = 0.00025;
+    const staticCount = this.bvh.triangles.length;
+    const subRestitution = isLava ? 0.04 : 0.14;
+    let groundedOnBed = false;
+    let bedNx = 0;
+    let bedNy = 1;
+    let bedNz = 0;
+
+    for (let iter = 0; iter < 3 && remainingDt > 1e-7; iter++) {
+      const dx = ball.velocity[0] * remainingDt;
+      const dy = ball.velocity[1] * remainingDt;
+      const dz = ball.velocity[2] * remainingDt;
+      if (dx * dx + dy * dy + dz * dz < 1e-14) break;
+
+      const p0x = ball.position[0];
+      const p0y = ball.position[1];
+      const p0z = ball.position[2];
+      const p1x = p0x + dx;
+      const p1y = p0y + dy;
+      const p1z = p0z + dz;
+      const pad = BALL_RADIUS + 0.015;
+
+      this.candidateIndices.length = 0;
+      this.bvh.queryAABB(
+        Math.min(p0x, p1x) - pad,
+        Math.min(p0y, p1y) - pad,
+        Math.min(p0z, p1z) - pad,
+        Math.max(p0x, p1x) + pad,
+        Math.max(p0y, p1y) + pad,
+        Math.max(p0z, p1z) + pad,
+        this.candidateIndices
+      );
+
+      this.scratchHit.t = 1.0001;
+      this.scratchHit.triIndex = -1;
+
+      for (let i = 0; i < this.candidateIndices.length; i++) {
+        const triIdx = this.candidateIndices[i];
+        const tri = this.bvh.triangles[triIdx];
+        if (tri.material === 'water' || tri.material === 'lava') continue;
+        sweepSphereAgainstTriangle(
+          p0x,
+          p0y,
+          p0z,
+          dx,
+          dy,
+          dz,
+          BALL_RADIUS,
+          tri,
+          triIdx,
+          this.scratchHit
+        );
+      }
+
+      for (let i = 0; i < this.dynamicTriangles.length; i++) {
+        const tri = this.dynamicTriangles[i];
+        if (tri.material === 'water' || tri.material === 'lava') continue;
+        sweepSphereAgainstTriangle(
+          p0x,
+          p0y,
+          p0z,
+          dx,
+          dy,
+          dz,
+          BALL_RADIUS,
+          tri,
+          staticCount + i,
+          this.scratchHit
+        );
+      }
+
+      if (this.scratchHit.triIndex < 0 || this.scratchHit.t > 1) {
+        ball.position[0] = p1x;
+        ball.position[1] = p1y;
+        ball.position[2] = p1z;
+        break;
+      }
+
+      const hitT = Math.max(0, this.scratchHit.t);
+      const nx = this.scratchHit.normalX;
+      const ny = this.scratchHit.normalY;
+      const nz = this.scratchHit.normalZ;
+
+      ball.position[0] = p0x + dx * hitT + nx * SKIN_EPS;
+      ball.position[1] = p0y + dy * hitT + ny * SKIN_EPS;
+      ball.position[2] = p0z + dz * hitT + nz * SKIN_EPS;
+
+      const vn =
+        ball.velocity[0] * nx +
+        ball.velocity[1] * ny +
+        ball.velocity[2] * nz;
+      if (vn < 0) {
+        const rest = -vn > 0.25 ? subRestitution : 0;
+        ball.velocity[0] -= (1 + rest) * vn * nx;
+        ball.velocity[1] -= (1 + rest) * vn * ny;
+        ball.velocity[2] -= (1 + rest) * vn * nz;
+      }
+      if (ny > 0.45) {
+        groundedOnBed = true;
+        bedNx = nx;
+        bedNy = ny;
+        bedNz = nz;
+      }
+      remainingDt *= 1 - hitT;
+    }
+
+    // Discrete depenetration pass against non-liquid ground/bank triangles
+    const qPad = BALL_RADIUS + 0.015;
+    this.candidateIndices.length = 0;
+    this.bvh.queryAABB(
+      ball.position[0] - qPad,
+      ball.position[1] - qPad,
+      ball.position[2] - qPad,
+      ball.position[0] + qPad,
+      ball.position[1] + qPad,
+      ball.position[2] + qPad,
+      this.candidateIndices
+    );
+
+    const resolveDepenTri = (tri: PhysicsTriangle) => {
+      if (tri.material === 'water' || tri.material === 'lava') return;
+      closestPointOnTriangle(
+        ball.position[0],
+        ball.position[1],
+        ball.position[2],
+        tri.a,
+        tri.b,
+        tri.c,
+        this.scratchClosest
+      );
+      const cx = ball.position[0] - this.scratchClosest[0];
+      const cy = ball.position[1] - this.scratchClosest[1];
+      const cz = ball.position[2] - this.scratchClosest[2];
+      const distSq = cx * cx + cy * cy + cz * cz;
+      if (distSq >= BALL_RADIUS * BALL_RADIUS) return;
+
+      let nx: number;
+      let ny: number;
+      let nz: number;
+      let pen: number;
+      if (distSq < 1e-12) {
+        nx = tri.normal[0];
+        ny = tri.normal[1];
+        nz = tri.normal[2];
+        pen = BALL_RADIUS;
+      } else {
+        const dist = Math.sqrt(distSq);
+        nx = cx / dist;
+        ny = cy / dist;
+        nz = cz / dist;
+        pen = BALL_RADIUS - dist;
+      }
+      if (nx * tri.normal[0] + ny * tri.normal[1] + nz * tri.normal[2] < -0.1) {
+        return;
+      }
+      ball.position[0] += nx * pen;
+      ball.position[1] += ny * pen;
+      ball.position[2] += nz * pen;
+      const vn =
+        ball.velocity[0] * nx +
+        ball.velocity[1] * ny +
+        ball.velocity[2] * nz;
+      if (vn < 0) {
+        ball.velocity[0] -= vn * nx;
+        ball.velocity[1] -= vn * ny;
+        ball.velocity[2] -= vn * nz;
+      }
+      if (ny > 0.45) {
+        groundedOnBed = true;
+        bedNx = nx;
+        bedNy = ny;
+        bedNz = nz;
+      }
+    };
+
+    for (let i = 0; i < this.candidateIndices.length; i++) {
+      resolveDepenTri(this.bvh.triangles[this.candidateIndices[i]]);
+    }
+    for (let i = 0; i < this.dynamicTriangles.length; i++) {
+      resolveDepenTri(this.dynamicTriangles[i]);
+    }
+
+    if (groundedOnBed) {
+      ball.grounded = true;
+      ball.groundNormal[0] = bedNx;
+      ball.groundNormal[1] = bedNy;
+      ball.groundNormal[2] = bedNz;
+      // Gentle underwater rolling friction on the submerged pond bed
+      const vn =
+        ball.velocity[0] * bedNx +
+        ball.velocity[1] * bedNy +
+        ball.velocity[2] * bedNz;
+      const tx = ball.velocity[0] - vn * bedNx;
+      const ty = ball.velocity[1] - vn * bedNy;
+      const tz = ball.velocity[2] - vn * bedNz;
+      const tSpd = detHypot3(tx, ty, tz);
+      if (tSpd > 1e-4) {
+        const bedFriction = (isLava ? 0.55 : 0.14) * subGravity * bedNy;
+        const drop = Math.min(tSpd, bedFriction * dt);
+        const keep = (tSpd - drop) / tSpd;
+        ball.velocity[0] = tx * keep + vn * bedNx;
+        ball.velocity[1] = ty * keep + vn * bedNy;
+        ball.velocity[2] = tz * keep + vn * bedNz;
+      }
+    }
+
+    if (ball.sinkTimer >= sinkDuration) {
+      this.resetBallOob(ball, liquid);
+    }
+  }
+
   private stepSingleBall(ball: BallState, dt: number): void {
+    if (ball.sinkingLiquid !== null) {
+      this.stepSinkingBall(ball, dt);
+      return;
+    }
     const acc = this.getStepAcc(0);
     this.resetStepAcc(ball, acc);
     this.applyGravityAndClamp(ball, dt);
@@ -2316,7 +2661,19 @@ export class PhysicsWorld {
           nz = tri.normal[2];
         }
 
-        if (dist < BALL_RADIUS) {
+        const wfDep = tri.waterFlow;
+        const isFlowingWaterDep =
+          tri.material === 'water' &&
+          Boolean(
+            wfDep &&
+              wfDep[0] * wfDep[0] + wfDep[1] * wfDep[1] + wfDep[2] * wfDep[2] >
+                0.0225
+          );
+        const isPenetrableLiquid =
+          tri.material === 'lava' ||
+          (tri.material === 'water' && !isFlowingWaterDep);
+
+        if (dist < BALL_RADIUS && !isPenetrableLiquid) {
           const pen = BALL_RADIUS - dist;
           ball.position[0] += nx * pen;
           ball.position[1] += ny * pen;
@@ -2353,12 +2710,12 @@ export class PhysicsWorld {
         if (tri.material === 'water') {
           if (!acc.skimmedThisStep) {
             this.recordWaterFlowAcc(acc, tri.waterFlow);
-            if (relVn < 0) {
-              ball.velocity[0] -= relVn * nx;
+            if (isFlowingWaterDep && ny > 0.5 && relVn < 0) {
               ball.velocity[1] -= relVn * ny;
-              ball.velocity[2] -= relVn * nz;
             }
           }
+        } else if (tri.material === 'lava') {
+          // Do not wall-stop at lava surface edges; let the ball plunge into the molten pool
         } else if (relVn < 0) {
           const impactSpeed = -relVn;
           const relSpeed = detHypot3(
@@ -2471,7 +2828,22 @@ export class PhysicsWorld {
       }
 
       if (ball.inWater) {
-        // Strong viscous water drag relative to river current (flow = 0 for still ponds/canals)
+        const flowSpeed =
+          acc.waterFlowSpeedSq > 0 ? Math.sqrt(acc.waterFlowSpeedSq) : 0;
+
+        // Still water (ponds / flat canals): immediately submerge & sink smoothly
+        // below the water surface instead of resting on top until reset!
+        if (flowSpeed <= 0.15) {
+          this.beginSinkingInLiquid(
+            ball,
+            'water',
+            ball.position[1] - BALL_RADIUS,
+            true
+          );
+          return;
+        }
+
+        // Flowing rivers & waterfalls: carry downstream with viscous drag
         const WATER_DRAG_RATE = 4.6;
         const decay = detExp(-WATER_DRAG_RATE * dt);
         ball.velocity[0] =
@@ -2484,8 +2856,6 @@ export class PhysicsWorld {
             acc.waterFlowY + (ball.velocity[1] - acc.waterFlowY) * decay;
         }
 
-        const flowSpeed =
-          acc.waterFlowSpeedSq > 0 ? Math.sqrt(acc.waterFlowSpeedSq) : 0;
         const actualSpeed =
           detHypot3(
             ball.position[0] - prevPosX,
@@ -2500,11 +2870,15 @@ export class PhysicsWorld {
         const pushedByRiver = flowSpeed > 0.15 && actualSpeed > 0.08;
 
         // Cap continuous water immersion (including flowing rivers) so a ball
-        // swept downstream resets cleanly after 3 seconds instead of floating
-        // all the way off the edge of the map.
+        // swept downstream sinks cleanly below the surface & resets after ~3s.
         ball.waterDriftTimer += dt;
-        if (ball.waterDriftTimer >= 3.0) {
-          this.resetBallOob(ball, 'water');
+        if (ball.waterDriftTimer >= 2.55) {
+          this.beginSinkingInLiquid(
+            ball,
+            'water',
+            ball.position[1] - BALL_RADIUS,
+            false
+          );
           return;
         }
 
@@ -2515,8 +2889,13 @@ export class PhysicsWorld {
           ball.stuckTimer = 0;
         } else if (Math.max(currSpeed, actualSpeed) < 0.18) {
           ball.waterRestTimer += dt;
-          if (ball.waterRestTimer >= 0.35) {
-            this.resetBallOob(ball, 'water');
+          if (ball.waterRestTimer >= 0.15) {
+            this.beginSinkingInLiquid(
+              ball,
+              'water',
+              ball.position[1] - BALL_RADIUS,
+              false
+            );
             return;
           }
         }
@@ -2770,33 +3149,40 @@ export class PhysicsWorld {
       }
     }
 
-    // 6. Immediate out-of-bounds / water hazard reset (+1 stroke penalty)
+    // 6. Out-of-bounds / water / lava hazard handling (+1 stroke penalty)
+    if (acc.hitLavaHazard) {
+      this.beginSinkingInLiquid(
+        ball,
+        'lava',
+        ball.position[1] - BALL_RADIUS,
+        true,
+        1.0
+      );
+      return;
+    }
     if (
-      acc.hitHazard ||
-      ball.position[1] < this.oobMinY ||
-      (typeof this.waterLevel === 'number' &&
-        ball.position[1] < this.waterLevel + BALL_RADIUS)
+      !acc.hitHazard &&
+      typeof this.waterLevel === 'number' &&
+      ball.position[1] < this.waterLevel + BALL_RADIUS
     ) {
-      const reason: 'fall' | 'water' | 'lava' | 'hazard' = acc.hitLavaHazard
-        ? 'lava'
-        : acc.hitWaterHazard
-          ? 'water'
-          : acc.hitHazard
-            ? 'hazard'
-            : typeof this.waterLevel === 'number' &&
-                ball.position[1] < this.waterLevel + BALL_RADIUS
-              ? 'water'
-              : 'fall';
-      if ((reason === 'water' || reason === 'lava') && ball.splashCooldown <= 0) {
-        ball.splashCooldown = 0.12;
-        this.emit({
-          type: 'water_splash',
-          ballId: ball.id,
-          position: [ball.position[0], ball.position[1], ball.position[2]],
-          intensity: reason === 'lava' ? 1.0 : 0.9,
-          skimmed: false,
-          ...(reason === 'lava' ? { material: 'lava' as const } : {}),
-        });
+      this.beginSinkingInLiquid(ball, 'water', this.waterLevel, true, 0.9);
+      return;
+    }
+    if (acc.hitHazard || ball.position[1] < this.oobMinY) {
+      const reason: 'fall' | 'water' | 'hazard' = acc.hitWaterHazard
+        ? 'water'
+        : acc.hitHazard
+          ? 'hazard'
+          : 'fall';
+      if (reason === 'water') {
+        this.beginSinkingInLiquid(
+          ball,
+          'water',
+          ball.position[1] - BALL_RADIUS,
+          true,
+          0.9
+        );
+        return;
       }
       this.resetBallOob(ball, reason);
     }

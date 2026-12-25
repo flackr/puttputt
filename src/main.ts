@@ -994,6 +994,7 @@ async function boot(): Promise<void> {
         offCourseUntilTurn: useSim
           ? Boolean(sim!.offCourse)
           : Boolean(committed?.offCourseUntilTurn),
+        hitStrokeCap: !useSim && Boolean(committed?.hitStrokeCap),
       });
       if (!placed) continue;
 
@@ -1272,6 +1273,70 @@ async function boot(): Promise<void> {
     }
   };
 
+  const getSinkBannerColor = (strokes: number, par: number): string => {
+    if (strokes === 1 || strokes - par <= -2) return '#facc15';
+    if (strokes - par <= 0) return '#4ade80';
+    return '#38bdf8';
+  };
+
+  const notifyPlayerSunkHole = (params: {
+    alias: string | null;
+    strokes: number;
+    par: number;
+    knockedIn?: boolean;
+    suppressVr?: boolean;
+  }): string => {
+    const callout = getScoreCallout(params.strokes, params.par, false);
+    const strokeWord = params.strokes === 1 ? 'stroke' : 'strokes';
+    const text = params.alias
+      ? `⛳ ${params.alias}: ${callout} (${params.strokes} ${strokeWord})`
+      : params.knockedIn
+        ? `⛳ ${callout} — knocked into the cup (${params.strokes} ${strokeWord})!`
+        : `⛳ ${callout} (${params.strokes} ${strokeWord})`;
+    store.setStatusBanner({ kind: 'success', text });
+    if (!params.suppressVr) {
+      const vrLabel = params.alias
+        ? `⛳ ${params.alias.slice(0, 12).toUpperCase()}: ${callout.toUpperCase()} (${params.strokes})`
+        : `⛳ ${callout.toUpperCase()} (${params.strokes})`;
+      vrWristMenu.showNotification(
+        vrLabel,
+        getSinkBannerColor(params.strokes, params.par),
+        3.6
+      );
+    }
+    return callout;
+  };
+
+  const notifyLocalStrokeLimitReached = (
+    cap: number,
+    options: { wasOob?: boolean; knockedOob?: boolean; playSound?: boolean } = {}
+  ): void => {
+    localBall.sunk = true;
+    localBall.inCup = false;
+    localBall.inPlay = false;
+    ballVisual.group.visible = false;
+    ballVisual.clearTrail();
+    store.updatePutting({
+      strokes: localBall.strokes,
+      sunk: true,
+      ballAtRest: true,
+      armed: false,
+      canResetBall: false,
+    });
+    store.updateMatch({ lastHoleCallout: 'Stroke Limit' });
+    if (options.playSound !== false) {
+      sfx.playRimRattle(0.45);
+    }
+    const waitingTail = stateSync ? ' — waiting for next hole.' : '.';
+    const text = options.knockedOob
+      ? `Stroke limit reached (${cap}/${cap}) after being knocked out of bounds${waitingTail}`
+      : options.wasOob
+        ? `Stroke limit reached (${cap}/${cap}) after penalty${waitingTail}`
+        : `Stroke limit reached (${cap}/${cap})${waitingTail}`;
+    store.setStatusBanner({ kind: 'info', text });
+    vrWristMenu.showNotification(`⛔ STROKE LIMIT (${cap}/${cap})`, '#f59e0b', 4.0);
+  };
+
   const reconcileDisturbedLocalBall = (
     myCommitted: CommittedBallState,
     shouldAlignAim: boolean
@@ -1291,6 +1356,12 @@ async function boot(): Promise<void> {
           }
         : null
     );
+    const hitCap = Boolean(myCommitted.hitStrokeCap);
+    if (hitCap) {
+      localBall.inCup = false;
+      localBall.inPlay = false;
+      ballVisual.group.visible = false;
+    }
     localBall.oobOffCourse = Boolean(
       myCommitted.offCourseUntilTurn && !myCommitted.sunk && !shouldAlignAim
     );
@@ -1305,13 +1376,21 @@ async function boot(): Promise<void> {
       ballAtRest: true,
       canResetBall: physics.canResetBallToLastSafe(LOCAL_BALL_ID),
     });
-    if (newlySunk) {
-      store.setStatusBanner({
-        kind: 'success',
-        text: gotPenalty
-          ? `Your ball was knocked out of bounds (+1 stroke, stroke cap reached).`
-          : `Your ball was knocked into the cup — finished in ${localBall.strokes} stroke${localBall.strokes === 1 ? '' : 's'}!`,
+    if (newlySunk && (hitCap || gotPenalty)) {
+      const cap = store.getState().match.strokeCap;
+      notifyLocalStrokeLimitReached(cap, { knockedOob: true });
+    } else if (newlySunk) {
+      const par =
+        activeHoleIndex >= 0
+          ? (activeCourse.holes[activeHoleIndex]?.par ?? 3)
+          : 2;
+      const callout = notifyPlayerSunkHole({
+        alias: null,
+        strokes: localBall.strokes,
+        par,
+        knockedIn: true,
       });
+      store.updateMatch({ lastHoleCallout: callout });
     } else if (gotPenalty) {
       store.setStatusBanner({
         kind: 'info',
@@ -1385,31 +1464,41 @@ async function boot(): Promise<void> {
         }
         if (change.sunk) {
           sfx.playCupDrop();
+          const par =
+            activeHoleIndex >= 0
+              ? (activeCourse.holes[activeHoleIndex]?.par ?? 3)
+              : 2;
+          const callout = notifyPlayerSunkHole({
+            alias: null,
+            strokes: localBall.strokes,
+            par,
+            knockedIn: true,
+          });
           store.updatePutting({
             sunk: true,
             strokes: localBall.strokes,
             ballAtRest: true,
             canResetBall: false,
           });
+          store.updateMatch({ lastHoleCallout: callout });
           void commitLocalBallToRoom(true, false);
         } else if (change.oobPenalized) {
           const m = store.getState().match;
           const hitCap = m.phase === 'playing' && localBall.strokes >= m.strokeCap;
           if (hitCap) {
-            localBall.sunk = true;
+            notifyLocalStrokeLimitReached(m.strokeCap, { knockedOob: true });
+          } else {
+            store.updatePutting({
+              strokes: localBall.strokes,
+              sunk: localBall.sunk,
+              ballAtRest: localBall.atRest,
+              canResetBall: physics.canResetBallToLastSafe(LOCAL_BALL_ID),
+            });
+            store.setStatusBanner({
+              kind: 'info',
+              text: 'Your ball was knocked out of bounds (+1 stroke) — reset to last safe lie.',
+            });
           }
-          store.updatePutting({
-            strokes: localBall.strokes,
-            sunk: localBall.sunk,
-            ballAtRest: localBall.atRest,
-            canResetBall: physics.canResetBallToLastSafe(LOCAL_BALL_ID),
-          });
-          store.setStatusBanner({
-            kind: 'info',
-            text: hitCap
-              ? 'Your ball was knocked out of bounds (+1 stroke, stroke cap reached).'
-              : 'Your ball was knocked out of bounds (+1 stroke) — reset to last safe lie.',
-          });
           void commitLocalBallToRoom(localBall.sunk, hitCap);
         }
       },
@@ -1547,6 +1636,7 @@ async function boot(): Promise<void> {
       clientId: string;
       position: Vec3Tuple;
       sunk: boolean;
+      hitStrokeCap?: boolean;
       strokeCount: number;
       oobPenalized: boolean;
       ridingOwnerId?: string | null;
@@ -1565,11 +1655,13 @@ async function boot(): Promise<void> {
             : (snap.scores[b.id]?.strokesByHole?.[activeHoleIndex] ?? 0);
         const oobPenalized = b.strokes > prevStrokes;
         const otherStrokes = Math.min(cap, Math.max(prevStrokes, b.strokes));
-        const otherSunk = b.sunk || otherStrokes >= cap;
+        const otherHitCap = !b.sunk && otherStrokes >= cap;
+        const otherSunk = b.sunk || otherHitCap;
         disturbedBalls.push({
           clientId: b.id,
           position: [b.position[0], b.position[1], b.position[2]],
           sunk: otherSunk,
+          ...(otherHitCap ? { hitStrokeCap: true } : {}),
           strokeCount: otherStrokes,
           oobPenalized,
           ...(b.ridingOwnerId && !otherSunk && !oobPenalized
@@ -1691,6 +1783,7 @@ async function boot(): Promise<void> {
         position: localBall.position,
         atRest: true,
         sunk: finished,
+        hitStrokeCap: hitCap && !localBall.inCup,
         strokeCount: finalStrokes,
         strokeId: lastLocalStrokeId,
         offCourseUntilTurn: localOffCourse,
@@ -1835,6 +1928,13 @@ async function boot(): Promise<void> {
           canResetBall: false,
         });
         store.updateMatch({ lastHoleCallout: callout });
+        if (activeHoleIndex >= 0) {
+          notifyPlayerSunkHole({
+            alias: null,
+            strokes: ev.strokes,
+            par,
+          });
+        }
 
         if (soloSession) {
           puttSim.notifyLocalShotFinished();
@@ -1889,11 +1989,9 @@ async function boot(): Promise<void> {
         // Check stroke cap after OOB penalty
         const m = store.getState().match;
         if (m.phase === 'playing' && localBall.strokes >= m.strokeCap) {
-          localBall.sunk = true;
-          store.updatePutting({
-            sunk: true,
-            ballAtRest: true,
-            canResetBall: false,
+          notifyLocalStrokeLimitReached(m.strokeCap, {
+            wasOob: true,
+            playSound: false,
           });
           if (soloSession) {
             puttSim.notifyLocalShotFinished();
@@ -1929,12 +2027,7 @@ async function boot(): Promise<void> {
 
         const m = store.getState().match;
         if (m.phase === 'playing' && localBall.strokes >= m.strokeCap) {
-          localBall.sunk = true;
-          store.updatePutting({
-            sunk: true,
-            ballAtRest: true,
-            canResetBall: false,
-          });
+          notifyLocalStrokeLimitReached(m.strokeCap, { wasOob: false });
           if (soloSession) {
             puttSim.notifyLocalShotFinished();
             soloSession.completeCurrentHole(localBall.strokes, true);
@@ -3784,6 +3877,11 @@ async function boot(): Promise<void> {
         localBall.velocity[2] = 0;
         localBall.atRest = true;
         localBall.sunk = restoredSunk;
+        const restoredHitCap = Boolean(restoredBall.hitStrokeCap);
+        localBall.inCup = restoredSunk && !restoredHitCap;
+        if (restoredHitCap) {
+          localBall.inPlay = false;
+        }
         localBall.strokes = restoredStrokes;
         if (
           !restoredSunk &&
@@ -4011,6 +4109,13 @@ async function boot(): Promise<void> {
       turnNotification: isLocalTurnNow ? prevMatch.turnNotification : false,
       scorecardOpen:
         needsMount || matchPhase !== 'playing' ? false : prevMatch.scorecardOpen,
+      ...(needsMount
+        ? {
+            lastHoleCallout: snap.committedBalls[snap.localClientId]?.hitStrokeCap
+              ? 'Stroke Limit'
+              : null,
+          }
+        : {}),
       holePars,
       holeNames: course.holes.map((h) => h.name),
       scorecardRows: rows,
@@ -4018,6 +4123,70 @@ async function boot(): Promise<void> {
       spectateTargetAlias,
       unfinishedPlayers,
     });
+
+    // Announce when remote players sink a ball (or hit the stroke limit) on the active hole
+    const finishTrackKey =
+      matchPhase === 'playing'
+        ? `${snap.match.matchId}:${holeIdx}:${snap.match.holeStartedAtMs}`
+        : '';
+    if (finishTrackKey !== knownFinishedPeersKey) {
+      knownFinishedPeersKey = finishTrackKey;
+      knownFinishedPeersForHole.clear();
+      if (matchPhase === 'playing') {
+        for (const cid of Object.keys(snap.players)) {
+          if (cid === snap.localClientId) continue;
+          const cb = snap.committedBalls[cid];
+          const sc = snap.scores[cid];
+          const peerFinished =
+            Boolean(sc?.sunkByHole?.[holeIdx]) ||
+            (cb?.holeIndex === holeIdx && Boolean(cb.sunk));
+          if (peerFinished) {
+            knownFinishedPeersForHole.add(cid);
+          }
+        }
+      }
+      if (needsMount && matchPhase === 'playing') {
+        store.setStatusBanner(null);
+      }
+    } else if (matchPhase === 'playing') {
+      for (const [cid, pl] of Object.entries(snap.players)) {
+        if (cid === snap.localClientId) continue;
+        if (knownFinishedPeersForHole.has(cid)) continue;
+        const cb = snap.committedBalls[cid];
+        const sc = snap.scores[cid];
+        const peerFinished =
+          Boolean(sc?.sunkByHole?.[holeIdx]) ||
+          (cb?.holeIndex === holeIdx && Boolean(cb.sunk));
+        if (!peerFinished) continue;
+        knownFinishedPeersForHole.add(cid);
+        const peerStrokes = Math.max(
+          1,
+          (cb?.holeIndex === holeIdx ? cb.strokeCount : 0) ||
+            (sc?.strokesByHole?.[holeIdx] ?? 1)
+        );
+        const alias = pl.alias || 'Player';
+        if (cb?.holeIndex === holeIdx && cb.hitStrokeCap) {
+          store.setStatusBanner({
+            kind: 'info',
+            text: `⛔ ${alias} reached the stroke limit (${peerStrokes}/${cap}).`,
+          });
+          if (!(becameLocalTurn && !deferTurnNotify)) {
+            vrWristMenu.showNotification(
+              `⛔ ${alias.slice(0, 12).toUpperCase()}: STROKE LIMIT`,
+              '#f59e0b',
+              3.2
+            );
+          }
+        } else {
+          notifyPlayerSunkHole({
+            alias,
+            strokes: peerStrokes,
+            par: holeDef.par,
+            suppressVr: becameLocalTurn && !deferTurnNotify,
+          });
+        }
+      }
+    }
 
     if (becameLocalTurn && !deferTurnNotify) {
       triggerLocalTurnStart();
@@ -4060,6 +4229,8 @@ async function boot(): Promise<void> {
   let lastMountedHoleStartedAtMs = 0;
   let lastSnapshotMatchId = '';
   let lastSnapshotHoleStartedAtMs = 0;
+  let knownFinishedPeersKey = '';
+  const knownFinishedPeersForHole = new Set<string>();
   let lastKnownHostClientId: string | null = null;
   let trackedTurnClientId: string | null = null;
   let trackedTurnHoleIndex = -1;
@@ -4820,6 +4991,7 @@ async function boot(): Promise<void> {
       if (soloSession) {
         const hasNext = soloSession.advanceToNextHole();
         if (hasNext) {
+          store.setStatusBanner(null);
           mountHole(soloSession.course, soloSession.holeIndex, false);
           refreshSoloMatchHud();
           if (isWalkModeActive()) {
@@ -6558,9 +6730,17 @@ async function boot(): Promise<void> {
           localCommitted.holeIndex === activeHoleIndex &&
           localCommitted.offCourseUntilTurn
       );
+    const localHitStrokeCap =
+      activeHoleIndex >= 0 &&
+      ((localBall.sunk && !localBall.inCup) ||
+        Boolean(
+          localCommitted &&
+            localCommitted.holeIndex === activeHoleIndex &&
+            localCommitted.hitStrokeCap
+        ));
     const localBallPlaced =
       !latestRoomSnapshot || currentState.match.phase === 'clubhouse'
-        ? true
+        ? !localHitStrokeCap
         : isBallPlacedOnHole({
             mode: latestRoomSnapshot.config.mode,
             holeIndex: activeHoleIndex,
@@ -6574,6 +6754,7 @@ async function boot(): Promise<void> {
             sunk: localBall.sunk,
             moving: !localBall.atRest,
             offCourseUntilTurn: localOffCourseUntilTurn,
+            hitStrokeCap: localHitStrokeCap,
           });
     const localBallWaitingOnShot =
       localBall.oobOffCourse &&

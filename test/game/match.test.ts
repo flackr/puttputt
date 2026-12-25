@@ -843,6 +843,49 @@ describe('Scorecard, Solo round loop & Multiplayer match rules', () => {
         offCourseUntilTurn: true,
       })
     ).toBe(true);
+
+    // Once a player hits the stroke limit (in either Turn-Based or Simultaneous),
+    // their settled ball is hidden off the course until the next hole!
+    expect(
+      isBallPlacedOnHole({
+        mode: 'turn_based',
+        holeIndex: 0,
+        clientId: 'charlie',
+        activeTurnClientId: 'charlie',
+        strokeCount: 8,
+        lastStrokeId: 'charlie-0-8',
+        sunk: true,
+        moving: false,
+        hitStrokeCap: true,
+      })
+    ).toBe(false);
+    expect(
+      isBallPlacedOnHole({
+        mode: 'simultaneous',
+        holeIndex: 0,
+        clientId: 'charlie',
+        activeTurnClientId: null,
+        strokeCount: 8,
+        lastStrokeId: 'charlie-0-8',
+        sunk: true,
+        moving: false,
+        hitStrokeCap: true,
+      })
+    ).toBe(false);
+    // While the final stroke is still visibly rolling (e.g. during live shot / replay), keep it visible
+    expect(
+      isBallPlacedOnHole({
+        mode: 'simultaneous',
+        holeIndex: 0,
+        clientId: 'charlie',
+        activeTurnClientId: null,
+        strokeCount: 8,
+        lastStrokeId: 'charlie-0-8',
+        sunk: true,
+        moving: true,
+        hitStrokeCap: true,
+      })
+    ).toBe(true);
   });
 
   it('lets every player tee off in order and loops through players tied on the tee (breaking ties by fewer putts)', () => {

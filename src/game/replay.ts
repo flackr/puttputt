@@ -1348,6 +1348,9 @@ export class ReplayPlayer {
     ball.stuckTimer = 0;
     ball.waterRestTimer = 0;
     ball.waterDriftTimer = 0;
+    ball.sinkingLiquid = null;
+    ball.sinkSurfaceY = 0;
+    ball.sinkTimer = 0;
     ball.strokes = shot.strokeCount;
     ball.ridingOwnerId = null;
 

@@ -530,7 +530,7 @@ describe('Ponds, Frozen Ponds, Rivers, Waterfalls & Rock Walls', () => {
     expect(skimEvents.some((e) => e.type === 'oob')).toBe(false);
     expect(fastBall.position[2]).toBeLessThan(-1.0);
 
-    // Slow shot -> plunges into still pond with heavy drag and triggers water OOB!
+    // Slow shot -> plunges into still pond, visibly sinks below the water surface, then triggers water OOB!
     const slowWorld = new PhysicsWorld({
       triangles: pondTriangles,
       cups: [],
@@ -539,11 +539,16 @@ describe('Ponds, Frozen Ponds, Rivers, Waterfalls & Rock Walls', () => {
     });
     const slowEvents: PhysicsEvent[] = [];
     slowWorld.onEvent((ev) => slowEvents.push(ev));
-    slowWorld.spawnBall('slow', [0, 0, 1.2]);
+    const slowBall = slowWorld.spawnBall('slow', [0, 0, 1.2]);
     slowWorld.applyBallImpulse('slow', [0, 0, -1.6], true);
+    let minWaterY = Infinity;
     for (let i = 0; i < 600; i++) {
       slowWorld.step(1 / 240);
+      if (slowBall.sinkingLiquid === 'water' && slowBall.position[1] < minWaterY) {
+        minWaterY = slowBall.position[1];
+      }
     }
+    expect(minWaterY).toBeLessThan(-0.1);
     expect(
       slowEvents.some((e) => e.type === 'water_splash' && !e.skimmed)
     ).toBe(true);
@@ -1533,16 +1538,23 @@ describe('Ponds, Frozen Ponds, Rivers, Waterfalls & Rock Walls', () => {
     });
     world.onEvent((ev) => events.push(ev));
     const ball = world.spawnBall('b1', [0, 0, 2.5]);
-    // Strike fast toward lava (> 3.5 m/s would skim across water, but melts in lava!)
+    // Strike fast toward lava (> 3.5 m/s would skim across water, but sinks into lava!)
     ball.atRest = false;
     ball.velocity = [0, 0, -4.5];
     ball.strokes = 1;
 
+    let minLavaY = Infinity;
     for (let i = 0; i < 180; i++) {
       world.step(1 / 60);
+      if (ball.sinkingLiquid === 'lava' && ball.position[1] < minLavaY) {
+        minLavaY = ball.position[1];
+      }
       if (events.some((e) => e.type === 'oob')) break;
     }
 
+    // Ball visibly sank below the lava surface (-0.04) but stayed above the solid pond bed (-0.54)!
+    expect(minLavaY).toBeLessThan(-0.08);
+    expect(minLavaY).toBeGreaterThan(-0.54);
     const lavaSplash = events.find(
       (e) => e.type === 'water_splash' && e.material === 'lava'
     );
@@ -1553,6 +1565,84 @@ describe('Ponds, Frozen Ponds, Rivers, Waterfalls & Rock Walls', () => {
     expect(lavaOob).toBeDefined();
     expect(ball.strokes).toBe(2);
     compiled.dispose();
+
+    // Shallow compiled water pond (waterY = -0.04, recessionDepth = 0.16 -> bedY = -0.20):
+    // ball plunges beneath the water surface and rolls ON TOP of the submerged pond floor (never clipping below bedY)!
+    const shallowPondHole = makeBaseHole({
+      polygons: [
+        {
+          id: 'island',
+          position: [0, -0.06, 0],
+          surface: 'rough',
+          thickness: 2.6,
+          vertices: [
+            { x: -6, z: 6 },
+            { x: 6, z: 6 },
+            { x: 6, z: -6 },
+            { x: -6, z: -6 },
+          ],
+        },
+        {
+          id: 'fairway-pad',
+          position: [0, 0, 2.8],
+          surface: 'fairway',
+          thickness: 0.25,
+          vertices: [
+            { x: -1.5, z: 1.2 },
+            { x: 1.5, z: 1.2 },
+            { x: 1.5, z: -1.0 },
+            { x: -1.5, z: -1.0 },
+          ],
+        },
+        {
+          id: 'shallow-water-pond',
+          position: [0, -0.04, 0],
+          surface: 'water',
+          recessionDepth: 0.16,
+          bankStyle: 'none',
+          vertices: [
+            { x: -2.0, z: 1.4 },
+            { x: 2.0, z: 1.4 },
+            { x: 2.0, z: -1.4 },
+            { x: -2.0, z: -1.4 },
+          ],
+        },
+      ],
+    });
+    const compiledShallow = compileHole(shallowPondHole);
+    const shallowEvents: PhysicsEvent[] = [];
+    const shallowWorld = new PhysicsWorld({
+      triangles: compiledShallow.staticTriangles,
+      cups: [],
+      oobMinY: -4,
+    });
+    shallowWorld.onEvent((ev) => shallowEvents.push(ev));
+    const shallowBall = shallowWorld.spawnBall('b2', [0, 0, 2.2]);
+    shallowBall.atRest = false;
+    shallowBall.velocity = [0, 0, -1.7];
+    shallowBall.strokes = 1;
+    let minShallowY = Infinity;
+    let touchedBed = false;
+    for (let i = 0; i < 300; i++) {
+      shallowWorld.step(1 / 60);
+      if (shallowBall.sinkingLiquid === 'water') {
+        if (shallowBall.position[1] < minShallowY) {
+          minShallowY = shallowBall.position[1];
+        }
+        if (shallowBall.grounded) {
+          touchedBed = true;
+        }
+      }
+      if (shallowEvents.some((e) => e.type === 'oob')) break;
+    }
+    // Sank below the water surface (-0.04) onto the submerged bed (-0.20 + BALL_RADIUS ≈ -0.17865), never clipping beneath!
+    expect(minShallowY).toBeLessThan(-0.14);
+    expect(minShallowY).toBeGreaterThan(-0.2);
+    expect(touchedBed).toBe(true);
+    expect(
+      shallowEvents.some((e) => e.type === 'oob' && e.reason === 'water')
+    ).toBe(true);
+    compiledShallow.dispose();
 
     // Designer presets create Lava Pond and Lava River cleanly
     const designer = new CourseDesignerEngine();

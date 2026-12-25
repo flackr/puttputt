@@ -62,6 +62,8 @@ export interface CommittedBallState {
   matchId?: string;
   /** When true (Turn-Based OOB), keep ball off the course until this player's next turn */
   offCourseUntilTurn?: boolean;
+  /** When true, the player finished the hole by reaching the stroke limit (ball hidden until next hole) */
+  hitStrokeCap?: boolean;
   /** Moving surface ownerId this resting ball is anchored to (null/omitted on static ground) */
   ridingOwnerId?: string | null;
   /** Resting ball center position in the moving surface's local coordinates */
@@ -909,6 +911,7 @@ export class RoomStateSync {
           typeof entry.lastStrokeId === 'string' ? entry.lastStrokeId : null,
         ...(typeof entry.matchId === 'string' ? { matchId: entry.matchId } : {}),
         ...(entry.offCourseUntilTurn ? { offCourseUntilTurn: true } : {}),
+        ...(entry.hitStrokeCap ? { hitStrokeCap: true } : {}),
         ...(typeof entry.ridingOwnerId === 'string' &&
         entry.ridingOwnerId.length > 0 &&
         Array.isArray(entry.ridingLocalPos) &&
@@ -1252,6 +1255,7 @@ export class RoomStateSync {
     strokeCount: number;
     strokeId?: string;
     offCourseUntilTurn?: boolean;
+    hitStrokeCap?: boolean;
     ridingOwnerId?: string | null;
     ridingLocalPos?: Vec3Tuple;
     recordScore?: boolean;
@@ -1260,6 +1264,7 @@ export class RoomStateSync {
       clientId: string;
       position: Vec3Tuple;
       sunk: boolean;
+      hitStrokeCap?: boolean;
       strokeCount?: number;
       oobPenalized?: boolean;
       ridingOwnerId?: string | null;
@@ -1287,6 +1292,7 @@ export class RoomStateSync {
       ...(params.offCourseUntilTurn && !params.sunk
         ? { offCourseUntilTurn: true }
         : {}),
+      ...(params.hitStrokeCap ? { hitStrokeCap: true } : {}),
       ...(!params.sunk &&
       !params.offCourseUntilTurn &&
       params.ridingOwnerId &&
@@ -1334,6 +1340,7 @@ export class RoomStateSync {
             lastStrokeId: committed.lastStrokeId,
             ...(activeMatchId ? { matchId: activeMatchId } : {}),
             ...(otherOffCourse ? { offCourseUntilTurn: true } : {}),
+            ...(other.hitStrokeCap ? { hitStrokeCap: true } : {}),
             ...(!other.sunk &&
             !otherOffCourse &&
             other.ridingOwnerId &&

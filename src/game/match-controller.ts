@@ -533,7 +533,11 @@ export function isBallPlacedOnHole(params: {
   sunk: boolean;
   moving?: boolean;
   offCourseUntilTurn?: boolean;
+  hitStrokeCap?: boolean;
 }): boolean {
+  if (params.holeIndex >= 0 && params.hitStrokeCap && !params.moving) {
+    return false;
+  }
   if (params.mode !== 'turn_based' || params.holeIndex < 0) {
     return true;
   }

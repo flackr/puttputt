@@ -192,6 +192,7 @@ export class RemoteBallManager {
         offCourseUntilTurn: useSim
           ? Boolean(sim!.offCourse)
           : Boolean(committed?.offCourseUntilTurn),
+        hitStrokeCap: !useSim && Boolean(committed?.hitStrokeCap),
       });
       if (!placed) continue;
 

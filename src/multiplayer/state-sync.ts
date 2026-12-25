@@ -466,7 +466,8 @@ export class RoomStateSync {
   async broadcastShotReplay(
     shot: RecordedShot,
     requestedByAlias: string,
-    replayId?: string
+    replayId?: string,
+    companionShots?: RecordedShot[]
   ): Promise<ShotReplayBroadcast> {
     const requestedAtMs = Math.round(this.getRoomNowMs());
     const broadcast: ShotReplayBroadcast = {
@@ -475,6 +476,9 @@ export class RoomStateSync {
       requestedByAlias: requestedByAlias || 'Player',
       requestedAtMs,
       shot,
+      ...(companionShots && companionShots.length > 0
+        ? { companionShots }
+        : {}),
     };
     this.lastEmittedShotReplayId = broadcast.replayId;
     await this.state.ordered.at('shotReplay').set(broadcast);

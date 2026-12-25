@@ -22,6 +22,7 @@ import {
   type ReplayFile,
   type ShotReplayBroadcast,
 } from '../../src/game/replay.ts';
+import { TriangleBVH } from '../../src/physics/bvh.ts';
 import { BALL_RADIUS } from '../../src/physics/constants.ts';
 import { PhysicsWorld } from '../../src/physics/world.ts';
 
@@ -786,7 +787,7 @@ describe('ReplayPlayer isolated simulation, 500ms lead-in & gap skipping', () =>
       ballCollisions: true,
       binding: {
         holeIndex: 0,
-        bvh: compiled.bvh,
+        bvh: new TriangleBVH(compiled.staticTriangles),
         cups: compiled.cups,
         oobMinY: course.holes[0].oobMinY,
         waterLevel: course.environment.waterLevel,
@@ -818,6 +819,240 @@ describe('ReplayPlayer isolated simulation, 500ms lead-in & gap skipping', () =>
     expect(postSnap).toBeDefined();
     expect(postSnap!.position[2]).toBeLessThan(ballPos[2] - 0.1);
 
+    compiled.dispose();
+  });
+
+  it('replays concurrent peer shots during a single-shot replay when ballCollisions is enabled', () => {
+    const course = makeFlatTestHole();
+    const compiled = compileHole(course.holes[0], course.environment.terrainColor);
+    const bvh = new TriangleBVH(compiled.staticTriangles);
+    const tee = compiled.tee.position;
+    const y = tee[1] + BALL_RADIUS + 0.001;
+
+    // Alice starts on the centerline and putts straight along -Z;
+    // Bob starts to the right (+X) and putts along -X so their paths intersect dead-center!
+    const aliceStart: [number, number, number] = [tee[0], y, tee[2] - 0.8];
+    const bobStart: [number, number, number] = [tee[0] + 0.52, y, tee[2] - 1.35];
+
+    const recorder = new MatchReplayRecorder();
+    recorder.startMatch({
+      courseId: course.id,
+      courseName: course.name,
+      courseSource: 'custom',
+      courseData: course,
+      mode: 'simultaneous',
+      scoringMode: 'strokes',
+      ballCollisions: true,
+    });
+    recorder.upsertPlayer({
+      clientId: 'alice',
+      alias: 'Alice',
+      ballColor: '#ef4444',
+      avatarColor: '#38bdf8',
+    });
+    recorder.upsertPlayer({
+      clientId: 'bob',
+      alias: 'Bob',
+      ballColor: '#22c55e',
+      avatarColor: '#f59e0b',
+    });
+
+    const preBalls: ReplayBallState[] = [
+      {
+        clientId: 'alice',
+        position: aliceStart,
+        velocity: [0, 0, 0],
+        lastSafePosition: aliceStart,
+        atRest: true,
+        sunk: false,
+        inPlay: true,
+      },
+      {
+        clientId: 'bob',
+        position: bobStart,
+        velocity: [0, 0, 0],
+        lastSafePosition: bobStart,
+        atRest: true,
+        sunk: false,
+        inPlay: true,
+      },
+    ];
+    for (let i = 0; i <= 25; i++) {
+      recorder.sampleWorldState(0, 3.8 + i * 0.05, preBalls);
+    }
+
+    // Alice putts at t = 5.0s; Bob putts during Alice's roll at t = 5.02s toward the intersection;
+    // Bob also takes an unrelated shot much later at t = 22.0s.
+    const aliceShot = recorder.recordShot({
+      id: 'alice-1',
+      holeIndex: 0,
+      shooterClientId: 'alice',
+      hitTimeSec: 5.0,
+      kind: 'putt',
+      position: aliceStart,
+      velocity: [0, 0, -1.6],
+      lastSafePosition: aliceStart,
+      impactSpeed: 1.6,
+      sweetSpot: 1,
+      strokeCount: 1,
+      fallbackPreShotBalls: preBalls,
+    })!;
+    const bobCrossShot = recorder.recordShot({
+      id: 'bob-1',
+      holeIndex: 0,
+      shooterClientId: 'bob',
+      hitTimeSec: 5.02,
+      kind: 'putt',
+      position: bobStart,
+      velocity: [-1.6, 0, 0],
+      lastSafePosition: bobStart,
+      impactSpeed: 1.6,
+      sweetSpot: 1,
+      strokeCount: 1,
+      fallbackPreShotBalls: preBalls,
+    })!;
+    recorder.recordShot({
+      id: 'bob-late',
+      holeIndex: 0,
+      shooterClientId: 'bob',
+      hitTimeSec: 22.0,
+      kind: 'putt',
+      position: bobStart,
+      velocity: [-0.5, 0, 0],
+      lastSafePosition: bobStart,
+      impactSpeed: 0.5,
+      sweetSpot: 1,
+      strokeCount: 2,
+      fallbackPreShotBalls: preBalls,
+    });
+    // Another shot by Alice later should NOT be included as a companion shot
+    recorder.recordShot({
+      id: 'alice-2',
+      holeIndex: 0,
+      shooterClientId: 'alice',
+      hitTimeSec: 12.0,
+      kind: 'putt',
+      position: aliceStart,
+      velocity: [0, 0, -0.5],
+      lastSafePosition: aliceStart,
+      impactSpeed: 0.5,
+      sweetSpot: 1,
+      strokeCount: 2,
+      fallbackPreShotBalls: preBalls,
+    });
+
+    const companions = recorder.getCompanionShotsForReplay(aliceShot);
+    expect(companions.map((s) => s.id)).toEqual(['bob-1', 'bob-late']);
+    expect(companions[0].preShotBalls).toEqual([]);
+
+    const players = [
+      { clientId: 'alice', alias: 'Alice', ballColor: '#ef4444', avatarColor: '#38bdf8' },
+      { clientId: 'bob', alias: 'Bob', ballColor: '#22c55e', avatarColor: '#f59e0b' },
+    ];
+    let ballHitCount = 0;
+    const replay = new ReplayPlayer();
+    replay.startSingleShot({
+      shot: aliceShot,
+      companionShots: companions,
+      players,
+      courseName: course.name,
+      requestedByAlias: 'Alice',
+      mode: 'simultaneous',
+      ballCollisions: true,
+      binding: {
+        holeIndex: 0,
+        bvh,
+        cups: compiled.cups,
+        oobMinY: course.holes[0].oobMinY,
+        waterLevel: course.environment.waterLevel,
+        teePosition: tee,
+        obstacleSampler: null,
+        onPhysicsEvent: (ev) => {
+          if (ev.type === 'ball_hit') {
+            ballHitCount += 1;
+          }
+        },
+      },
+    });
+
+    expect(replay.getFocusClientId()).toBe('alice');
+    expect(replay.getStatus().totalShots).toBe(1);
+    expect(replay.getStatus().shotIndex).toBe(0);
+
+    // Advance into the overlapping swing window around t = 5.0s: both Alice and Bob avatars animate!
+    let sawBothAvatars = false;
+    let simElapsed = 0;
+    while (!replay.isFinished() && simElapsed < 12.0) {
+      replay.update(1 / 60);
+      simElapsed += 1 / 60;
+      const avIds = replay.getActiveShotsForAvatars().map((s) => s.shooterClientId);
+      if (avIds.includes('alice') && avIds.includes('bob')) {
+        sawBothAvatars = true;
+      }
+      // Focus MUST remain pinned on Alice even when Bob's companion shot fires!
+      expect(replay.getFocusClientId()).toBe('alice');
+    }
+
+    expect(sawBothAvatars).toBe(true);
+    expect(ballHitCount).toBeGreaterThan(0);
+    // Replay must finish soon after the balls settle — NOT wait for bob-late at t = 22.0s!
+    expect(replay.isFinished()).toBe(true);
+    expect(replay.getVisualObstacleSec()).toBeLessThan(15.0);
+
+    // Alice's ball was deflected significantly to the left (-X) by Bob's crossing shot!
+    const aliceFinal = replay.getBallSnapshots().get('alice')!;
+    expect(aliceFinal.position[0]).toBeLessThan(aliceStart[0] - 0.12);
+
+    // Also verify companion shot firing DURING the 1s lead-in (before primaryShot.hitTimeSec)
+    const bobHeadOnPos: [number, number, number] = [tee[0], y, tee[2] - 2.0];
+    const bobEarlyShot: RecordedShot = {
+      ...bobCrossShot,
+      id: 'bob-leadin',
+      hitTimeSec: 4.6, // 0.4s BEFORE Alice's hitTimeSec, AFTER aliceShot.snapshotTimeSec (4.0s)
+      position: bobHeadOnPos,
+      lastSafePosition: bobHeadOnPos,
+      velocity: [0, 0, 1.1], // head-on along +Z into Alice's -Z path
+      impactSpeed: 1.1,
+    };
+    let leadInBallHits = 0;
+    const leadInReplay = new ReplayPlayer();
+    leadInReplay.startSingleShot({
+      shot: aliceShot,
+      companionShots: [bobEarlyShot],
+      players,
+      courseName: course.name,
+      requestedByAlias: 'Alice',
+      mode: 'simultaneous',
+      ballCollisions: true,
+      binding: {
+        holeIndex: 0,
+        bvh,
+        cups: compiled.cups,
+        oobMinY: course.holes[0].oobMinY,
+        waterLevel: course.environment.waterLevel,
+        teePosition: tee,
+        obstacleSampler: null,
+        onPhysicsEvent: (ev) => {
+          if (ev.type === 'ball_hit') {
+            leadInBallHits += 1;
+          }
+        },
+      },
+    });
+    // Must still start at Alice's snapshotTimeSec (~4.0s) and focus Alice!
+    expect(leadInReplay.getVisualObstacleSec()).toBeCloseTo(
+      aliceShot.snapshotTimeSec,
+      3
+    );
+    expect(leadInReplay.getFocusClientId()).toBe('alice');
+    for (let i = 0; i < 600 && !leadInReplay.isFinished(); i++) {
+      leadInReplay.update(1 / 60);
+    }
+    expect(leadInReplay.isFinished()).toBe(true);
+    expect(leadInBallHits).toBeGreaterThan(0);
+
+    replay.stop();
+    leadInReplay.stop();
     compiled.dispose();
   });
 });

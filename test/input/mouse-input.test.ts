@@ -242,13 +242,20 @@ describe('MouseSwingInput pointer lock & click-or-drag putting', () => {
     expect(input.isArmed()).toBe(true);
     expect(env.lockEl).toBe(env.canvas);
 
-    // Drag backswing > 8 px while holding button
+    // Drag backswing > 8 px while holding button (first post-lock move is skipped cleanly)
+    env.winBus.dispatch('pointermove', {
+      pointerType: 'mouse',
+      clientX: 400,
+      clientY: 310,
+      movementX: 0,
+      movementY: 10,
+    });
     env.winBus.dispatch('pointermove', {
       pointerType: 'mouse',
       clientX: 400,
       clientY: 350,
       movementX: 0,
-      movementY: 50,
+      movementY: 40,
     });
     expect(input.isArmed()).toBe(true);
 
@@ -352,6 +359,70 @@ describe('MouseSwingInput pointer lock & click-or-drag putting', () => {
     env.setLock(env.canvas);
     expect(env.lockEl).toBeNull();
     expect(env.exitCount).toBe(1);
+
+    input.dispose();
+  });
+
+  test('skips the first non-zero pointermove after acquiring pointer lock without relying on a pixel threshold', () => {
+    const env = createMockMouseEnv({ deferLock: true });
+    const input = new MouseSwingInput(env.canvas, env.host);
+    input.setEnabled(true);
+
+    env.canvas.dispatch('pointerdown', {
+      button: 0,
+      pointerType: 'mouse',
+      clientX: 120,
+      clientY: 780,
+    });
+    expect(input.isArmed()).toBe(true);
+
+    // Small pre-lock tremor before async pointerlockchange settles
+    env.winBus.dispatch('pointermove', {
+      pointerType: 'mouse',
+      clientX: 121,
+      clientY: 780,
+      movementX: 1,
+      movementY: 0,
+    });
+
+    // Browser enters pointer lock and emits a zero-delta move followed by a cursor-warp delta
+    env.setLock(env.canvas);
+    env.winBus.dispatch('pointermove', {
+      pointerType: 'mouse',
+      clientX: 640,
+      clientY: 360,
+      movementX: 0,
+      movementY: 0,
+    });
+    env.winBus.dispatch('pointermove', {
+      pointerType: 'mouse',
+      clientX: 640,
+      clientY: 360,
+      movementX: 520,
+      movementY: -420,
+    });
+
+    const putter = createDefaultPutterState();
+    input.update(putter, [0, 0, 0], true, 0, DEFAULT_SETTINGS, 1 / 60);
+    // Putter must remain calmly at address behind the ball (not launched forward past z=0!)
+    expect(putter.position[2]).toBeGreaterThan(0.05);
+    expect(Math.hypot(putter.velocity[0], putter.velocity[2])).toBeLessThan(0.05);
+
+    // Releasing the click still treats it as a click (skipped warp did NOT pollute dragAccumPx)
+    env.winBus.dispatch('pointerup', { button: 0, pointerType: 'mouse' });
+    expect(input.isArmed()).toBe(true);
+    expect(env.lockEl).toBe(env.canvas);
+
+    // Immediately after the skipped first move, normal mouse movement swings smoothly (even a small or fast move)
+    env.winBus.dispatch('pointermove', {
+      pointerType: 'mouse',
+      clientX: 640,
+      clientY: 360,
+      movementX: 0,
+      movementY: 45,
+    });
+    input.update(putter, [0, 0, 0], true, 0, DEFAULT_SETTINGS, 1 / 60);
+    expect(putter.position[2]).toBeGreaterThan(0.12);
 
     input.dispose();
   });

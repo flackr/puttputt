@@ -446,6 +446,7 @@ export class CameraRigController {
 
   private mode: DesktopCameraMode = 'orbit';
   private pointerLocked = false;
+  private skipNextLockedMove = false;
   private onPointerLockChange?: (locked: boolean) => void;
   private isSwingArmed?: () => boolean;
 
@@ -1692,9 +1693,14 @@ export class CameraRigController {
   private readonly onPointerLockChangeDom = (): void => {
     const locked = document.pointerLockElement === this.canvas;
     this.pointerLocked = locked;
-    if (locked && this.mode !== 'putting' && this.mode !== 'magic_window') {
-      this.mode = 'free_walk';
-      this.isPointerDragging = false;
+    if (locked) {
+      this.skipNextLockedMove = true;
+      if (this.mode !== 'putting' && this.mode !== 'magic_window') {
+        this.mode = 'free_walk';
+        this.isPointerDragging = false;
+      }
+    } else {
+      this.skipNextLockedMove = false;
     }
     this.onPointerLockChange?.(locked);
   };
@@ -1787,6 +1793,14 @@ export class CameraRigController {
     if (this.mode === 'putting' || this.mode === 'magic_window') return;
 
     if (this.pointerLocked) {
+      const moveX = e.movementX ?? 0;
+      const moveY = e.movementY ?? 0;
+      if (!Number.isFinite(moveX) || !Number.isFinite(moveY)) return;
+      if (this.skipNextLockedMove) {
+        if (moveX === 0 && moveY === 0) return;
+        this.skipNextLockedMove = false;
+        return;
+      }
       // In Walk-Putting stance, free head-look only runs when neither LMB/RMB is held
       // nor click-to-putt swing control is currently armed!
       if (this.walkPutting) {

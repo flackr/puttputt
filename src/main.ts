@@ -3510,11 +3510,41 @@ async function boot(): Promise<void> {
     }
   };
 
+  const collectCompanionShotsForBroadcast = (
+    shot: RecordedShot,
+    broadcastCompanionShots?: readonly RecordedShot[]
+  ): RecordedShot[] | undefined => {
+    if (!latestRoomSnapshot?.config.ballCollisions) return undefined;
+    const localCompanions = replayRecorder.getCompanionShotsForReplay(shot);
+    if (
+      (!broadcastCompanionShots || broadcastCompanionShots.length === 0) &&
+      localCompanions.length === 0
+    ) {
+      return undefined;
+    }
+    const merged: RecordedShot[] = [];
+    const seen = new Set<string>([shot.id]);
+    if (broadcastCompanionShots) {
+      for (const cs of broadcastCompanionShots) {
+        if (!cs || seen.has(cs.id)) continue;
+        seen.add(cs.id);
+        merged.push(cs);
+      }
+    }
+    for (const cs of localCompanions) {
+      if (seen.has(cs.id)) continue;
+      seen.add(cs.id);
+      merged.push(cs);
+    }
+    return merged.length > 0 ? merged : undefined;
+  };
+
   const startInGameShotReplay = (
     shot: RecordedShot,
     requestedByAlias: string,
     replayId: string,
-    isRemote: boolean
+    isRemote: boolean,
+    companionShots?: readonly RecordedShot[]
   ): void => {
     if (activeHoleIndex < 0 || shot.holeIndex !== activeHoleIndex) return;
     if (store.getState().mode === 'designer') return;
@@ -3542,12 +3572,30 @@ async function boot(): Promise<void> {
       players.push(getLocalPlayerReplayProfile());
     }
     if (!players.some((p) => p.clientId === shot.shooterClientId)) {
-      players.push({
-        clientId: shot.shooterClientId,
-        alias: requestedByAlias || 'Player',
-        ballColor: '#ffffff',
-        avatarColor: '#38bdf8',
-      });
+      const recorded = replayRecorder.getPlayer(shot.shooterClientId);
+      players.push(
+        recorded ?? {
+          clientId: shot.shooterClientId,
+          alias: requestedByAlias || 'Player',
+          ballColor: '#ffffff',
+          avatarColor: '#38bdf8',
+        }
+      );
+    }
+    if (companionShots) {
+      for (const cs of companionShots) {
+        if (!players.some((p) => p.clientId === cs.shooterClientId)) {
+          const recorded = replayRecorder.getPlayer(cs.shooterClientId);
+          players.push(
+            recorded ?? {
+              clientId: cs.shooterClientId,
+              alias: 'Player',
+              ballColor: '#ffffff',
+              avatarColor: '#38bdf8',
+            }
+          );
+        }
+      }
     }
 
     mouseSwing.setEnabled(false);
@@ -3564,6 +3612,7 @@ async function boot(): Promise<void> {
     }
     replayPlayer.startSingleShot({
       shot,
+      companionShots,
       players,
       courseName: activeCourse.name,
       requestedByAlias,
@@ -4390,11 +4439,16 @@ async function boot(): Promise<void> {
       });
       const isRemote = broadcast.requestedByClientId !== localClientId;
       if (eligible) {
+        const companionShots = collectCompanionShotsForBroadcast(
+          broadcast.shot,
+          broadcast.companionShots
+        );
         startInGameShotReplay(
           broadcast.shot,
           broadcast.requestedByAlias,
           broadcast.replayId,
-          isRemote
+          isRemote,
+          companionShots
         );
       } else if (
         isRemote &&
@@ -4810,12 +4864,32 @@ async function boot(): Promise<void> {
         return;
       }
       const profile = getLocalPlayerReplayProfile();
+      const companionShots = latestRoomSnapshot?.config.ballCollisions
+        ? replayRecorder.getCompanionShotsForReplay(shot)
+        : undefined;
       if (stateSync) {
         const replayId = `${stateSync.getSnapshot().localClientId}-${shot.id}-${Math.round(stateSync.getRoomNowMs())}`;
-        void stateSync.broadcastShotReplay(shot, profile.alias, replayId);
-        startInGameShotReplay(shot, profile.alias, replayId, false);
+        void stateSync.broadcastShotReplay(
+          shot,
+          profile.alias,
+          replayId,
+          companionShots
+        );
+        startInGameShotReplay(
+          shot,
+          profile.alias,
+          replayId,
+          false,
+          companionShots
+        );
       } else {
-        startInGameShotReplay(shot, profile.alias, `local-${shot.id}`, false);
+        startInGameShotReplay(
+          shot,
+          profile.alias,
+          `local-${shot.id}`,
+          false,
+          companionShots
+        );
       }
     },
 
@@ -4824,11 +4898,16 @@ async function boot(): Promise<void> {
       clearPendingSharedReplay();
       if (!entry) return;
       if (entry.broadcast.shot.holeIndex !== activeHoleIndex) return;
+      const companionShots = collectCompanionShotsForBroadcast(
+        entry.broadcast.shot,
+        entry.broadcast.companionShots
+      );
       startInGameShotReplay(
         entry.broadcast.shot,
         entry.broadcast.requestedByAlias,
         entry.broadcast.replayId,
-        true
+        true,
+        companionShots
       );
     },
 
@@ -7306,33 +7385,34 @@ async function boot(): Promise<void> {
           elapsedSec,
         });
 
-        // Synthesize shooter body + pendulum club swing so replays show the stroke in context
+        // Synthesize shooter bodies + pendulum club swings so replays show all active strokes in context
         const activeReplayShot = replayPlayer.getActiveShot();
+        const activeAvatarShots = replayPlayer.getActiveShotsForAvatars();
         replayAvatarInputsScratch.length = 0;
-        if (activeReplayShot) {
+        let avatarShotKey = '';
+        for (let i = 0; i < activeAvatarShots.length; i++) {
+          const avShot = activeAvatarShots[i];
           const shooterPose = computeReplayShooterPose(
-            activeReplayShot,
+            avShot,
             rStatus.simTimeSec
           );
-          if (shooterPose) {
-            const shooterInfo = replayPlayer
-              .getPlayers()
-              .get(activeReplayShot.shooterClientId);
-            replayAvatarInputsScratch.push({
-              clientId: `replay-${activeReplayShot.shooterClientId}`,
-              alias: shooterInfo?.alias ?? rStatus.focusAlias,
-              avatarColor: shooterInfo?.avatarColor ?? '#38bdf8',
-              headPos: shooterPose.headPos,
-              headQuat: shooterPose.headQuat,
-              putterPos: shooterPose.putterPos,
-              putterQuat: shooterPose.putterQuat,
-              speaking: false,
-            });
-          }
+          if (!shooterPose) continue;
+          const shooterInfo = replayPlayer
+            .getPlayers()
+            .get(avShot.shooterClientId);
+          replayAvatarInputsScratch.push({
+            clientId: `replay-${avShot.shooterClientId}`,
+            alias: shooterInfo?.alias ?? rStatus.focusAlias,
+            avatarColor: shooterInfo?.avatarColor ?? '#38bdf8',
+            headPos: shooterPose.headPos,
+            headQuat: shooterPose.headQuat,
+            putterPos: shooterPose.putterPos,
+            putterQuat: shooterPose.putterQuat,
+            speaking: false,
+          });
+          avatarShotKey +=
+            (avatarShotKey ? ',' : '') + `${avShot.id}:${rStatus.holeIndex}`;
         }
-        const avatarShotKey = activeReplayShot
-          ? `${activeReplayShot.id}:${rStatus.holeIndex}`
-          : '';
         const avatarShotChanged = avatarShotKey !== lastReplayAvatarShotKey;
         lastReplayAvatarShotKey = avatarShotKey;
         avatarManager.syncPeers(replayAvatarInputsScratch, avatarShotChanged);

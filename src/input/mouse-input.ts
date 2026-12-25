@@ -110,6 +110,7 @@ export class MouseSwingInput {
   private ownedPointerLock = false;
   private sawPointerLockForSwing = false;
   private pendingLockRelease = false;
+  private skipNextLockedMove = false;
   private postStrikeLockMode: 'none' | 'wait_release' | 'wait_slow' = 'none';
   private postStrikeMovePx = 0;
   private postStrikeQuietSec = 0;
@@ -240,6 +241,7 @@ export class MouseSwingInput {
     this.ownedPointerLock = true;
     this.sawPointerLockForSwing = false;
     this.pendingLockRelease = false;
+    this.skipNextLockedMove = false;
     try {
       const result = this.canvas.requestPointerLock() as unknown;
       if (
@@ -262,6 +264,7 @@ export class MouseSwingInput {
     const sawLock = this.sawPointerLockForSwing;
     this.ownedPointerLock = false;
     this.sawPointerLockForSwing = false;
+    this.skipNextLockedMove = false;
     this.postStrikeLockMode = 'none';
     this.postStrikeMovePx = 0;
     this.postStrikeQuietSec = 0;
@@ -299,6 +302,7 @@ export class MouseSwingInput {
     this.pendingForwardDelta = 0;
     this.pendingLateralDelta = 0;
     this.ringCount = 0;
+    this.skipNextLockedMove = false;
     this.releaseSwingPointerLock();
   }
 
@@ -326,6 +330,9 @@ export class MouseSwingInput {
       }
       if (this.armed || this.postStrikeLockMode !== 'none') {
         this.sawPointerLockForSwing = true;
+        // Skip the first non-zero pointermove after acquiring pointer lock so any
+        // synthetic browser/OS cursor warp on lock entry is ignored cleanly.
+        this.skipNextLockedMove = true;
       }
       return;
     }
@@ -335,6 +342,7 @@ export class MouseSwingInput {
     this.ownedPointerLock = false;
     this.sawPointerLockForSwing = false;
     this.pendingLockRelease = false;
+    this.skipNextLockedMove = false;
     this.postStrikeLockMode = 'none';
     if (shouldDisarm) {
       this.cancelSwing();
@@ -406,15 +414,37 @@ export class MouseSwingInput {
     }
   };
 
+  /**
+   * Discards non-finite deltas and skips the first non-zero pointermove event
+   * immediately after acquiring pointer lock (where browsers often emit a
+   * synthetic cursor-center warp delta).
+   */
+  private shouldSkipMoveDelta(dx: number, dy: number, locked: boolean): boolean {
+    if (!Number.isFinite(dx) || !Number.isFinite(dy)) {
+      return true;
+    }
+    if (locked && this.skipNextLockedMove) {
+      if (dx === 0 && dy === 0) {
+        return true;
+      }
+      this.skipNextLockedMove = false;
+      return true;
+    }
+    return false;
+  }
+
   private readonly onPointerMove = (e: PointerEvent): void => {
     if (!this.enabled || e.pointerType === 'touch') return;
     const locked = this.isCanvasPointerLocked();
 
     if (this.armed) {
-      const dx = locked ? e.movementX : e.clientX - this.lastSwingX;
-      const dy = locked ? e.movementY : e.clientY - this.lastSwingY;
+      const dx = locked ? (e.movementX ?? 0) : e.clientX - this.lastSwingX;
+      const dy = locked ? (e.movementY ?? 0) : e.clientY - this.lastSwingY;
       this.lastSwingX = e.clientX;
       this.lastSwingY = e.clientY;
+      if (this.shouldSkipMoveDelta(dx, dy, locked)) {
+        return;
+      }
       if (this.buttonHeld) {
         this.dragAccumPx += Math.hypot(dx, dy);
         if (this.dragAccumPx >= MOUSE_CLICK_DRAG_THRESHOLD_PX) {
@@ -430,16 +460,22 @@ export class MouseSwingInput {
       this.pendingForwardDelta += mapped.forwardDelta;
       this.pendingLateralDelta += mapped.lateralDelta;
     } else if (this.postStrikeLockMode === 'wait_slow') {
-      const dx = locked ? e.movementX : e.clientX - this.lastSwingX;
-      const dy = locked ? e.movementY : e.clientY - this.lastSwingY;
+      const dx = locked ? (e.movementX ?? 0) : e.clientX - this.lastSwingX;
+      const dy = locked ? (e.movementY ?? 0) : e.clientY - this.lastSwingY;
       this.lastSwingX = e.clientX;
       this.lastSwingY = e.clientY;
+      if (this.shouldSkipMoveDelta(dx, dy, locked)) {
+        return;
+      }
       this.postStrikeMovePx += Math.hypot(dx, dy);
     } else if (this.aimingDrag) {
-      const dx = locked ? e.movementX : e.clientX - this.lastAimX;
-      const dy = locked ? e.movementY : e.clientY - this.lastAimY;
+      const dx = locked ? (e.movementX ?? 0) : e.clientX - this.lastAimX;
+      const dy = locked ? (e.movementY ?? 0) : e.clientY - this.lastAimY;
       this.lastAimX = e.clientX;
       this.lastAimY = e.clientY;
+      if (this.shouldSkipMoveDelta(dx, dy, locked)) {
+        return;
+      }
       this.aimYawDelta -=
         dx * (this.walkPuttingMode ? 0.0042 : 0.0055) * this.lookSensitivity;
       if (!this.walkPuttingMode) {

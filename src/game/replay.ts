@@ -87,6 +87,8 @@ export interface ShotReplayBroadcast {
   requestedByAlias: string;
   requestedAtMs: number;
   shot: RecordedShot;
+  /** Other players' shots on the same hole during the replay window (included when ball collisions are enabled) */
+  companionShots?: RecordedShot[];
 }
 
 export interface ReplayFile {
@@ -675,6 +677,11 @@ export class MatchReplayRecorder {
     this.players.set(player.clientId, { ...player });
   }
 
+  getPlayer(clientId: string): ReplayPlayerInfo | undefined {
+    const p = this.players.get(clientId);
+    return p ? { ...p } : undefined;
+  }
+
   /**
    * Samples the current hole's balls into a compact ~1 s rolling buffer so any shot
    * can snapshot the exact world state from 500 ms prior to impact!
@@ -829,6 +836,33 @@ export class MatchReplayRecorder {
     return null;
   }
 
+  /**
+   * Collects other players' shots on the same hole that occurred during `primaryShot`'s
+   * replay window (`[snapshotTimeSec, hitTimeSec + maxWindowSec]`) so single-shot replays
+   * with ball collisions enabled faithfully reproduce concurrent peer putts and deflections.
+   * Strips redundant `preShotBalls` snapshots to keep multiplayer broadcasts compact.
+   */
+  getCompanionShotsForReplay(
+    primaryShot: RecordedShot,
+    maxWindowSec = MAX_SINGLE_SHOT_SEC
+  ): RecordedShot[] {
+    const out: RecordedShot[] = [];
+    const minT = primaryShot.snapshotTimeSec - 1e-4;
+    const maxT = primaryShot.hitTimeSec + maxWindowSec;
+    for (let i = 0; i < this.shots.length; i++) {
+      const s = this.shots[i];
+      if (s.holeIndex !== primaryShot.holeIndex) continue;
+      if (s.id === primaryShot.id) continue;
+      if (s.shooterClientId === primaryShot.shooterClientId) continue;
+      if (s.hitTimeSec < minT || s.hitTimeSec > maxT) continue;
+      const cloned = cloneRecordedShot(s);
+      cloned.preShotBalls = [];
+      out.push(cloned);
+      if (out.length >= 24) break;
+    }
+    return out;
+  }
+
   buildReplayFile(): ReplayFile | null {
     if (!this.meta || this.shots.length === 0) return null;
     const players = Array.from(this.players.values()).sort((a, b) =>
@@ -911,9 +945,12 @@ export class ReplayPlayer {
 
   private readonly players = new Map<string, ReplayPlayerInfo>();
   private shots: RecordedShot[] = [];
+  private primaryShot: RecordedShot | null = null;
+  private primaryShotFired = false;
   private holeNumbers: number[] = [];
   private activeHoleIndex = -1;
   private boundHoleIndex = -1;
+  private readonly avatarShotsScratch: RecordedShot[] = [];
 
   // Per-hole playback cursor
   private holeShots: RecordedShot[] = [];
@@ -971,12 +1008,12 @@ export class ReplayPlayer {
   }
 
   /**
-   * Returns the shot currently being addressed, swung, or watched (for avatar swing animation
-   * and camera shot-origin tracking).
+   * Returns the shot currently being addressed, swung, or watched (for camera
+   * shot-origin tracking and primary focus).
    */
   getActiveShot(): RecordedShot | null {
     if (this.kind === 'shot') {
-      return this.shots[0] ?? null;
+      return this.primaryShot;
     }
     if (this.kind === 'match') {
       if (this.nextHoleShotCursor < this.holeShots.length) {
@@ -991,6 +1028,42 @@ export class ReplayPlayer {
       return this.holeShots[0] ?? null;
     }
     return null;
+  }
+
+  /**
+   * Returns all putt shots on the current hole whose swing animation window
+   * overlaps `simTimeSec` (deduplicated per shooter, preferring closest to impact)
+   * so concurrent shooters all animate their swing in replays.
+   */
+  getActiveShotsForAvatars(): readonly RecordedShot[] {
+    this.avatarShotsScratch.length = 0;
+    if (this.kind === 'none') {
+      return this.avatarShotsScratch;
+    }
+    for (let i = 0; i < this.holeShots.length; i++) {
+      const shot = this.holeShots[i];
+      if (shot.kind !== 'putt') continue;
+      const tRel = this.simTimeSec - shot.hitTimeSec;
+      if (tRel < -1.35 || tRel > 1.05) continue;
+      let existingIdx = -1;
+      for (let j = 0; j < this.avatarShotsScratch.length; j++) {
+        if (this.avatarShotsScratch[j].shooterClientId === shot.shooterClientId) {
+          existingIdx = j;
+          break;
+        }
+      }
+      if (existingIdx >= 0) {
+        const prevDiff = Math.abs(
+          this.simTimeSec - this.avatarShotsScratch[existingIdx].hitTimeSec
+        );
+        if (Math.abs(tRel) < prevDiff) {
+          this.avatarShotsScratch[existingIdx] = shot;
+        }
+      } else {
+        this.avatarShotsScratch.push(shot);
+      }
+    }
+    return this.avatarShotsScratch;
   }
 
   setPaused(paused: boolean): void {
@@ -1026,10 +1099,14 @@ export class ReplayPlayer {
   }
 
   /**
-   * Starts an in-game single-shot instant replay starting 500 ms before the shot.
+   * Starts an in-game single-shot instant replay starting before the shot.
+   * When `ballCollisions` is enabled, any concurrent `companionShots` from other
+   * players on the same hole are also scheduled chronologically so ball-to-ball
+   * deflections are replayed accurately.
    */
   startSingleShot(params: {
     shot: RecordedShot;
+    companionShots?: readonly RecordedShot[];
     players: readonly ReplayPlayerInfo[];
     courseName: string;
     requestedByAlias: string;
@@ -1052,9 +1129,34 @@ export class ReplayPlayer {
     for (const p of params.players) {
       this.players.set(p.clientId, { ...p });
     }
-    this.shots = [cloneRecordedShot(params.shot)];
-    this.holeNumbers = [params.shot.holeIndex];
-    this.activeHoleIndex = params.shot.holeIndex;
+    const primary = cloneRecordedShot(params.shot);
+    this.primaryShot = primary;
+    this.primaryShotFired = false;
+    const combined: RecordedShot[] = [primary];
+    if (params.ballCollisions && params.companionShots && params.companionShots.length > 0) {
+      const seenIds = new Set<string>([primary.id]);
+      const minT = primary.snapshotTimeSec - 1e-4;
+      const maxT = primary.hitTimeSec + MAX_SINGLE_SHOT_SEC;
+      for (const cs of params.companionShots) {
+        if (!cs || seenIds.has(cs.id)) continue;
+        if (cs.holeIndex !== primary.holeIndex) continue;
+        if (cs.shooterClientId === primary.shooterClientId) continue;
+        if (cs.hitTimeSec < minT || cs.hitTimeSec > maxT) continue;
+        seenIds.add(cs.id);
+        combined.push(cloneRecordedShot(cs));
+      }
+      combined.sort((a, b) => {
+        if (a.hitTimeSec !== b.hitTimeSec) {
+          return a.hitTimeSec - b.hitTimeSec;
+        }
+        if (a.id === primary.id) return -1;
+        if (b.id === primary.id) return 1;
+        return a.id.localeCompare(b.id);
+      });
+    }
+    this.shots = combined;
+    this.holeNumbers = [primary.holeIndex];
+    this.activeHoleIndex = primary.holeIndex;
     this.bindHole(params.binding);
   }
 
@@ -1140,15 +1242,22 @@ export class ReplayPlayer {
     this.holeDoneHoldSec = 0;
     this.singleShotDoneHoldSec = 0;
     this.shotElapsedSec = 0;
+    this.primaryShotFired = false;
 
-    const firstShot = this.holeShots[clampedIdx];
+    const firstShot =
+      this.kind === 'shot' && this.primaryShot
+        ? this.primaryShot
+        : this.holeShots[clampedIdx];
     if (firstShot) {
       this.simTimeSec = firstShot.snapshotTimeSec;
       this.focusClientId = firstShot.shooterClientId;
-      this.currentGlobalShotIndex = Math.max(
-        0,
-        this.shots.findIndex((s) => s.id === firstShot.id)
-      );
+      this.currentGlobalShotIndex =
+        this.kind === 'shot'
+          ? 0
+          : Math.max(
+              0,
+              this.shots.findIndex((s) => s.id === firstShot.id)
+            );
       if (this.obstacleSampler) {
         this.obstacleSampler.update(this.simTimeSec);
       }
@@ -1235,11 +1344,14 @@ export class ReplayPlayer {
     this.paused = false;
     this.finished = false;
     this.shots = [];
+    this.primaryShot = null;
+    this.primaryShotFired = false;
     this.holeShots = [];
     this.holeNumbers = [];
     this.activeHoleIndex = -1;
     this.boundHoleIndex = -1;
     this.focusClientId = null;
+    this.avatarShotsScratch.length = 0;
     this.snapshots.clear();
   }
 
@@ -1296,24 +1408,46 @@ export class ReplayPlayer {
     // Always ensure the upcoming shooter's ball is visibly in-play at its pre-shot
     // address position during the 1s lead-in (even if a Turn-Based turn started < 1s ago
     // or a rolling sample captured `inPlay: false` / `oobOffCourse: true`!).
-    const nextShot = this.holeShots[this.nextHoleShotCursor];
-    if (nextShot) {
-      const existing = world.getBall(nextShot.shooterClientId);
+    const primaryTarget =
+      this.kind === 'shot' && this.primaryShot
+        ? this.primaryShot
+        : this.holeShots[this.nextHoleShotCursor];
+    if (primaryTarget) {
+      const existing = world.getBall(primaryTarget.shooterClientId);
       const needsPlacement =
         !existing ||
         !existing.inPlay ||
         existing.sunk ||
         existing.oobOffCourse;
       if (needsPlacement) {
-        const p = nextShot.position ?? nextShot.lastSafePosition ?? fallbackPos;
+        const p =
+          primaryTarget.position ?? primaryTarget.lastSafePosition ?? fallbackPos;
         const placed = world.setBallRestingState(
-          nextShot.shooterClientId,
+          primaryTarget.shooterClientId,
           [p[0], p[1], p[2]],
           false,
-          Math.max(0, nextShot.strokeCount - 1)
+          Math.max(0, primaryTarget.strokeCount - 1)
         );
         placed.inPlay = true;
         placed.oobOffCourse = false;
+      }
+    }
+    if (this.kind === 'shot') {
+      // Ensure any companion shooter missing from preShotBalls is visible at address before swinging
+      for (let i = 0; i < this.holeShots.length; i++) {
+        const cs = this.holeShots[i];
+        if (cs.id === this.primaryShot?.id || cs.kind !== 'putt') continue;
+        if (!world.getBall(cs.shooterClientId)) {
+          const p = cs.position ?? cs.lastSafePosition ?? fallbackPos;
+          const placed = world.setBallRestingState(
+            cs.shooterClientId,
+            [p[0], p[1], p[2]],
+            false,
+            Math.max(0, cs.strokeCount - 1)
+          );
+          placed.inPlay = true;
+          placed.oobOffCourse = false;
+        }
       }
     }
     world.syncRidingBalls();
@@ -1354,9 +1488,22 @@ export class ReplayPlayer {
     ball.strokes = shot.strokeCount;
     ball.ridingOwnerId = null;
 
-    this.focusClientId = shot.shooterClientId;
-    this.stationarySec = 0;
-    this.shotElapsedSec = 0;
+    if (this.kind === 'shot') {
+      // Keep camera & focus locked to the primary replayed shooter even when
+      // concurrent companion shots fire during a ball-collisions replay!
+      this.focusClientId =
+        this.primaryShot?.shooterClientId ?? shot.shooterClientId;
+      if (shot.id === this.primaryShot?.id) {
+        this.primaryShotFired = true;
+        this.shotElapsedSec = 0;
+      }
+      this.stationarySec = 0;
+      this.singleShotDoneHoldSec = 0;
+    } else {
+      this.focusClientId = shot.shooterClientId;
+      this.stationarySec = 0;
+      this.shotElapsedSec = 0;
+    }
 
     if (shot.kind === 'putt') {
       this.onPhysicsEvent?.(
@@ -1397,7 +1544,11 @@ export class ReplayPlayer {
     this.fixedLoop.advance(clampedDt, (stepDt) => {
       if (!this.replayWorld || this.finished) return;
       this.simTimeSec += stepDt;
-      if (this.nextHoleShotCursor > 0) {
+      if (
+        this.kind === 'shot'
+          ? this.primaryShotFired
+          : this.nextHoleShotCursor > 0
+      ) {
         this.shotElapsedSec += stepDt;
       }
 
@@ -1412,10 +1563,12 @@ export class ReplayPlayer {
         this.simTimeSec >= this.holeShots[this.nextHoleShotCursor].hitTimeSec - 1e-5
       ) {
         const shot = this.holeShots[this.nextHoleShotCursor];
-        this.currentGlobalShotIndex = Math.max(
-          0,
-          this.shots.findIndex((s) => s.id === shot.id)
-        );
+        if (this.kind !== 'shot') {
+          this.currentGlobalShotIndex = Math.max(
+            0,
+            this.shots.findIndex((s) => s.id === shot.id)
+          );
+        }
         this.applyRecordedShot(shot);
         this.nextHoleShotCursor += 1;
       }
@@ -1424,12 +1577,16 @@ export class ReplayPlayer {
 
       const allStationary = this.areAllBallsStationary();
       if (this.kind === 'shot') {
-        const shotFired = this.nextHoleShotCursor >= this.holeShots.length;
-        if (shotFired && (allStationary || this.shotElapsedSec >= MAX_SINGLE_SHOT_SEC)) {
+        if (
+          this.primaryShotFired &&
+          (allStationary || this.shotElapsedSec >= MAX_SINGLE_SHOT_SEC)
+        ) {
           this.singleShotDoneHoldSec += stepDt;
           if (this.singleShotDoneHoldSec >= SINGLE_SHOT_HOLD_AFTER_SETTLE_SEC) {
             this.finished = true;
           }
+        } else {
+          this.singleShotDoneHoldSec = 0;
         }
         return;
       }
@@ -1489,7 +1646,10 @@ export class ReplayPlayer {
     const world = this.replayWorld;
     if (!world) return;
     const strokeId =
-      this.holeShots[Math.max(0, this.nextHoleShotCursor - 1)]?.id ?? 'replay';
+      this.kind === 'shot'
+        ? (this.primaryShot?.id ?? 'replay')
+        : (this.holeShots[Math.max(0, this.nextHoleShotCursor - 1)]?.id ??
+          'replay');
     for (const b of world.getAllBalls()) {
       if (!b.inPlay) continue;
       this.snapshots.set(b.id, {
@@ -1528,8 +1688,9 @@ export class ReplayPlayer {
       viewMode: this.viewMode,
       holeIndex: this.activeHoleIndex,
       holeNumbers: [...this.holeNumbers],
-      shotIndex: this.currentGlobalShotIndex,
-      totalShots: this.shots.length,
+      shotIndex: this.kind === 'shot' ? 0 : this.currentGlobalShotIndex,
+      totalShots:
+        this.kind === 'shot' ? (this.primaryShot ? 1 : 0) : this.shots.length,
       focusClientId: this.focusClientId,
       focusAlias: focusInfo?.alias ?? 'Player',
       requestedByAlias: this.requestedByAlias,

@@ -83,6 +83,7 @@ import {
   extendSplineEndpoint,
   findNearestBumperSnapPoint,
   findNearestPolygonEdgeAnchor,
+  findNearestShapeVertexSnapTarget,
   insertBumperPointAfter,
   insertPolygonVertexAfter,
   insertPolygonVertexAt,
@@ -96,6 +97,7 @@ import {
   type CtrlInsertCandidate,
   type PolygonInsertAnchor,
   type PolygonPresetId,
+  type ShapeVertexSnapTarget,
 } from './shape-tools.ts';
 
 export type BumperToolMode = 'line' | 'spline' | 'remove_span' | 'add_span';
@@ -181,14 +183,17 @@ import {
 import {
   createDefaultMotionPath,
   findMotionOwnerInHole,
+  getBumperHandlePosition,
   getEntityHandlePosition,
   getMotionNodePose,
+  getPolygonCentroidWorld,
+  getPolygonHandlePosition,
+  getSplineHandlePosition,
   listAllMotionOwnersInHole,
   shouldFreezeMotionOwnerAtBase,
 } from './motion-tools.ts';
 import {
   evaluateMotionPoseAt,
-  hasActiveMotionPath,
   type EvaluatedMotionPose,
 } from '../physics/motion-path.ts';
 import {
@@ -328,6 +333,7 @@ export class CourseDesignerEngine {
     pieceId: string;
     snap: PieceDragSnapResult;
   } | null = null;
+  private activeVertexDragSnap: ShapeVertexSnapTarget | null = null;
   private collaborativeActive = false;
   private lastEditorAlias: string | null = null;
 
@@ -1599,6 +1605,7 @@ export class CourseDesignerEngine {
   beginDragUndo(): void {
     this.pushUndo();
     this.activePieceDragSnap = null;
+    this.activeVertexDragSnap = null;
     if (this.selection?.kind === 'piece') {
       const p = this.getActiveHole().pieces.find(
         (x) => x.id === this.selection!.id
@@ -1774,6 +1781,67 @@ export class CourseDesignerEngine {
     }
 
     if (
+      this.tool === 'place_polygon' &&
+      this.polygonDrawMode === 'draw'
+    ) {
+      const targetSurface = this.getPolygonPresetSurface();
+      const resolvedY = this.resolvePolygonPlacementY(hole, worldPos);
+      let anchoredPoly = this.polygonInsertAnchor
+        ? hole.polygons.find((p) => p.id === this.polygonInsertAnchor!.polyId)
+        : null;
+      if (anchoredPoly) {
+        const surfaceMismatch = anchoredPoly.surface !== targetSurface;
+        const farVertically =
+          anchoredPoly.vertices.length >= 3 &&
+          Math.abs(resolvedY - anchoredPoly.position[1]) > 1.25;
+        if (surfaceMismatch || farVertically) anchoredPoly = null;
+      }
+      if (!anchoredPoly) {
+        const preferredPolyId =
+          this.selection &&
+          (this.selection.kind === 'polygon' ||
+            this.selection.kind === 'polygon_vertex' ||
+            this.selection.kind === 'polygon_curve')
+            ? this.selection.id
+            : undefined;
+        const edgeHit = findNearestPolygonEdgeAnchor(
+          hole,
+          [this.snapScalar(worldPos[0]), resolvedY, this.snapScalar(worldPos[2])],
+          {
+            preferredPolyId,
+            includeRough: this.polygonPreset === 'island_lawn',
+            targetSurface,
+            maxDist: 0.78,
+            maxDeltaY: 0.75,
+          }
+        );
+        if (edgeHit) return null;
+      }
+      const snap = findNearestShapeVertexSnapTarget(
+        hole,
+        [worldPos[0], resolvedY, worldPos[2]],
+        {
+          excludePolygonId: anchoredPoly?.id,
+          includeBackdrop:
+            targetSurface === 'rough' || targetSurface === 'oob',
+        }
+      );
+      if (snap) {
+        return {
+          kind:
+            snap.kind === 'shape_edge' || snap.kind === 'track_edge'
+              ? 'wall'
+              : 'point',
+          position: [...snap.position],
+          yawDeg: 0,
+          pitchDeg: 0,
+          width: 0,
+        };
+      }
+      return null;
+    }
+
+    if (
       this.tool === 'place_bumper' &&
       (this.bumperKind === 'line' || this.bumperKind === 'spline')
     ) {
@@ -1801,6 +1869,19 @@ export class CourseDesignerEngine {
    * magnetically snapped to a socket or wall edge.
    */
   getActiveDragSnapPreview(): PlacementSnapPreview | null {
+    if (this.activeVertexDragSnap) {
+      return {
+        kind:
+          this.activeVertexDragSnap.kind === 'shape_edge' ||
+          this.activeVertexDragSnap.kind === 'track_edge'
+            ? 'wall'
+            : 'point',
+        position: [...this.activeVertexDragSnap.position],
+        yawDeg: 0,
+        pitchDeg: 0,
+        width: 0,
+      };
+    }
     const active = this.activePieceDragSnap;
     if (!active) return null;
     const snap = active.snap;
@@ -1846,6 +1927,7 @@ export class CourseDesignerEngine {
     const pending = this.activePieceDragSnap;
     this.dragPieceBaseline = null;
     this.activePieceDragSnap = null;
+    this.activeVertexDragSnap = null;
     if (!pending) return;
     this.mutateCourse((_, hole) => {
       const p = hole.pieces.find((x) => x.id === pending.pieceId);
@@ -2459,13 +2541,39 @@ export class CourseDesignerEngine {
     return bumperId;
   }
 
+  private getPolygonPresetSurface(): SurfaceMaterialId {
+    return this.polygonPreset === 'dirt_path'
+      ? 'dirt'
+      : this.polygonPreset === 'sand_overlay'
+        ? 'sand'
+        : this.polygonPreset === 'ice_overlay' ||
+            this.polygonPreset === 'frozen_pond'
+          ? 'ice'
+          : this.polygonPreset === 'lava_pond'
+            ? 'lava'
+            : this.polygonPreset === 'pond'
+              ? 'water'
+              : this.polygonPreset === 'boost_overlay'
+                ? 'boost'
+                : this.polygonPreset === 'island_lawn' ||
+                    this.polygonPreset === 'cliff_mesa'
+                  ? 'rough'
+                  : 'fairway';
+  }
+
+  private resolvePolygonPlacementY(
+    hole: HoleDefinition,
+    worldPos: Vec3Tuple
+  ): number {
+    return this.polygonPreset === 'fairway_green'
+      ? this.resolvePlayablePlacementY(hole, worldPos)
+      : Number(worldPos[1].toFixed(3));
+  }
+
   placePolygonAt(worldPos: Vec3Tuple, suppressSnap = false): string {
     const holeForY = this.getActiveHole();
-    const resolvedY =
-      this.polygonPreset === 'fairway_green'
-        ? this.resolvePlayablePlacementY(holeForY, worldPos)
-        : Number(worldPos[1].toFixed(3));
-    const pt: Vec3Tuple = [
+    const resolvedY = this.resolvePolygonPlacementY(holeForY, worldPos);
+    let pt: Vec3Tuple = [
       this.snapScalar(worldPos[0]),
       resolvedY,
       this.snapScalar(worldPos[2]),
@@ -2485,28 +2593,13 @@ export class CourseDesignerEngine {
     // 1. If we don't have an active insertion anchor yet, clicking near any wall of an
     //    existing shape picks the exact vertex & wall side to start inserting after!
     // 2. Once anchored, every click inserts a new point starting right after that anchor
-    //    along the chosen side.
+    //    along the chosen side (snapping tightly to nearby shape vertices/edges & track edges).
     // 3. Clicking open space (away from existing polygon walls) starts a fresh drawn shape!
     if (this.polygonDrawMode === 'draw') {
       const holeNow = this.getActiveHole();
-      const targetSurface: SurfaceMaterialId =
-        this.polygonPreset === 'dirt_path'
-          ? 'dirt'
-          : this.polygonPreset === 'sand_overlay'
-            ? 'sand'
-            : this.polygonPreset === 'ice_overlay' ||
-                this.polygonPreset === 'frozen_pond'
-              ? 'ice'
-              : this.polygonPreset === 'lava_pond'
-                ? 'lava'
-                : this.polygonPreset === 'pond'
-                  ? 'water'
-                : this.polygonPreset === 'boost_overlay'
-                  ? 'boost'
-                  : this.polygonPreset === 'island_lawn' ||
-                      this.polygonPreset === 'cliff_mesa'
-                    ? 'rough'
-                    : 'fairway';
+      const targetSurface = this.getPolygonPresetSurface();
+      const includeBackdrop =
+        targetSurface === 'rough' || targetSurface === 'oob';
       let anchoredPoly = this.polygonInsertAnchor
         ? holeNow.polygons.find(
             (p) => p.id === this.polygonInsertAnchor!.polyId
@@ -2558,6 +2651,21 @@ export class CourseDesignerEngine {
         }
       }
 
+      const externalSnap =
+        this.socketSnap && !suppressSnap
+          ? findNearestShapeVertexSnapTarget(
+              holeNow,
+              [worldPos[0], resolvedY, worldPos[2]],
+              {
+                excludePolygonId: anchoredPoly?.id,
+                includeBackdrop,
+              }
+            )
+          : null;
+      if (externalSnap) {
+        pt = [...externalSnap.position];
+      }
+
       let polyId = '';
       this.mutateCourse((_, hole) => {
         const activeAnchor = this.polygonInsertAnchor;
@@ -2568,7 +2676,8 @@ export class CourseDesignerEngine {
           if (existing) {
             const res = appendPolygonVertex(existing, pt, {
               curved: this.polygonCurveEdge,
-              selfSnapRadius: this.socketSnap ? 0.55 : 0,
+              selfSnapRadius:
+                this.socketSnap && !suppressSnap && !externalSnap ? 0.55 : 0,
               anchor: activeAnchor,
             });
             polyId = existing.id;
@@ -2989,15 +3098,7 @@ export class CourseDesignerEngine {
       } else if (sel.kind === 'spline') {
         const sp = hole.splines.find((x) => x.id === sel.id);
         if (sp && sp.points.length > 0) {
-          const anchor = hasActiveMotionPath(sp.motion)
-            ? getEntityHandlePosition(sp.points[0].position, sp.motion)
-            : ([
-                sp.points.reduce((acc, pt) => acc + pt.position[0], 0) /
-                  sp.points.length,
-                sp.points[0].position[1],
-                sp.points.reduce((acc, pt) => acc + pt.position[2], 0) /
-                  sp.points.length,
-              ] as Vec3Tuple);
+          const anchor = getSplineHandlePosition(sp);
           const dx = sx - anchor[0];
           const dz = sz - anchor[2];
           for (const pt of sp.points) {
@@ -3064,12 +3165,9 @@ export class CourseDesignerEngine {
       } else if (sel.kind === 'bumper') {
         const bm = hole.bumpers?.find((x) => x.id === sel.id);
         if (bm && bm.points.length > 0) {
-          const cx =
-            bm.points.reduce((acc, p) => acc + p[0], 0) / bm.points.length;
-          const cz =
-            bm.points.reduce((acc, p) => acc + p[2], 0) / bm.points.length;
-          const dx = sx - cx;
-          const dz = sz - cz;
+          const anchor = getBumperHandlePosition(bm);
+          const dx = sx - anchor[0];
+          const dz = sz - anchor[2];
           for (const p of bm.points) {
             p[0] = Number((p[0] + dx).toFixed(3));
             p[2] = Number((p[2] + dz).toFixed(3));
@@ -3122,7 +3220,7 @@ export class CourseDesignerEngine {
       } else if (sel.kind === 'polygon') {
         const poly = hole.polygons.find((x) => x.id === sel.id);
         if (poly) {
-          const anchor = getEntityHandlePosition(poly.position, poly.motion);
+          const anchor = getPolygonHandlePosition(poly);
           const dx = sx - anchor[0];
           const dz = sz - anchor[2];
           poly.position[0] = Number((poly.position[0] + dx).toFixed(3));
@@ -3134,8 +3232,45 @@ export class CourseDesignerEngine {
         const poly = hole.polygons.find((x) => x.id === sel.id);
         const v = poly?.vertices[sel.subIndex];
         if (poly && v) {
-          v.x = Number((sx - poly.position[0]).toFixed(3));
-          v.z = Number((sz - poly.position[2]).toFixed(3));
+          const tiltXSlope = Math.tan(
+            (Math.max(-65, Math.min(65, poly.tiltXDeg ?? 0)) * Math.PI) / 180
+          );
+          const tiltZSlope = Math.tan(
+            (Math.max(-65, Math.min(65, poly.tiltZDeg ?? 0)) * Math.PI) / 180
+          );
+          const curWorldY =
+            poly.position[1] + (v.y ?? 0) + v.x * tiltXSlope + v.z * tiltZSlope;
+          const snap =
+            this.socketSnap && !suppressSnap
+              ? findNearestShapeVertexSnapTarget(
+                  hole,
+                  [worldPos[0], curWorldY, worldPos[2]],
+                  {
+                    excludePolygonId: poly.id,
+                    includeBackdrop:
+                      poly.surface === 'rough' || poly.surface === 'oob',
+                  }
+                )
+              : null;
+          if (snap) {
+            v.x = Number((snap.position[0] - poly.position[0]).toFixed(3));
+            v.z = Number((snap.position[2] - poly.position[2]).toFixed(3));
+            const planeY =
+              poly.position[1] + v.x * tiltXSlope + v.z * tiltZSlope;
+            const relY = snap.position[1] - planeY;
+            if (Math.abs(relY) <= 0.65) {
+              if (Math.abs(relY) < 0.002) {
+                delete v.y;
+              } else {
+                v.y = Number(relY.toFixed(3));
+              }
+            }
+            this.activeVertexDragSnap = snap;
+          } else {
+            v.x = Number((sx - poly.position[0]).toFixed(3));
+            v.z = Number((sz - poly.position[2]).toFixed(3));
+            this.activeVertexDragSnap = null;
+          }
           moved = true;
         }
       } else if (sel.kind === 'polygon_curve' && sel.subIndex !== undefined) {
@@ -3304,10 +3439,7 @@ export class CourseDesignerEngine {
         } else if (sel.kind === 'spline') {
           const sp = hole.splines.find((x) => x.id === sel.id);
           if (sp && sp.points.length > 0) {
-            const baseY = hasActiveMotionPath(sp.motion)
-              ? getEntityHandlePosition(sp.points[0].position, sp.motion)[1]
-              : sp.points.reduce((acc, pt) => acc + pt.position[1], 0) /
-                sp.points.length;
+            const baseY = getSplineHandlePosition(sp)[1];
             const dy = ty - baseY;
             for (const pt of sp.points) {
               pt.position[1] = Number((pt.position[1] + dy).toFixed(3));
@@ -3325,7 +3457,7 @@ export class CourseDesignerEngine {
         } else if (sel.kind === 'polygon') {
           const poly = hole.polygons.find((x) => x.id === sel.id);
           if (poly) {
-            const anchor = getEntityHandlePosition(poly.position, poly.motion);
+            const anchor = getPolygonHandlePosition(poly);
             const dy = ty - anchor[1];
             poly.position[1] = Number((poly.position[1] + dy).toFixed(3));
             translateMotionPath(poly.motion, 0, dy, 0);
@@ -3335,7 +3467,31 @@ export class CourseDesignerEngine {
           const poly = hole.polygons.find((x) => x.id === sel.id);
           const v = poly?.vertices[sel.subIndex];
           if (poly && v) {
-            v.y = Number((ty - poly.position[1]).toFixed(3));
+            const tiltXSlope = Math.tan(
+              (Math.max(-65, Math.min(65, poly.tiltXDeg ?? 0)) * Math.PI) / 180
+            );
+            const tiltZSlope = Math.tan(
+              (Math.max(-65, Math.min(65, poly.tiltZDeg ?? 0)) * Math.PI) / 180
+            );
+            const planeY =
+              poly.position[1] + v.x * tiltXSlope + v.z * tiltZSlope;
+            const relY = Number((ty - planeY).toFixed(3));
+            if (Math.abs(relY) < 0.002) {
+              delete v.y;
+            } else {
+              v.y = relY;
+            }
+            changed = true;
+          }
+        } else if (sel.kind === 'bumper') {
+          const bm = hole.bumpers?.find((x) => x.id === sel.id);
+          if (bm && bm.points.length > 0) {
+            const baseY = getBumperHandlePosition(bm)[1];
+            const dy = ty - baseY;
+            for (const p of bm.points) {
+              p[1] = Number((p[1] + dy).toFixed(3));
+            }
+            translateMotionPath(bm.motion, 0, dy, 0);
             changed = true;
           }
         } else if (sel.kind === 'bumper_point' && sel.subIndex !== undefined) {
@@ -3594,11 +3750,14 @@ export class CourseDesignerEngine {
       if (sel.kind === 'polygon') {
         const poly = hole.polygons.find((x) => x.id === sel.id);
         if (!poly) return;
-        const dy = worldPos[1] - poly.position[1];
+        const centroid = getPolygonCentroidWorld(poly);
+        const cxLocal = centroid[0] - poly.position[0];
+        const czLocal = centroid[2] - poly.position[2];
+        const dy = worldPos[1] - centroid[1];
         if (action === 'poly_tilt_x') {
           const span = Math.max(
             0.8,
-            Math.max(...poly.vertices.map((v) => Math.abs(v.x)))
+            Math.max(0, ...poly.vertices.map((v) => Math.abs(v.x - cxLocal)))
           );
           const deg = Math.max(
             -30,
@@ -3609,7 +3768,7 @@ export class CourseDesignerEngine {
         } else if (action === 'poly_tilt_z') {
           const span = Math.max(
             0.8,
-            Math.max(...poly.vertices.map((v) => Math.abs(v.z)))
+            Math.max(0, ...poly.vertices.map((v) => Math.abs(v.z - czLocal)))
           );
           const deg = Math.max(
             -30,

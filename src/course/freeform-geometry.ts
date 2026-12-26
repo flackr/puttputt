@@ -3861,15 +3861,35 @@ export function triangulatePolygonXZ(
     indices.push(ccw ? i : n - 1 - i);
   }
 
+  const distSqXZ = (ia: number, ib: number): number => {
+    const a = rawVerts[ia];
+    const b = rawVerts[ib];
+    const dx = b.x - a.x;
+    const dz = b.z - a.z;
+    return dx * dx + dz * dz;
+  };
+
+  const area2XZ = (ia: number, ib: number, ic: number): number => {
+    const a = rawVerts[ia];
+    const b = rawVerts[ib];
+    const c = rawVerts[ic];
+    return (b.x - a.x) * (c.z - a.z) - (b.z - a.z) * (c.x - a.x);
+  };
+
+  // Stage 1: Shortest-diagonal ear-clipping (avoids long spanning fan diagonals)
   const tris: Array<[number, number, number]> = [];
   let guard = n * n;
 
   while (indices.length > 3 && guard-- > 0) {
-    let earFound = false;
-    for (let i = 0; i < indices.length; i++) {
-      const iPrev = indices[(i - 1 + indices.length) % indices.length];
+    const m = indices.length;
+    let bestPos = -1;
+    let bestDiagSq = Infinity;
+    let bestPerimSq = Infinity;
+
+    for (let i = 0; i < m; i++) {
+      const iPrev = indices[(i - 1 + m) % m];
       const iCurr = indices[i];
-      const iNext = indices[(i + 1) % indices.length];
+      const iNext = indices[(i + 1) % m];
       const a = rawVerts[iPrev];
       const b = rawVerts[iCurr];
       const c = rawVerts[iNext];
@@ -3877,11 +3897,27 @@ export function triangulatePolygonXZ(
       const cross = (b.x - a.x) * (c.z - a.z) - (b.z - a.z) * (c.x - a.x);
       if (cross <= 1e-8) continue;
 
+      const diagSq = distSqXZ(iPrev, iNext);
+      const perimSq = diagSq + distSqXZ(iPrev, iCurr) + distSqXZ(iCurr, iNext);
+      // Branch-and-bound: skip O(m) containment test if strictly worse than best ear found
+      if (
+        diagSq > bestDiagSq + 1e-6 ||
+        (Math.abs(diagSq - bestDiagSq) <= 1e-6 && perimSq >= bestPerimSq)
+      ) {
+        continue;
+      }
+
+      const minX = Math.min(a.x, b.x, c.x) - 1e-5;
+      const maxX = Math.max(a.x, b.x, c.x) + 1e-5;
+      const minZ = Math.min(a.z, b.z, c.z) - 1e-5;
+      const maxZ = Math.max(a.z, b.z, c.z) + 1e-5;
+
       let containsAny = false;
-      for (let k = 0; k < indices.length; k++) {
+      for (let k = 0; k < m; k++) {
         const idx = indices[k];
         if (idx === iPrev || idx === iCurr || idx === iNext) continue;
         const p = rawVerts[idx];
+        if (p.x < minX || p.x > maxX || p.z < minZ || p.z > maxZ) continue;
         // Ignore coincident slit-seam vertices when triangulating self-joined loops
         if (
           detHypot(p.x - a.x, p.z - a.z) < 1e-3 ||
@@ -3897,17 +3933,109 @@ export function triangulatePolygonXZ(
       }
 
       if (!containsAny) {
-        tris.push([iPrev, iCurr, iNext]);
-        indices.splice(i, 1);
-        earFound = true;
-        break;
+        bestPos = i;
+        bestDiagSq = diagSq;
+        bestPerimSq = perimSq;
       }
     }
-    if (!earFound) break;
+
+    if (bestPos < 0) break;
+    const iPrev = indices[(bestPos - 1 + m) % m];
+    const iCurr = indices[bestPos];
+    const iNext = indices[(bestPos + 1) % m];
+    tris.push([iPrev, iCurr, iNext]);
+    indices.splice(bestPos, 1);
   }
 
   if (indices.length === 3) {
     tris.push([indices[0], indices[1], indices[2]]);
+  }
+
+  // Stage 2: Constrained min-length internal edge flipping.
+  // For every internal edge shared by two CCW triangles (p, q, r) and (q, p, s),
+  // if the quad (p, s, q, r) is strictly convex and |r - s| < |p - q|, flip the
+  // diagonal to (r, s). Strictly decreases total squared edge length on every flip,
+  // preserving polygon boundary, winding, exact area, and slit-seam integrity.
+  if (tris.length >= 2) {
+    const dirKey = (u: number, v: number): number => u * n + v;
+    const undirKey = (u: number, v: number): number =>
+      u < v ? u * n + v : v * n + u;
+
+    // Map directed half-edge (u -> v) to { triIdx, opp }
+    const halfEdges = new Map<number, { triIdx: number; opp: number }>();
+    const existingUndir = new Set<number>();
+
+    const registerTri = (triIdx: number): void => {
+      const [a, b, c] = tris[triIdx];
+      halfEdges.set(dirKey(a, b), { triIdx, opp: c });
+      halfEdges.set(dirKey(b, c), { triIdx, opp: a });
+      halfEdges.set(dirKey(c, a), { triIdx, opp: b });
+      existingUndir.add(undirKey(a, b));
+      existingUndir.add(undirKey(b, c));
+      existingUndir.add(undirKey(c, a));
+    };
+
+    const unregisterTri = (triIdx: number): void => {
+      const [a, b, c] = tris[triIdx];
+      halfEdges.delete(dirKey(a, b));
+      halfEdges.delete(dirKey(b, c));
+      halfEdges.delete(dirKey(c, a));
+    };
+
+    for (let t = 0; t < tris.length; t++) {
+      registerTri(t);
+    }
+
+    const maxPasses = Math.max(4, tris.length * 4);
+    for (let pass = 0; pass < maxPasses; pass++) {
+      let flipped = false;
+      for (let t = 0; t < tris.length; t++) {
+        const tri = tris[t];
+        for (let e = 0; e < 3; e++) {
+          const p = tri[e];
+          const q = tri[(e + 1) % 3];
+          const r = tri[(e + 2) % 3];
+          const twin = halfEdges.get(dirKey(q, p));
+          if (!twin || twin.triIdx <= t) continue;
+
+          const s = twin.opp;
+          if (s === r || s === p || s === q) continue;
+          // Never create a duplicate edge (e.g. across a self-joined slit seam)
+          if (existingUndir.has(undirKey(r, s))) continue;
+          // Skip quads touching coincident slit-seam vertices
+          if (
+            distSqXZ(p, q) < 1e-6 ||
+            distSqXZ(r, s) < 1e-6 ||
+            distSqXZ(p, r) < 1e-6 ||
+            distSqXZ(p, s) < 1e-6 ||
+            distSqXZ(q, r) < 1e-6 ||
+            distSqXZ(q, s) < 1e-6
+          ) {
+            continue;
+          }
+
+          // Only flip when the opposite diagonal is strictly shorter
+          if (distSqXZ(r, s) >= distSqXZ(p, q) - 1e-6) continue;
+
+          // Verify strict convexity of quad (p, s, q, r): both replacement CCW tris must have > 0 area
+          if (area2XZ(p, s, r) <= 1e-8 || area2XZ(q, r, s) <= 1e-8) continue;
+
+          const t2 = twin.triIdx;
+          unregisterTri(t);
+          unregisterTri(t2);
+          existingUndir.delete(undirKey(p, q));
+
+          tris[t] = [p, s, r];
+          tris[t2] = [q, r, s];
+
+          registerTri(t);
+          registerTri(t2);
+          flipped = true;
+          break;
+        }
+      }
+      if (!flipped) break;
+    }
   }
 
   return tris;

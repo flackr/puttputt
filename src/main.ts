@@ -2718,7 +2718,8 @@ async function boot(): Promise<void> {
     const isPlaceSnapTool =
       dSnap.tool === 'place_piece' ||
       dSnap.tool === 'place_spline' ||
-      dSnap.tool === 'place_bumper';
+      dSnap.tool === 'place_bumper' ||
+      (dSnap.tool === 'place_polygon' && dSnap.polygonDrawMode === 'draw');
     if (
       st.mode !== 'designer' ||
       st.putting.active ||

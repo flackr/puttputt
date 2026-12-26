@@ -817,12 +817,19 @@ export function appendPolygonVertex(
   const inheritedBumper = srcVert?.bumperToNext ?? defaultBumper;
   const inheritedWallH = srcVert?.wallHeightToNext;
   const inheritedSkirtH = srcVert?.skirtHeightToNext;
-  const relY = Number((worldPos[1] - poly.position[1]).toFixed(3));
+  const tiltXSlope = Math.tan(
+    (Math.max(-65, Math.min(65, poly.tiltXDeg ?? 0)) * Math.PI) / 180
+  );
+  const tiltZSlope = Math.tan(
+    (Math.max(-65, Math.min(65, poly.tiltZDeg ?? 0)) * Math.PI) / 180
+  );
+  const planeY = poly.position[1] + lx * tiltXSlope + lz * tiltZSlope;
+  const relY = Number((worldPos[1] - planeY).toFixed(3));
 
   poly.vertices.splice(insertPos, 0, {
     x: lx,
     z: lz,
-    ...(Math.abs(relY) > 0.01 ? { y: relY } : {}),
+    ...(Math.abs(relY) > 0.002 ? { y: relY } : {}),
     bumperToNext: selfJoined ? false : inheritedBumper,
     ...(selfJoined
       ? { wallHeightToNext: 0, skirtHeightToNext: 0 }
@@ -1366,6 +1373,292 @@ export function findNearestBumperSnapPoint(
     }
   }
   return best;
+}
+
+export interface ShapeVertexSnapTarget {
+  kind: 'shape_vertex' | 'track_corner' | 'shape_edge' | 'track_edge';
+  position: Vec3Tuple;
+  ownerId: string;
+  dist: number;
+}
+
+export interface ShapeVertexSnapOptions {
+  /** Polygon ID currently being drawn or edited (excluded from external snap targets). */
+  excludePolygonId?: string;
+  /** Tight snap radius for nearby shape vertices and track corners (default 0.22 m). */
+  vertexRadius?: number;
+  /** Tight snap radius for nearby shape edges/lines and track edges (default 0.16 m). */
+  edgeRadius?: number;
+  /** Maximum vertical difference between cursor and snap target (default 0.85 m). */
+  maxDeltaY?: number;
+  /** Include backdrop rough/oob polygons as snap targets (default false). */
+  includeBackdrop?: boolean;
+}
+
+/**
+ * Finds the nearest external snap target for a drawn shape node (polygon vertex):
+ * - Nearby vertices of other shapes (`shape_vertex`, tight radius `0.22 m`)
+ * - Nearby sharp corners of modular pieces & splines (`track_corner`, `0.22 m`)
+ * - Points along edges/lines (including curved edges) of other shapes (`shape_edge`, `0.16 m`)
+ * - Points along edges of nearby tracks (modular pieces & splines) (`track_edge`, `0.16 m`)
+ *
+ * Vertex/corner hits take priority over edge projections so corners join cleanly;
+ * snap radii are intentionally tight so moving slightly away detaches effortlessly.
+ */
+export function findNearestShapeVertexSnapTarget(
+  hole: HoleDefinition,
+  worldPos: Vec3Tuple,
+  options: ShapeVertexSnapOptions = {}
+): ShapeVertexSnapTarget | null {
+  const vertexRadius = options.vertexRadius ?? 0.22;
+  const edgeRadius = options.edgeRadius ?? 0.16;
+  const maxDeltaY = options.maxDeltaY ?? 0.85;
+  const includeBackdrop = options.includeBackdrop ?? false;
+  const excludeId = options.excludePolygonId;
+  const elevNodes = hole.elevationNodes ?? [];
+
+  const liftY = (x: number, y: number, z: number): number =>
+    elevNodes.length > 0 ? y + evalElevation(x, z, elevNodes) : y;
+
+  let bestVertex: ShapeVertexSnapTarget | null = null;
+  let bestEdge: ShapeVertexSnapTarget | null = null;
+
+  const tryVertex = (
+    kind: 'shape_vertex' | 'track_corner',
+    ownerId: string,
+    x: number,
+    y: number,
+    z: number
+  ): void => {
+    if (Math.abs(y - worldPos[1]) > maxDeltaY) return;
+    const d = Math.hypot(worldPos[0] - x, worldPos[2] - z);
+    if (d > vertexRadius) return;
+    if (
+      !bestVertex ||
+      d < bestVertex.dist - 1e-4 ||
+      (Math.abs(d - bestVertex.dist) <= 1e-4 &&
+        kind === 'shape_vertex' &&
+        bestVertex.kind !== 'shape_vertex')
+    ) {
+      bestVertex = {
+        kind,
+        position: [
+          Number(x.toFixed(3)),
+          Number(y.toFixed(3)),
+          Number(z.toFixed(3)),
+        ],
+        ownerId,
+        dist: d,
+      };
+    }
+  };
+
+  const trySegment = (
+    kind: 'shape_edge' | 'track_edge',
+    ownerId: string,
+    ax: number,
+    ay: number,
+    az: number,
+    bx: number,
+    by: number,
+    bz: number
+  ): void => {
+    const dx = bx - ax;
+    const dz = bz - az;
+    const lenSq = dx * dx + dz * dz;
+    if (lenSq < 1e-8) return;
+    const t = Math.max(
+      0,
+      Math.min(1, ((worldPos[0] - ax) * dx + (worldPos[2] - az) * dz) / lenSq)
+    );
+    const cx = ax + dx * t;
+    const cy = ay + (by - ay) * t;
+    const cz = az + dz * t;
+    if (Math.abs(cy - worldPos[1]) > maxDeltaY) return;
+    const d = Math.hypot(worldPos[0] - cx, worldPos[2] - cz);
+    if (d > edgeRadius) return;
+    if (!bestEdge || d < bestEdge.dist) {
+      bestEdge = {
+        kind,
+        position: [
+          Number(cx.toFixed(3)),
+          Number(cy.toFixed(3)),
+          Number(cz.toFixed(3)),
+        ],
+        ownerId,
+        dist: d,
+      };
+    }
+  };
+
+  // 1. Nearby polygons (vertices + straight/curved edges)
+  for (const poly of hole.polygons) {
+    if (poly.id === excludeId || poly.vertices.length === 0) continue;
+    const isBackdrop = poly.surface === 'rough' || poly.surface === 'oob';
+    if (isBackdrop && !includeBackdrop) continue;
+
+    const tiltXSlope = Math.tan(
+      (Math.max(-65, Math.min(65, poly.tiltXDeg ?? 0)) * Math.PI) / 180
+    );
+    const tiltZSlope = Math.tan(
+      (Math.max(-65, Math.min(65, poly.tiltZDeg ?? 0)) * Math.PI) / 180
+    );
+    const polyNodes = poly.elevationNodes ?? [];
+    const toWorld = (lx: number, lz: number, ly = 0): Vec3Tuple => {
+      const wx = poly.position[0] + lx;
+      const wz = poly.position[2] + lz;
+      const localElev =
+        polyNodes.length > 0 ? evalElevation(lx, lz, polyNodes) : 0;
+      const wy = liftY(
+        wx,
+        poly.position[1] + ly + lx * tiltXSlope + lz * tiltZSlope + localElev,
+        wz
+      );
+      return [wx, wy, wz];
+    };
+
+    // Original vertices -> shape_vertex targets
+    for (let i = 0; i < poly.vertices.length; i++) {
+      const v = poly.vertices[i];
+      const w = toWorld(v.x, v.z, v.y ?? 0);
+      tryVertex('shape_vertex', poly.id, w[0], w[1], w[2]);
+    }
+
+    // Perimeter lines (sampled curved edges when >= 3 verts, or single segment when 2 verts)
+    if (poly.vertices.length >= 3) {
+      const sampled = samplePolygonPerimeter(poly, 10);
+      for (let i = 0; i < sampled.length; i++) {
+        const a = sampled[i];
+        const b = sampled[(i + 1) % sampled.length];
+        const wa = toWorld(a.x, a.z, a.y);
+        const wb = toWorld(b.x, b.z, b.y);
+        trySegment('shape_edge', poly.id, wa[0], wa[1], wa[2], wb[0], wb[1], wb[2]);
+      }
+    } else if (poly.vertices.length === 2) {
+      const a = poly.vertices[0];
+      const b = poly.vertices[1];
+      const wa = toWorld(a.x, a.z, a.y ?? 0);
+      const wb = toWorld(b.x, b.z, b.y ?? 0);
+      trySegment('shape_edge', poly.id, wa[0], wa[1], wa[2], wb[0], wb[1], wb[2]);
+    }
+  }
+
+  // Helper to process a track's perimeter curb segments:
+  // detects true corners (sharp turns >= 25 deg between consecutive segments or open endpoints)
+  // as `track_corner` targets, while all segments act as `track_edge` projections.
+  const processTrackSegments = (
+    ownerId: string,
+    segs: readonly CurbSegment[]
+  ): void => {
+    const valid: Array<{
+      p0: Vec3Tuple;
+      p1: Vec3Tuple;
+      dx: number;
+      dz: number;
+      len: number;
+    }> = [];
+    for (const s of segs) {
+      if (s.virtualOpen) continue;
+      const p0: Vec3Tuple = [
+        s.p0[0],
+        liftY(s.p0[0], s.p0[1], s.p0[2]),
+        s.p0[2],
+      ];
+      const p1: Vec3Tuple = [
+        s.p1[0],
+        liftY(s.p1[0], s.p1[1], s.p1[2]),
+        s.p1[2],
+      ];
+      const dx = p1[0] - p0[0];
+      const dz = p1[2] - p0[2];
+      const len = Math.hypot(dx, dz);
+      if (len < 1e-4) continue;
+      valid.push({ p0, p1, dx: dx / len, dz: dz / len, len });
+      trySegment('track_edge', ownerId, p0[0], p0[1], p0[2], p1[0], p1[1], p1[2]);
+    }
+
+    // Identify sharp corners (cos(25 deg) ≈ 0.906) so smooth curve tessellation points
+    // snap smoothly to `track_edge` (0.16 m) instead of pulsing at every curve sample!
+    const CORNER_COS_THRESHOLD = 0.906;
+    for (let i = 0; i < valid.length; i++) {
+      const a = valid[i];
+      for (const endIdx of [0, 1] as const) {
+        const pt = endIdx === 0 ? a.p0 : a.p1;
+        // Outgoing direction from this endpoint along segment `a`
+        const dirAx = endIdx === 0 ? a.dx : -a.dx;
+        const dirAz = endIdx === 0 ? a.dz : -a.dz;
+        let isSmoothContinuation = false;
+        for (let j = 0; j < valid.length; j++) {
+          if (i === j) continue;
+          const b = valid[j];
+          let dirBx = 0;
+          let dirBz = 0;
+          if (
+            Math.hypot(pt[0] - b.p0[0], pt[2] - b.p0[2]) < 0.025 &&
+            Math.abs(pt[1] - b.p0[1]) < 0.08
+          ) {
+            dirBx = b.dx;
+            dirBz = b.dz;
+          } else if (
+            Math.hypot(pt[0] - b.p1[0], pt[2] - b.p1[2]) < 0.025 &&
+            Math.abs(pt[1] - b.p1[1]) < 0.08
+          ) {
+            dirBx = -b.dx;
+            dirBz = -b.dz;
+          } else {
+            continue;
+          }
+          // Opposite outgoing directions (dot ≈ -1) means smooth collinear continuation
+          const dot = dirAx * dirBx + dirAz * dirBz;
+          if (dot < -CORNER_COS_THRESHOLD) {
+            isSmoothContinuation = true;
+            break;
+          }
+        }
+        if (!isSmoothContinuation) {
+          tryVertex('track_corner', ownerId, pt[0], pt[1], pt[2]);
+        }
+      }
+    }
+  };
+
+  // 2. Nearby modular track pieces
+  for (const piece of hole.pieces) {
+    const built = buildModularPiece(
+      {
+        ...piece,
+        bumperLeft: true,
+        bumperRight: true,
+        bumperFront: true,
+        bumperBack: true,
+        bumperInner: true,
+        bumperOuter: true,
+      },
+      { deferCurbs: true }
+    );
+    processTrackSegments(piece.id, built.curbSegments);
+  }
+
+  // 3. Nearby spline tracks (excluding rivers)
+  for (const spline of hole.splines) {
+    if (spline.profile === 'river') continue;
+    const built = buildSplineTrack(
+      {
+        ...spline,
+        startCapBumper: true,
+        endCapBumper: true,
+        points: spline.points.map((pt) => ({
+          ...pt,
+          leftBumper: true,
+          rightBumper: true,
+        })),
+      },
+      { deferCurbs: true }
+    );
+    processTrackSegments(spline.id, built.curbSegments);
+  }
+
+  return bestVertex ?? bestEdge;
 }
 
 export interface WallEdgeSnap {

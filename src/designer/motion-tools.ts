@@ -1,9 +1,12 @@
 import type { Vec3Tuple } from '../core/types.ts';
 import type {
+  BumperPath,
   HoleDefinition,
   MotionEasingKind,
   MotionKeyframe,
   MotionPath,
+  PolygonSurface,
+  SplineTrack,
 } from '../course/schema.ts';
 import {
   hasActiveMotionPath,
@@ -283,6 +286,130 @@ export function getEntityHandlePosition(
     if (centroid) return centroid;
   }
   return basePos;
+}
+
+/**
+ * Center of gravity (centroid) of all drawn control points of a spline track.
+ */
+export function getSplineCentroid(sp: SplineTrack): Vec3Tuple {
+  const n = sp.points.length;
+  if (n === 0) return [0, 0, 0];
+  let sx = 0;
+  let sy = 0;
+  let sz = 0;
+  for (let i = 0; i < n; i++) {
+    sx += sp.points[i].position[0];
+    sy += sp.points[i].position[1];
+    sz += sp.points[i].position[2];
+  }
+  return [
+    Number((sx / n).toFixed(3)),
+    Number((sy / n).toFixed(3)),
+    Number((sz / n).toFixed(3)),
+  ];
+}
+
+/**
+ * Whole-object 3D Designer handle position for a drawn spline track: sits at the
+ * center of gravity of all drawn nodes (shifted by motion centroid when animated).
+ */
+export function getSplineHandlePosition(sp: SplineTrack): Vec3Tuple {
+  const centroid = getSplineCentroid(sp);
+  if (hasActiveMotionPath(sp.motion) && sp.points.length > 0) {
+    const base0 = sp.points[0].position;
+    const motionHandle = getEntityHandlePosition(base0, sp.motion);
+    return [
+      Number((centroid[0] + (motionHandle[0] - base0[0])).toFixed(3)),
+      Number((centroid[1] + (motionHandle[1] - base0[1])).toFixed(3)),
+      Number((centroid[2] + (motionHandle[2] - base0[2])).toFixed(3)),
+    ];
+  }
+  return centroid;
+}
+
+/**
+ * Center of gravity (centroid) of all drawn vertices of a polygon surface in world space
+ * (including plane tilt and per-vertex elevation offsets).
+ */
+export function getPolygonCentroidWorld(poly: PolygonSurface): Vec3Tuple {
+  const n = poly.vertices.length;
+  if (n === 0) return [...poly.position];
+  const tiltXSlope = Math.tan(
+    (Math.max(-65, Math.min(65, poly.tiltXDeg ?? 0)) * Math.PI) / 180
+  );
+  const tiltZSlope = Math.tan(
+    (Math.max(-65, Math.min(65, poly.tiltZDeg ?? 0)) * Math.PI) / 180
+  );
+  let sx = 0;
+  let sy = 0;
+  let sz = 0;
+  for (let i = 0; i < n; i++) {
+    const v = poly.vertices[i];
+    sx += poly.position[0] + v.x;
+    sy += poly.position[1] + (v.y ?? 0) + v.x * tiltXSlope + v.z * tiltZSlope;
+    sz += poly.position[2] + v.z;
+  }
+  return [
+    Number((sx / n).toFixed(3)),
+    Number((sy / n).toFixed(3)),
+    Number((sz / n).toFixed(3)),
+  ];
+}
+
+/**
+ * Whole-object 3D Designer handle position for a polygon surface: sits at the
+ * center of gravity of all drawn vertices (shifted by motion centroid when animated).
+ */
+export function getPolygonHandlePosition(poly: PolygonSurface): Vec3Tuple {
+  const centroid = getPolygonCentroidWorld(poly);
+  if (hasActiveMotionPath(poly.motion)) {
+    const motionHandle = getEntityHandlePosition(poly.position, poly.motion);
+    return [
+      Number((centroid[0] + (motionHandle[0] - poly.position[0])).toFixed(3)),
+      Number((centroid[1] + (motionHandle[1] - poly.position[1])).toFixed(3)),
+      Number((centroid[2] + (motionHandle[2] - poly.position[2])).toFixed(3)),
+    ];
+  }
+  return centroid;
+}
+
+/**
+ * Center of gravity (centroid) of all drawn points of a standalone line/spline bumper.
+ */
+export function getBumperCentroid(bm: BumperPath): Vec3Tuple {
+  const n = bm.points.length;
+  if (n === 0) return [0, 0, 0];
+  let sx = 0;
+  let sy = 0;
+  let sz = 0;
+  for (let i = 0; i < n; i++) {
+    sx += bm.points[i][0];
+    sy += bm.points[i][1];
+    sz += bm.points[i][2];
+  }
+  return [
+    Number((sx / n).toFixed(3)),
+    Number((sy / n).toFixed(3)),
+    Number((sz / n).toFixed(3)),
+  ];
+}
+
+/**
+ * Whole-object 3D Designer handle position for a standalone bumper: sits at the
+ * center of gravity of all drawn points (shifted by motion centroid when animated).
+ */
+export function getBumperHandlePosition(bm: BumperPath): Vec3Tuple {
+  const centroid = getBumperCentroid(bm);
+  if (hasActiveMotionPath(bm.motion) && bm.points.length > 0) {
+    const base0 = bm.points[0];
+    const motionHandle = getEntityHandlePosition(base0, bm.motion);
+    return [
+      Number((centroid[0] + (motionHandle[0] - base0[0])).toFixed(3)),
+      Number((centroid[1] + (motionHandle[1] - base0[1])).toFixed(3)),
+      Number((centroid[2] + (motionHandle[2] - base0[2])).toFixed(3)),
+    ];
+  }
+  return centroid;
 }
 
 /**

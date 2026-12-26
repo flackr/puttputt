@@ -20,8 +20,12 @@ import {
 } from './grouping.ts';
 import {
   findMotionOwnerInHole,
+  getBumperHandlePosition,
   getEntityHandlePosition,
   getMotionNodePose,
+  getPolygonCentroidWorld,
+  getPolygonHandlePosition,
+  getSplineHandlePosition,
   listAllMotionOwnersInHole,
 } from './motion-tools.ts';
 import {
@@ -840,15 +844,7 @@ export class DesignerGizmos {
     if (selection.kind === 'spline') {
       const sp = hole.splines.find((x) => x.id === selection.id);
       if (sp && sp.points.length > 0) {
-        if (hasActiveMotionPath(sp.motion)) {
-          addElevArrow(
-            getEntityHandlePosition(sp.points[0].position, sp.motion),
-            this.dynamicGroup
-          );
-        } else {
-          const mid = sp.points[Math.floor(sp.points.length / 2)].position;
-          addElevArrow(mid, this.parentFor(sp.id, false));
-        }
+        addElevArrow(getSplineHandlePosition(sp), this.parentFor(sp.id, true));
       }
       return;
     }
@@ -865,30 +861,36 @@ export class DesignerGizmos {
       if (!poly) return;
       const rootParent = this.parentFor(poly.id, true);
       const animParent = this.parentFor(poly.id, false);
-      addElevArrow(
-        getEntityHandlePosition(poly.position, poly.motion),
-        rootParent
-      );
-      // Tilt X & Tilt Z bars at +X and +Z offsets for visual plane tilting!
+      addElevArrow(getPolygonHandlePosition(poly), rootParent);
+      // Tilt X & Tilt Z bars at +X and +Z offsets from the shape's centroid!
+      const centroid = getPolygonCentroidWorld(poly);
+      const cxLocal = centroid[0] - poly.position[0];
+      const czLocal = centroid[2] - poly.position[2];
       const tiltXSlope = Math.tan(((poly.tiltXDeg ?? 0) * Math.PI) / 180);
       const tiltZSlope = Math.tan(((poly.tiltZDeg ?? 0) * Math.PI) / 180);
       const spanX = Math.min(
         2.2,
-        Math.max(0.85, Math.max(...poly.vertices.map((v) => Math.abs(v.x))) * 0.7)
+        Math.max(
+          0.85,
+          Math.max(0, ...poly.vertices.map((v) => Math.abs(v.x - cxLocal))) * 0.7
+        )
       );
       const spanZ = Math.min(
         2.2,
-        Math.max(0.85, Math.max(...poly.vertices.map((v) => Math.abs(v.z))) * 0.7)
+        Math.max(
+          0.85,
+          Math.max(0, ...poly.vertices.map((v) => Math.abs(v.z - czLocal))) * 0.7
+        )
       );
       const txPos: Vec3Tuple = [
-        poly.position[0] + spanX,
-        poly.position[1] + spanX * tiltXSlope,
-        poly.position[2],
+        centroid[0] + spanX,
+        centroid[1] + spanX * tiltXSlope,
+        centroid[2],
       ];
       const tzPos: Vec3Tuple = [
-        poly.position[0],
-        poly.position[1] + spanZ * tiltZSlope,
-        poly.position[2] + spanZ,
+        centroid[0],
+        centroid[1] + spanZ * tiltZSlope,
+        centroid[2] + spanZ,
       ];
       this.addActionHandle(
         [txPos[0], txPos[1] + 0.36, txPos[2]],
@@ -897,7 +899,7 @@ export class DesignerGizmos {
         'poly_tilt_x',
         'bar',
         this.matElevation,
-        [poly.position[0], poly.position[1] + 0.26, poly.position[2]],
+        [centroid[0], centroid[1] + 0.26, centroid[2]],
         animParent
       );
       this.addActionHandle(
@@ -907,7 +909,7 @@ export class DesignerGizmos {
         'poly_tilt_z',
         'bar',
         this.matSpline,
-        [poly.position[0], poly.position[1] + 0.26, poly.position[2]],
+        [centroid[0], centroid[1] + 0.26, centroid[2]],
         animParent
       );
       return;
@@ -925,6 +927,14 @@ export class DesignerGizmos {
           [poly.position[0] + v.x, wy, poly.position[2] + v.z],
           this.parentFor(poly.id, false)
         );
+      }
+      return;
+    }
+
+    if (selection.kind === 'bumper') {
+      const bm = hole.bumpers?.find((x) => x.id === selection.id);
+      if (bm && bm.points.length > 0) {
+        addElevArrow(getBumperHandlePosition(bm), this.parentFor(bm.id, true));
       }
       return;
     }
@@ -1170,18 +1180,18 @@ export class DesignerGizmos {
       );
     }
 
-    // 4. Splines (polyline + every control point handle animate with spline's motion root!)
+    // 4. Splines (whole-path handle at center of gravity of all drawn nodes; polyline & points animate with motion root!)
     for (const sp of hole.splines) {
       const spParent = this.parentFor(sp.id, false);
-      if (hasActiveMotionPath(sp.motion) && sp.points.length > 0) {
+      if (sp.points.length >= 2 || hasActiveMotionPath(sp.motion)) {
         this.addHandle(
-          getEntityHandlePosition(sp.points[0].position, sp.motion),
+          getSplineHandlePosition(sp),
           { kind: 'spline', id: sp.id },
           selection,
           this.matSpline,
           false,
-          0.32,
-          this.dynamicGroup
+          0.3,
+          this.parentFor(sp.id, true)
         );
       }
       if (sp.points.length >= 2) {
@@ -1207,18 +1217,20 @@ export class DesignerGizmos {
       }
     }
 
-    // 5. Polygons (center handle at motion centroid when root; outline/verts/curves animate!)
+    // 5. Polygons (whole-shape handle at center of gravity of all drawn vertices; outline/verts/curves animate!)
     for (const poly of hole.polygons) {
       const polyParent = this.parentFor(poly.id, false);
-      this.addHandle(
-        getEntityHandlePosition(poly.position, poly.motion),
-        { kind: 'polygon', id: poly.id },
-        selection,
-        this.matPolygon,
-        false,
-        0.28,
-        this.parentFor(poly.id, true)
-      );
+      if (poly.vertices.length >= 2 || hasActiveMotionPath(poly.motion)) {
+        this.addHandle(
+          getPolygonHandlePosition(poly),
+          { kind: 'polygon', id: poly.id },
+          selection,
+          this.matPolygon,
+          false,
+          0.28,
+          this.parentFor(poly.id, true)
+        );
+      }
 
       const showVerts =
         selection?.id === poly.id ||
@@ -1420,6 +1432,17 @@ export class DesignerGizmos {
     if (hole.bumpers) {
       for (const bm of hole.bumpers) {
         const bmParent = this.parentFor(bm.id, false);
+        if (bm.points.length >= 2 || hasActiveMotionPath(bm.motion)) {
+          this.addHandle(
+            getBumperHandlePosition(bm),
+            { kind: 'bumper', id: bm.id },
+            selection,
+            this.matBumper,
+            false,
+            0.26,
+            this.parentFor(bm.id, true)
+          );
+        }
         if (bm.points.length >= 2) {
           const linePts = bm.points.map(
             (pt) => new THREE.Vector3(pt[0], pt[1] + 0.2, pt[2])

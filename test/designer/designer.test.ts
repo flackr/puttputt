@@ -9,6 +9,7 @@ import {
   buildAutoJoinedBumpers,
   buildPolygonSurface,
   samplePolygonPerimeter,
+  triangulatePolygonXZ,
 } from '../../src/course/freeform-geometry.ts';
 import {
   resolveFeaturedHoleIndex,
@@ -35,7 +36,14 @@ import {
   findNearestSocket,
   findNearestWallTarget,
 } from '../../src/designer/piece-palette.ts';
-import { pickHoleObjectAt } from '../../src/designer/shape-tools.ts';
+import {
+  getPolygonHandlePosition,
+  getSplineHandlePosition,
+} from '../../src/designer/motion-tools.ts';
+import {
+  findNearestShapeVertexSnapTarget,
+  pickHoleObjectAt,
+} from '../../src/designer/shape-tools.ts';
 
 function createMemoryStorage(): StorageLike {
   const map = new Map<string, string>();
@@ -2490,5 +2498,248 @@ describe('Hybrid 3D Course Designer engine, snapping, craft checks & storage', (
     expect(blockingPolyWall).toHaveLength(0);
     expect(poly.vertices.length).toBeGreaterThanOrEqual(3);
     compiled.dispose();
+  });
+
+  it('places whole-object drag handles for drawn paths and drawn shapes at their center of gravity', () => {
+    const engine = new CourseDesignerEngine(undefined, createMemoryStorage());
+    engine.setSnapOptions(0, false);
+
+    // 1. Drawn spline path with 3 points -> centroid is (4, 0, -2), not node #0 (0, 0, 0)
+    const hole = engine.getActiveHole();
+    const spId = 'sp-centroid-test';
+    hole.splines.push({
+      id: spId,
+      surface: 'fairway',
+      thickness: 0.4,
+      points: [
+        { position: [0, 0, 0], width: 2, bankDeg: 0, leftBumper: true, rightBumper: true },
+        { position: [6, 0, 0], width: 2, bankDeg: 0, leftBumper: true, rightBumper: true },
+        { position: [6, 0, -6], width: 2, bankDeg: 0, leftBumper: true, rightBumper: true },
+      ],
+    });
+    const sp = hole.splines.find((s) => s.id === spId)!;
+    expect(getSplineHandlePosition(sp)).toEqual([4, 0, -2]);
+
+    // Dragging the whole spline by its centroid handle shifts every node cleanly by (+1, 0, +1)
+    engine.setSelection({ kind: 'spline', id: spId });
+    engine.moveSelectedTo([5, 0, -1], false);
+    const spAfter = engine.getActiveHole().splines.find((s) => s.id === spId)!;
+    expect(spAfter.points[0].position).toEqual([1, 0, 1]);
+    expect(spAfter.points[1].position).toEqual([7, 0, 1]);
+    expect(spAfter.points[2].position).toEqual([7, 0, -5]);
+    expect(getSplineHandlePosition(spAfter)).toEqual([5, 0, -1]);
+
+    // 2. Drawn polygon starting at (1, 0, 1) -> centroid is (3, 0, 0), not vertex #0 (1, 0, 1)
+    engine.setPolygonDrawOptions({ mode: 'draw' });
+    engine.setPolygonPreset('fairway_green');
+    const polyId = engine.placePolygonAt([1, 0, 1], true);
+    engine.placePolygonAt([4, 0, 1], true);
+    engine.placePolygonAt([4, 0, -2], true);
+    const poly = engine.getActiveHole().polygons.find((p) => p.id === polyId)!;
+    expect(poly.position).toEqual([1, 0, 1]);
+    expect(getPolygonHandlePosition(poly)).toEqual([3, 0, 0]);
+
+    // Dragging the whole polygon by its centroid handle shifts poly.position by (+1, 0, +1)
+    engine.setSelection({ kind: 'polygon', id: polyId });
+    engine.moveSelectedTo([4, 0, 1], false);
+    const polyAfter = engine.getActiveHole().polygons.find((p) => p.id === polyId)!;
+    expect(polyAfter.position).toEqual([2, 0, 2]);
+    expect(getPolygonHandlePosition(polyAfter)).toEqual([4, 0, 1]);
+
+    // Verify DesignerGizmos builds cleanly with centroid handles for both spline & polygon
+    const gizmos = new DesignerGizmos();
+    gizmos.rebuild(engine.getActiveHole(), { kind: 'spline', id: spId }, 'select', true);
+    gizmos.rebuild(engine.getActiveHole(), { kind: 'polygon', id: polyId }, 'select', true);
+    gizmos.dispose();
+  });
+
+  it('snaps shape nodes tightly to nearby shape vertices, shape lines, and track edges without being sticky', () => {
+    const engine = new CourseDesignerEngine(undefined, createMemoryStorage());
+    engine.setSnapOptions(0, true);
+
+    // Clear starter pieces to set up deterministic targets
+    const h = engine.getActiveHole();
+    h.pieces = [
+      {
+        id: 'track-1',
+        kind: 'straight',
+        position: [0, 0.25, 0],
+        yawDeg: 0,
+        length: 4,
+        width: 2,
+        surface: 'fairway',
+        bumperLeft: true,
+        bumperRight: true,
+        bumperFront: true,
+        bumperBack: true,
+      },
+    ];
+    h.polygons = [
+      {
+        id: 'green-a',
+        position: [4, 0.15, 0],
+        surface: 'fairway',
+        thickness: 0.4,
+        vertices: [
+          { x: 0, z: 0, bumperToNext: true },
+          { x: 3, z: 0, bumperToNext: true },
+          { x: 3, z: -3, bumperToNext: true },
+          { x: 0, z: -3, bumperToNext: true },
+        ],
+      },
+      {
+        id: 'green-b',
+        position: [2, 0, -5],
+        surface: 'fairway',
+        thickness: 0.4,
+        vertices: [
+          { x: 0, z: 0, bumperToNext: true },
+          { x: 2, z: 0, bumperToNext: true },
+          { x: 2, z: -2, bumperToNext: true },
+          { x: 0, z: -2, bumperToNext: true },
+        ],
+      },
+    ];
+
+    // 1. Drag green-b vertex 0 within 0.15 m of green-a corner (4, 0.15, -3) -> snaps to shape_vertex + matches Y!
+    engine.setSelection({ kind: 'polygon_vertex', id: 'green-b', subIndex: 0 });
+    engine.beginDragUndo();
+    engine.moveSelectedTo([4.12, 0, -3.1], false);
+    let bVert0 = engine.getActiveHole().polygons.find((p) => p.id === 'green-b')!.vertices[0];
+    expect(2 + bVert0.x).toBeCloseTo(4, 2);
+    expect(-5 + bVert0.z).toBeCloseTo(-3, 2);
+    expect(bVert0.y).toBeCloseTo(0.15, 2);
+    expect(engine.getActiveDragSnapPreview()?.kind).toBe('point');
+
+    // 2. Drag within 0.10 m of green-a's south edge (x = 5.5, z = -3) -> snaps onto shape_edge line!
+    engine.moveSelectedTo([5.5, 0, -3.11], false);
+    bVert0 = engine.getActiveHole().polygons.find((p) => p.id === 'green-b')!.vertices[0];
+    expect(2 + bVert0.x).toBeCloseTo(5.5, 2);
+    expect(-5 + bVert0.z).toBeCloseTo(-3, 2);
+    expect(engine.getActiveDragSnapPreview()?.kind).toBe('wall');
+
+    // 3. Drag within 0.10 m of track-1's right side edge (x = 1, y = 0.25, z = -2) -> snaps onto track_edge + matches Y!
+    engine.moveSelectedTo([1.11, 0, -2.0], false);
+    bVert0 = engine.getActiveHole().polygons.find((p) => p.id === 'green-b')!.vertices[0];
+    expect(2 + bVert0.x).toBeCloseTo(1.0, 2);
+    expect(-5 + bVert0.z).toBeCloseTo(-2.0, 2);
+    expect(bVert0.y).toBeCloseTo(0.25, 2);
+    expect(engine.getActiveDragSnapPreview()?.kind).toBe('wall');
+
+    // 4. Drag just outside the tight snap zone (0.30 m from track-1 right edge) -> does NOT snap!
+    engine.moveSelectedTo([1.3, 0, -2.0], false);
+    bVert0 = engine.getActiveHole().polygons.find((p) => p.id === 'green-b')!.vertices[0];
+    expect(2 + bVert0.x).toBeCloseTo(1.3, 2);
+    expect(engine.getActiveDragSnapPreview()).toBeNull();
+
+    // 5. Alt/suppressSnap disables snapping even 0.05 m from a corner
+    engine.moveSelectedTo([4.05, 0, -3.05], false, true);
+    bVert0 = engine.getActiveHole().polygons.find((p) => p.id === 'green-b')!.vertices[0];
+    expect(2 + bVert0.x).toBeCloseTo(4.05, 2);
+    expect(-5 + bVert0.z).toBeCloseTo(-3.05, 2);
+    expect(engine.getActiveDragSnapPreview()).toBeNull();
+    engine.endDragUndo();
+
+    // 6. Direct helper check: track corner wins over edge within 0.22 m
+    const cornerHit = findNearestShapeVertexSnapTarget(
+      engine.getActiveHole(),
+      [1.14, 0.25, -4.1],
+      { excludePolygonId: 'green-b' }
+    );
+    expect(cornerHit?.kind).toBe('track_corner');
+    expect(cornerHit?.position[0]).toBeCloseTo(1, 2);
+    expect(cornerHit?.position[2]).toBeCloseTo(-4, 2);
+
+    // 7. Drawing a new polygon starting near track-1's left edge snaps its first vertex cleanly onto the track
+    engine.setTool('place_polygon');
+    engine.setPolygonDrawOptions({ mode: 'draw' });
+    engine.setPolygonPreset('fairway_green');
+    const preview = engine.previewPlacementSnap([-1.09, 0.25, -2.0]);
+    expect(preview?.kind).toBe('wall');
+    const drawnId = engine.placePolygonAt([-1.09, 0.25, -2.0]);
+    const drawn = engine.getActiveHole().polygons.find((p) => p.id === drawnId)!;
+    expect(drawn.position[0]).toBeCloseTo(-1.0, 2);
+    expect(drawn.position[1]).toBeCloseTo(0.25, 2);
+    expect(drawn.position[2]).toBeCloseTo(-2.0, 2);
+  });
+
+  it('triangulates polygon surfaces to minimize individual triangle edge lengths', () => {
+    // 1. Narrow horizontal diamond: short vertical diagonal (1.6 m) MUST beat long horizontal diagonal (8.0 m)
+    const diamond = [
+      { x: -4, z: 0 },
+      { x: 0, z: -0.8 },
+      { x: 4, z: 0 },
+      { x: 0, z: 0.8 },
+    ];
+    const diamondTris = triangulatePolygonXZ(diamond);
+    expect(diamondTris).toHaveLength(2);
+    const maxDiamondEdge = Math.max(
+      ...diamondTris.flatMap(([a, b, c]) => [
+        Math.hypot(diamond[a].x - diamond[b].x, diamond[a].z - diamond[b].z),
+        Math.hypot(diamond[b].x - diamond[c].x, diamond[b].z - diamond[c].z),
+        Math.hypot(diamond[c].x - diamond[a].x, diamond[c].z - diamond[a].z),
+      ])
+    );
+    // Outer edges are ~4.08 m, short diagonal is 1.6 m (never the 8.0 m spanning diagonal!)
+    expect(maxDiamondEdge).toBeLessThan(4.2);
+
+    // 2. Elongated 10m x 1.5m corridor with vertices every 2m along both long sides:
+    //    no diagonal should cut end-to-end across the corridor!
+    const corridor = [
+      { x: 0, z: 0 },
+      { x: 2, z: 0 },
+      { x: 4, z: 0 },
+      { x: 6, z: 0 },
+      { x: 8, z: 0 },
+      { x: 10, z: 0 },
+      { x: 10, z: 1.5 },
+      { x: 8, z: 1.5 },
+      { x: 6, z: 1.5 },
+      { x: 4, z: 1.5 },
+      { x: 2, z: 1.5 },
+      { x: 0, z: 1.5 },
+    ];
+    const corridorTris = triangulatePolygonXZ(corridor);
+    expect(corridorTris).toHaveLength(corridor.length - 2);
+    let triAreaSum = 0;
+    let maxCorridorEdge = 0;
+    for (const [ia, ib, ic] of corridorTris) {
+      const a = corridor[ia];
+      const b = corridor[ib];
+      const c = corridor[ic];
+      const area2 = (b.x - a.x) * (c.z - a.z) - (b.z - a.z) * (c.x - a.x);
+      expect(area2).toBeGreaterThan(0);
+      triAreaSum += area2 * 0.5;
+      maxCorridorEdge = Math.max(
+        maxCorridorEdge,
+        Math.hypot(a.x - b.x, a.z - b.z),
+        Math.hypot(b.x - c.x, b.z - c.z),
+        Math.hypot(c.x - a.x, c.z - a.z)
+      );
+    }
+    expect(triAreaSum).toBeCloseTo(15, 5);
+    // Max diagonal across a 2m x 1.5m cell is 2.5 m (well under 3.0 m, vs ~10 m for naive fan/ear-clipping!)
+    expect(maxCorridorEdge).toBeLessThan(2.6);
+
+    // 3. Concave L-shape preserves exact area & positive winding
+    const lShape = [
+      { x: 0, z: 0 },
+      { x: 6, z: 0 },
+      { x: 6, z: 2 },
+      { x: 2, z: 2 },
+      { x: 2, z: 6 },
+      { x: 0, z: 6 },
+    ];
+    const lTris = triangulatePolygonXZ(lShape);
+    expect(lTris).toHaveLength(lShape.length - 2);
+    const lArea = lTris.reduce((acc, [ia, ib, ic]) => {
+      const a = lShape[ia];
+      const b = lShape[ib];
+      const c = lShape[ic];
+      const area2 = (b.x - a.x) * (c.z - a.z) - (b.z - a.z) * (c.x - a.x);
+      expect(area2).toBeGreaterThan(0);
+      return acc + area2 * 0.5;
+    }, 0);
+    expect(lArea).toBeCloseTo(20, 5);
   });
 });

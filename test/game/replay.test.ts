@@ -1055,4 +1055,197 @@ describe('ReplayPlayer isolated simulation, 500ms lead-in & gap skipping', () =>
     leadInReplay.stop();
     compiled.dispose();
   });
+
+  it('waits only for the shooter and transitively collided balls to settle, ignoring unrelated concurrent shots', () => {
+    const course = makeFlatTestHole();
+    const compiled = compileHole(course.holes[0], course.environment.terrainColor);
+    const bvh = new TriangleBVH(compiled.staticTriangles);
+    const tee = compiled.tee.position;
+    const y = tee[1] + BALL_RADIUS + 0.001;
+
+    // 1. Alice takes a tiny tap (settles quickly), while Dave shoots a fast unrelated ball
+    //    down the far side of the fairway that keeps rolling for several seconds!
+    const alicePos: [number, number, number] = [tee[0] - 0.5, y, tee[2] - 0.6];
+    const davePos: [number, number, number] = [tee[0] + 0.65, y, tee[2] - 0.6];
+    const aliceTap: RecordedShot = {
+      id: 'alice-tap',
+      holeIndex: 0,
+      shooterClientId: 'alice',
+      hitTimeSec: 2.0,
+      snapshotTimeSec: 1.0,
+      preShotBalls: [
+        {
+          clientId: 'alice',
+          position: alicePos,
+          velocity: [0, 0, 0],
+          lastSafePosition: alicePos,
+          atRest: true,
+          sunk: false,
+          inPlay: true,
+        },
+        {
+          clientId: 'dave',
+          position: davePos,
+          velocity: [0, 0, 0],
+          lastSafePosition: davePos,
+          atRest: true,
+          sunk: false,
+          inPlay: true,
+        },
+      ],
+      kind: 'putt',
+      position: alicePos,
+      velocity: [0, 0, -0.35], // settles in < 0.8s
+      lastSafePosition: alicePos,
+      impactSpeed: 0.35,
+      sweetSpot: 1,
+      strokeCount: 1,
+    };
+    const daveFastShot: RecordedShot = {
+      id: 'dave-fast',
+      holeIndex: 0,
+      shooterClientId: 'dave',
+      hitTimeSec: 2.05,
+      snapshotTimeSec: 1.05,
+      preShotBalls: [],
+      kind: 'putt',
+      position: davePos,
+      velocity: [0, 0, -4.5], // bounces off back wall & rolls for > 5s!
+      lastSafePosition: davePos,
+      impactSpeed: 4.5,
+      sweetSpot: 1,
+      strokeCount: 1,
+    };
+
+    const unrelatedReplay = new ReplayPlayer();
+    unrelatedReplay.startSingleShot({
+      shot: aliceTap,
+      companionShots: [daveFastShot],
+      players: [
+        { clientId: 'alice', alias: 'Alice', ballColor: '#ef4444', avatarColor: '#38bdf8' },
+        { clientId: 'dave', alias: 'Dave', ballColor: '#a855f7', avatarColor: '#a855f7' },
+      ],
+      courseName: course.name,
+      requestedByAlias: 'Alice',
+      mode: 'simultaneous',
+      ballCollisions: true,
+      binding: {
+        holeIndex: 0,
+        bvh,
+        cups: compiled.cups,
+        oobMinY: course.holes[0].oobMinY,
+        waterLevel: course.environment.waterLevel,
+        teePosition: tee,
+        obstacleSampler: null,
+      },
+    });
+
+    for (let i = 0; i < 400 && !unrelatedReplay.isFinished(); i++) {
+      unrelatedReplay.update(1 / 60);
+    }
+    expect(unrelatedReplay.isFinished()).toBe(true);
+    // Replay must finish right after Alice settles even though Dave's unrelated ball is still moving!
+    expect(unrelatedReplay.getBallSnapshots().get('alice')?.moving).toBe(false);
+    expect(unrelatedReplay.getBallSnapshots().get('dave')?.moving).toBe(true);
+    expect(unrelatedReplay.getVisualObstacleSec()).toBeLessThan(5.0);
+
+    // 2. Transitive billiard chain: Alice -> Bob -> Carol!
+    //    Alice stops almost immediately after transferring momentum to Bob -> Carol,
+    //    so replay MUST keep waiting until Carol (transitively hit) settles too!
+    const aChainPos: [number, number, number] = [tee[0], y, tee[2] - 0.5];
+    const bChainPos: [number, number, number] = [tee[0], y, tee[2] - 0.72];
+    const cChainPos: [number, number, number] = [tee[0], y, tee[2] - 0.85];
+    const chainShot: RecordedShot = {
+      id: 'alice-chain',
+      holeIndex: 0,
+      shooterClientId: 'alice',
+      hitTimeSec: 2.0,
+      snapshotTimeSec: 1.0,
+      preShotBalls: [
+        {
+          clientId: 'alice',
+          position: aChainPos,
+          velocity: [0, 0, 0],
+          lastSafePosition: aChainPos,
+          atRest: true,
+          sunk: false,
+          inPlay: true,
+        },
+        {
+          clientId: 'bob',
+          position: bChainPos,
+          velocity: [0, 0, 0],
+          lastSafePosition: bChainPos,
+          atRest: true,
+          sunk: false,
+          inPlay: true,
+        },
+        {
+          clientId: 'carol',
+          position: cChainPos,
+          velocity: [0, 0, 0],
+          lastSafePosition: cChainPos,
+          atRest: true,
+          sunk: false,
+          inPlay: true,
+        },
+      ],
+      kind: 'putt',
+      position: aChainPos,
+      velocity: [0, 0, -2.4],
+      lastSafePosition: aChainPos,
+      impactSpeed: 2.4,
+      sweetSpot: 1,
+      strokeCount: 1,
+    };
+
+    const chainReplay = new ReplayPlayer();
+    chainReplay.startSingleShot({
+      shot: chainShot,
+      players: [
+        { clientId: 'alice', alias: 'Alice', ballColor: '#ef4444', avatarColor: '#38bdf8' },
+        { clientId: 'bob', alias: 'Bob', ballColor: '#22c55e', avatarColor: '#f59e0b' },
+        { clientId: 'carol', alias: 'Carol', ballColor: '#eab308', avatarColor: '#eab308' },
+      ],
+      courseName: course.name,
+      requestedByAlias: 'Alice',
+      mode: 'simultaneous',
+      ballCollisions: true,
+      binding: {
+        holeIndex: 0,
+        bvh,
+        cups: compiled.cups,
+        oobMinY: course.holes[0].oobMinY,
+        waterLevel: course.environment.waterLevel,
+        teePosition: tee,
+        obstacleSampler: null,
+      },
+    });
+
+    let sawAliceRestWhileCarolRolling = false;
+    for (let i = 0; i < 600 && !chainReplay.isFinished(); i++) {
+      chainReplay.update(1 / 60);
+      const aSnap = chainReplay.getBallSnapshots().get('alice');
+      const cSnap = chainReplay.getBallSnapshots().get('carol');
+      if (
+        chainReplay.getVisualObstacleSec() > 2.4 &&
+        aSnap &&
+        !aSnap.moving &&
+        cSnap?.moving
+      ) {
+        sawAliceRestWhileCarolRolling = true;
+      }
+    }
+    expect(sawAliceRestWhileCarolRolling).toBe(true);
+    expect(chainReplay.isFinished()).toBe(true);
+    // Replay waited until Carol (transitively hit via Bob) also came to rest!
+    expect(chainReplay.getBallSnapshots().get('carol')?.moving).toBe(false);
+    expect(chainReplay.getBallSnapshots().get('carol')!.position[2]).toBeLessThan(
+      cChainPos[2] - 0.8
+    );
+
+    unrelatedReplay.stop();
+    chainReplay.stop();
+    compiled.dispose();
+  });
 });

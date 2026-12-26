@@ -947,6 +947,8 @@ export class ReplayPlayer {
   private shots: RecordedShot[] = [];
   private primaryShot: RecordedShot | null = null;
   private primaryShotFired = false;
+  /** Ball IDs involved in the active single-shot replay (primary shooter + any transitively hit balls). */
+  private readonly trackedSingleShotBalls = new Set<string>();
   private holeNumbers: number[] = [];
   private activeHoleIndex = -1;
   private boundHoleIndex = -1;
@@ -1227,6 +1229,15 @@ export class ReplayPlayer {
       );
     }
     this.replayUnsub = this.replayWorld.onEvent((ev) => {
+      if (this.kind === 'shot' && ev.type === 'ball_hit') {
+        const aTracked = this.trackedSingleShotBalls.has(ev.pair.ballAId);
+        const bTracked = this.trackedSingleShotBalls.has(ev.pair.ballBId);
+        if (aTracked && !bTracked) {
+          this.trackedSingleShotBalls.add(ev.pair.ballBId);
+        } else if (bTracked && !aTracked) {
+          this.trackedSingleShotBalls.add(ev.pair.ballAId);
+        }
+      }
       const shooterId = ev.type === 'ball_hit' ? ev.pair.ballAId : ev.ballId;
       this.onPhysicsEvent?.(ev, shooterId);
     });
@@ -1243,6 +1254,10 @@ export class ReplayPlayer {
     this.singleShotDoneHoldSec = 0;
     this.shotElapsedSec = 0;
     this.primaryShotFired = false;
+    this.trackedSingleShotBalls.clear();
+    if (this.kind === 'shot' && this.primaryShot) {
+      this.trackedSingleShotBalls.add(this.primaryShot.shooterClientId);
+    }
 
     const firstShot =
       this.kind === 'shot' && this.primaryShot
@@ -1346,6 +1361,7 @@ export class ReplayPlayer {
     this.shots = [];
     this.primaryShot = null;
     this.primaryShotFired = false;
+    this.trackedSingleShotBalls.clear();
     this.holeShots = [];
     this.holeNumbers = [];
     this.activeHoleIndex = -1;
@@ -1498,7 +1514,9 @@ export class ReplayPlayer {
         this.shotElapsedSec = 0;
       }
       this.stationarySec = 0;
-      this.singleShotDoneHoldSec = 0;
+      if (this.trackedSingleShotBalls.has(shot.shooterClientId)) {
+        this.singleShotDoneHoldSec = 0;
+      }
     } else {
       this.focusClientId = shot.shooterClientId;
       this.stationarySec = 0;
@@ -1523,6 +1541,21 @@ export class ReplayPlayer {
     if (!world) return true;
     for (const b of world.getAllBalls()) {
       if (b.inPlay && !b.atRest && !b.sunk && !b.oobOffCourse) {
+        return false;
+      }
+    }
+    return true;
+  }
+
+  private areTrackedSingleShotBallsStationary(): boolean {
+    const world = this.replayWorld;
+    if (!world) return true;
+    if (this.trackedSingleShotBalls.size === 0) {
+      return this.areAllBallsStationary();
+    }
+    for (const id of this.trackedSingleShotBalls) {
+      const b = world.getBall(id);
+      if (b && b.inPlay && !b.atRest && !b.sunk && !b.oobOffCourse) {
         return false;
       }
     }
@@ -1575,11 +1608,11 @@ export class ReplayPlayer {
 
       this.replayWorld.step(stepDt);
 
-      const allStationary = this.areAllBallsStationary();
       if (this.kind === 'shot') {
+        const trackedStationary = this.areTrackedSingleShotBallsStationary();
         if (
           this.primaryShotFired &&
-          (allStationary || this.shotElapsedSec >= MAX_SINGLE_SHOT_SEC)
+          (trackedStationary || this.shotElapsedSec >= MAX_SINGLE_SHOT_SEC)
         ) {
           this.singleShotDoneHoldSec += stepDt;
           if (this.singleShotDoneHoldSec >= SINGLE_SHOT_HOLD_AFTER_SETTLE_SEC) {
@@ -1590,6 +1623,8 @@ export class ReplayPlayer {
         }
         return;
       }
+
+      const allStationary = this.areAllBallsStationary();
 
       // Full match replay: gap skipping + automatic hole advancement
       if (this.nextHoleShotCursor < this.holeShots.length) {

@@ -19,6 +19,9 @@ import {
   validateCourseDefinition,
   viewpointFromPositionAndTarget,
 } from '../../src/course/schema.ts';
+import {
+  getSolidWorldCorners,
+} from '../../src/course/solid-geometry.ts';
 import { PhysicsWorld } from '../../src/physics/world.ts';
 import {
   computeCourseHash,
@@ -3226,6 +3229,139 @@ describe('Hybrid 3D Course Designer engine, snapping, craft checks & storage', (
     // Exiting Connect Line mode via tool switch or deselect clears state
     engine.setSelection(null);
     expect(engine.getSnapshot().polygonLineMode).toBe(false);
+
+    gizmos.dispose();
+  });
+
+  it('prefers higher putting greens over lower solids in pickHoleObjectAt, and supports solid X/Y/Z axis resize handles & rotated wireframes', () => {
+    const engine = new CourseDesignerEngine(undefined, createMemoryStorage());
+    engine.setSnapOptions(0, false);
+
+    const hole = engine.getActiveHole();
+    // Place a wide solid UNDERNEATH a higher putting green
+    hole.solids = [
+      {
+        id: 'sol-under',
+        shape: 'box',
+        color: '#8899aa',
+        position: [0, -1.0, 0],
+        scale: [4.0, 0.9, 4.0], // top at y = -0.10
+      },
+      {
+        id: 'sol-above',
+        shape: 'box',
+        color: '#8899aa',
+        position: [0, 0.5, -2.0],
+        scale: [1.0, 0.6, 1.0], // rests on top of green at y = 0.5..1.1
+      },
+      {
+        id: 'sol-rot',
+        shape: 'box',
+        color: '#8899aa',
+        position: [5, 0, 0],
+        scale: [4.0, 0.5, 1.0],
+        yawDeg: 90, // rotated 90°: local +X points along -Z, local +Z points along +X!
+      },
+    ];
+    hole.polygons.push({
+      id: 'pg-upper',
+      position: [0, 0.5, 0],
+      surface: 'fairway',
+      thickness: 0.35,
+      vertices: [
+        { x: -3, z: 3, bumperToNext: true },
+        { x: 3, z: 3, bumperToNext: true },
+        { x: 3, z: -3, bumperToNext: true },
+        { x: -3, z: -3, bumperToNext: true },
+      ],
+    });
+
+    // 1. Clicking the upper putting green at (0, 0.5, 0) must select `pg-upper`, NOT `sol-under` below it!
+    const upperPick = pickHoleObjectAt(hole, [0, 0.5, 0]);
+    expect(upperPick?.selection).toEqual({ kind: 'polygon', id: 'pg-upper' });
+
+    // Even if `sol-under` sits flush right underneath `pg-upper` (top at y = 0.50), `pg-upper` wins!
+    hole.solids[0].position = [0, -0.4, 0]; // top = -0.4 + 0.9 = 0.50
+    expect(pickHoleObjectAt(hole, [0, 0.5, 0])?.selection).toEqual({
+      kind: 'polygon',
+      id: 'pg-upper',
+    });
+
+    // Clicking the top of `sol-above` resting ON TOP of `pg-upper` selects `sol-above`!
+    expect(pickHoleObjectAt(hole, [0, 1.1, -2.0])?.selection).toEqual({
+      kind: 'solid',
+      id: 'sol-above',
+    });
+
+    // 2. Solid X, Y, Z axis resize handles on rotated solid `sol-rot` (yaw = 90°)
+    const gizmos = new DesignerGizmos();
+    const cam = new THREE.PerspectiveCamera(50, 1.6, 0.1, 100);
+    cam.position.set(5, 8, 8);
+    cam.lookAt(5, 0.25, 0);
+    cam.updateMatrixWorld(true);
+    cam.updateProjectionMatrix();
+
+    engine.setSelection({ kind: 'solid', id: 'sol-rot' });
+    gizmos.rebuild(
+      engine.getActiveHole(),
+      { kind: 'solid', id: 'sol-rot' },
+      'select',
+      true
+    );
+
+    // Local +X of a yaw=90° solid points along world -Z: handle is at (5, 0.25, -(2 + 0.24)) = (5, 0.25, -2.24)
+    const projX = new THREE.Vector3(5, 0.25, -2.24).project(cam);
+    const pickedX = gizmos.pickHandle(projX.x, projX.y, cam);
+    expect(pickedX?.action).toBe('solid_scale_x');
+    expect(pickedX?.axisDir?.[2]).toBeCloseTo(-1, 3);
+
+    // Drag along rotated +X to z = -3.0 (3.0 m from center -> full scale[0] = 6.0 m!)
+    expect(
+      engine.applyGizmoDrag('solid_scale_x', [5, 0.25, -3.0], true, true)
+    ).toBe(true);
+    expect(
+      engine.getActiveHole().solids!.find((s) => s.id === 'sol-rot')!.scale[0]
+    ).toBeCloseTo(6.0, 2);
+
+    // Drag along +Y to y = 1.4 -> scale[1] = 1.4 m (base stays at y = 0)
+    expect(
+      engine.applyGizmoDrag('solid_scale_y', [5, 1.4, 0], true, true)
+    ).toBe(true);
+    expect(
+      engine.getActiveHole().solids!.find((s) => s.id === 'sol-rot')!.scale[1]
+    ).toBeCloseTo(1.4, 2);
+
+    // Drag along rotated +Z (world +X) to x = 6.5 (1.5 m from center x=5 -> scale[2] = 3.0 m!)
+    expect(
+      engine.applyGizmoDrag('solid_scale_z', [6.5, 0.7, 0], true, true)
+    ).toBe(true);
+    expect(
+      engine.getActiveHole().solids!.find((s) => s.id === 'sol-rot')!.scale[2]
+    ).toBeCloseTo(3.0, 2);
+
+    // 3. Rotated wireframe on `sol-rot` (now 6×1.4×3 rotated 90° -> world X span is ±1.5, world Z span is ±3.0!)
+    const rotSolid = engine.getActiveHole().solids!.find((s) => s.id === 'sol-rot')!;
+    const expectedCorners = getSolidWorldCorners(rotSolid);
+    const maxCornerZ = Math.max(...expectedCorners.map((c) => Math.abs(c[2])));
+    const maxCornerX = Math.max(...expectedCorners.map((c) => Math.abs(c[0] - 5)));
+    expect(maxCornerZ).toBeCloseTo(3.0, 2);
+    expect(maxCornerX).toBeCloseTo(1.5, 2);
+
+    gizmos.setHoverHighlight(engine.getActiveHole(), { kind: 'solid', id: 'sol-rot' });
+    // Inspect the actual hover wireframe LineSegments geometry positions
+    let maxWireX = 0;
+    let maxWireZ = 0;
+    gizmos.group.traverse((obj) => {
+      if (obj instanceof THREE.LineSegments && obj.visible && obj.geometry.drawRange.count === 24) {
+        const attr = obj.geometry.getAttribute('position') as THREE.BufferAttribute;
+        for (let i = 0; i < 24; i++) {
+          maxWireX = Math.max(maxWireX, Math.abs(attr.getX(i) - 5));
+          maxWireZ = Math.max(maxWireZ, Math.abs(attr.getZ(i)));
+        }
+      }
+    });
+    expect(maxWireZ).toBeCloseTo(3.02, 1);
+    expect(maxWireX).toBeCloseTo(1.52, 1);
 
     gizmos.dispose();
   });

@@ -12,6 +12,10 @@ import {
   type PolygonPointRef,
 } from '../course/schema.ts';
 import {
+  getSolidBasisWorld,
+  getSolidWorldCorners,
+} from '../course/solid-geometry.ts';
+import {
   getAnchorableIdFromSelection,
   listAnchorableObjects,
 } from './anchors.ts';
@@ -54,6 +58,7 @@ interface HandleUserData {
   selection: DesignerSelection;
   anchorPos: Vec3Tuple;
   action: GizmoActionKind;
+  axisDir?: Vec3Tuple;
 }
 
 /**
@@ -711,7 +716,8 @@ export class DesignerGizmos {
     shape: 'cone' | 'octa' | 'torus' | 'bar',
     mat: THREE.Material,
     stemFrom?: Vec3Tuple,
-    parent: THREE.Group = this.dynamicGroup
+    parent: THREE.Group = this.dynamicGroup,
+    axisDir?: Vec3Tuple
   ): void {
     const geo =
       shape === 'cone'
@@ -728,6 +734,7 @@ export class DesignerGizmos {
       selection,
       anchorPos: [...anchorPos],
       action,
+      ...(axisDir ? { axisDir: [...axisDir] } : {}),
     };
     mesh.userData = data;
     parent.add(mesh);
@@ -1096,19 +1103,95 @@ export class DesignerGizmos {
       if (solid) {
         const sHandle = getEntityHandlePosition(solid.position, solid.motion);
         const rootParent = this.parentFor(solid.id, true);
+        const animParent = this.parentFor(solid.id, false);
+        const basis = getSolidBasisWorld(solid);
+        const corners = getSolidWorldCorners(solid);
+        let topWorldY = solid.position[1] + basis.scale[1];
+        for (const c of corners) {
+          if (c[1] > topWorldY) topWorldY = c[1];
+        }
+        const elevOffset = Math.max(0.25, topWorldY - solid.position[1] + 0.2);
         addElevArrow(
-          [
-            sHandle[0],
-            sHandle[1] + Math.max(0.2, solid.scale[1]),
-            sHandle[2],
-          ],
+          [sHandle[0], sHandle[1] + elevOffset, sHandle[2]],
           rootParent
         );
         addYawKnob(
           sHandle,
           solid.yawDeg ?? 0,
-          Math.max(0.85, Math.max(solid.scale[0], solid.scale[2]) * 0.65),
+          Math.max(0.95, Math.max(basis.scale[0], basis.scale[2]) * 0.65 + 0.3),
           rootParent
+        );
+
+        // X (red), Y (green), Z (blue) axis resize handles aligned with the solid's rotated local axes!
+        const hx = basis.scale[0] * 0.5;
+        const sy = basis.scale[1];
+        const hz = basis.scale[2] * 0.5;
+        const handlePad = 0.24;
+
+        const xAnchor: Vec3Tuple = [
+          basis.center[0] + basis.right[0] * hx,
+          basis.center[1] + basis.right[1] * hx,
+          basis.center[2] + basis.right[2] * hx,
+        ];
+        const xPos: Vec3Tuple = [
+          basis.center[0] + basis.right[0] * (hx + handlePad),
+          basis.center[1] + basis.right[1] * (hx + handlePad),
+          basis.center[2] + basis.right[2] * (hx + handlePad),
+        ];
+        this.addActionHandle(
+          xPos,
+          xAnchor,
+          selection,
+          'solid_scale_x',
+          'octa',
+          this.matCup,
+          basis.center,
+          animParent,
+          basis.right
+        );
+
+        const yAnchor: Vec3Tuple = [
+          basis.origin[0] + basis.up[0] * sy,
+          basis.origin[1] + basis.up[1] * sy,
+          basis.origin[2] + basis.up[2] * sy,
+        ];
+        const yPos: Vec3Tuple = [
+          basis.origin[0] + basis.up[0] * (sy + handlePad),
+          basis.origin[1] + basis.up[1] * (sy + handlePad),
+          basis.origin[2] + basis.up[2] * (sy + handlePad),
+        ];
+        this.addActionHandle(
+          yPos,
+          yAnchor,
+          selection,
+          'solid_scale_y',
+          'octa',
+          this.matTee,
+          basis.center,
+          animParent,
+          basis.up
+        );
+
+        const zAnchor: Vec3Tuple = [
+          basis.center[0] + basis.forward[0] * hz,
+          basis.center[1] + basis.forward[1] * hz,
+          basis.center[2] + basis.forward[2] * hz,
+        ];
+        const zPos: Vec3Tuple = [
+          basis.center[0] + basis.forward[0] * (hz + handlePad),
+          basis.center[1] + basis.forward[1] * (hz + handlePad),
+          basis.center[2] + basis.forward[2] * (hz + handlePad),
+        ];
+        this.addActionHandle(
+          zPos,
+          zAnchor,
+          selection,
+          'solid_scale_z',
+          'octa',
+          this.matSpline,
+          basis.center,
+          animParent,
+          basis.forward
         );
       }
       return;
@@ -1813,20 +1896,8 @@ export class DesignerGizmos {
         this.parentFor(grp.id, true)
       );
       if (isGrpSelected) {
-        const b = getGroupBounds(hole, grp.id);
-        if (b) {
-          const [x0, y0, z0] = b.min;
-          const [x1, y1, z1] = b.max;
-          const corners: Vec3Tuple[] = [
-            [x0, y0, z0],
-            [x1, y0, z0],
-            [x1, y0, z1],
-            [x0, y0, z1],
-            [x0, y1, z0],
-            [x1, y1, z0],
-            [x1, y1, z1],
-            [x0, y1, z1],
-          ];
+        const corners = this.getOrientedBoxCornersForGroup(hole, grp.id, 0);
+        if (corners) {
           const edges: Array<[number, number]> = [
             [0, 1], [1, 2], [2, 3], [3, 0],
             [4, 5], [5, 6], [6, 7], [7, 4],
@@ -1849,7 +1920,7 @@ export class DesignerGizmos {
     }
 
     // 7d. Bright yellow 3D wireframe bounding boxes around EVERY Shift-selected object
-    //     (attached to each object's animated root so multi-select wireframes animate too!)
+    //     (oriented with each object's rotation & attached to its animated root!)
     if (multiIds.size > 1) {
       const boxEdges: Array<[number, number]> = [
         [0, 1], [1, 2], [2, 3], [3, 0],
@@ -1857,21 +1928,10 @@ export class DesignerGizmos {
         [0, 4], [1, 5], [2, 6], [3, 7],
       ];
       for (const id of multiIds) {
-        const b = getEntityWorldBounds(hole, id);
-        if (!b) continue;
-        const pad = 0.05;
-        const [x0, y0, z0] = [b.min[0] - pad, b.min[1] - 0.01, b.min[2] - pad];
-        const [x1, y1, z1] = [b.max[0] + pad, b.max[1] + pad, b.max[2] + pad];
-        const corners: Vec3Tuple[] = [
-          [x0, y0, z0],
-          [x1, y0, z0],
-          [x1, y0, z1],
-          [x0, y0, z1],
-          [x0, y1, z0],
-          [x1, y1, z0],
-          [x1, y1, z1],
-          [x0, y1, z1],
-        ];
+        const corners = hole.groups?.some((g) => g.id === id)
+          ? this.getOrientedBoxCornersForGroup(hole, id, 0.05)
+          : this.getOrientedBoxCornersForEntity(hole, id, 0.05);
+        if (!corners) continue;
         const boxPts: THREE.Vector3[] = [];
         for (const [a, c] of boxEdges) {
           boxPts.push(
@@ -2010,6 +2070,7 @@ export class DesignerGizmos {
         }
       }
     }
+    this.group.updateMatrixWorld(true);
   }
 
   /**
@@ -2024,6 +2085,7 @@ export class DesignerGizmos {
     anchorPos: Vec3Tuple;
     anchorY: number;
     action: GizmoActionKind;
+    axisDir?: Vec3Tuple;
   } | null {
     if (!this.group.visible || this.pickables.length === 0) return null;
     this.scratchNdc.set(ndcX, ndcY);
@@ -2037,7 +2099,45 @@ export class DesignerGizmos {
       anchorPos: [...data.anchorPos],
       anchorY: data.anchorPos[1],
       action: data.action,
+      ...(data.axisDir ? { axisDir: [...data.axisDir] } : {}),
     };
+  }
+
+  /**
+   * Projects the pointer ray onto the closest point along an arbitrary 3D axis line
+   * `origin + t * axisDir` (for rotated X/Y/Z axis resize drags from any camera angle).
+   */
+  pickAlongAxis(
+    ndcX: number,
+    ndcY: number,
+    camera: THREE.Camera,
+    origin: Vec3Tuple,
+    axisDir: Vec3Tuple
+  ): Vec3Tuple | null {
+    const len = Math.hypot(axisDir[0], axisDir[1], axisDir[2]);
+    if (len < 1e-6) return null;
+    const ux = axisDir[0] / len;
+    const uy = axisDir[1] / len;
+    const uz = axisDir[2] / len;
+
+    this.scratchNdc.set(ndcX, ndcY);
+    this.raycaster.setFromCamera(this.scratchNdc, camera);
+    const ro = this.raycaster.ray.origin;
+    const rd = this.raycaster.ray.direction;
+
+    const wx = ro.x - origin[0];
+    const wy = ro.y - origin[1];
+    const wz = ro.z - origin[2];
+
+    const a = rd.x * rd.x + rd.y * rd.y + rd.z * rd.z;
+    const b = rd.x * ux + rd.y * uy + rd.z * uz;
+    const c = 1; // u is unit length
+    const d = rd.x * wx + rd.y * wy + rd.z * wz;
+    const e = ux * wx + uy * wy + uz * wz;
+    const denom = a * c - b * b;
+    if (denom < 1e-5) return null;
+    const t = (a * e - b * d) / denom;
+    return [origin[0] + ux * t, origin[1] + uy * t, origin[2] + uz * t];
   }
 
   /**
@@ -2920,6 +3020,228 @@ export class DesignerGizmos {
     this.issueHighlightGroup.visible = true;
   }
 
+  private makeOrientedBoxCorners(
+    origin: Vec3Tuple,
+    right: Vec3Tuple,
+    up: Vec3Tuple,
+    forward: Vec3Tuple,
+    minL: Vec3Tuple,
+    maxL: Vec3Tuple
+  ): Vec3Tuple[] {
+    const pt = (lx: number, ly: number, lz: number): Vec3Tuple => [
+      origin[0] + right[0] * lx + up[0] * ly + forward[0] * lz,
+      origin[1] + right[1] * lx + up[1] * ly + forward[1] * lz,
+      origin[2] + right[2] * lx + up[2] * ly + forward[2] * lz,
+    ];
+    return [
+      pt(minL[0], minL[1], minL[2]),
+      pt(maxL[0], minL[1], minL[2]),
+      pt(maxL[0], minL[1], maxL[2]),
+      pt(minL[0], minL[1], maxL[2]),
+      pt(minL[0], maxL[1], minL[2]),
+      pt(maxL[0], maxL[1], minL[2]),
+      pt(maxL[0], maxL[1], maxL[2]),
+      pt(minL[0], maxL[1], maxL[2]),
+    ];
+  }
+
+  private getYawBasis(yawDeg: number): {
+    right: Vec3Tuple;
+    up: Vec3Tuple;
+    forward: Vec3Tuple;
+  } {
+    const rad = (yawDeg * Math.PI) / 180;
+    const c = Math.cos(rad);
+    const s = Math.sin(rad);
+    return {
+      right: [c, 0, -s],
+      up: [0, 1, 0],
+      forward: [s, 0, c],
+    };
+  }
+
+  private getOrientedBoxCornersForEntity(
+    hole: HoleDefinition,
+    id: string,
+    pad = 0
+  ): Vec3Tuple[] | null {
+    const solid = hole.solids?.find((s) => s.id === id);
+    if (solid) {
+      const b = getSolidBasisWorld(solid);
+      const hx = b.scale[0] * 0.5 + pad;
+      const sy = b.scale[1] + pad;
+      const hz = b.scale[2] * 0.5 + pad;
+      return this.makeOrientedBoxCorners(
+        b.origin,
+        b.right,
+        b.up,
+        b.forward,
+        [-hx, -pad * 0.25, -hz],
+        [hx, sy, hz]
+      );
+    }
+    const obs = hole.obstacles.find((o) => o.id === id);
+    if (obs) {
+      if (obs.kind === 'sliding_gate') {
+        const spec = resolveSlidingGateSpec(obs);
+        const { right, up, forward } = this.getYawBasis(spec.yawDeg);
+        const hx = spec.postOffset + 0.16 + pad;
+        const h = (obs.height ?? 0.65) + pad;
+        const hz = 0.2 + pad;
+        return this.makeOrientedBoxCorners(
+          spec.center,
+          right,
+          up,
+          forward,
+          [-hx, 0, -hz],
+          [hx, h, hz]
+        );
+      }
+      const { right, up, forward } = this.getYawBasis(obs.yawDeg ?? 0);
+      const hx =
+        (obs.size?.[0] !== undefined
+          ? obs.size[0] * 0.5
+          : (obs.radius ?? 0.45)) + pad;
+      const h =
+        (obs.kind === 'rotating_windmill'
+          ? 1.9
+          : obs.kind === 'pendulum_blocker'
+            ? 1.6
+            : (obs.height ?? obs.size?.[1] ?? 0.6)) + pad;
+      const hz =
+        (obs.size?.[2] !== undefined
+          ? obs.size[2] * 0.5
+          : (obs.radius ?? 0.45)) + pad;
+      return this.makeOrientedBoxCorners(
+        obs.position,
+        right,
+        up,
+        forward,
+        [-hx, 0, -hz],
+        [hx, h, hz]
+      );
+    }
+    const prop = hole.props.find((p) => p.id === id);
+    if (prop) {
+      const sc =
+        typeof prop.scale === 'number' ? prop.scale : (prop.scale?.[0] ?? 1);
+      const r = 0.45 * sc + pad;
+      const h = 1.2 * sc + pad;
+      const { right, up, forward } = this.getYawBasis(prop.yawDeg ?? 0);
+      return this.makeOrientedBoxCorners(
+        prop.position,
+        right,
+        up,
+        forward,
+        [-r, 0, -r],
+        [r, h, r]
+      );
+    }
+    const b = getEntityWorldBounds(hole, id);
+    if (!b) return null;
+    const x0 = b.min[0] - pad;
+    const y0 = b.min[1] - pad * 0.25;
+    const z0 = b.min[2] - pad;
+    const x1 = b.max[0] + pad;
+    const y1 = b.max[1] + pad;
+    const z1 = b.max[2] + pad;
+    return [
+      [x0, y0, z0],
+      [x1, y0, z0],
+      [x1, y0, z1],
+      [x0, y0, z1],
+      [x0, y1, z0],
+      [x1, y1, z0],
+      [x1, y1, z1],
+      [x0, y1, z1],
+    ];
+  }
+
+  private getOrientedBoxCornersForGroup(
+    hole: HoleDefinition,
+    groupId: string,
+    pad = 0
+  ): Vec3Tuple[] | null {
+    const grp = hole.groups?.find((g) => g.id === groupId);
+    if (!grp) return null;
+    const yaw = grp.yawDeg ?? 0;
+    const pitch = grp.pitchDeg ?? 0;
+    const roll = grp.rollDeg ?? 0;
+    const hasRot =
+      Math.abs(yaw) > 1e-3 || Math.abs(pitch) > 1e-3 || Math.abs(roll) > 1e-3;
+    if (!hasRot) {
+      const b = getGroupBounds(hole, groupId);
+      if (!b) return null;
+      const x0 = b.min[0] - pad;
+      const y0 = b.min[1] - pad * 0.25;
+      const z0 = b.min[2] - pad;
+      const x1 = b.max[0] + pad;
+      const y1 = b.max[1] + pad;
+      const z1 = b.max[2] + pad;
+      return [
+        [x0, y0, z0],
+        [x1, y0, z0],
+        [x1, y0, z1],
+        [x0, y0, z1],
+        [x0, y1, z0],
+        [x1, y1, z0],
+        [x1, y1, z1],
+        [x0, y1, z1],
+      ];
+    }
+    const { entityIds } = collectGroupDescendantIds(hole, groupId);
+    if (entityIds.size === 0) return null;
+    const grpBasis = getSolidBasisWorld({
+      position: grp.position,
+      scale: [1, 1, 1],
+      yawDeg: yaw,
+      pitchDeg: pitch,
+      rollDeg: roll,
+    });
+    let minLx = Infinity;
+    let minLy = Infinity;
+    let minLz = Infinity;
+    let maxLx = -Infinity;
+    let maxLy = -Infinity;
+    let maxLz = -Infinity;
+    let any = false;
+    for (const eid of entityIds) {
+      const corners = this.getOrientedBoxCornersForEntity(hole, eid, 0);
+      if (!corners) continue;
+      for (const c of corners) {
+        const dx = c[0] - grpBasis.origin[0];
+        const dy = c[1] - grpBasis.origin[1];
+        const dz = c[2] - grpBasis.origin[2];
+        const lx =
+          dx * grpBasis.right[0] +
+          dy * grpBasis.right[1] +
+          dz * grpBasis.right[2];
+        const ly =
+          dx * grpBasis.up[0] + dy * grpBasis.up[1] + dz * grpBasis.up[2];
+        const lz =
+          dx * grpBasis.forward[0] +
+          dy * grpBasis.forward[1] +
+          dz * grpBasis.forward[2];
+        if (lx < minLx) minLx = lx;
+        if (ly < minLy) minLy = ly;
+        if (lz < minLz) minLz = lz;
+        if (lx > maxLx) maxLx = lx;
+        if (ly > maxLy) maxLy = ly;
+        if (lz > maxLz) maxLz = lz;
+        any = true;
+      }
+    }
+    if (!any) return null;
+    return this.makeOrientedBoxCorners(
+      grpBasis.origin,
+      grpBasis.right,
+      grpBasis.up,
+      grpBasis.forward,
+      [minLx - pad, minLy - pad * 0.25, minLz - pad],
+      [maxLx + pad, maxLy + pad, maxLz + pad]
+    );
+  }
+
   /**
    * Renders a lightweight pre-selection 3D outline around the object currently under
    * the cursor (zero per-frame heap allocations via pooled LineSegments buffer).
@@ -2962,6 +3284,20 @@ export class DesignerGizmos {
       pos[o + 4] = by;
       pos[o + 5] = bz;
       segIdx++;
+    };
+    const pushCornersBox = (corners: Vec3Tuple[]): void => {
+      pushSeg(corners[0][0], corners[0][1], corners[0][2], corners[1][0], corners[1][1], corners[1][2]);
+      pushSeg(corners[1][0], corners[1][1], corners[1][2], corners[2][0], corners[2][1], corners[2][2]);
+      pushSeg(corners[2][0], corners[2][1], corners[2][2], corners[3][0], corners[3][1], corners[3][2]);
+      pushSeg(corners[3][0], corners[3][1], corners[3][2], corners[0][0], corners[0][1], corners[0][2]);
+      pushSeg(corners[4][0], corners[4][1], corners[4][2], corners[5][0], corners[5][1], corners[5][2]);
+      pushSeg(corners[5][0], corners[5][1], corners[5][2], corners[6][0], corners[6][1], corners[6][2]);
+      pushSeg(corners[6][0], corners[6][1], corners[6][2], corners[7][0], corners[7][1], corners[7][2]);
+      pushSeg(corners[7][0], corners[7][1], corners[7][2], corners[4][0], corners[4][1], corners[4][2]);
+      pushSeg(corners[0][0], corners[0][1], corners[0][2], corners[4][0], corners[4][1], corners[4][2]);
+      pushSeg(corners[1][0], corners[1][1], corners[1][2], corners[5][0], corners[5][1], corners[5][2]);
+      pushSeg(corners[2][0], corners[2][1], corners[2][2], corners[6][0], corners[6][1], corners[6][2]);
+      pushSeg(corners[3][0], corners[3][1], corners[3][2], corners[7][0], corners[7][1], corners[7][2]);
     };
     const pushBox = (
       x0: number,
@@ -3110,8 +3446,17 @@ export class DesignerGizmos {
         );
       }
     } else if (selection!.kind === 'tee') {
-      const t = hole!.tee.position;
-      pushBox(t[0] - 0.5, t[1], t[2] - 0.3, t[0] + 0.5, t[1] + 0.35, t[2] + 0.3);
+      const { right, up, forward } = this.getYawBasis(hole!.tee.yawDeg);
+      pushCornersBox(
+        this.makeOrientedBoxCorners(
+          hole!.tee.position,
+          right,
+          up,
+          forward,
+          [-0.5, 0, -0.3],
+          [0.5, 0.35, 0.3]
+        )
+      );
     } else if (selection!.kind === 'cup') {
       const cup = hole!.cups.find((c) => c.id === selection!.id);
       if (cup) {
@@ -3119,14 +3464,14 @@ export class DesignerGizmos {
         pushBox(c[0] - 0.35, c[1], c[2] - 0.35, c[0] + 0.35, c[1] + 1.2, c[2] + 0.35);
       }
     } else if (selection!.kind === 'group') {
-      const b = getGroupBounds(hole!, selection!.id);
-      if (b) {
-        pushBox(b.min[0], b.min[1], b.min[2], b.max[0], b.max[1], b.max[2]);
+      const corners = this.getOrientedBoxCornersForGroup(hole!, selection!.id, 0.03);
+      if (corners) {
+        pushCornersBox(corners);
       }
     } else {
-      const b = getEntityWorldBounds(hole!, selection!.id);
-      if (b) {
-        pushBox(b.min[0], b.min[1], b.min[2], b.max[0], b.max[1], b.max[2]);
+      const corners = this.getOrientedBoxCornersForEntity(hole!, selection!.id, 0.02);
+      if (corners) {
+        pushCornersBox(corners);
       }
     }
 

@@ -543,12 +543,129 @@ export function buildSolidTriangles(solid: SolidPrimitive): PhysicsTriangle[] {
   return out;
 }
 
-export function getSolidCenter(solid: SolidPrimitive): Vec3Tuple {
-  return [
-    solid.position[0],
-    solid.position[1] + Math.max(0.04, solid.scale[1]) * 0.5,
-    solid.position[2],
+export interface SolidWorldBasis {
+  origin: Vec3Tuple;
+  center: Vec3Tuple;
+  right: Vec3Tuple;
+  up: Vec3Tuple;
+  forward: Vec3Tuple;
+  scale: Vec3Tuple;
+}
+
+/**
+ * Returns the world-space orthonormal axes (Euler YXZ matching `makeTransform`),
+ * base origin, true rotated center, and clamped scale of a `SolidPrimitive`.
+ */
+export function getSolidBasisWorld(
+  solid: Pick<
+    SolidPrimitive,
+    'position' | 'scale' | 'yawDeg' | 'pitchDeg' | 'rollDeg'
+  >
+): SolidWorldBasis {
+  const [px, py, pz] = solid.position;
+  const sx = Math.max(0.04, solid.scale[0]);
+  const sy = Math.max(0.04, solid.scale[1]);
+  const sz = Math.max(0.04, solid.scale[2]);
+  const yaw = ((solid.yawDeg ?? 0) * Math.PI) / 180;
+  const pitch = ((solid.pitchDeg ?? 0) * Math.PI) / 180;
+  const roll = ((solid.rollDeg ?? 0) * Math.PI) / 180;
+
+  const cy = detCos(yaw);
+  const syr = detSin(yaw);
+  const cx = detCos(pitch);
+  const sxr = detSin(pitch);
+  const cz = detCos(roll);
+  const szr = detSin(roll);
+
+  // Columns of R = Ry(yaw) * Rx(pitch) * Rz(roll)
+  const right: Vec3Tuple = [
+    cy * cz + syr * sxr * szr,
+    cx * szr,
+    -syr * cz + cy * sxr * szr,
   ];
+  const up: Vec3Tuple = [
+    -cy * szr + syr * sxr * cz,
+    cx * cz,
+    syr * szr + cy * sxr * cz,
+  ];
+  const forward: Vec3Tuple = [syr * cx, -sxr, cy * cx];
+
+  const halfY = sy * 0.5;
+  const center: Vec3Tuple = [
+    px + up[0] * halfY,
+    py + up[1] * halfY,
+    pz + up[2] * halfY,
+  ];
+
+  return {
+    origin: [px, py, pz],
+    center,
+    right,
+    up,
+    forward,
+    scale: [sx, sy, sz],
+  };
+}
+
+/**
+ * Returns all 8 world-space corners of a `SolidPrimitive`'s oriented bounding box
+ * (`x ∈ [-sx/2, sx/2]`, `y ∈ [0, sy]`, `z ∈ [-sz/2, sz/2]`).
+ */
+export function getSolidWorldCorners(solid: SolidPrimitive): Vec3Tuple[] {
+  const b = getSolidBasisWorld(solid);
+  const hx = b.scale[0] * 0.5;
+  const sy = b.scale[1];
+  const hz = b.scale[2] * 0.5;
+  const pt = (lx: number, ly: number, lz: number): Vec3Tuple => [
+    b.origin[0] + b.right[0] * lx + b.up[0] * ly + b.forward[0] * lz,
+    b.origin[1] + b.right[1] * lx + b.up[1] * ly + b.forward[1] * lz,
+    b.origin[2] + b.right[2] * lx + b.up[2] * ly + b.forward[2] * lz,
+  ];
+  return [
+    pt(-hx, 0, -hz),
+    pt(hx, 0, -hz),
+    pt(hx, 0, hz),
+    pt(-hx, 0, hz),
+    pt(-hx, sy, -hz),
+    pt(hx, sy, -hz),
+    pt(hx, sy, hz),
+    pt(-hx, sy, hz),
+  ];
+}
+
+/**
+ * Computes exact Euclidean distance from `worldPos` to a `SolidPrimitive`'s rotated
+ * oriented bounding box (`0` if inside the box).
+ */
+export function distanceToSolidObb(
+  solid: SolidPrimitive,
+  worldPos: Vec3Tuple
+): { dist: number; inside: boolean; localPos: Vec3Tuple } {
+  const b = getSolidBasisWorld(solid);
+  const dx = worldPos[0] - b.origin[0];
+  const dy = worldPos[1] - b.origin[1];
+  const dz = worldPos[2] - b.origin[2];
+  const lx = dx * b.right[0] + dy * b.right[1] + dz * b.right[2];
+  const ly = dx * b.up[0] + dy * b.up[1] + dz * b.up[2];
+  const lz = dx * b.forward[0] + dy * b.forward[1] + dz * b.forward[2];
+
+  const hx = b.scale[0] * 0.5;
+  const sy = b.scale[1];
+  const hz = b.scale[2] * 0.5;
+
+  const ex = Math.max(0, Math.abs(lx) - hx);
+  const ey = ly < 0 ? -ly : ly > sy ? ly - sy : 0;
+  const ez = Math.max(0, Math.abs(lz) - hz);
+  const dist = detHypot(ex, ey, ez);
+  return {
+    dist,
+    inside: dist <= 1e-6,
+    localPos: [lx, ly, lz],
+  };
+}
+
+export function getSolidCenter(solid: SolidPrimitive): Vec3Tuple {
+  return getSolidBasisWorld(solid).center;
 }
 
 export function getSolidBoundingRadius(solid: SolidPrimitive): number {

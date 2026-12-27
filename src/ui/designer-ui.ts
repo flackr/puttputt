@@ -208,7 +208,7 @@ function renderSubPalette(state: AppUiState): string {
         <div class="des-sub-title">Parametric Track Segments</div>
         <div class="des-chip-grid">${chips}</div>
         <p class="muted small">
-          Any Track segment can bend (±360°), climb/drop, bank, launch-jump, or toggle side rails into a bridge right in the inspector!
+          Click to place (hold <strong>Shift</strong> to place multiple). Any Track segment can bend (±360°), climb/drop, bank, or toggle rails in the inspector!
         </p>
         <label class="checkbox-row small">
           <input id="des-socket-snap" type="checkbox" ${snap.socketSnap ? 'checked' : ''} />
@@ -345,7 +345,7 @@ function renderSubPalette(state: AppUiState): string {
               ? snap.polygonInsertAnchor
                 ? '<strong>Start side marked</strong> — click to insert new points along the highlighted wall side! Click <em>Pick Edge / New Shape</em> to switch walls or start fresh.'
                 : 'Click a wall near a vertex on an existing shape to choose which side to insert on, or click open space to draw a new shape!'
-              : 'Click anywhere to stamp a preset shape. Switch to Draw Points or Select a vertex to curve any edge or corner!'
+              : 'Click anywhere to stamp a preset shape (hold <strong>Shift</strong> to place multiple). Switch to Draw Points or Select a vertex to curve any edge or corner!'
           }
         </p>
       </div>
@@ -393,6 +393,7 @@ function renderSubPalette(state: AppUiState): string {
       <div class="des-sub-section">
         <div class="des-sub-title">Static & Animated Obstacles</div>
         <div class="des-chip-grid">${chips}</div>
+        <p class="muted small" style="margin-top:6px;">Click to place (hold <strong>Shift</strong> to place multiple).</p>
       </div>
     `;
   }
@@ -421,7 +422,7 @@ function renderSubPalette(state: AppUiState): string {
           <input id="des-solid-color" type="color" value="${esc(snap.solidColor)}" style="height:26px;width:54px;border:none;background:transparent;cursor:pointer;" />
         </label>
         <p class="muted small" style="margin-top:6px;">
-          Click anywhere to place. Shift+Click multiple solids/objects and press <strong>Ctrl+G</strong> to group them!
+          Click anywhere to place (hold <strong>Shift</strong> to place multiple). In Select mode, Shift+Click objects and press <strong>Ctrl+G</strong> to group!
         </p>
       </div>
     `;
@@ -436,6 +437,7 @@ function renderSubPalette(state: AppUiState): string {
       <div class="des-sub-section">
         <div class="des-sub-title">Scenery Props</div>
         <div class="des-chip-grid">${chips}</div>
+        <p class="muted small" style="margin-top:6px;">Click to place (hold <strong>Shift</strong> to place multiple).</p>
       </div>
     `;
   }
@@ -1922,8 +1924,8 @@ export function renderDesignerStudioHtml(
       </div>
 
       <div class="des-hole-strip">
-        ${holePills}
-        <button class="chip-btn" data-action="des-add-hole" title="Add Hole">+ Hole</button>
+        <div class="des-hole-scroll">${holePills}</div>
+        <button class="chip-btn des-add-hole-btn" data-action="des-add-hole" title="Add Hole">+ Hole</button>
       </div>
 
       <div class="top-actions">
@@ -2024,6 +2026,7 @@ export function renderDesignerStudioHtml(
   return `
     ${topBar}
     ${bannerHtml}
+    <div class="des-workspace-row" data-key="des-workspace-row">
     <aside class="des-left-rail" data-key="des-left-rail" aria-label="Course Designer Tools">
       <div class="des-tool-grid">${toolButtons}</div>
       ${renderSubPalette(state)}
@@ -2101,6 +2104,7 @@ export function renderDesignerStudioHtml(
       <div class="divider"></div>
       ${qualityBadge}
     </aside>
+    </div>
     ${
       state.designer.flyMode
         ? '<div class="des-hover-pill des-fly-pill" data-key="des-hover-pill">🛸 Fly Mode — WASD fly in look direction • Space/C up/down • Shift fast • F or Esc to edit</div>'

@@ -6,6 +6,7 @@ import type {
   MotionPath,
   SolidPrimitive,
 } from '../course/schema.ts';
+import { getSolidWorldCorners } from '../course/solid-geometry.ts';
 import type { DesignerSelection } from './editor-state.ts';
 
 function round3(n: number): number {
@@ -254,16 +255,24 @@ export function getEntityWorldBounds(
 ): { min: Vec3Tuple; max: Vec3Tuple } | null {
   const solid = hole.solids?.find((s) => s.id === id);
   if (solid) {
-    const hx = Math.max(0.05, solid.scale[0]) * 0.5;
-    const hy = Math.max(0.05, solid.scale[1]);
-    const hz = Math.max(0.05, solid.scale[2]) * 0.5;
+    const corners = getSolidWorldCorners(solid);
+    let minX = Infinity;
+    let minY = Infinity;
+    let minZ = Infinity;
+    let maxX = -Infinity;
+    let maxY = -Infinity;
+    let maxZ = -Infinity;
+    for (const c of corners) {
+      if (c[0] < minX) minX = c[0];
+      if (c[1] < minY) minY = c[1];
+      if (c[2] < minZ) minZ = c[2];
+      if (c[0] > maxX) maxX = c[0];
+      if (c[1] > maxY) maxY = c[1];
+      if (c[2] > maxZ) maxZ = c[2];
+    }
     return {
-      min: [solid.position[0] - hx, solid.position[1], solid.position[2] - hz],
-      max: [
-        solid.position[0] + hx,
-        solid.position[1] + hy,
-        solid.position[2] + hz,
-      ],
+      min: [minX, minY, minZ],
+      max: [maxX, maxY, maxZ],
     };
   }
   const prop = hole.props.find((p) => p.id === id);

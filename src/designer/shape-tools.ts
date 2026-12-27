@@ -5,6 +5,7 @@ import {
   evalElevation,
   pointInPolygon2D,
   samplePolygonPerimeter,
+  samplePolygonSurfaceLocalY,
 } from '../course/freeform-geometry.ts';
 import {
   buildModularPiece,
@@ -29,10 +30,7 @@ import {
   type SplineTrack,
   type WallOpening,
 } from '../course/schema.ts';
-import {
-  getSolidBoundingRadius,
-  getSolidCenter,
-} from '../course/solid-geometry.ts';
+import { distanceToSolidObb } from '../course/solid-geometry.ts';
 import type { DesignerSelection } from './editor-state.ts';
 import {
   getBumperHandlePosition,
@@ -2238,40 +2236,70 @@ function pointInTriXZ(
 }
 
 /**
- * Resolves a 3D surface click anywhere on a hole back to the underlying
- * editable object (Tee, Cup, Obstacle, Prop, Bumper Wall, Track Piece, Spline,
- * or Polygon — preferring playable greens over background island terrain).
+ * Resolves a 3D surface click anywhere on a hole back to the closest visible
+ * editable object (Tee, Cup, Obstacle, Prop, Solid, Bumper Wall, Wall Opening,
+ * Track Piece, Spline, or Polygon) using actual surface distance to `hitPos` so
+ * higher/closer surfaces ALWAYS beat lower objects beneath them.
  */
 export function pickHoleObjectAt(
   hole: HoleDefinition,
   hitPos: Vec3Tuple
 ): { selection: DesignerSelection; anchorPos: Vec3Tuple } | null {
   const [hx, hy, hz] = hitPos;
+  const elevNodes = hole.elevationNodes ?? [];
+  const holeElevAt = (x: number, z: number): number =>
+    elevNodes.length > 0 ? evalElevation(x, z, elevNodes) : 0;
+
+  let best: {
+    selection: DesignerSelection;
+    anchorPos: Vec3Tuple;
+    score: number;
+  } | null = null;
+
+  const consider = (
+    selection: DesignerSelection,
+    anchorPos: Vec3Tuple,
+    surfaceDist: number,
+    priorityBias: number
+  ): void => {
+    const score = surfaceDist + priorityBias;
+    if (!best || score < best.score) {
+      best = { selection, anchorPos, score };
+    }
+  };
 
   // 1. Tee & Cups
-  if (
-    Math.hypot(hx - hole.tee.position[0], hz - hole.tee.position[2]) < 0.45 &&
-    Math.abs(hy - hole.tee.position[1]) < 0.6
-  ) {
-    return {
-      selection: { kind: 'tee', id: 'tee' },
-      anchorPos: [...hole.tee.position],
-    };
-  }
-  for (const cup of hole.cups) {
-    if (
-      Math.hypot(hx - cup.position[0], hz - cup.position[2]) < 0.42 &&
-      Math.abs(hy - cup.position[1]) < 0.6
-    ) {
-      return {
-        selection: { kind: 'cup', id: cup.id },
-        anchorPos: [...cup.position],
-      };
+  {
+    const tdXZ = Math.hypot(hx - hole.tee.position[0], hz - hole.tee.position[2]);
+    const tdY = Math.abs(hy - hole.tee.position[1]);
+    if (tdXZ < 0.45 && tdY < 0.45) {
+      consider(
+        { kind: 'tee', id: 'tee' },
+        [...hole.tee.position],
+        tdY + tdXZ * 0.12,
+        -0.04
+      );
+    }
+    for (const cup of hole.cups) {
+      const cdXZ = Math.hypot(hx - cup.position[0], hz - cup.position[2]);
+      const cdY =
+        hy < cup.position[1] - 0.15
+          ? cup.position[1] - 0.15 - hy
+          : hy > cup.position[1] + 0.9
+            ? hy - (cup.position[1] + 0.9)
+            : 0;
+      if (cdXZ < 0.42 && cdY < 0.35) {
+        consider(
+          { kind: 'cup', id: cup.id },
+          [...cup.position],
+          cdY + cdXZ * 0.12,
+          -0.04
+        );
+      }
     }
   }
 
   // 2. Obstacles
-  let bestObs: { obs: ObstacleInstance; dist: number } | null = null;
   for (const obs of hole.obstacles) {
     if (obs.kind === 'sliding_gate') {
       const spec = resolveSlidingGateSpec(obs);
@@ -2286,10 +2314,20 @@ export function pickHoleObjectAt(
         spec.center[0] + rx,
         spec.center[2] + rz
       );
-      if (d.dist < 0.35 && Math.abs(hy - spec.center[1]) < 0.7) {
-        if (!bestObs || d.dist < bestObs.dist) {
-          bestObs = { obs, dist: d.dist };
-        }
+      const h = obs.height ?? 0.65;
+      const dy =
+        hy < spec.center[1]
+          ? spec.center[1] - hy
+          : hy > spec.center[1] + h
+            ? hy - (spec.center[1] + h)
+            : 0;
+      if (d.dist < 0.35 && dy < 0.35) {
+        consider(
+          { kind: 'obstacle', id: obs.id },
+          [...obs.position],
+          Math.hypot(Math.max(0, d.dist - 0.12), dy),
+          -0.015
+        );
       }
       continue;
     }
@@ -2309,59 +2347,63 @@ export function pickHoleObjectAt(
                     (obs.size?.[2] ?? 0.4) * 0.5
                   ) + 0.1
                 );
-    const dist = Math.hypot(hx - obs.position[0], hz - obs.position[2]);
-    if (dist <= maxR && Math.abs(hy - obs.position[1]) < 1.2) {
-      if (!bestObs || dist < bestObs.dist) {
-        bestObs = { obs, dist };
-      }
+    const obsH =
+      obs.kind === 'rotating_windmill'
+        ? 1.9
+        : obs.kind === 'pendulum_blocker'
+          ? 1.6
+          : (obs.height ?? obs.size?.[1] ?? 0.55);
+    const dXZ = Math.hypot(hx - obs.position[0], hz - obs.position[2]);
+    const dy =
+      hy < obs.position[1]
+        ? obs.position[1] - hy
+        : hy > obs.position[1] + obsH
+          ? hy - (obs.position[1] + obsH)
+          : 0;
+    if (dXZ <= maxR && dy < 0.35) {
+      consider(
+        { kind: 'obstacle', id: obs.id },
+        [...obs.position],
+        Math.hypot(Math.max(0, dXZ - maxR * 0.75), dy),
+        -0.015
+      );
     }
-  }
-  if (bestObs) {
-    return {
-      selection: { kind: 'obstacle', id: bestObs.obs.id },
-      anchorPos: [...bestObs.obs.position],
-    };
   }
 
   // 3. Props
-  let bestProp: { prop: PropInstance; dist: number } | null = null;
   for (const prop of hole.props) {
     const sc =
       typeof prop.scale === 'number' ? prop.scale : (prop.scale?.[0] ?? 1);
-    const dist = Math.hypot(hx - prop.position[0], hz - prop.position[2]);
-    if (
-      dist <= Math.max(0.45, 0.55 * sc) &&
-      Math.abs(hy - prop.position[1]) < 2.2
-    ) {
-      if (!bestProp || dist < bestProp.dist) {
-        bestProp = { prop, dist };
-      }
+    const maxR = Math.max(0.42, 0.55 * sc);
+    const propH = Math.max(0.6, 2.0 * sc);
+    const dXZ = Math.hypot(hx - prop.position[0], hz - prop.position[2]);
+    const dy =
+      hy < prop.position[1]
+        ? prop.position[1] - hy
+        : hy > prop.position[1] + propH
+          ? hy - (prop.position[1] + propH)
+          : 0;
+    if (dXZ <= maxR && dy < 0.35) {
+      consider(
+        { kind: 'prop', id: prop.id },
+        [...prop.position],
+        Math.hypot(Math.max(0, dXZ - maxR * 0.7), dy),
+        -0.015
+      );
     }
-  }
-  if (bestProp) {
-    return {
-      selection: { kind: 'prop', id: bestProp.prop.id },
-      anchorPos: [...bestProp.prop.position],
-    };
   }
 
-  // 3b. Solids
-  let bestSolid: { solid: NonNullable<HoleDefinition['solids']>[number]; dist: number } | null = null;
+  // 3b. Solids (exact oriented bounding box distance — never swallows greens above!)
   for (const solid of hole.solids ?? []) {
-    const center = getSolidCenter(solid);
-    const maxR = getSolidBoundingRadius(solid) + 0.14;
-    const dist = Math.hypot(hx - center[0], hy - center[1], hz - center[2]);
-    if (dist <= maxR) {
-      if (!bestSolid || dist < bestSolid.dist) {
-        bestSolid = { solid, dist };
-      }
+    const obb = distanceToSolidObb(solid, hitPos);
+    if (obb.dist <= 0.14) {
+      consider(
+        { kind: 'solid', id: solid.id },
+        [...solid.position],
+        obb.dist,
+        0.005
+      );
     }
-  }
-  if (bestSolid) {
-    return {
-      selection: { kind: 'solid', id: bestSolid.solid.id },
-      anchorPos: [...bestSolid.solid.position],
-    };
   }
 
   // 4. Standalone Bumper Walls
@@ -2373,11 +2415,20 @@ export function pickHoleObjectAt(
         const b = bm.points[(i + 1) % bm.points.length];
         const d = pointToSegDistXZ(hx, hz, a[0], a[2], b[0], b[2]);
         const segY = a[1] + (b[1] - a[1]) * d.t;
-        if (d.dist < 0.25 && Math.abs(hy - segY) < 0.4) {
-          return {
-            selection: { kind: 'bumper', id: bm.id },
-            anchorPos: getBumperHandlePosition(bm),
-          };
+        const bmH = bm.height ?? 0.18;
+        const dy =
+          hy < segY
+            ? segY - hy
+            : hy > segY + bmH
+              ? hy - (segY + bmH)
+              : 0;
+        if (d.dist < 0.25 && dy < 0.28) {
+          consider(
+            { kind: 'bumper', id: bm.id },
+            getBumperHandlePosition(bm),
+            Math.hypot(Math.max(0, d.dist - 0.08), dy),
+            -0.015
+          );
         }
       }
     }
@@ -2395,45 +2446,58 @@ export function pickHoleObjectAt(
         op.pointB[2]
       );
       const segY = op.pointA[1] + (op.pointB[1] - op.pointA[1]) * d.t;
-      if (d.dist < 0.28 && Math.abs(hy - segY) < 0.45) {
-        return {
-          selection: { kind: 'wall_opening', id: op.id },
-          anchorPos: [
+      const dy = Math.abs(hy - segY);
+      if (d.dist < 0.28 && dy < 0.35) {
+        consider(
+          { kind: 'wall_opening', id: op.id },
+          [
             (op.pointA[0] + op.pointB[0]) * 0.5,
             segY,
             (op.pointA[2] + op.pointB[2]) * 0.5,
           ],
-        };
+          Math.hypot(d.dist * 0.5, dy),
+          -0.015
+        );
       }
     }
   }
 
-  // 5. Modular Track Pieces
-  let bestPiece: { id: string; pos: Vec3Tuple; dy: number } | null = null;
+  // 5. Modular Track Pieces (exact barycentric triangle Y + hole sculpt elevation)
+  const hElev = holeElevAt(hx, hz);
   for (const piece of hole.pieces) {
     const built = buildModularPiece(piece, { deferCurbs: true });
+    let minDy = Infinity;
     for (const tri of built.surfaceTriangles) {
       if (tri.normal[1] < 0.2) continue;
-      if (pointInTriXZ(hx, hz, tri.a, tri.b, tri.c)) {
-        const ty = (tri.a[1] + tri.b[1] + tri.c[1]) / 3;
-        const dy = Math.abs(hy - ty);
-        if (dy < 0.65 && (!bestPiece || dy < bestPiece.dy)) {
-          bestPiece = { id: piece.id, pos: [...piece.position], dy };
-        }
+      if (!pointInTriXZ(hx, hz, tri.a, tri.b, tri.c)) continue;
+      const det =
+        (tri.b[2] - tri.c[2]) * (tri.a[0] - tri.c[0]) +
+        (tri.c[0] - tri.b[0]) * (tri.a[2] - tri.c[2]);
+      let ty = (tri.a[1] + tri.b[1] + tri.c[1]) / 3;
+      if (Math.abs(det) > 1e-8) {
+        const w1 =
+          ((tri.b[2] - tri.c[2]) * (hx - tri.c[0]) +
+            (tri.c[0] - tri.b[0]) * (hz - tri.c[2])) /
+          det;
+        const w2 =
+          ((tri.c[2] - tri.a[2]) * (hx - tri.c[0]) +
+            (tri.a[0] - tri.c[0]) * (hz - tri.c[2])) /
+          det;
+        const w3 = 1 - w1 - w2;
+        ty = w1 * tri.a[1] + w2 * tri.b[1] + w3 * tri.c[1];
       }
+      const dy = Math.abs(hy - (ty + hElev));
+      if (dy < minDy) minDy = dy;
     }
-  }
-  if (bestPiece) {
-    return {
-      selection: { kind: 'piece', id: bestPiece.id },
-      anchorPos: bestPiece.pos,
-    };
+    if (minDy < 0.65) {
+      consider({ kind: 'piece', id: piece.id }, [...piece.position], minDy, 0);
+    }
   }
 
   // 6. Splines
-  let bestSpline: { id: string; pos: Vec3Tuple; score: number } | null = null;
   for (const sp of hole.splines) {
     const segs = sp.closed ? sp.points.length : sp.points.length - 1;
+    let bestSpDist = Infinity;
     for (let i = 0; i < segs; i++) {
       const a = sp.points[i];
       const b = sp.points[(i + 1) % sp.points.length];
@@ -2446,31 +2510,24 @@ export function pickHoleObjectAt(
         b.position[2]
       );
       const hw = (a.width + b.width) * 0.275;
-      const segY = a.position[1] + (b.position[1] - a.position[1]) * d.t;
+      const segY = a.position[1] + (b.position[1] - a.position[1]) * d.t + hElev;
       const dy = Math.abs(hy - segY);
       if (d.dist <= Math.max(0.45, hw) && dy < 0.85) {
-        const score = dy * 2 + d.dist;
-        if (!bestSpline || score < bestSpline.score) {
-          bestSpline = {
-            id: sp.id,
-            pos: [hx, segY, hz],
-            score,
-          };
-        }
+        const score = dy + Math.max(0, d.dist - hw * 0.85);
+        if (score < bestSpDist) bestSpDist = score;
       }
     }
-  }
-  if (bestSpline) {
-    const sp = hole.splines.find((s) => s.id === bestSpline.id);
-    return {
-      selection: { kind: 'spline', id: bestSpline.id },
-      anchorPos: sp ? getSplineHandlePosition(sp) : bestSpline.pos,
-    };
+    if (bestSpDist < Infinity) {
+      consider(
+        { kind: 'spline', id: sp.id },
+        getSplineHandlePosition(sp),
+        bestSpDist,
+        0
+      );
+    }
   }
 
-  // 7. Polygons (prefer flush overlays & playable greens over background rough island)
-  let bestPoly: { poly: PolygonSurface; priority: number; dy: number } | null =
-    null;
+  // 7. Polygons (exact sampled local slope + tilt + elevation; flush overlays beat greens beat rough islands)
   for (const poly of hole.polygons) {
     const sampled = samplePolygonPerimeter(poly);
     if (sampled.length < 3) continue;
@@ -2479,24 +2536,42 @@ export function pickHoleObjectAt(
     if (!pointInPolygon2D(lx, lz, sampled)) continue;
     const isBackdrop = poly.surface === 'rough' || poly.surface === 'oob';
     const isFlush = (poly.thickness ?? 0.4) <= 0.01;
-    const priority = isFlush ? 0 : isBackdrop ? 2 : 1;
-    const dy = Math.abs(hy - poly.position[1]);
-    if (
-      !bestPoly ||
-      priority < bestPoly.priority ||
-      (priority === bestPoly.priority && dy < bestPoly.dy)
-    ) {
-      bestPoly = { poly, priority, dy };
+    const tiltXSlope = Math.tan(
+      (Math.max(-65, Math.min(65, poly.tiltXDeg ?? 0)) * Math.PI) / 180
+    );
+    const tiltZSlope = Math.tan(
+      (Math.max(-65, Math.min(65, poly.tiltZDeg ?? 0)) * Math.PI) / 180
+    );
+    const localElev =
+      poly.elevationNodes && poly.elevationNodes.length > 0
+        ? evalElevation(lx, lz, poly.elevationNodes)
+        : 0;
+    const surfY =
+      poly.position[1] +
+      samplePolygonSurfaceLocalY(poly, lx, lz) +
+      lx * tiltXSlope +
+      lz * tiltZSlope +
+      localElev +
+      (isBackdrop ? 0 : hElev);
+    const dy = Math.abs(hy - surfY);
+    if (dy < 0.95) {
+      const bias = isFlush ? -0.03 : isBackdrop ? 0.18 : 0;
+      consider(
+        { kind: 'polygon', id: poly.id },
+        getPolygonHandlePosition(poly),
+        dy,
+        bias
+      );
     }
   }
-  if (bestPoly) {
-    return {
-      selection: { kind: 'polygon', id: bestPoly.poly.id },
-      anchorPos: getPolygonHandlePosition(bestPoly.poly),
-    };
-  }
 
-  return null;
+  if (!best) return null;
+  const winner = best as {
+    selection: DesignerSelection;
+    anchorPos: Vec3Tuple;
+    score: number;
+  };
+  return { selection: winner.selection, anchorPos: winner.anchorPos };
 }
 
 /**

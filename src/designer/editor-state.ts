@@ -27,6 +27,7 @@ import {
   type WeatherEffectKind,
 } from '../course/schema.ts';
 import {
+  getSolidBasisWorld,
   SOLID_MATERIAL_PRESETS,
   SOLID_SHAPE_CATALOG,
 } from '../course/solid-geometry.ts';
@@ -120,7 +121,10 @@ export type GizmoActionKind =
   | 'poly_tilt_x'
   | 'poly_tilt_z'
   | 'sculpt_radius'
-  | 'obstacle_radius';
+  | 'obstacle_radius'
+  | 'solid_scale_x'
+  | 'solid_scale_y'
+  | 'solid_scale_z';
 
 export type DesignerToolMode =
   | 'select'
@@ -4386,6 +4390,46 @@ export class CourseDesignerEngine {
             obs.size[0] = Number(
               Math.max(0.25, Math.min(4.0, Math.round(dist * 2 * 20) / 20)).toFixed(2)
             );
+            changed = true;
+          }
+        }
+      }
+
+      if (
+        (action === 'solid_scale_x' ||
+          action === 'solid_scale_y' ||
+          action === 'solid_scale_z') &&
+        sel.kind === 'solid'
+      ) {
+        const solid = hole.solids?.find((x) => x.id === sel.id);
+        if (solid) {
+          const basis = getSolidBasisWorld(solid);
+          const snapScale = (v: number): number => {
+            const clamped = Math.max(0.05, Math.min(40, v));
+            return this.gridSnap > 0 && !suppressSnap
+              ? Number((Math.round(clamped * 20) / 20).toFixed(3))
+              : Number(clamped.toFixed(3));
+          };
+          if (action === 'solid_scale_x') {
+            const proj =
+              (worldPos[0] - basis.center[0]) * basis.right[0] +
+              (worldPos[1] - basis.center[1]) * basis.right[1] +
+              (worldPos[2] - basis.center[2]) * basis.right[2];
+            solid.scale[0] = snapScale(proj * 2);
+            changed = true;
+          } else if (action === 'solid_scale_y') {
+            const proj =
+              (worldPos[0] - basis.origin[0]) * basis.up[0] +
+              (worldPos[1] - basis.origin[1]) * basis.up[1] +
+              (worldPos[2] - basis.origin[2]) * basis.up[2];
+            solid.scale[1] = snapScale(proj);
+            changed = true;
+          } else {
+            const proj =
+              (worldPos[0] - basis.center[0]) * basis.forward[0] +
+              (worldPos[1] - basis.center[1]) * basis.forward[1] +
+              (worldPos[2] - basis.center[2]) * basis.forward[2];
+            solid.scale[2] = snapScale(proj * 2);
             changed = true;
           }
         }

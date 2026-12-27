@@ -15,6 +15,7 @@ import {
 import {
   resolveFeaturedHoleIndex,
   resolveHoleViewpoint,
+  resolvePolygonEdgeWallHeight,
   resolveSlidingGateSpec,
   validateCourseDefinition,
   viewpointFromPositionAndTarget,
@@ -3798,5 +3799,100 @@ describe('Hybrid 3D Course Designer engine, snapping, craft checks & storage', (
     expect(engine.getActiveHole().polygons.find((p) => p.id === upperGreenId)?.color).toBeUndefined();
 
     coloredCompiled.dispose();
+  });
+
+  it('allows changing rail material on tracks and splines, and updates all non-zero shape rail heights without modifying 0-height edges', () => {
+    const engine = new CourseDesignerEngine(undefined, createMemoryStorage());
+    const store = new AppStore({ platform: 'desktop', mode: 'designer' }, createMemoryStorage());
+
+    // 1. Modular track piece exposes Rail Material in the Inspector and compiles rails with the chosen material
+    const trackPiece = engine.getActiveHole().pieces[0];
+    expect(trackPiece).toBeDefined();
+    engine.setSelection({ kind: 'piece', id: trackPiece.id });
+    store.updateDesigner({ snapshot: engine.getSnapshot() });
+    const trackHtml = renderDesignerStudioHtml(store.getState(), '', '');
+    expect(trackHtml).toContain('Rail Material');
+    expect(trackHtml).toContain('data-sel-str="bumperMaterial"');
+    expect(trackHtml).toContain('value="stone"');
+    expect(trackHtml).toContain('value="elastic_bumper"');
+
+    expect(engine.updateSelected({ bumperMaterial: 'elastic_bumper' })).toBe(true);
+    expect(engine.getActiveHole().pieces[0].bumperMaterial).toBe('elastic_bumper');
+    const compiledElasticTrack = compileHole(engine.getActiveHole());
+    expect(
+      compiledElasticTrack.staticTriangles.some(
+        (t) => t.material === 'elastic_bumper'
+      )
+    ).toBe(true);
+    compiledElasticTrack.dispose();
+
+    expect(engine.updateSelected({ bumperMaterial: 'stone' })).toBe(true);
+    expect(engine.getActiveHole().pieces[0].bumperMaterial).toBe('stone');
+
+    // 2. Spline track also exposes Rail Material (including Bouncy Rubber) and updates cleanly
+    const hole = engine.getActiveHole();
+    hole.splines.push({
+      id: 'sp-rail-mat',
+      surface: 'fairway',
+      profile: 'flat',
+      points: [
+        { position: [4, 0, 0], width: 1.8, leftBumper: true, rightBumper: true },
+        { position: [4, 0, -4], width: 1.8, leftBumper: true, rightBumper: true },
+      ],
+    });
+    engine.setSelection({ kind: 'spline', id: 'sp-rail-mat' });
+    store.updateDesigner({ snapshot: engine.getSnapshot() });
+    const splineHtml = renderDesignerStudioHtml(store.getState(), '', '');
+    expect(splineHtml).toContain('data-sel-str="bumperMaterial"');
+    expect(splineHtml).toContain('value="elastic_bumper"');
+    expect(engine.updateSelected({ bumperMaterial: 'elastic_bumper' })).toBe(true);
+    expect(
+      engine.getActiveHole().splines.find((s) => s.id === 'sp-rail-mat')?.bumperMaterial
+    ).toBe('elastic_bumper');
+
+    // 3. Shape default rail height updates all non-zero edges while preserving 0-height edges
+    engine.getActiveHole().polygons.push({
+      id: 'pg-rail-h',
+      position: [-5, 0, 0],
+      surface: 'fairway',
+      bumperHeight: 0.12,
+      thickness: 0.35,
+      vertices: [
+        { x: -2, z: 2, bumperToNext: true }, // edge 0: inherited default (0.12)
+        { x: 2, z: 2, bumperToNext: true, wallHeightToNext: 0.24 }, // edge 1: explicit non-zero (0.24)
+        { x: 2, z: -2, bumperToNext: false }, // edge 2: 0 via bumperToNext=false
+        { x: -2, z: -2, bumperToNext: true, wallHeightToNext: 0 }, // edge 3: explicit 0
+      ],
+    });
+    engine.setSelection({ kind: 'polygon', id: 'pg-rail-h' });
+    store.updateDesigner({ snapshot: engine.getSnapshot() });
+    const polyHtml = renderDesignerStudioHtml(store.getState(), '', '');
+    // Single Rail H input directly visible (no duplicate bumperHeight input)
+    expect(polyHtml.match(/data-sel-num="bumperHeight"/g)).toHaveLength(1);
+    expect(polyHtml).toContain('value="elastic_bumper"');
+
+    // Raise default rail height to 0.36 -> edges 0 & 1 become 0.36, edges 2 & 3 stay 0!
+    expect(engine.updateSelected({ bumperHeight: 0.36 })).toBe(true);
+    const poly = engine.getActiveHole().polygons.find((p) => p.id === 'pg-rail-h')!;
+    expect(poly.bumperHeight).toBeCloseTo(0.36, 3);
+    expect(resolvePolygonEdgeWallHeight(poly, poly.vertices[0])).toBeCloseTo(0.36, 3);
+    expect(resolvePolygonEdgeWallHeight(poly, poly.vertices[1])).toBeCloseTo(0.36, 3);
+    expect(resolvePolygonEdgeWallHeight(poly, poly.vertices[2])).toBe(0);
+    expect(resolvePolygonEdgeWallHeight(poly, poly.vertices[3])).toBe(0);
+    expect(poly.vertices[2].bumperToNext).toBe(false);
+    expect(poly.vertices[3].wallHeightToNext).toBe(0);
+
+    // Lowering to 0.18 updates edges 0 & 1 again while edges 2 & 3 still remain 0
+    expect(engine.updateSelected({ bumperHeight: 0.18 })).toBe(true);
+    expect(resolvePolygonEdgeWallHeight(poly, poly.vertices[0])).toBeCloseTo(0.18, 3);
+    expect(resolvePolygonEdgeWallHeight(poly, poly.vertices[1])).toBeCloseTo(0.18, 3);
+    expect(resolvePolygonEdgeWallHeight(poly, poly.vertices[2])).toBe(0);
+    expect(resolvePolygonEdgeWallHeight(poly, poly.vertices[3])).toBe(0);
+
+    // Toggling edge 2 ON inherits the shape's current bumperHeight (0.18) rather than baking a stale height
+    engine.setSelection({ kind: 'polygon_vertex', id: 'pg-rail-h', subIndex: 2 });
+    expect(engine.updateSelected({ bumperToNext: true })).toBe(true);
+    expect(resolvePolygonEdgeWallHeight(poly, poly.vertices[2])).toBeCloseTo(0.18, 3);
+    expect(poly.vertices[2].wallHeightToNext).toBeUndefined();
   });
 });

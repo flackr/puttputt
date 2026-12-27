@@ -8,6 +8,7 @@ import {
 import {
   isPipeSplineProfile,
   resolveFeaturedHoleIndex,
+  resolvePolygonEdgeWallHeight,
   resolveSlidingGateSpec,
   type CourseDefinition,
   type CourseThemeId,
@@ -5308,8 +5309,12 @@ export class CourseDesignerEngine {
             p.surface = surface as typeof p.surface;
           }
           const bumperMaterial = str('bumperMaterial');
-          if (bumperMaterial !== undefined) {
-            p.bumperMaterial = bumperMaterial as typeof p.bumperMaterial;
+          if (
+            bumperMaterial === 'wood_bumper' ||
+            bumperMaterial === 'stone' ||
+            bumperMaterial === 'elastic_bumper'
+          ) {
+            p.bumperMaterial = bumperMaterial;
           }
           const walkwaySupports = bool('walkwaySupports');
           if (walkwaySupports !== undefined) {
@@ -5621,10 +5626,19 @@ export class CourseDesignerEngine {
           applyOptionalColor(poly);
           const allRails = bool('allRails');
           if (allRails !== undefined) {
-            const defaultWallH = poly.bumperHeight ?? 0.12;
-            for (const v of poly.vertices) {
-              v.bumperToNext = allRails;
-              v.wallHeightToNext = allRails ? defaultWallH : 0;
+            if (allRails) {
+              if ((poly.bumperHeight ?? 0.12) <= 0.001) {
+                poly.bumperHeight = 0.12;
+              }
+              for (const v of poly.vertices) {
+                v.bumperToNext = true;
+                delete v.wallHeightToNext;
+              }
+            } else {
+              for (const v of poly.vertices) {
+                v.bumperToNext = false;
+                v.wallHeightToNext = 0;
+              }
             }
           }
           if (sel.kind === 'polygon') {
@@ -5650,7 +5664,23 @@ export class CourseDesignerEngine {
               poly.thickness = Math.max(0, Math.min(12.0, thickness));
             }
             if (bumperHeight !== undefined) {
-              poly.bumperHeight = Math.max(0, Math.min(1.2, bumperHeight));
+              const nextH = Number(
+                Math.max(0, Math.min(1.2, bumperHeight)).toFixed(3)
+              );
+              for (const v of poly.vertices) {
+                const curH = resolvePolygonEdgeWallHeight(poly, v);
+                if (curH <= 0.001) {
+                  continue;
+                }
+                if (nextH <= 0.001) {
+                  v.bumperToNext = false;
+                  v.wallHeightToNext = 0;
+                } else {
+                  v.bumperToNext = true;
+                  delete v.wallHeightToNext;
+                }
+              }
+              poly.bumperHeight = nextH;
             }
             if (bottomCap !== undefined) {
               poly.bottomCap = bottomCap;
@@ -5756,9 +5786,15 @@ export class CourseDesignerEngine {
               }
               if (bumperToNext !== undefined) {
                 v.bumperToNext = bumperToNext;
-                v.wallHeightToNext = bumperToNext
-                  ? (poly.bumperHeight ?? 0.12)
-                  : 0;
+                if (bumperToNext) {
+                  if ((poly.bumperHeight ?? 0.12) > 0.001) {
+                    delete v.wallHeightToNext;
+                  } else {
+                    v.wallHeightToNext = 0.12;
+                  }
+                } else {
+                  v.wallHeightToNext = 0;
+                }
               }
               if (skirtToNext !== undefined) {
                 v.skirtHeightToNext = skirtToNext
@@ -5834,9 +5870,15 @@ export class CourseDesignerEngine {
               }
               if (bumperToNext !== undefined) {
                 v.bumperToNext = bumperToNext;
-                v.wallHeightToNext = bumperToNext
-                  ? (poly.bumperHeight ?? 0.12)
-                  : 0;
+                if (bumperToNext) {
+                  if ((poly.bumperHeight ?? 0.12) > 0.001) {
+                    delete v.wallHeightToNext;
+                  } else {
+                    v.wallHeightToNext = 0.12;
+                  }
+                } else {
+                  v.wallHeightToNext = 0;
+                }
               }
               if (skirtToNext !== undefined) {
                 v.skirtHeightToNext = skirtToNext

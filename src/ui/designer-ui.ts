@@ -1190,6 +1190,14 @@ function renderSelectionInspectorCard(
           </select>
         </label>
         ${surfaceColorField(p.color, p.surface ?? 'fairway')}
+        <label class="des-inline-field">
+          <span>Rail Material</span>
+          <select class="select-input compact" data-sel-str="bumperMaterial">
+            <option value="wood_bumper" ${(p.bumperMaterial ?? 'wood_bumper') === 'wood_bumper' ? 'selected' : ''}>Wood</option>
+            <option value="stone" ${p.bumperMaterial === 'stone' ? 'selected' : ''}>Stone</option>
+            <option value="elastic_bumper" ${p.bumperMaterial === 'elastic_bumper' ? 'selected' : ''}>Bouncy Rubber</option>
+          </select>
+        </label>
         <div class="des-check-grid">${railChecks}</div>
         ${checkField('Walkable (Player Can Stand)', 'walkable', p.walkable !== false)}
         ${advancedHeights}
@@ -1278,6 +1286,20 @@ function renderSelectionInspectorCard(
         </label>
         ${surfaceColorField(sp.color, sp.surface ?? 'fairway')}
         ${
+          sp.profile !== 'river'
+            ? `
+          <label class="des-inline-field">
+            <span>Rail Material</span>
+            <select class="select-input compact" data-sel-str="bumperMaterial">
+              <option value="wood_bumper" ${(sp.bumperMaterial ?? (sp.profile === 'cliff_ledge' || sp.profile === 'tube' ? 'stone' : 'wood_bumper')) === 'wood_bumper' ? 'selected' : ''}>Wood</option>
+              <option value="stone" ${(sp.bumperMaterial ?? (sp.profile === 'cliff_ledge' || sp.profile === 'tube' ? 'stone' : 'wood_bumper')) === 'stone' ? 'selected' : ''}>Stone</option>
+              <option value="elastic_bumper" ${sp.bumperMaterial === 'elastic_bumper' ? 'selected' : ''}>Bouncy Rubber</option>
+            </select>
+          </label>
+        `
+            : ''
+        }
+        ${
           sp.profile === 'river'
             ? `
           <div class="des-num-grid">
@@ -1359,19 +1381,6 @@ function renderSelectionInspectorCard(
         }
         <details class="des-advanced" data-key="adv-spline-heights">
           <summary>Advanced: Rail &amp; Skirt Heights</summary>
-          ${
-            sp.profile !== 'river'
-              ? `
-            <label class="des-inline-field" style="margin-bottom:6px;">
-              <span>Rail Material</span>
-              <select class="select-input compact" data-sel-str="bumperMaterial">
-                <option value="wood_bumper" ${(sp.bumperMaterial ?? (sp.profile === 'cliff_ledge' || sp.profile === 'tube' ? 'stone' : 'wood_bumper')) === 'wood_bumper' ? 'selected' : ''}>Wood</option>
-                <option value="stone" ${(sp.bumperMaterial ?? (sp.profile === 'cliff_ledge' || sp.profile === 'tube' ? 'stone' : 'wood_bumper')) === 'stone' ? 'selected' : ''}>Stone</option>
-              </select>
-            </label>
-          `
-              : ''
-          }
           <div class="des-num-grid">
             ${numField('Rail H', 'bumperHeight', sp.bumperHeight ?? 0.12, 0.02)}
             ${numField('Skirt H', 'thickness', sp.thickness ?? (sp.profile === 'cliff_ledge' ? 3.6 : 0.35), 0.05)}
@@ -1542,9 +1551,8 @@ function renderSelectionInspectorCard(
             ${numField('Tilt Z°', 'tiltZDeg', poly.tiltZDeg ?? 0, 1)}
           </div>
           <details class="des-advanced" data-key="adv-poly-heights">
-            <summary>Advanced: Rail &amp; Skirt Heights</summary>
+            <summary>Advanced: Skirt &amp; Bottom</summary>
             <div class="des-num-grid">
-              ${numField('Wall H', 'bumperHeight', poly.bumperHeight ?? 0.12, 0.02)}
               ${numField('Skirt H', 'thickness', poly.thickness ?? 0.4, 0.05)}
             </div>
             <div class="des-check-grid">
@@ -1611,16 +1619,20 @@ function renderSelectionInspectorCard(
               <select class="select-input compact" data-sel-str="bumperMaterial">
                 <option value="wood_bumper" ${(poly.bumperMaterial ?? 'wood_bumper') === 'wood_bumper' ? 'selected' : ''}>Wood</option>
                 <option value="stone" ${poly.bumperMaterial === 'stone' ? 'selected' : ''}>Stone</option>
+                <option value="elastic_bumper" ${poly.bumperMaterial === 'elastic_bumper' ? 'selected' : ''}>Bouncy Rubber</option>
               </select>
             </label>
             `
                 : ''
             }
-            ${
-              poly.surface === 'ice'
-                ? `<div class="des-num-grid">${numField('Pond Depth', 'recessionDepth', poly.recessionDepth ?? 0, 0.05)}</div>`
-                : ''
-            }
+            <div class="des-num-grid">
+              ${numField((poly.borderStyle ?? 'bumper') === 'rock_wall' ? 'Wall H' : 'Rail H', 'bumperHeight', poly.bumperHeight ?? 0.12, 0.02)}
+              ${
+                poly.surface === 'ice'
+                  ? numField('Pond Depth', 'recessionDepth', poly.recessionDepth ?? 0, 0.05)
+                  : ''
+              }
+            </div>
           `
           }
           <label class="des-inline-field">

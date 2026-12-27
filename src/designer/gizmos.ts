@@ -3252,7 +3252,7 @@ export class DesignerGizmos {
   ): void {
     const key =
       hole && selection && this.group.visible
-        ? `${selection.kind}:${selection.id}`
+        ? `${selection.kind}:${selection.id}:${selection.subIndex ?? ''}`
         : '';
     if (!key) {
       this.lastHoverKey = '';
@@ -3462,6 +3462,14 @@ export class DesignerGizmos {
       if (cup) {
         const c = cup.position;
         pushBox(c[0] - 0.35, c[1], c[2] - 0.35, c[0] + 0.35, c[1] + 1.2, c[2] + 0.35);
+      }
+    } else if (selection!.kind === 'hole_elevation' && selection!.subIndex !== undefined) {
+      const node = hole!.elevationNodes?.[selection!.subIndex];
+      if (node) {
+        const baseY = node.baseY ?? 0;
+        const r = Math.max(0.3, node.radius);
+        const topY = baseY + Math.max(0.3, Math.abs(node.deltaY));
+        pushBox(node.x - r, baseY, node.z - r, node.x + r, topY, node.z + r);
       }
     } else if (selection!.kind === 'group') {
       const corners = this.getOrientedBoxCornersForGroup(hole!, selection!.id, 0.03);

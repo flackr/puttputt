@@ -37,6 +37,7 @@ import {
   getPolygonHandlePosition,
   getSplineHandlePosition,
 } from './motion-tools.ts';
+import { hasActiveMotionPath } from '../physics/motion-path.ts';
 
 export type PolygonPresetId =
   | 'fairway_green'
@@ -2676,4 +2677,208 @@ export function describeHoleSelection(
     case 'motion_node':
       return `Motion Keyframe #${(sel.subIndex ?? 0) + 1}`;
   }
+}
+
+export type DesignerObjectFilter =
+  | 'all'
+  | 'tracks'
+  | 'shapes'
+  | 'animated'
+  | 'obstacles'
+  | 'solids'
+  | 'props'
+  | 'groups'
+  | 'other';
+
+export interface HoleObjectListEntry {
+  key: string;
+  selection: DesignerSelection;
+  icon: string;
+  label: string;
+  category: Exclude<DesignerObjectFilter, 'all' | 'animated'>;
+  animated: boolean;
+  sublabel?: string;
+}
+
+const BUILTIN_ANIMATED_OBSTACLE_KINDS = new Set<ObstacleKind>([
+  'rotating_windmill',
+  'sliding_gate',
+  'pendulum_blocker',
+  'rotating_sweeper',
+]);
+
+/**
+ * Lists every editable object in a hole for the Designer Objects panel,
+ * supporting category/animation filtering and automatic numbering of duplicates.
+ */
+export function listHoleSceneObjects(
+  hole: HoleDefinition,
+  filter: DesignerObjectFilter = 'all'
+): HoleObjectListEntry[] {
+  const raw: HoleObjectListEntry[] = [];
+
+  raw.push({
+    key: 'tee:tee',
+    selection: { kind: 'tee', id: 'tee' },
+    icon: '🟢',
+    label: 'Tee Pad',
+    category: 'other',
+    animated: false,
+  });
+
+  for (let i = 0; i < hole.cups.length; i++) {
+    const cup = hole.cups[i];
+    raw.push({
+      key: `cup:${cup.id}`,
+      selection: { kind: 'cup', id: cup.id },
+      icon: '🚩',
+      label: hole.cups.length > 1 ? `Cup #${i + 1}` : 'Cup / Flag',
+      category: 'other',
+      animated: false,
+    });
+  }
+
+  for (const grp of hole.groups ?? []) {
+    raw.push({
+      key: `group:${grp.id}`,
+      selection: { kind: 'group', id: grp.id },
+      icon: '📦',
+      label: grp.name || 'Group',
+      category: 'groups',
+      animated: hasActiveMotionPath(grp.motion),
+      sublabel: `${grp.memberIds.length} item${grp.memberIds.length === 1 ? '' : 's'}`,
+    });
+  }
+
+  for (const piece of hole.pieces) {
+    const sel: DesignerSelection = { kind: 'piece', id: piece.id };
+    raw.push({
+      key: `piece:${piece.id}`,
+      selection: sel,
+      icon: '🧱',
+      label: describeHoleSelection(hole, sel),
+      category: 'tracks',
+      animated: hasActiveMotionPath(piece.motion),
+    });
+  }
+
+  for (const sp of hole.splines) {
+    const sel: DesignerSelection = { kind: 'spline', id: sp.id };
+    raw.push({
+      key: `spline:${sp.id}`,
+      selection: sel,
+      icon: '〰',
+      label: describeHoleSelection(hole, sel),
+      category: 'tracks',
+      animated: hasActiveMotionPath(sp.motion),
+    });
+  }
+
+  for (const poly of hole.polygons) {
+    const sel: DesignerSelection = { kind: 'polygon', id: poly.id };
+    raw.push({
+      key: `polygon:${poly.id}`,
+      selection: sel,
+      icon: '⬟',
+      label: describeHoleSelection(hole, sel),
+      category: 'shapes',
+      animated: hasActiveMotionPath(poly.motion),
+    });
+  }
+
+  for (const obs of hole.obstacles) {
+    const sel: DesignerSelection = { kind: 'obstacle', id: obs.id };
+    raw.push({
+      key: `obstacle:${obs.id}`,
+      selection: sel,
+      icon: '🚧',
+      label: describeHoleSelection(hole, sel),
+      category: 'obstacles',
+      animated:
+        hasActiveMotionPath(obs.motion) ||
+        BUILTIN_ANIMATED_OBSTACLE_KINDS.has(obs.kind),
+    });
+  }
+
+  for (const solid of hole.solids ?? []) {
+    const sel: DesignerSelection = { kind: 'solid', id: solid.id };
+    raw.push({
+      key: `solid:${solid.id}`,
+      selection: sel,
+      icon: '🧊',
+      label: describeHoleSelection(hole, sel),
+      category: 'solids',
+      animated: hasActiveMotionPath(solid.motion),
+    });
+  }
+
+  for (const prop of hole.props) {
+    const sel: DesignerSelection = { kind: 'prop', id: prop.id };
+    raw.push({
+      key: `prop:${prop.id}`,
+      selection: sel,
+      icon: '🌴',
+      label: describeHoleSelection(hole, sel),
+      category: 'props',
+      animated: hasActiveMotionPath(prop.motion),
+    });
+  }
+
+  for (const bm of hole.bumpers ?? []) {
+    const sel: DesignerSelection = { kind: 'bumper', id: bm.id };
+    raw.push({
+      key: `bumper:${bm.id}`,
+      selection: sel,
+      icon: '🪵',
+      label: describeHoleSelection(hole, sel),
+      category: 'other',
+      animated: hasActiveMotionPath(bm.motion),
+    });
+  }
+
+  for (const op of hole.wallOpenings ?? []) {
+    const sel: DesignerSelection = { kind: 'wall_opening', id: op.id };
+    raw.push({
+      key: `wall_opening:${op.id}`,
+      selection: sel,
+      icon: '✂',
+      label: describeHoleSelection(hole, sel),
+      category: 'other',
+      animated: false,
+    });
+  }
+
+  for (let i = 0; i < (hole.elevationNodes?.length ?? 0); i++) {
+    const sel: DesignerSelection = {
+      kind: 'hole_elevation',
+      id: 'hole',
+      subIndex: i,
+    };
+    raw.push({
+      key: `hole_elevation:hole:${i}`,
+      selection: sel,
+      icon: '⛰',
+      label: `Elevation Sculpt #${i + 1}`,
+      category: 'other',
+      animated: false,
+    });
+  }
+
+  // Disambiguate duplicate labels with #1, #2, ...
+  const totals = new Map<string, number>();
+  for (const item of raw) {
+    totals.set(item.label, (totals.get(item.label) ?? 0) + 1);
+  }
+  const seen = new Map<string, number>();
+  for (const item of raw) {
+    if ((totals.get(item.label) ?? 0) > 1) {
+      const idx = (seen.get(item.label) ?? 0) + 1;
+      seen.set(item.label, idx);
+      item.label = `${item.label} #${idx}`;
+    }
+  }
+
+  if (filter === 'all') return raw;
+  if (filter === 'animated') return raw.filter((item) => item.animated);
+  return raw.filter((item) => item.category === filter);
 }

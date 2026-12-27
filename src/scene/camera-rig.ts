@@ -450,6 +450,7 @@ export class CameraRigController {
   private onPointerLockChange?: (locked: boolean) => void;
   private isSwingArmed?: () => boolean;
   private canDesignerKeyOrbit?: () => boolean;
+  private suppressArrowPan?: () => boolean;
 
   // Orbit mode state
   private target = new THREE.Vector3(0, 0.65, -1.6);
@@ -590,6 +591,7 @@ export class CameraRigController {
       onPointerLockChange?: (locked: boolean) => void;
       isSwingArmed?: () => boolean;
       canDesignerKeyOrbit?: () => boolean;
+      suppressArrowPan?: () => boolean;
       xrControllers?: XrControllerTracker;
     } = {}
   ) {
@@ -600,6 +602,7 @@ export class CameraRigController {
     this.onPointerLockChange = options.onPointerLockChange;
     this.isSwingArmed = options.isSwingArmed;
     this.canDesignerKeyOrbit = options.canDesignerKeyOrbit;
+    this.suppressArrowPan = options.suppressArrowPan;
     this.xrControllers = options.xrControllers ?? null;
 
     // Default XR spawn right in front of the Clubhouse Board overlooking the green
@@ -2601,19 +2604,32 @@ export class CameraRigController {
       return;
     }
 
-    // Read WASD / Arrow movement axes
+    // Read WASD / Arrow movement axes (arrows optionally suppressed when navigating lists)
+    const allowArrows = !this.suppressArrowPan?.();
     let fwd = 0;
     let strafe = 0;
-    if (this.keysPressed.has('KeyW') || this.keysPressed.has('ArrowUp')) {
+    if (
+      this.keysPressed.has('KeyW') ||
+      (allowArrows && this.keysPressed.has('ArrowUp'))
+    ) {
       fwd += 1;
     }
-    if (this.keysPressed.has('KeyS') || this.keysPressed.has('ArrowDown')) {
+    if (
+      this.keysPressed.has('KeyS') ||
+      (allowArrows && this.keysPressed.has('ArrowDown'))
+    ) {
       fwd -= 1;
     }
-    if (this.keysPressed.has('KeyD') || this.keysPressed.has('ArrowRight')) {
+    if (
+      this.keysPressed.has('KeyD') ||
+      (allowArrows && this.keysPressed.has('ArrowRight'))
+    ) {
       strafe += 1;
     }
-    if (this.keysPressed.has('KeyA') || this.keysPressed.has('ArrowLeft')) {
+    if (
+      this.keysPressed.has('KeyA') ||
+      (allowArrows && this.keysPressed.has('ArrowLeft'))
+    ) {
       strafe -= 1;
     }
 

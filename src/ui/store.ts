@@ -50,12 +50,16 @@ import {
 } from '../course/storage.ts';
 import type {
   BumperToolMode,
+  DesignerSelection,
   DesignerSnapshot,
   DesignerToolMode,
   HoleQualityReport,
 } from '../designer/editor-state.ts';
 import type { PiecePresetId } from '../designer/piece-palette.ts';
-import type { PolygonPresetId } from '../designer/shape-tools.ts';
+import type {
+  DesignerObjectFilter,
+  PolygonPresetId,
+} from '../designer/shape-tools.ts';
 import type { MatchPhase } from '../game/match-controller.ts';
 import type { ScorecardRow } from '../game/scorecard.ts';
 import type { MotionPermissionState } from '../input/motion-input.ts';
@@ -158,6 +162,9 @@ export interface DesignerUiState {
   savedCourses: SavedCourseSummary[];
   flyMode: boolean;
   hoveredLabel: string | null;
+  holeSelected: boolean;
+  objectsPanelOpen: boolean;
+  objectsFilter: DesignerObjectFilter;
 }
 
 export interface PendingSharedReplayPrompt {
@@ -286,6 +293,10 @@ export interface UiActionHandlers {
   designerRoundCorner(): void;
   designerTogglePolygonLineMode(): void;
   designerClearPolygonLines(): void;
+  designerToggleObjectsPanel(open?: boolean): void;
+  designerSetObjectsFilter(filter: DesignerObjectFilter): void;
+  designerHoverObjectItem(selection: DesignerSelection | null): void;
+  designerSelectObjectItem(selection: DesignerSelection): void;
   designerSetBumperKind(kind: BumperToolMode): void;
   designerSetObstacleKind(kind: ObstacleKind): void;
   designerSetPropKind(kind: PropKind): void;
@@ -612,6 +623,9 @@ export class AppStore {
         savedCourses,
         flyMode: false,
         hoveredLabel: null,
+        holeSelected: false,
+        objectsPanelOpen: false,
+        objectsFilter: 'all',
       },
       statusBanner: null,
       pendingInviteCode: null,

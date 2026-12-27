@@ -48,6 +48,7 @@ import {
 } from './designer/grouping.ts';
 import {
   describeHoleSelection,
+  listHoleSceneObjects,
   pickHoleObjectAt,
 } from './designer/shape-tools.ts';
 import {
@@ -322,6 +323,9 @@ async function boot(): Promise<void> {
         const snap = designerEngine.getSnapshot();
         return !snap.selection && snap.multiSelection.length === 0;
       },
+      suppressArrowPan: () =>
+        store.getState().mode === 'designer' &&
+        store.getState().designer.objectsPanelOpen,
       xrControllers,
     }
   );
@@ -749,6 +753,55 @@ async function boot(): Promise<void> {
           const delta = e.code === 'KeyQ' ? step : -step;
           if (designerEngine.rotateSelectedBy(delta)) {
             e.preventDefault();
+          }
+          return;
+        }
+        if (
+          (e.code === 'ArrowDown' || e.code === 'ArrowUp') &&
+          !store.getState().designer.flyMode &&
+          store.getState().designer.objectsPanelOpen &&
+          !e.ctrlKey &&
+          !e.metaKey &&
+          !e.altKey
+        ) {
+          const dState = store.getState().designer;
+          const holeNow = designerEngine.getActiveHole();
+          const items = listHoleSceneObjects(holeNow, dState.objectsFilter);
+          if (items.length > 0) {
+            e.preventDefault();
+            const curSel = designerEngine.getSnapshot().selection;
+            let curIdx = -1;
+            if (curSel) {
+              curIdx = items.findIndex((item) => {
+                if (item.selection.kind === 'hole_elevation') {
+                  return (
+                    curSel.kind === 'hole_elevation' &&
+                    curSel.subIndex === item.selection.subIndex
+                  );
+                }
+                if (item.selection.kind === 'tee') {
+                  return curSel.kind === 'tee';
+                }
+                return curSel.id === item.selection.id;
+              });
+            }
+            const stepDir = e.code === 'ArrowDown' ? 1 : -1;
+            const nextIdx =
+              curIdx < 0
+                ? stepDir > 0
+                  ? 0
+                  : items.length - 1
+                : (curIdx + stepDir + items.length) % items.length;
+            const targetItem = items[nextIdx];
+            designerListHoverActive = false;
+            setDesignerHoverState(null, null, null);
+            store.updateDesigner({ holeSelected: false });
+            designerEngine.setSelection(targetItem.selection, false);
+            requestAnimationFrame(() => {
+              document
+                .querySelector<HTMLElement>('.des-obj-row.selected')
+                ?.scrollIntoView({ block: 'nearest' });
+            });
           }
           return;
         }
@@ -2464,11 +2517,15 @@ async function boot(): Promise<void> {
       snap.pendingConstraintPointA
     );
     designerGizmos.syncAnimatedGizmos(activeHole.movingObstacles);
+    const clearHolePatch =
+      snap.selection !== null || snap.multiSelection.length > 0
+        ? { holeSelected: false }
+        : {};
     if (designerDragActive && !forceFullRefresh) {
-      store.updateDesigner({ snapshot: snap });
+      store.updateDesigner({ snapshot: snap, ...clearHolePatch });
     } else {
       const quality = designerEngine.runQualityCheck(activeHole);
-      store.updateDesigner({ snapshot: snap, quality });
+      store.updateDesigner({ snapshot: snap, quality, ...clearHolePatch });
       if (quality.issues.length === 0) {
         designerGizmos.setIssueHighlight(null);
       }
@@ -2504,7 +2561,12 @@ async function boot(): Promise<void> {
         snap.pendingConstraintPointA
       );
       designerGizmos.syncAnimatedGizmos(activeHole.movingObstacles);
-      store.updateDesigner({ snapshot: snap });
+      store.updateDesigner({
+        snapshot: snap,
+        ...(snap.selection !== null || snap.multiSelection.length > 0
+          ? { holeSelected: false }
+          : {}),
+      });
     }
   });
 
@@ -2786,6 +2848,7 @@ async function boot(): Promise<void> {
   };
 
   let lastHoverLabel: string | null = null;
+  let designerListHoverActive = false;
   const setDesignerHoverState = (
     hole: HoleDefinition | null,
     sel: DesignerSelection | null,
@@ -2981,6 +3044,9 @@ async function boot(): Promise<void> {
 
     // Blur any focused Inspector input/select when clicking the 3D canvas so hotkeys (Q/E, Del, Ctrl+Z, F) work immediately
     if (st.mode === 'designer') {
+      if (st.designer.holeSelected) {
+        store.updateDesigner({ holeSelected: false });
+      }
       const activeEl = document.activeElement;
       if (
         activeEl instanceof HTMLElement &&
@@ -3454,6 +3520,7 @@ async function boot(): Promise<void> {
       const st = store.getState();
       if (st.mode === 'designer' && !st.putting.active) {
         if (e.target === canvas) {
+          designerListHoverActive = false;
           lastDesignerPointerNdc = getCanvasNdc(e);
           updateDesignerPointModifierPreview(e.ctrlKey, e.altKey);
           updateDesignerPlacementSnapPreview();
@@ -3462,7 +3529,9 @@ async function boot(): Promise<void> {
           lastDesignerPointerNdc = null;
           updateDesignerPointModifierPreview(false, false);
           designerGizmos.setSnapPreview(null);
-          setDesignerHoverState(null, null, null);
+          if (!designerListHoverActive) {
+            setDesignerHoverState(null, null, null);
+          }
         }
         return;
       }
@@ -5958,6 +6027,49 @@ async function boot(): Promise<void> {
       designerEngine.clearSelectedPolygonConstraintLines();
     },
 
+    designerToggleObjectsPanel(open) {
+      const next =
+        open !== undefined ? open : !store.getState().designer.objectsPanelOpen;
+      if (!next && designerListHoverActive) {
+        designerListHoverActive = false;
+        setDesignerHoverState(null, null, null);
+      }
+      store.updateDesigner({ objectsPanelOpen: next });
+    },
+
+    designerSetObjectsFilter(filter) {
+      if (designerListHoverActive) {
+        designerListHoverActive = false;
+        setDesignerHoverState(null, null, null);
+      }
+      store.updateDesigner({ objectsFilter: filter });
+    },
+
+    designerHoverObjectItem(selection) {
+      if (!selection || store.getState().mode !== 'designer') {
+        designerListHoverActive = false;
+        setDesignerHoverState(null, null, null);
+        return;
+      }
+      designerListHoverActive = true;
+      const hole = designerEngine.getActiveHole();
+      setDesignerHoverState(
+        hole,
+        selection,
+        `${describeHoleSelection(hole, selection)} — Click to select`
+      );
+    },
+
+    designerSelectObjectItem(selection) {
+      designerListHoverActive = false;
+      setDesignerHoverState(null, null, null);
+      if (designerEngine.getSnapshot().tool !== 'select') {
+        designerEngine.setTool('select');
+      }
+      store.updateDesigner({ holeSelected: false });
+      designerEngine.setSelection(selection, false);
+    },
+
     designerSetBumperKind(kind) {
       designerEngine.setPlaytesting(false);
       store.updatePutting({ active: false, placingBall: false });
@@ -6147,6 +6259,8 @@ async function boot(): Promise<void> {
       syncPuttingDrivers(false);
       cameraRig.setDesignerOrbitMode(true);
       designerEngine.setActiveHoleIndex(holeIndex);
+      designerEngine.setSelection(null);
+      store.updateDesigner({ holeSelected: true });
       if (stateSync) {
         publishDesignerDraftSoon(true);
       }
@@ -6154,18 +6268,22 @@ async function boot(): Promise<void> {
 
     designerAddHole() {
       designerEngine.addHole();
+      store.updateDesigner({ holeSelected: true });
     },
 
     designerDuplicateHole() {
       designerEngine.duplicateActiveHole();
+      store.updateDesigner({ holeSelected: true });
     },
 
     designerDeleteHole() {
       designerEngine.deleteActiveHole();
+      store.updateDesigner({ holeSelected: true });
     },
 
     designerMoveHole(delta) {
       designerEngine.moveActiveHole(delta);
+      store.updateDesigner({ holeSelected: true });
     },
 
     designerUpdateCourseMeta(partial) {

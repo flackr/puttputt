@@ -47,8 +47,11 @@ import {
 import {
   describeHoleSelection,
   findNearestShapeVertexSnapTarget,
+  listHoleSceneObjects,
   pickHoleObjectAt,
 } from '../../src/designer/shape-tools.ts';
+import { AppStore } from '../../src/ui/store.ts';
+import { renderDesignerStudioHtml } from '../../src/ui/designer-ui.ts';
 
 function createMemoryStorage(): StorageLike {
   const map = new Map<string, string>();
@@ -3364,5 +3367,79 @@ describe('Hybrid 3D Course Designer engine, snapping, craft checks & storage', (
     expect(maxWireX).toBeCloseTo(1.52, 1);
 
     gizmos.dispose();
+  });
+
+  it('lists and filters all scene objects, toggles Hole Settings only when Hole is selected, and uses full Length/Width labels', () => {
+    const engine = new CourseDesignerEngine(undefined, createMemoryStorage());
+    const hole = engine.getActiveHole();
+
+    // Add a second straight track (duplicate label), a custom shape, a built-in animated windmill,
+    // a keyframe-animated solid, and a prop
+    const pieceId = engine.placeModularPieceAt([0, 0, -4], 0, true);
+    const polyId = engine.placePolygonAt([4, 0, 0], true);
+    engine.setObstacleKind('rotating_windmill');
+    const windId = engine.placeObstacleAt([2, 0, -2], 0, true);
+    const solidId = engine.placeSolidAt([-3, 0, 0], 0, true);
+    engine.setSelection({ kind: 'solid', id: solidId });
+    engine.addMotionPathToSelected();
+    engine.setPropKind('palm_tree');
+    const propId = engine.placePropAt([-4, 0, -3], 0, true);
+
+    const all = listHoleSceneObjects(hole, 'all');
+    expect(all.some((e) => e.selection.kind === 'tee')).toBe(true);
+    expect(all.some((e) => e.selection.kind === 'cup')).toBe(true);
+    expect(all.some((e) => e.selection.id === polyId)).toBe(true);
+    expect(all.some((e) => e.selection.id === windId)).toBe(true);
+    expect(all.some((e) => e.selection.id === solidId)).toBe(true);
+    expect(all.some((e) => e.selection.id === propId)).toBe(true);
+
+    // Duplicate track segments are numbered #1, #2
+    const tracks = listHoleSceneObjects(hole, 'tracks');
+    expect(tracks.length).toBeGreaterThanOrEqual(2);
+    expect(tracks.some((t) => t.label.endsWith('#1'))).toBe(true);
+    expect(tracks.some((t) => t.label.endsWith('#2'))).toBe(true);
+
+    // Shapes filter returns only polygons
+    const shapes = listHoleSceneObjects(hole, 'shapes');
+    expect(shapes.length).toBeGreaterThanOrEqual(1);
+    expect(shapes.every((s) => s.selection.kind === 'polygon')).toBe(true);
+
+    // Animated filter catches BOTH built-in animated obstacles (windmill) AND keyframe-animated solids!
+    const animated = listHoleSceneObjects(hole, 'animated');
+    expect(animated.some((a) => a.selection.id === windId)).toBe(true);
+    expect(animated.some((a) => a.selection.id === solidId)).toBe(true);
+    expect(animated.every((a) => a.animated)).toBe(true);
+    expect(animated.some((a) => a.selection.id === propId)).toBe(false);
+
+    // Verify Hole Settings visibility & full Length/Width labels in Designer Inspector HTML
+    const store = new AppStore({ platform: 'desktop', mode: 'designer' }, createMemoryStorage());
+    engine.setSelection(null);
+    store.updateDesigner({
+      snapshot: engine.getSnapshot(),
+      holeSelected: false,
+      objectsPanelOpen: true,
+    });
+    const htmlIdle = renderDesignerStudioHtml(store.getState(), '', '');
+    expect(htmlIdle).not.toContain('id="des-hole-par"');
+    expect(htmlIdle).toContain('des-objects-list');
+
+    // Selecting the hole shows Hole Settings
+    store.updateDesigner({ holeSelected: true });
+    const htmlHole = renderDesignerStudioHtml(store.getState(), '', '');
+    expect(htmlHole).toContain('id="des-hole-par"');
+    expect(htmlHole).toContain('Hole 1 Settings');
+
+    // Selecting a track piece hides Hole Settings and uses full "Length" & "Width" labels (not "Len"/"Wid")
+    engine.setSelection({ kind: 'piece', id: pieceId });
+    store.updateDesigner({
+      snapshot: engine.getSnapshot(),
+      holeSelected: false,
+    });
+    const htmlPiece = renderDesignerStudioHtml(store.getState(), '', '');
+    expect(htmlPiece).not.toContain('id="des-hole-par"');
+    expect(htmlPiece).toContain('<span>Length</span>');
+    expect(htmlPiece).toContain('<span>Width</span>');
+    expect(htmlPiece).not.toContain('<span>Len</span>');
+    expect(htmlPiece).not.toContain('<span>Wid</span>');
   });
 });

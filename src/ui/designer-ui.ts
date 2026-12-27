@@ -46,7 +46,11 @@ import {
   CORE_PIECE_PRESETS,
   type PiecePresetId,
 } from '../designer/piece-palette.ts';
-import type { PolygonPresetId } from '../designer/shape-tools.ts';
+import {
+  listHoleSceneObjects,
+  type DesignerObjectFilter,
+  type PolygonPresetId,
+} from '../designer/shape-tools.ts';
 import type { AppStore, AppUiState } from './store.ts';
 
 function esc(text: unknown): string {
@@ -122,6 +126,94 @@ const SPLINE_PROFILES: Array<{ id: SplineProfileKind; label: string }> = [
   { id: 'walkway', label: '🪜 Walkway' },
   { id: 'river', label: '🌊 River' },
 ];
+
+const OBJECT_FILTER_CHIPS: Array<{ id: DesignerObjectFilter; label: string }> = [
+  { id: 'all', label: 'All' },
+  { id: 'tracks', label: 'Tracks' },
+  { id: 'shapes', label: 'Shapes' },
+  { id: 'animated', label: '🎬 Anim' },
+  { id: 'obstacles', label: 'Obstacles' },
+  { id: 'solids', label: 'Solids' },
+  { id: 'props', label: 'Props' },
+  { id: 'groups', label: 'Groups' },
+  { id: 'other', label: 'Other' },
+];
+
+function isObjectEntrySelected(
+  entrySel: DesignerSelection,
+  activeSel: DesignerSelection | null,
+  multiSel: readonly DesignerSelection[]
+): boolean {
+  const matches = (s: DesignerSelection | null): boolean => {
+    if (!s) return false;
+    if (entrySel.kind === 'hole_elevation') {
+      return s.kind === 'hole_elevation' && s.subIndex === entrySel.subIndex;
+    }
+    if (entrySel.kind === 'tee') return s.kind === 'tee';
+    if (s.id === entrySel.id) return true;
+    return false;
+  };
+  if (matches(activeSel)) return true;
+  return multiSel.some((m) => matches(m));
+}
+
+function renderObjectsListPanel(
+  hole: HoleDefinition | undefined,
+  snap: DesignerSnapshot,
+  filter: DesignerObjectFilter
+): string {
+  if (!hole) return '';
+  const allEntries = listHoleSceneObjects(hole, 'all');
+  const entries =
+    filter === 'all' ? allEntries : listHoleSceneObjects(hole, filter);
+
+  const countFor = (f: DesignerObjectFilter): number => {
+    if (f === 'all') return allEntries.length;
+    if (f === 'animated') return allEntries.filter((e) => e.animated).length;
+    return allEntries.filter((e) => e.category === f).length;
+  };
+
+  const filterChips = OBJECT_FILTER_CHIPS.map((chip) => {
+    const cnt = countFor(chip.id);
+    if (chip.id !== 'all' && chip.id !== 'animated' && chip.id !== filter && cnt === 0) {
+      return '';
+    }
+    return `<button class="des-obj-filter-chip ${filter === chip.id ? 'active' : ''}" data-des-obj-filter="${chip.id}">${esc(chip.label)} <span class="des-obj-count">${cnt}</span></button>`;
+  }).join('');
+
+  const rowsHtml =
+    entries.length === 0
+      ? `<div class="muted small des-obj-empty">No matching objects in this hole.</div>`
+      : entries
+          .map((entry) => {
+            const selected = isObjectEntrySelected(
+              entry.selection,
+              snap.selection,
+              snap.multiSelection
+            );
+            return `<button
+              class="des-obj-row ${selected ? 'selected' : ''}"
+              data-key="obj-${esc(entry.key)}"
+              data-des-obj-kind="${esc(entry.selection.kind)}"
+              data-des-obj-id="${esc(entry.selection.id)}"
+              ${entry.selection.subIndex !== undefined ? `data-des-obj-sub="${entry.selection.subIndex}"` : ''}
+            >
+              <span class="des-obj-icon">${entry.icon}</span>
+              <span class="des-obj-label">${esc(entry.label)}</span>
+              ${entry.animated ? '<span class="des-obj-badge" title="Animated">🎬</span>' : ''}
+              ${entry.sublabel ? `<span class="des-obj-sub">${esc(entry.sublabel)}</span>` : ''}
+            </button>`;
+          })
+          .join('');
+
+  return `
+    <div class="des-objects-panel" data-key="des-objects-panel">
+      <div class="des-obj-filters">${filterChips}</div>
+      <div class="des-objects-list" role="listbox" aria-label="Scene Objects">${rowsHtml}</div>
+      <div class="muted small des-obj-hint">Hover to highlight • Click or ↑/↓ to select</div>
+    </div>
+  `;
+}
 
 export function renderDesignerLibraryTab(state: AppUiState): string {
   const collab = state.activeRoom?.designer;
@@ -720,7 +812,7 @@ function renderSelectionInspector(state: AppUiState): string {
   }
 
   if (!snap.selection) {
-    return `${editGroupBanner}<p class="muted small">Select any 3D handle to edit. Shift+Click multiple objects to group (<strong>Ctrl+G</strong>), or <strong>Ctrl+C / Ctrl+V</strong> to copy &amp; paste across courses.</p>${
+    return `${editGroupBanner}<p class="muted small">Select any object in the scene (or from <strong>Objects</strong> on the left), or click <strong>H${snap.activeHoleIndex + 1}</strong> above for Hole Settings. Shift+Click to multi-select (<strong>Ctrl+G</strong> to group).</p>${
       snap.clipboardKind
         ? `<div class="des-hole-ops" style="margin-top:6px;"><button class="chip-btn" data-action="des-paste">📥 Paste ${snap.clipboardKind === 'hole' ? 'Hole' : 'Objects'}</button></div>`
         : ''
@@ -815,8 +907,8 @@ function renderSelectionInspectorCard(
             ${numField('Y', 'y', p.position[1])}
             ${numField('Z', 'z', p.position[2])}
             ${numField('Yaw°', 'yawDeg', p.yawDeg, 15)}
-            ${numField('Wid', 'width', w, 0.1)}
-            ${numField('Len', 'length', l, 0.1)}
+            ${numField('Width', 'width', w, 0.1)}
+            ${numField('Length', 'length', l, 0.1)}
           </div>
           <label class="des-inline-field">
             <span>Deck</span>
@@ -883,8 +975,8 @@ function renderSelectionInspectorCard(
     const extraNums = isPad
       ? numField('Rad', 'radius', p.radius ?? 2.2, 0.1)
       : [
-          numField('Len', 'length', effLen, 0.2),
-          numField('Wid', 'width', p.width ?? 2.0, 0.1),
+          numField('Length', 'length', effLen, 0.2),
+          numField('Width', 'width', p.width ?? 2.0, 0.1),
           numField('Arc°', 'angleDeg', rawAngle, 15),
           numField('Entry°', 'entryAngleDeg', rawEntryAngle, 15),
           numField('Exit°', 'exitAngleDeg', rawExitAngle, 15),
@@ -1030,7 +1122,7 @@ function renderSelectionInspectorCard(
             ${numField('X', 'x', pt.position[0])}
             ${numField('Y', 'y', pt.position[1])}
             ${numField('Z', 'z', pt.position[2])}
-            ${numField('Wid', 'width', pt.width, 0.1)}
+            ${numField('Width', 'width', pt.width, 0.1)}
             ${numField('Bank°', 'bankDeg', pt.bankDeg ?? 0, isPipe ? 5 : 2)}
             ${isPipe ? numField('Fill°', 'fillAngleDeg', ptFillDeg, 15) : ''}
           </div>
@@ -2023,20 +2115,32 @@ export function renderDesignerStudioHtml(
     )
     .join('');
 
+  const allObjCount = hole ? listHoleSceneObjects(hole, 'all').length : 0;
+  const showHoleSettings =
+    state.designer.holeSelected &&
+    !snap.selection &&
+    snap.multiSelection.length === 0;
+
   return `
     ${topBar}
     ${bannerHtml}
     <div class="des-workspace-row" data-key="des-workspace-row">
     <aside class="des-left-rail" data-key="des-left-rail" aria-label="Course Designer Tools">
-      <div class="des-tool-grid">${toolButtons}</div>
-      ${renderSubPalette(state)}
+      <div class="des-rail-tabs">
+        <button class="des-rail-tab ${!state.designer.objectsPanelOpen ? 'active' : ''}" data-action="des-rail-tools">🛠 Tools</button>
+        <button class="des-rail-tab ${state.designer.objectsPanelOpen ? 'active' : ''}" data-action="des-rail-objects">📋 Objects (${allObjCount})</button>
+      </div>
+      ${
+        state.designer.objectsPanelOpen
+          ? renderObjectsListPanel(hole, snap, state.designer.objectsFilter)
+          : `<div class="des-tool-grid">${toolButtons}</div>${renderSubPalette(state)}`
+      }
     </aside>
 
     <aside class="des-right-inspector" data-key="des-right-inspector" aria-label="Inspector">
-      <div class="des-sub-title">Inspector</div>
-      ${renderSelectionInspector(state)}
-
-      <div class="divider"></div>
+      ${
+        showHoleSettings
+          ? `
       <div class="des-sub-title">Hole ${snap.activeHoleIndex + 1} Settings</div>
       <div class="stack-xs">
         <input id="des-hole-name" class="text-input compact" value="${esc(hole?.name ?? '')}" maxlength="32" placeholder="Hole name" />
@@ -2100,6 +2204,12 @@ export function renderDesignerStudioHtml(
           <button class="chip-btn" data-action="des-del-hole" ${course.holes.length <= 1 ? 'disabled' : ''}>✕ Hole</button>
         </div>
       </div>
+          `
+          : `
+      <div class="des-sub-title">Inspector</div>
+      ${renderSelectionInspector(state)}
+          `
+      }
 
       <div class="divider"></div>
       ${qualityBadge}
@@ -2210,6 +2320,12 @@ export function attachDesignerEvents(
           return;
         case 'des-clear-poly-lines':
           handlers.designerClearPolygonLines?.();
+          return;
+        case 'des-rail-tools':
+          handlers.designerToggleObjectsPanel?.(false);
+          return;
+        case 'des-rail-objects':
+          handlers.designerToggleObjectsPanel?.(true);
           return;
         case 'des-pick-anchor':
           handlers.designerStartPickAnchor?.();
@@ -2347,6 +2463,28 @@ export function attachDesignerEvents(
     const toolBtn = target.closest<HTMLElement>('[data-des-tool]');
     if (toolBtn?.dataset.desTool) {
       handlers.designerSetTool?.(toolBtn.dataset.desTool as DesignerToolMode);
+      return;
+    }
+
+    const objFilterBtn = target.closest<HTMLElement>('[data-des-obj-filter]');
+    if (objFilterBtn?.dataset.desObjFilter) {
+      handlers.designerSetObjectsFilter?.(
+        objFilterBtn.dataset.desObjFilter as DesignerObjectFilter
+      );
+      return;
+    }
+
+    const objRowBtn = target.closest<HTMLElement>('[data-des-obj-kind]');
+    if (objRowBtn?.dataset.desObjKind && objRowBtn.dataset.desObjId) {
+      const sub =
+        objRowBtn.dataset.desObjSub !== undefined
+          ? Number(objRowBtn.dataset.desObjSub)
+          : undefined;
+      handlers.designerSelectObjectItem?.({
+        kind: objRowBtn.dataset.desObjKind as DesignerSelection['kind'],
+        id: objRowBtn.dataset.desObjId,
+        ...(sub !== undefined && Number.isFinite(sub) ? { subIndex: sub } : {}),
+      });
       return;
     }
 
@@ -2667,11 +2805,52 @@ export function attachDesignerEvents(
     }
   };
 
+  const parseObjectRowSelection = (
+    el: HTMLElement | null
+  ): DesignerSelection | null => {
+    const row = el?.closest<HTMLElement>('[data-des-obj-kind]');
+    if (!row?.dataset.desObjKind || !row.dataset.desObjId) return null;
+    const sub =
+      row.dataset.desObjSub !== undefined
+        ? Number(row.dataset.desObjSub)
+        : undefined;
+    return {
+      kind: row.dataset.desObjKind as DesignerSelection['kind'],
+      id: row.dataset.desObjId,
+      ...(sub !== undefined && Number.isFinite(sub) ? { subIndex: sub } : {}),
+    };
+  };
+
+  let lastHoveredObjKey = '';
+  const onMouseOver = (e: MouseEvent): void => {
+    const sel = parseObjectRowSelection(e.target as HTMLElement | null);
+    if (!sel) return;
+    const key = `${sel.kind}:${sel.id}:${sel.subIndex ?? ''}`;
+    if (key === lastHoveredObjKey) return;
+    lastHoveredObjKey = key;
+    store.getHandlers().designerHoverObjectItem?.(sel);
+  };
+
+  const onMouseOut = (e: MouseEvent): void => {
+    if (!lastHoveredObjKey) return;
+    const nextSel = parseObjectRowSelection(
+      e.relatedTarget as HTMLElement | null
+    );
+    if (!nextSel) {
+      lastHoveredObjKey = '';
+      store.getHandlers().designerHoverObjectItem?.(null);
+    }
+  };
+
   root.addEventListener('click', onClick);
   root.addEventListener('change', onChange);
+  root.addEventListener('mouseover', onMouseOver);
+  root.addEventListener('mouseout', onMouseOut);
 
   return () => {
     root.removeEventListener('click', onClick);
     root.removeEventListener('change', onChange);
+    root.removeEventListener('mouseover', onMouseOver);
+    root.removeEventListener('mouseout', onMouseOut);
   };
 }

@@ -446,8 +446,8 @@ export function getTutorialStepView(
           totalSteps,
           badge: `Step ${stepNumber} of ${totalSteps}`,
           title: 'Aim Your Putt',
-          body: 'Drag anywhere outside the swipe pad to rotate your aim around the ball, or tap Aim below to align directly toward a cup.',
-          actionHint: 'Drag outside the pad to aim or tap Aim',
+          body: 'Drag anywhere outside the swipe pad to rotate your aim around the ball.',
+          actionHint: 'Drag outside the pad to aim',
           kind: 'try',
           placement: 'top-clear-bottom',
         };
@@ -458,8 +458,8 @@ export function getTutorialStepView(
         totalSteps,
         badge: `Step ${stepNumber} of ${totalSteps}`,
         title: 'Aim Your Shot',
-        body: 'Click & drag anywhere (or press A / D) to rotate your aim around the ball. Click without moving to stay locked until a second click, or press R to line up with a cup.',
-        actionHint: 'Click & drag anywhere, press A / D, or click Aim Cup (R)',
+        body: 'Click & drag anywhere (or press A / D) to rotate your aim around the ball. Click without moving to stay locked until a second click.',
+        actionHint: 'Click & drag anywhere or press A / D to aim',
         kind: 'try',
         placement: 'top-clear-bottom',
       };
@@ -836,7 +836,7 @@ export function getControlsGuideModel(state: AppUiState): ControlsGuideModel {
           : [
               { keys: 'PUTT Button', label: 'Click / Drag Swing' },
               { keys: 'Click / Drag Scene', label: 'Rotate / Tilt' },
-              { keys: 'A / D · R', label: 'Turn / Aim Cup' },
+              { keys: 'A / D', label: 'Turn Aim' },
               { keys: '✎ Edit', label: 'Exit Playtest' },
             ],
       };
@@ -997,7 +997,6 @@ export function getControlsGuideModel(state: AppUiState): ControlsGuideModel {
       items: [
         { keys: 'Swipe Pad', label: 'Swing Putt' },
         { keys: 'Drag Screen', label: 'Aim / Orbit' },
-        { keys: 'Aim', label: 'Align to Cup' },
         { keys: '☰', label: 'Views & Menu' },
       ],
     };
@@ -1007,7 +1006,7 @@ export function getControlsGuideModel(state: AppUiState): ControlsGuideModel {
   const classicItems: ControlsGuideItem[] = [
     { keys: 'PUTT Button', label: 'Click / Drag Swing' },
     { keys: 'Click / Drag Scene', label: 'Rotate / Tilt' },
-    { keys: 'A / D · R', label: 'Turn / Aim Cup' },
+    { keys: 'A / D', label: 'Turn Aim' },
     { keys: 'H', label: 'Hole Overview' },
     { keys: 'W', label: 'Walk Mode' },
   ];

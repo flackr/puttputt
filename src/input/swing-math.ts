@@ -115,3 +115,20 @@ export function computeAimYawToward(from: Vec3Tuple, to: Vec3Tuple): number {
   if (Math.hypot(dx, dz) < 1e-6) return 0;
   return Math.atan2(-dx, -dz);
 }
+
+export const COARSE_CUP_AIM_STEP_RAD = Math.PI / 6; // 30 degrees
+
+/**
+ * Computes yaw angle toward `to` rounded to the nearest `stepRad` (default 30°),
+ * so VR and Walk Mode reset-to-ball faces generally toward the hole without
+ * auto-aligning a dead-center putt line.
+ */
+export function computeCoarseAimYawToward(
+  from: Vec3Tuple,
+  to: Vec3Tuple,
+  stepRad = COARSE_CUP_AIM_STEP_RAD
+): number {
+  const raw = computeAimYawToward(from, to);
+  if (stepRad <= 1e-6) return raw;
+  return Math.round(raw / stepRad) * stepRad;
+}

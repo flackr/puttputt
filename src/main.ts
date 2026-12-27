@@ -94,7 +94,7 @@ import {
   type MagicWindowPose,
 } from './input/motion-input.ts';
 import { MouseSwingInput } from './input/mouse-input.ts';
-import { computeAimYawToward } from './input/swing-math.ts';
+import { computeCoarseAimYawToward } from './input/swing-math.ts';
 import { TouchSwingInput } from './input/touch-input.ts';
 import { XrControllerTracker } from './input/xr-controllers.ts';
 import { XrPutterInput } from './input/xr-input.ts';
@@ -496,13 +496,28 @@ async function boot(): Promise<void> {
   initialWalkable.setDynamicTriangles(activeHole.movingObstacles.dynamicTriangles);
   cameraRig.setWalkableCollider(initialWalkable);
 
-  let aimYawRad = computeAimYawToward(
-    localBall.position,
-    activeHole.cups[0].position
-  );
+  const getTeeAimYawRad = (): number =>
+    ((activeHole.tee.yawDeg ?? 0) * Math.PI) / 180;
 
-  const alignAimToNearestCup = (): void => {
-    if (activeHole.cups.length === 0) return;
+  let aimYawRad = getTeeAimYawRad();
+
+  const alignAimToTee = (): void => {
+    aimYawRad = getTeeAimYawRad();
+  };
+
+  /**
+   * Returns the aim direction for VR / Walk Mode reset-to-ball:
+   * - Initial tee shot: exact direction of the tee piece.
+   * - After the initial shot: direction toward the nearest cup rounded to 30°
+   *   so the hole is clearly in view without auto-lining up a dead-center putt.
+   */
+  const getResetToBallAimYawRad = (): number => {
+    const dxTee = localBall.position[0] - activeHole.tee.position[0];
+    const dzTee = localBall.position[2] - activeHole.tee.position[2];
+    if (localBall.strokes === 0 && dxTee * dxTee + dzTee * dzTee < 0.15 * 0.15) {
+      return getTeeAimYawRad();
+    }
+    if (activeHole.cups.length === 0) return getTeeAimYawRad();
     let bestCup = activeHole.cups[0];
     let bestDist = Infinity;
     for (const cup of activeHole.cups) {
@@ -515,7 +530,7 @@ async function boot(): Promise<void> {
         bestCup = cup;
       }
     }
-    aimYawRad = computeAimYawToward(localBall.position, bestCup.position);
+    return computeCoarseAimYawToward(localBall.position, bestCup.position);
   };
 
   // Stationary viewer anchor used when Appearance -> "Follow ball after putting" is off
@@ -537,7 +552,6 @@ async function boot(): Promise<void> {
   };
   const walkPosScratch: Vec3Tuple = [0, 0, 0];
   const walkSpawnScratch: Vec3Tuple = [0, 0, 0];
-  const lastWalkAlignedBallPos: Vec3Tuple = [Number.NaN, Number.NaN, Number.NaN];
 
   const isWalkModeActive = (): boolean => {
     const st = store.getState();
@@ -572,19 +586,7 @@ async function boot(): Promise<void> {
 
   const enterWalkPuttingStance = (): void => {
     const st = store.getState();
-    const dx = localBall.position[0] - lastWalkAlignedBallPos[0];
-    const dy = localBall.position[1] - lastWalkAlignedBallPos[1];
-    const dz = localBall.position[2] - lastWalkAlignedBallPos[2];
-    if (
-      !Number.isFinite(lastWalkAlignedBallPos[0]) ||
-      dx * dx + dy * dy + dz * dz > 0.02 * 0.02
-    ) {
-      alignAimToNearestCup();
-      lastWalkAlignedBallPos[0] = localBall.position[0];
-      lastWalkAlignedBallPos[1] = localBall.position[1];
-      lastWalkAlignedBallPos[2] = localBall.position[2];
-    }
-    snapShotViewerToBall(false);
+    snapShotViewerToBall();
     cameraRig.enterWalkPutting(
       localBall.position,
       aimYawRad,
@@ -597,7 +599,7 @@ async function boot(): Promise<void> {
     store.updatePutting({ walkPutting: true, armed: false });
   };
 
-  const snapShotViewerToBall = (alignCup = false): void => {
+  const snapShotViewerToBall = (): void => {
     shotViewerPos[0] = localBall.position[0];
     shotViewerPos[1] = localBall.position[1];
     shotViewerPos[2] = localBall.position[2];
@@ -605,12 +607,9 @@ async function boot(): Promise<void> {
     if (store.getState().putting.magicAwayFromBall) {
       store.updatePutting({ magicAwayFromBall: false });
     }
-    if (alignCup) {
-      alignAimToNearestCup();
-    }
   };
 
-  // Putting & match keyboard shortcuts (A/D aim, R align cup, T reset tee, P place, Hold Tab scores, V overview)
+  // Putting & match keyboard shortcuts (A/D aim, T reset tee, B place, Hold Tab scores, H overview)
   const puttKeys = new Set<string>();
   let tabOpenedScorecard = false;
   window.addEventListener('keydown', (e) => {
@@ -933,9 +932,7 @@ async function boot(): Promise<void> {
 
     if (!stNow.putting.active) return;
 
-    if (e.code === 'KeyR') {
-      alignAimToNearestCup();
-    } else if (
+    if (
       e.code === 'KeyT' &&
       (stNow.match.phase === 'clubhouse' || stNow.mode === 'designer')
     ) {
@@ -1013,8 +1010,7 @@ async function boot(): Promise<void> {
     sfx.playYourTurn();
     xrPutter.triggerTurnHaptic();
     vrWristMenu.showTurnNotification(3.2);
-    alignAimToNearestCup();
-    snapShotViewerToBall(false);
+    snapShotViewerToBall();
     cameraRig.resetSpectateOrbit();
     if (!sceneRenderer.isInXr()) {
       if (isWalkModeActive()) {
@@ -1510,8 +1506,7 @@ async function boot(): Promise<void> {
       });
     }
     if (shouldAlignAim && !localBall.sunk) {
-      alignAimToNearestCup();
-      snapShotViewerToBall(false);
+      snapShotViewerToBall();
     }
   };
 
@@ -2065,8 +2060,7 @@ async function boot(): Promise<void> {
           store.getState().match.mode !== 'turn_based' ||
           store.getState().match.isLocalTurn
         ) {
-          alignAimToNearestCup();
-          snapShotViewerToBall(false);
+          snapShotViewerToBall();
         }
         store.updatePutting({
           strokes: localBall.strokes,
@@ -2118,18 +2112,6 @@ async function boot(): Promise<void> {
           commitOrDeferLocalBall(false, false);
         }
       } else if (ev.type === 'rest') {
-        // In Turn-Based mode, don't jerk aim/camera back onto our ball if the turn is handing off.
-        // In Magic Window stay-put mode, wait until the player taps "Go to Ball" so we don't
-        // abruptly rotate their view while they are watching their ball finish rolling.
-        const stRest = store.getState();
-        const inMagicStayPut =
-          !sceneRenderer.isInXr() &&
-          stRest.platform === 'mobile' &&
-          stRest.settings.mobileSwingMode === 'motion' &&
-          !stRest.settings.followBall;
-        if (stRest.match.mode !== 'turn_based' && !inMagicStayPut) {
-          alignAimToNearestCup();
-        }
         store.updatePutting({
           ballAtRest: true,
           canResetBall: physics.canResetBallToLastSafe(LOCAL_BALL_ID),
@@ -2311,11 +2293,10 @@ async function boot(): Promise<void> {
     }
     ballVisual.clearTrail();
     resetCameraOcclusion();
-    alignAimToNearestCup();
-    snapShotViewerToBall(false);
+    alignAimToTee();
+    snapShotViewerToBall();
     spectateAnchorInitialized = false;
     spectateAnchorClientId = null;
-    lastWalkAlignedBallPos[0] = Number.NaN;
     cameraRig.exitWalkPutting();
     if (!options.preserveCamera) {
       cameraRig.snapToHoleTee(activeHole.tee.position, aimYawRad);
@@ -2327,9 +2308,6 @@ async function boot(): Promise<void> {
         );
         xrPutter.resetTracking();
       } else if (isWalkModeActive()) {
-        lastWalkAlignedBallPos[0] = localBall.position[0];
-        lastWalkAlignedBallPos[1] = localBall.position[1];
-        lastWalkAlignedBallPos[2] = localBall.position[2];
         cameraRig.snapFreeWalkToBall(
           localBall.position,
           aimYawRad,
@@ -2687,12 +2665,9 @@ async function boot(): Promise<void> {
       snapVrRigToSpectateTarget(preferredId);
       return;
     }
-    alignAimToNearestCup();
-    cameraRig.snapXrRigToBall(
-      localBall.position,
-      aimYawRad,
-      handednessOverride ?? st.settings.handedness
-    );
+    const effHandedness = handednessOverride ?? st.settings.handedness;
+    aimYawRad = getResetToBallAimYawRad();
+    cameraRig.snapXrRigToBall(localBall.position, aimYawRad, effHandedness);
     xrPutter.resetTracking();
   };
 
@@ -2727,10 +2702,7 @@ async function boot(): Promise<void> {
       );
       return;
     }
-    alignAimToNearestCup();
-    lastWalkAlignedBallPos[0] = localBall.position[0];
-    lastWalkAlignedBallPos[1] = localBall.position[1];
-    lastWalkAlignedBallPos[2] = localBall.position[2];
+    aimYawRad = getResetToBallAimYawRad();
     cameraRig.snapFreeWalkToBall(
       localBall.position,
       aimYawRad,
@@ -2810,8 +2782,7 @@ async function boot(): Promise<void> {
     physics.resetBall(LOCAL_BALL_ID, [pt[0], pt[1], pt[2]], false);
     ballVisual.clearTrail();
     resetCameraOcclusion();
-    alignAimToNearestCup();
-    snapShotViewerToBall(false);
+    snapShotViewerToBall();
     if (enterPlaytest && store.getState().mode === 'designer') {
       if (designerEngine.getSnapshot().tool === 'drop_ball') {
         designerEngine.setTool('select');
@@ -4610,8 +4581,7 @@ async function boot(): Promise<void> {
         }
         lastSyncedCommittedStrokeId = restoredBall.lastStrokeId;
         ballVisual.clearTrail();
-        alignAimToNearestCup();
-        snapShotViewerToBall(false);
+        snapShotViewerToBall();
         store.updatePutting({
           strokes: restoredStrokes,
           sunk: restoredSunk,
@@ -5830,16 +5800,15 @@ async function boot(): Promise<void> {
         walkPutting: false,
         walkNearBall: false,
       });
-      alignAimToNearestCup();
-      snapShotViewerToBall(false);
+      snapShotViewerToBall();
       syncPuttingDrivers(true);
     },
 
     resetBallToTee() {
       physics.resetBall(LOCAL_BALL_ID, activeHole.tee.position, true);
       ballVisual.clearTrail();
-      alignAimToNearestCup();
-      snapShotViewerToBall(false);
+      alignAimToTee();
+      snapShotViewerToBall();
       store.updatePutting({
         strokes: 0,
         ballAtRest: true,
@@ -5890,11 +5859,6 @@ async function boot(): Promise<void> {
       store.recordTutorialSignal('aim');
     },
 
-    alignAimToCup() {
-      alignAimToNearestCup();
-      store.recordTutorialSignal('aim');
-    },
-
     toggleAerialPreview() {
       cameraRig.toggleAerialPreview();
       store.recordTutorialSignal('overview');
@@ -5915,7 +5879,7 @@ async function boot(): Promise<void> {
     },
 
     magicGoToBall() {
-      snapShotViewerToBall(true);
+      snapShotViewerToBall();
     },
 
     beginTouchPadSwing(touch, padEl) {
@@ -6730,7 +6694,8 @@ async function boot(): Promise<void> {
         cameraRig.setDesignerOrbitMode(false);
         physics.resetBall(LOCAL_BALL_ID, activeHole.tee.position, true);
         ballVisual.clearTrail();
-        alignAimToNearestCup();
+        alignAimToTee();
+        snapShotViewerToBall();
         store.updatePutting({
           active: true,
           strokes: 0,
@@ -7022,7 +6987,7 @@ async function boot(): Promise<void> {
         handedness: next.handedness,
       });
       if (partial.mobileSwingMode === 'motion' || partial.followBall === true) {
-        snapShotViewerToBall(false);
+        snapShotViewerToBall();
       }
       if (store.getState().putting.active) {
         syncPuttingDrivers(true);

@@ -1085,7 +1085,6 @@ export class DomUiController {
               : ''
           }
           ${replayShotBtn}
-          <button class="chip-btn" data-action="align-cup">Aim Cup (R)</button>
         </div>
       </div>
     `;
@@ -1116,7 +1115,6 @@ export class DomUiController {
               : `<button class="chip-btn ${p.placingBall ? 'chip-accent' : ''}" data-action="place-ball">📍 Place</button>`
           }
           ${replayShotBtn}
-          <button class="chip-btn" data-action="align-cup">Aim</button>
           <button class="chip-btn" data-action="switch-mobile-swing">Magic Window</button>
         </div>
       </div>
@@ -2147,9 +2145,6 @@ export class DomUiController {
         return;
       case 'place-ball':
         handlers.togglePlaceBallMode?.();
-        return;
-      case 'align-cup':
-        handlers.alignAimToCup?.();
         return;
       case 'toggle-aerial':
         handlers.toggleAerialPreview?.();

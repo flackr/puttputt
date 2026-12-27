@@ -392,7 +392,6 @@ export interface UiActionHandlers {
   resetBallToLastSafe(): void;
   togglePlaceBallMode(): void;
   nudgeAimYaw(deltaRad: number): void;
-  alignAimToCup(): void;
   toggleAerialPreview(): void;
   requestMotionSensors(): Promise<void>;
   setMotionArmed(armed: boolean): void;

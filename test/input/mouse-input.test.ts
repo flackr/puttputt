@@ -4,6 +4,10 @@ import {
   type MouseSwingEventTarget,
   type MouseSwingHost,
 } from '../../src/input/mouse-input.ts';
+import {
+  COARSE_CUP_AIM_STEP_RAD,
+  computeCoarseAimYawToward,
+} from '../../src/input/swing-math.ts';
 import { createDefaultPutterState } from '../../src/physics/putter-impact.ts';
 
 type ListenerFn = (event: unknown) => void;
@@ -542,5 +546,38 @@ describe('MouseSwingInput pointer lock & click-or-drag putting', () => {
     expect(input.isAimingDrag()).toBe(false);
 
     input.dispose();
+  });
+
+  test('computeCoarseAimYawToward rounds cup direction to nearest 30 degrees', () => {
+    const step = COARSE_CUP_AIM_STEP_RAD; // 30° = π/6
+    // 10° left of -Z -> rounds to 0°
+    const ang10 = (10 * Math.PI) / 180;
+    expect(
+      computeCoarseAimYawToward([0, 0, 0], [-Math.sin(ang10), 0, -Math.cos(ang10)])
+    ).toBeCloseTo(0, 6);
+
+    // 20° left of -Z -> rounds to +30°
+    const ang20 = (20 * Math.PI) / 180;
+    expect(
+      computeCoarseAimYawToward([0, 0, 0], [-Math.sin(ang20), 0, -Math.cos(ang20)])
+    ).toBeCloseTo(step, 6);
+
+    // 43° right of -Z (-43°) -> rounds to -30°
+    const angNeg43 = (-43 * Math.PI) / 180;
+    expect(
+      computeCoarseAimYawToward(
+        [0, 0, 0],
+        [-Math.sin(angNeg43), 0, -Math.cos(angNeg43)]
+      )
+    ).toBeCloseTo(-step, 6);
+
+    // 47° right of -Z (-47°) -> rounds to -60°
+    const angNeg47 = (-47 * Math.PI) / 180;
+    expect(
+      computeCoarseAimYawToward(
+        [0, 0, 0],
+        [-Math.sin(angNeg47), 0, -Math.cos(angNeg47)]
+      )
+    ).toBeCloseTo(-2 * step, 6);
   });
 });

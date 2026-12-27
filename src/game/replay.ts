@@ -896,6 +896,7 @@ export interface ReplayHoleBinding {
   cups: readonly PhysicsCupTarget[];
   oobMinY: number;
   waterLevel?: number;
+  gravity?: number;
   teePosition: Vec3Tuple;
   obstacleSampler: MovingObstaclePhysics | null;
   onPhysicsEvent?: (ev: PhysicsEvent, shooterClientId: string) => void;
@@ -1216,6 +1217,7 @@ export class ReplayPlayer {
       cups: binding.cups,
       oobMinY: binding.oobMinY,
       waterLevel: binding.waterLevel,
+      gravity: binding.gravity,
       ballCollisions: this.ballCollisions,
       teeClearZonePosition:
         this.ballCollisions && this.mode === 'simultaneous'

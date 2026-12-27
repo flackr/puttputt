@@ -39,6 +39,7 @@ import { computeMotionCycleDuration } from '../physics/motion-path.ts';
 import type {
   BumperToolMode,
   DesignerSelection,
+  DesignerSnapshot,
   DesignerToolMode,
 } from '../designer/editor-state.ts';
 import {
@@ -725,7 +726,7 @@ function renderSelectionInspector(state: AppUiState): string {
   }
   const sel = snap.selection;
 
-  const mainCard = renderSelectionInspectorCard(hole, sel);
+  const mainCard = renderSelectionInspectorCard(hole, sel, snap);
   if (!mainCard) return editGroupBanner;
   const clipRow =
     sel.kind !== 'tee' &&
@@ -747,7 +748,8 @@ function renderSelectionInspector(state: AppUiState): string {
 
 function renderSelectionInspectorCard(
   hole: HoleDefinition,
-  sel: DesignerSelection
+  sel: DesignerSelection,
+  snap: DesignerSnapshot
 ): string {
 
   if (sel.kind === 'tee') {
@@ -1195,7 +1197,8 @@ function renderSelectionInspectorCard(
   if (
     sel.kind === 'polygon' ||
     sel.kind === 'polygon_vertex' ||
-    sel.kind === 'polygon_curve'
+    sel.kind === 'polygon_curve' ||
+    sel.kind === 'polygon_interior'
   ) {
     const poly = hole.polygons.find((item) => item.id === sel.id);
     if (!poly) return '';
@@ -1204,24 +1207,56 @@ function renderSelectionInspectorCard(
       sel.subIndex !== undefined
         ? poly.vertices[sel.subIndex]
         : null;
+    const ip =
+      sel.kind === 'polygon_interior' && sel.subIndex !== undefined
+        ? (poly.interiorPoints?.[sel.subIndex] ?? null)
+        : null;
     const isCurveHandle = sel.kind === 'polygon_curve' && Boolean(v);
     const hasCurve = Boolean(v?.curveControl);
     const edgeWallH = v ? resolvePolygonEdgeWallHeight(poly, v) : 0;
     const edgeSkirtH = v ? resolvePolygonEdgeSkirtHeight(poly, v) : 0;
+    const tiltXSlope = Math.tan(
+      (Math.max(-65, Math.min(65, poly.tiltXDeg ?? 0)) * Math.PI) / 180
+    );
+    const tiltZSlope = Math.tan(
+      (Math.max(-65, Math.min(65, poly.tiltZDeg ?? 0)) * Math.PI) / 180
+    );
+    const ipWorldY = ip
+      ? poly.position[1] + (ip.y ?? 0) + ip.x * tiltXSlope + ip.z * tiltZSlope
+      : poly.position[1];
     return `
       <div class="des-sel-card">
         <div class="des-sel-header">
           <strong>⬟ ${
-            isCurveHandle
-              ? `Curve Edge #${(sel.subIndex ?? 0) + 1}`
-              : v
-                ? `Vertex #${(sel.subIndex ?? 0) + 1}/${poly.vertices.length}`
-                : `Shape (${poly.surface})`
+            ip
+              ? `Interior Pt #${(sel.subIndex ?? 0) + 1}/${poly.interiorPoints?.length ?? 1}`
+              : isCurveHandle
+                ? `Curve Edge #${(sel.subIndex ?? 0) + 1}`
+                : v
+                  ? `Vertex #${(sel.subIndex ?? 0) + 1}/${poly.vertices.length}`
+                  : `Shape (${poly.surface})`
           }</strong>
           <button class="text-btn danger-text" data-action="des-delete-parent">Delete Shape</button>
         </div>
         ${
-          isCurveHandle && v
+          ip
+            ? `
+          <div class="des-num-grid">
+            ${numField('X', 'x', poly.position[0] + ip.x)}
+            ${numField('Y', 'y', ipWorldY)}
+            ${numField('Z', 'z', poly.position[2] + ip.z)}
+          </div>
+          <div class="des-check-grid">
+            ${checkField('Smooth Slope', 'smooth', Boolean(ip.smooth))}
+          </div>
+          <p class="muted small">
+            Drag the purple arrow (or Shift+Drag) up/down to sculpt a slope or dome. Alt+Click to remove.
+          </p>
+          <div class="des-hole-ops">
+            <button class="chip-btn danger-text" data-action="des-delete-sel">Del Pt</button>
+          </div>
+        `
+            : isCurveHandle && v
             ? `
           <div class="des-num-grid">
             ${numField('Curve X', 'cx', poly.position[0] + (v.curveControl?.[0] ?? v.x))}
@@ -1230,6 +1265,7 @@ function renderSelectionInspectorCard(
           <div class="des-check-grid">
             ${checkField('Edge Wall', 'bumperToNext', edgeWallH > 0.001)}
             ${checkField('Edge Skirt', 'skirtToNext', edgeSkirtH > 0.001)}
+            ${checkField('Smooth Slope', 'smooth', Boolean(v.smooth))}
           </div>
           <label class="des-inline-field">
             <span>Edge Border</span>
@@ -1260,6 +1296,7 @@ function renderSelectionInspectorCard(
           <div class="des-check-grid">
             ${checkField('Edge Wall', 'bumperToNext', edgeWallH > 0.001)}
             ${checkField('Edge Skirt', 'skirtToNext', edgeSkirtH > 0.001)}
+            ${checkField('Smooth Slope', 'smooth', Boolean(v.smooth))}
           </div>
           <label class="des-inline-field">
             <span>Edge Border</span>
@@ -1401,6 +1438,25 @@ function renderSelectionInspectorCard(
               : ''
           }
         </div>
+        <div class="des-hole-ops">
+          <button class="secondary-btn compact-btn ${snap.polygonLineMode ? 'active' : ''}" data-action="des-toggle-poly-line" title="Force a triangulation line between two vertices or interior points on this shape">
+            ${snap.polygonLineMode ? '📐 Drawing Line • Done' : '📐 Connect Line'}
+          </button>
+          ${
+            (poly.constraintLines?.length ?? 0) > 0
+              ? `<button class="chip-btn danger-text" data-action="des-clear-poly-lines" title="Remove all forced triangulation lines on this shape">Clear Lines (${poly.constraintLines!.length})</button>`
+              : ''
+          }
+        </div>
+        ${
+          snap.polygonLineMode
+            ? `<p class="muted small">${
+                snap.pendingConstraintPointA
+                  ? 'Click a second vertex or interior point on this shape to connect (or toggle off) the line. Esc to finish.'
+                  : 'Click two vertices or interior points on this shape to lock a triangulation ridge/fold line. Alt+Click any line to delete.'
+              }</p>`
+            : ''
+        }
       </div>
     `;
   }
@@ -1986,6 +2042,10 @@ export function renderDesignerStudioHtml(
             <span>Par</span>
             <input id="des-hole-par" type="number" min="1" max="7" step="1" value="${hole?.par ?? 3}" />
           </label>
+          <label class="des-num-field" title="Gravity acceleration in m/s² (Earth 9.81, Moon 1.62, Mars 3.72)">
+            <span>Gravity</span>
+            <input id="des-hole-gravity" type="number" min="0.5" max="40" step="0.25" value="${Number((hole?.gravity ?? 9.81).toFixed(2))}" />
+          </label>
           <label class="des-num-field">
             <span>Water Y</span>
             <input id="des-water-level" type="number" step="0.1" value="${Number((course.environment.waterLevel ?? -2.2).toFixed(2))}" />
@@ -2044,9 +2104,11 @@ export function renderDesignerStudioHtml(
     ${
       state.designer.flyMode
         ? '<div class="des-hover-pill des-fly-pill" data-key="des-hover-pill">🛸 Fly Mode — WASD fly in look direction • Space/C up/down • Shift fast • F or Esc to edit</div>'
-        : state.designer.hoveredLabel
-          ? `<div class="des-hover-pill" data-key="des-hover-pill">${esc(state.designer.hoveredLabel)}</div>`
-          : ''
+        : snap.polygonLineMode
+          ? `<div class="des-hover-pill des-fly-pill" data-key="des-hover-pill">📐 Connect Line — ${snap.pendingConstraintPointA ? 'Click second point on shape to connect/toggle line' : 'Click first vertex or interior point on shape'} • Alt+Click line to remove • Esc to finish</div>`
+          : state.designer.hoveredLabel
+            ? `<div class="des-hover-pill" data-key="des-hover-pill">${esc(state.designer.hoveredLabel)}</div>`
+            : ''
     }
   `;
 }
@@ -2138,6 +2200,12 @@ export function attachDesignerEvents(
           return;
         case 'des-round-corner':
           handlers.designerRoundCorner?.();
+          return;
+        case 'des-toggle-poly-line':
+          handlers.designerTogglePolygonLineMode?.();
+          return;
+        case 'des-clear-poly-lines':
+          handlers.designerClearPolygonLines?.();
           return;
         case 'des-pick-anchor':
           handlers.designerStartPickAnchor?.();
@@ -2547,6 +2615,15 @@ export function attachDesignerEvents(
     if (el.id === 'des-hole-par') {
       const input = el as HTMLInputElement;
       handlers.designerUpdateHoleMeta?.({ par: Number(input.value) });
+      return;
+    }
+
+    if (el.id === 'des-hole-gravity') {
+      const input = el as HTMLInputElement;
+      const val = Number(input.value);
+      if (Number.isFinite(val)) {
+        handlers.designerUpdateHoleMeta?.({ gravity: val });
+      }
       return;
     }
 

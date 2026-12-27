@@ -296,6 +296,8 @@ export interface PolygonVertex {
   x: number;
   z: number;
   y?: number;
+  /** When true, smoothly rounds vertical slope transitions at this vertex instead of a crisp faceted edge */
+  smooth?: boolean;
   bumperToNext?: boolean;
   /** Optional per-edge bumper wall height to the next vertex in meters (0 = no wall; overrides `bumperToNext`) */
   wallHeightToNext?: number;
@@ -305,6 +307,27 @@ export interface PolygonVertex {
   skirtHeightToNext?: number;
   /** Optional quadratic curve control point [cx, cz] (polygon-local XZ) bending the edge to the next vertex */
   curveControl?: [number, number];
+}
+
+export interface PolygonInteriorPoint {
+  /** Polygon-local X offset from `poly.position[0]` */
+  x: number;
+  /** Polygon-local Z offset from `poly.position[2]` */
+  z: number;
+  /** Vertical elevation offset relative to the polygon's tilted base plane (meters) */
+  y?: number;
+  /** When true, smoothly rounds the peak/valley & surrounding slopes instead of a crisp faceted pyramid */
+  smooth?: boolean;
+}
+
+export interface PolygonPointRef {
+  kind: 'vertex' | 'interior';
+  index: number;
+}
+
+export interface PolygonConstraintLine {
+  a: PolygonPointRef;
+  b: PolygonPointRef;
 }
 
 /**
@@ -400,6 +423,10 @@ export interface PolygonSurface {
   /** Optional whole-polygon plane tilt along local Z axis (degrees, raises +Z side when positive) */
   tiltZDeg?: number;
   vertices: PolygonVertex[];
+  /** Optional interior control points inside the polygon for creating custom sloped ramps, ridges, peaks & smooth domes */
+  interiorPoints?: PolygonInteriorPoint[];
+  /** Optional explicit constrained triangulation edges forcing a ridge/valley crease between two perimeter vertices or interior points */
+  constraintLines?: PolygonConstraintLine[];
   elevationNodes?: ElevationNode[];
   /** Optional flat water trap, lava pool, or frozen ice sheet filling depressed basins of this polygon below `fillElevation` */
   fillMaterial?: 'water' | 'ice' | 'lava';
@@ -658,11 +685,27 @@ export interface DesignerGroup {
   motion?: MotionPath;
 }
 
+export const DEFAULT_HOLE_GRAVITY = 9.81;
+export const MIN_HOLE_GRAVITY = 0.5;
+export const MAX_HOLE_GRAVITY = 40.0;
+
+export function resolveHoleGravity(
+  hole: Pick<HoleDefinition, 'gravity'> | null | undefined
+): number {
+  const g = hole?.gravity;
+  if (typeof g === 'number' && Number.isFinite(g)) {
+    return Math.max(MIN_HOLE_GRAVITY, Math.min(MAX_HOLE_GRAVITY, g));
+  }
+  return DEFAULT_HOLE_GRAVITY;
+}
+
 export interface HoleDefinition {
   id: string;
   name: string;
   par: number;
   maxStrokes?: number;
+  /** Optional per-hole gravity acceleration in m/s² (default: 9.81; e.g. 1.62 Moon, 3.72 Mars, 18 Heavy) */
+  gravity?: number;
   tee: TeeDefinition;
   cups: CupDefinition[];
   oobMinY: number;
@@ -916,6 +959,17 @@ export function validateCourseDefinition(course: unknown): ValidationResult {
       }
       if (typeof hole.par !== 'number' || hole.par < 1 || hole.par > 10) {
         errors.push(`${prefix} par must be between 1 and 10`);
+      }
+      if (
+        hole.gravity !== undefined &&
+        (typeof hole.gravity !== 'number' ||
+          !Number.isFinite(hole.gravity) ||
+          hole.gravity < MIN_HOLE_GRAVITY ||
+          hole.gravity > MAX_HOLE_GRAVITY)
+      ) {
+        errors.push(
+          `${prefix} gravity must be between ${MIN_HOLE_GRAVITY} and ${MAX_HOLE_GRAVITY}`
+        );
       }
       if (!hole.tee || !isFiniteVec3(hole.tee.position)) {
         errors.push(`${prefix} missing valid tee.position`);

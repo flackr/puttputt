@@ -1,8 +1,16 @@
 import * as THREE from 'three';
 import type { Vec3Tuple } from '../core/types.ts';
-import { samplePolygonPerimeter } from '../course/freeform-geometry.ts';
+import {
+  pointInPolygon2D,
+  samplePolygonPerimeter,
+  samplePolygonSurfaceLocalY,
+} from '../course/freeform-geometry.ts';
 import { buildModularPiece } from '../course/modular-pieces.ts';
-import { resolveSlidingGateSpec, type HoleDefinition } from '../course/schema.ts';
+import {
+  resolveSlidingGateSpec,
+  type HoleDefinition,
+  type PolygonPointRef,
+} from '../course/schema.ts';
 import {
   getAnchorableIdFromSelection,
   listAnchorableObjects,
@@ -171,6 +179,12 @@ export class DesignerGizmos {
     color: 0x7dd3fc,
     transparent: true,
     opacity: 0.75,
+    depthTest: false,
+  });
+  private readonly matConstraintLine = new THREE.LineBasicMaterial({
+    color: 0xf59e0b,
+    transparent: true,
+    opacity: 0.96,
     depthTest: false,
   });
   private readonly matAnchorParentLine = new THREE.LineBasicMaterial({
@@ -962,6 +976,22 @@ export class DesignerGizmos {
       return;
     }
 
+    if (selection.kind === 'polygon_interior' && selection.subIndex !== undefined) {
+      const poly = hole.polygons.find((x) => x.id === selection.id);
+      const ip = poly?.interiorPoints?.[selection.subIndex];
+      if (poly && ip) {
+        const tiltXSlope = Math.tan(((poly.tiltXDeg ?? 0) * Math.PI) / 180);
+        const tiltZSlope = Math.tan(((poly.tiltZDeg ?? 0) * Math.PI) / 180);
+        const wy =
+          poly.position[1] + (ip.y ?? 0) + ip.x * tiltXSlope + ip.z * tiltZSlope;
+        addElevArrow(
+          [poly.position[0] + ip.x, wy, poly.position[2] + ip.z],
+          this.parentFor(poly.id, false)
+        );
+      }
+      return;
+    }
+
     if (selection.kind === 'bumper') {
       const bm = hole.bumpers?.find((x) => x.id === selection.id);
       if (bm && bm.points.length > 0) {
@@ -1127,7 +1157,8 @@ export class DesignerGizmos {
     visible: boolean,
     pendingWallPointA?: { position: Vec3Tuple; ownerId?: string } | null,
     polygonInsertAnchor?: PolygonInsertAnchor | null,
-    multiSelection?: readonly DesignerSelection[]
+    multiSelection?: readonly DesignerSelection[],
+    pendingConstraintPointA?: { polyId: string; ref: PolygonPointRef } | null
   ): void {
     this.group.visible = visible;
     if (!visible || tool !== 'select') {
@@ -1425,6 +1456,101 @@ export class DesignerGizmos {
               0.22,
               polyParent
             );
+          }
+        }
+        if (poly.interiorPoints) {
+          for (let i = 0; i < poly.interiorPoints.length; i++) {
+            const ip = poly.interiorPoints[i];
+            const wx = poly.position[0] + ip.x;
+            const wy = polyVertY(ip.x, ip.z, ip.y ?? 0);
+            const wz = poly.position[2] + ip.z;
+            this.addHandle(
+              [wx, wy, wz],
+              { kind: 'polygon_interior', id: poly.id, subIndex: i },
+              selection,
+              ip.smooth ? this.matSpline : this.matTee,
+              true,
+              0.2,
+              polyParent
+            );
+          }
+        }
+
+        // Constrained triangulation ridge/fold lines & active Point A highlight
+        const resolvePolyRefWorld = (
+          ref: PolygonPointRef
+        ): { lx: number; lz: number; wx: number; wy: number; wz: number } | null => {
+          if (ref.kind === 'vertex') {
+            const v = poly.vertices[ref.index];
+            if (!v) return null;
+            return {
+              lx: v.x,
+              lz: v.z,
+              wx: poly.position[0] + v.x,
+              wy: polyVertY(v.x, v.z, v.y ?? 0),
+              wz: poly.position[2] + v.z,
+            };
+          }
+          const ip = poly.interiorPoints?.[ref.index];
+          if (!ip) return null;
+          return {
+            lx: ip.x,
+            lz: ip.z,
+            wx: poly.position[0] + ip.x,
+            wy: polyVertY(ip.x, ip.z, ip.y ?? 0),
+            wz: poly.position[2] + ip.z,
+          };
+        };
+
+        if (poly.constraintLines && poly.constraintLines.length > 0) {
+          const hasSmooth =
+            poly.vertices.some((v) => v.smooth) ||
+            (poly.interiorPoints?.some((ip) => ip.smooth) ?? false);
+          const steps = hasSmooth ? 8 : 1;
+          for (const cline of poly.constraintLines) {
+            const pa = resolvePolyRefWorld(cline.a);
+            const pb = resolvePolyRefWorld(cline.b);
+            if (!pa || !pb) continue;
+            const pts: THREE.Vector3[] = [];
+            for (let s = 0; s <= steps; s++) {
+              const t = s / steps;
+              const lx = pa.lx + (pb.lx - pa.lx) * t;
+              const lz = pa.lz + (pb.lz - pa.lz) * t;
+              const wx = poly.position[0] + lx;
+              const wz = poly.position[2] + lz;
+              const wy =
+                s === 0
+                  ? pa.wy
+                  : s === steps
+                    ? pb.wy
+                    : polyVertY(lx, lz, samplePolygonSurfaceLocalY(poly, lx, lz));
+              pts.push(new THREE.Vector3(wx, wy + 0.19, wz));
+            }
+            const cGeo = new THREE.BufferGeometry().setFromPoints(pts);
+            this.lineGeos.push(cGeo);
+            const cLine = new THREE.Line(cGeo, this.matConstraintLine);
+            cLine.renderOrder = 24;
+            polyParent.add(cLine);
+          }
+        }
+
+        if (
+          pendingConstraintPointA &&
+          pendingConstraintPointA.polyId === poly.id
+        ) {
+          const pa = resolvePolyRefWorld(pendingConstraintPointA.ref);
+          if (pa) {
+            const ring = new THREE.Mesh(this.ringGeo, this.matRingSelected);
+            ring.position.set(pa.wx, pa.wy + 0.05, pa.wz);
+            ring.scale.setScalar(1.75);
+            ring.renderOrder = 27;
+            polyParent.add(ring);
+
+            const dot = new THREE.Mesh(this.smallSphereGeo, this.matSelected);
+            dot.position.set(pa.wx, pa.wy + 0.22, pa.wz);
+            dot.scale.setScalar(1.45);
+            dot.renderOrder = 28;
+            polyParent.add(dot);
           }
         }
       }
@@ -2200,11 +2326,12 @@ export class DesignerGizmos {
     }
     }
 
-    // 2. Polygon perimeter edge insertion (strictly scoped to selected polygon!)
+    // 2. Polygon perimeter edge insertion & interior slope-point insertion (strictly scoped to selected polygon!)
     if (
       activeSelection.kind === 'polygon' ||
       activeSelection.kind === 'polygon_vertex' ||
-      activeSelection.kind === 'polygon_curve'
+      activeSelection.kind === 'polygon_curve' ||
+      activeSelection.kind === 'polygon_interior'
     ) {
     for (const poly of hole.polygons) {
       if (poly.id !== activeSelection.id) continue;
@@ -2291,6 +2418,68 @@ export class DesignerGizmos {
           }
         }
       }
+
+      // If cursor is NOT hovering a perimeter edge, check if ray hits the interior of this selected polygon!
+      if (!best) {
+        const rayO = this.raycaster.ray.origin;
+        const rayD = this.raycaster.ray.direction;
+        // Plane: (x - ox)*(-tiltXSlope) + (y - oy)*1 + (z - oz)*(-tiltZSlope) = 0
+        const denom =
+          -tiltXSlope * rayD.x + rayD.y - tiltZSlope * rayD.z;
+        if (Math.abs(denom) > 1e-5) {
+          const num =
+            tiltXSlope * (rayO.x - poly.position[0]) -
+            (rayO.y - poly.position[1]) +
+            tiltZSlope * (rayO.z - poly.position[2]);
+          const tHit = num / denom;
+          if (tHit > 0.05 && tHit < 200) {
+            const hx = rayO.x + rayD.x * tHit;
+            const hz = rayO.z + rayD.z * tHit;
+            const lx = hx - poly.position[0];
+            const lz = hz - poly.position[2];
+            const sampled = samplePolygonPerimeter(poly, 8);
+            if (sampled.length >= 3 && pointInPolygon2D(lx, lz, sampled)) {
+              // Ensure a small clearance from perimeter edges & existing interior points
+              let minEdgeDist = Infinity;
+              for (let k = 0; k < sampled.length; k++) {
+                const a = sampled[k];
+                const b = sampled[(k + 1) % sampled.length];
+                const edx = b.x - a.x;
+                const edz = b.z - a.z;
+                const elSq = edx * edx + edz * edz;
+                const et =
+                  elSq > 1e-8
+                    ? Math.max(0, Math.min(1, ((lx - a.x) * edx + (lz - a.z) * edz) / elSq))
+                    : 0;
+                const ed = Math.hypot(lx - (a.x + edx * et), lz - (a.z + edz * et));
+                if (ed < minEdgeDist) minEdgeDist = ed;
+              }
+              let tooCloseToExisting = false;
+              for (const ip of poly.interiorPoints ?? []) {
+                if (Math.hypot(lx - ip.x, lz - ip.z) < 0.14) {
+                  tooCloseToExisting = true;
+                  break;
+                }
+              }
+              if (minEdgeDist >= 0.12 && !tooCloseToExisting) {
+                const localY = samplePolygonSurfaceLocalY(poly, lx, lz);
+                const wy = polyY(lx, lz, localY);
+                const pos: Vec3Tuple = [
+                  Number(hx.toFixed(3)),
+                  Number(wy.toFixed(3)),
+                  Number(hz.toFixed(3)),
+                ];
+                best = {
+                  kind: 'polygon_interior_insert',
+                  polyId: poly.id,
+                  position: pos,
+                  visualPos: [pos[0], pos[1] + 0.18, pos[2]],
+                };
+              }
+            }
+          }
+        }
+      }
     }
     }
 
@@ -2354,11 +2543,11 @@ export class DesignerGizmos {
     if (
       activeSelection.kind === 'polygon' ||
       activeSelection.kind === 'polygon_vertex' ||
-      activeSelection.kind === 'polygon_curve'
+      activeSelection.kind === 'polygon_curve' ||
+      activeSelection.kind === 'polygon_interior'
     ) {
     for (const poly of hole.polygons) {
       if (poly.id !== activeSelection.id) continue;
-      if (poly.vertices.length <= 3) continue;
       const selBonus = 0.008;
       const tiltXSlope = Math.tan(
         (Math.max(-65, Math.min(65, poly.tiltXDeg ?? 0)) * Math.PI) / 180
@@ -2366,6 +2555,7 @@ export class DesignerGizmos {
       const tiltZSlope = Math.tan(
         (Math.max(-65, Math.min(65, poly.tiltZDeg ?? 0)) * Math.PI) / 180
       );
+      if (poly.vertices.length > 3) {
       for (let i = 0; i < poly.vertices.length; i++) {
         const v = poly.vertices[i];
         const wx = poly.position[0] + v.x;
@@ -2393,6 +2583,105 @@ export class DesignerGizmos {
             position: [wx, wy, wz],
             visualPos,
           };
+        }
+      }
+      }
+      if (poly.interiorPoints) {
+        for (let i = 0; i < poly.interiorPoints.length; i++) {
+          const ip = poly.interiorPoints[i];
+          const wx = poly.position[0] + ip.x;
+          const wy =
+            poly.position[1] +
+            (ip.y ?? 0) +
+            ip.x * tiltXSlope +
+            ip.z * tiltZSlope;
+          const wz = poly.position[2] + ip.z;
+          const visualPos: Vec3Tuple = [wx, wy + 0.2, wz];
+          this.scratchSegA.set(visualPos[0], visualPos[1], visualPos[2]);
+          const d = this.screenDistToPointNdc(
+            this.scratchSegA,
+            ndcX,
+            ndcY,
+            camera,
+            aspect
+          );
+          if (d <= POINT_THRESH && d - selBonus < bestScore) {
+            bestScore = d - selBonus;
+            best = {
+              kind: 'polygon_interior',
+              polyId: poly.id,
+              pointIndex: i,
+              position: [wx, wy, wz],
+              visualPos,
+            };
+          }
+        }
+      }
+      if (poly.constraintLines && poly.constraintLines.length > 0) {
+        this.scratchNdc.set(ndcX, ndcY);
+        this.raycaster.setFromCamera(this.scratchNdc, camera);
+        const LINE_THRESH = 0.068;
+        const resolveRef = (ref: PolygonPointRef): Vec3Tuple | null => {
+          if (ref.kind === 'vertex') {
+            const v = poly.vertices[ref.index];
+            if (!v) return null;
+            return [
+              poly.position[0] + v.x,
+              poly.position[1] +
+                (v.y ?? 0) +
+                v.x * tiltXSlope +
+                v.z * tiltZSlope,
+              poly.position[2] + v.z,
+            ];
+          }
+          const ip = poly.interiorPoints?.[ref.index];
+          if (!ip) return null;
+          return [
+            poly.position[0] + ip.x,
+            poly.position[1] +
+              (ip.y ?? 0) +
+              ip.x * tiltXSlope +
+              ip.z * tiltZSlope,
+            poly.position[2] + ip.z,
+          ];
+        };
+        for (let i = 0; i < poly.constraintLines.length; i++) {
+          const cline = poly.constraintLines[i];
+          const pa = resolveRef(cline.a);
+          const pb = resolveRef(cline.b);
+          if (!pa || !pb) continue;
+          this.scratchSegA.set(pa[0], pa[1] + 0.19, pa[2]);
+          this.scratchSegB.set(pb[0], pb[1] + 0.19, pb[2]);
+          const rawT = this.closestSegmentParamToRay(
+            this.scratchSegA,
+            this.scratchSegB
+          );
+          const t = Math.max(0.08, Math.min(0.92, rawT));
+          this.scratchSegClosest.lerpVectors(
+            this.scratchSegA,
+            this.scratchSegB,
+            t
+          );
+          const d = this.screenDistToPointNdc(
+            this.scratchSegClosest,
+            ndcX,
+            ndcY,
+            camera,
+            aspect
+          );
+          if (d <= LINE_THRESH && d < bestScore) {
+            bestScore = d;
+            const wx = pa[0] + (pb[0] - pa[0]) * t;
+            const wy = pa[1] + (pb[1] - pa[1]) * t;
+            const wz = pa[2] + (pb[2] - pa[2]) * t;
+            best = {
+              kind: 'polygon_constraint_line',
+              polyId: poly.id,
+              lineIndex: i,
+              position: [wx, wy, wz],
+              visualPos: [wx, wy + 0.19, wz],
+            };
+          }
         }
       }
     }
@@ -2696,7 +2985,12 @@ export class DesignerGizmos {
       pushSeg(x0, y0, z1, x0, y1, z1);
     };
 
-    if (selection!.kind === 'polygon' || selection!.kind === 'polygon_vertex' || selection!.kind === 'polygon_curve') {
+    if (
+      selection!.kind === 'polygon' ||
+      selection!.kind === 'polygon_vertex' ||
+      selection!.kind === 'polygon_curve' ||
+      selection!.kind === 'polygon_interior'
+    ) {
       const poly = hole!.polygons.find((p) => p.id === selection!.id);
       if (poly && poly.vertices.length >= 2) {
         const tiltXSlope = Math.tan(
@@ -2904,6 +3198,7 @@ export class DesignerGizmos {
     this.matRingSelected.dispose();
     this.matElevationRing.dispose();
     this.matLine.dispose();
+    this.matConstraintLine.dispose();
     this.matAnchorParentLine.dispose();
     this.matAnchorChildLine.dispose();
     this.matAnchorParentRing.dispose();

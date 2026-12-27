@@ -804,6 +804,7 @@ export class MultiplayerPuttSimulator {
       cups: this.cups,
       oobMinY: this.oobMinY,
       waterLevel: this.waterLevel,
+      gravity: this.mainPhysics.getGravity(),
       ballCollisions: false,
     });
 

@@ -123,6 +123,7 @@ export function getGroupableIdFromSelection(
     case 'polygon':
     case 'polygon_vertex':
     case 'polygon_curve':
+    case 'polygon_interior':
     case 'bumper':
     case 'bumper_point':
     case 'wall_opening':
@@ -857,6 +858,14 @@ export function rotateGroupAroundPivot(
         v.curveControl = [round3(cx), round3(cz)];
       }
     }
+    if (poly.interiorPoints) {
+      for (const ip of poly.interiorPoints) {
+        const nx = ip.x * cosY + ip.z * sinY;
+        const nz = -ip.x * sinY + ip.z * cosY;
+        ip.x = round3(nx);
+        ip.z = round3(nz);
+      }
+    }
   }
 
   for (const obs of hole.obstacles) {
@@ -978,6 +987,13 @@ export function scaleGroupAroundPivot(
           round3(v.curveControl[0] * fx),
           round3(v.curveControl[1] * fz),
         ];
+      }
+    }
+    if (poly.interiorPoints) {
+      for (const ip of poly.interiorPoints) {
+        ip.x = round3(ip.x * fx);
+        ip.z = round3(ip.z * fz);
+        if (ip.y !== undefined) ip.y = round3(ip.y * fy);
       }
     }
     if (poly.thickness !== undefined && poly.thickness > 0.01) {

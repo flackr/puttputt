@@ -1,4 +1,10 @@
-import { detCos, detHypot, detSin, detTan } from '../core/det-math.ts';
+import {
+  detAsin,
+  detCos,
+  detHypot,
+  detSin,
+  detTan,
+} from '../core/det-math.ts';
 import type {
   PhysicsTriangle,
   SurfaceMaterialId,
@@ -3196,7 +3202,7 @@ export function evalElevation(
 export function pointInPolygon2D(
   x: number,
   z: number,
-  verts: Array<{ x: number; z: number }>
+  verts: readonly { x: number; z: number }[]
 ): boolean {
   let inside = false;
   for (let i = 0, j = verts.length - 1; i < verts.length; j = i++) {
@@ -4045,30 +4051,702 @@ export interface SampledPolygonVertex {
   x: number;
   z: number;
   y: number;
+  smooth?: boolean;
   bumperToNext: boolean;
   wallHeightToNext: number;
   skirtHeightToNext: number;
   borderStyleToNext?: PolygonBorderStyle;
 }
 
+export interface PolygonTriangulationVertex {
+  x: number;
+  z: number;
+  y: number;
+  smooth: boolean;
+  isInterior: boolean;
+}
+
 /**
- * Expands a `PolygonSurface`'s vertices into a clean perimeter polyline,
- * tessellating any edge with a quadratic `curveControl` into smooth sub-segments.
+ * Constrained min-length triangulation of a polygon perimeter together with
+ * arbitrary interior Steiner points (`interiorPoints`), preserving every
+ * perimeter boundary edge and applying iterative convex-quad min-length edge flipping.
  */
-export function samplePolygonPerimeter(
+export function triangulatePolygonWithInteriorXZ(
+  perimeterVerts: readonly { x: number; z: number; y?: number; smooth?: boolean }[],
+  interiorPoints: readonly { x: number; z: number; y?: number; smooth?: boolean }[],
+  constraintEdges?: readonly [number, number][]
+): {
+  verts: PolygonTriangulationVertex[];
+  tris: Array<[number, number, number]>;
+  interiorToVertIdx: number[];
+} {
+  const pCount = perimeterVerts.length;
+  if (pCount < 3) return { verts: [], tris: [], interiorToVertIdx: [] };
+
+  const verts: PolygonTriangulationVertex[] = perimeterVerts.map((v) => ({
+    x: v.x,
+    z: v.z,
+    y: v.y ?? 0,
+    smooth: Boolean(v.smooth),
+    isInterior: false,
+  }));
+  const tris: Array<[number, number, number]> = triangulatePolygonXZ(perimeterVerts);
+  const interiorToVertIdx: number[] = interiorPoints.map(() => -1);
+  if (
+    (interiorPoints.length === 0 && (!constraintEdges || constraintEdges.length === 0)) ||
+    tris.length === 0
+  ) {
+    return { verts, tris, interiorToVertIdx };
+  }
+
+  const area2XZ = (ia: number, ib: number, ic: number): number => {
+    const a = verts[ia];
+    const b = verts[ib];
+    const c = verts[ic];
+    return (b.x - a.x) * (c.z - a.z) - (b.z - a.z) * (c.x - a.x);
+  };
+  const distSqXZ = (ia: number, ib: number): number => {
+    const dx = verts[ib].x - verts[ia].x;
+    const dz = verts[ib].z - verts[ia].z;
+    return dx * dx + dz * dz;
+  };
+
+  // Track perimeter boundary edges (using string keys since vertex count grows dynamically)
+  const undirStr = (u: number, v: number): string =>
+    u < v ? `${u}:${v}` : `${v}:${u}`;
+  const boundaryEdges = new Set<string>();
+  for (let i = 0; i < pCount; i++) {
+    boundaryEdges.add(undirStr(i, (i + 1) % pCount));
+  }
+
+  for (let ptIdx = 0; ptIdx < interiorPoints.length; ptIdx++) {
+    const pt = interiorPoints[ptIdx];
+    if (!pointInPolygon2D(pt.x, pt.z, perimeterVerts)) continue;
+    let tooClose = false;
+    for (let i = 0; i < verts.length; i++) {
+      const dx = verts[i].x - pt.x;
+      const dz = verts[i].z - pt.z;
+      if (dx * dx + dz * dz < 0.04 * 0.04) {
+        tooClose = true;
+        break;
+      }
+    }
+    if (tooClose) continue;
+
+    // Locate containing triangle via barycentric areas (all triangles are CCW in XZ)
+    let hitTri = -1;
+    let hitEdgeIdx = -1;
+    for (let t = 0; t < tris.length; t++) {
+      const [ia, ib, ic] = tris[t];
+      const a = verts[ia];
+      const b = verts[ib];
+      const c = verts[ic];
+      const total = (b.x - a.x) * (c.z - a.z) - (b.z - a.z) * (c.x - a.x);
+      if (total <= 1e-8) continue;
+      const w0 = (b.x - pt.x) * (c.z - pt.z) - (b.z - pt.z) * (c.x - pt.x);
+      const w1 = (c.x - pt.x) * (a.z - pt.z) - (c.z - pt.z) * (a.x - pt.x);
+      const w2 = (a.x - pt.x) * (b.z - pt.z) - (a.z - pt.z) * (b.x - pt.x);
+      const eps = -1e-5 * total;
+      if (w0 >= eps && w1 >= eps && w2 >= eps) {
+        hitTri = t;
+        const edgeEps = 1e-4 * total;
+        if (w2 <= edgeEps) hitEdgeIdx = 0; // edge ia -> ib
+        else if (w0 <= edgeEps) hitEdgeIdx = 1; // edge ib -> ic
+        else if (w1 <= edgeEps) hitEdgeIdx = 2; // edge ic -> ia
+        break;
+      }
+    }
+    if (hitTri < 0) continue;
+
+    const newIdx = verts.length;
+    const [ia, ib, ic] = tris[hitTri];
+
+    if (hitEdgeIdx >= 0) {
+      const triArr = tris[hitTri];
+      const ep = triArr[hitEdgeIdx];
+      const eq = triArr[(hitEdgeIdx + 1) % 3];
+      const er = triArr[(hitEdgeIdx + 2) % 3];
+      if (boundaryEdges.has(undirStr(ep, eq))) {
+        // Point lies right on the perimeter boundary -> skip so boundary stays intact
+        continue;
+      }
+      // Find twin triangle sharing directed edge (eq -> ep)
+      let twinTri = -1;
+      let es = -1;
+      for (let t2 = 0; t2 < tris.length; t2++) {
+        if (t2 === hitTri) continue;
+        const [u, v, w] = tris[t2];
+        if (u === eq && v === ep) {
+          twinTri = t2;
+          es = w;
+          break;
+        }
+        if (v === eq && w === ep) {
+          twinTri = t2;
+          es = u;
+          break;
+        }
+        if (w === eq && u === ep) {
+          twinTri = t2;
+          es = v;
+          break;
+        }
+      }
+      if (twinTri < 0 || es < 0) continue;
+      verts.push({
+        x: pt.x,
+        z: pt.z,
+        y: pt.y ?? 0,
+        smooth: Boolean(pt.smooth),
+        isInterior: true,
+      });
+      interiorToVertIdx[ptIdx] = newIdx;
+      tris[hitTri] = [ep, newIdx, er];
+      tris[twinTri] = [eq, newIdx, es];
+      tris.push([newIdx, eq, er], [newIdx, ep, es]);
+    } else {
+      verts.push({
+        x: pt.x,
+        z: pt.z,
+        y: pt.y ?? 0,
+        smooth: Boolean(pt.smooth),
+        isInterior: true,
+      });
+      interiorToVertIdx[ptIdx] = newIdx;
+      tris[hitTri] = [ia, ib, newIdx];
+      tris.push([ib, ic, newIdx], [ic, ia, newIdx]);
+    }
+  }
+
+  // Constrained edge recovery (Sloan diagonal-flipping) + min-length edge flipping
+  const totalV = verts.length;
+  if (tris.length >= 2) {
+    const dirKey = (u: number, v: number): number => u * totalV + v;
+    const undirKey = (u: number, v: number): number =>
+      u < v ? u * totalV + v : v * totalV + u;
+    const lockedEdges = new Set<number>();
+    for (let i = 0; i < pCount; i++) {
+      lockedEdges.add(undirKey(i, (i + 1) % pCount));
+    }
+    const halfEdges = new Map<number, { triIdx: number; opp: number }>();
+    const existingUndir = new Set<number>();
+
+    const registerTri = (triIdx: number): void => {
+      const [a, b, c] = tris[triIdx];
+      halfEdges.set(dirKey(a, b), { triIdx, opp: c });
+      halfEdges.set(dirKey(b, c), { triIdx, opp: a });
+      halfEdges.set(dirKey(c, a), { triIdx, opp: b });
+      existingUndir.add(undirKey(a, b));
+      existingUndir.add(undirKey(b, c));
+      existingUndir.add(undirKey(c, a));
+    };
+    const unregisterTri = (triIdx: number): void => {
+      const [a, b, c] = tris[triIdx];
+      halfEdges.delete(dirKey(a, b));
+      halfEdges.delete(dirKey(b, c));
+      halfEdges.delete(dirKey(c, a));
+    };
+    for (let t = 0; t < tris.length; t++) registerTri(t);
+
+    const segsStrictlyCross = (
+      ia: number,
+      ib: number,
+      ic: number,
+      id: number
+    ): boolean => {
+      if (ia === ic || ia === id || ib === ic || ib === id) return false;
+      const a = verts[ia];
+      const b = verts[ib];
+      const c = verts[ic];
+      const d = verts[id];
+      const o1 = (b.x - a.x) * (c.z - a.z) - (b.z - a.z) * (c.x - a.x);
+      const o2 = (b.x - a.x) * (d.z - a.z) - (b.z - a.z) * (d.x - a.x);
+      if (!((o1 > 1e-7 && o2 < -1e-7) || (o1 < -1e-7 && o2 > 1e-7))) {
+        return false;
+      }
+      const o3 = (d.x - c.x) * (a.z - c.z) - (d.z - c.z) * (a.x - c.x);
+      const o4 = (d.x - c.x) * (b.z - c.z) - (d.z - c.z) * (b.x - c.x);
+      return (o3 > 1e-7 && o4 < -1e-7) || (o3 < -1e-7 && o4 > 1e-7);
+    };
+
+    // Recover every requested constrained edge before min-length optimization
+    if (constraintEdges && constraintEdges.length > 0) {
+      const resolvedPairs: Array<[number, number]> = [];
+      // Expand any constraint passing collinearly through intermediate vertices
+      for (const [rawU, rawV] of constraintEdges) {
+        // Indices >= pCount refer to interiorPoints[idx - pCount] -> map via interiorToVertIdx
+        const u = rawU < pCount ? rawU : interiorToVertIdx[rawU - pCount] ?? -1;
+        const v = rawV < pCount ? rawV : interiorToVertIdx[rawV - pCount] ?? -1;
+        if (u < 0 || v < 0 || u === v || u >= totalV || v >= totalV) continue;
+
+        const va = verts[u];
+        const vb = verts[v];
+        const dx = vb.x - va.x;
+        const dz = vb.z - va.z;
+        const lenSq = dx * dx + dz * dz;
+        if (lenSq < 1e-6) continue;
+        const len = detHypot(dx, dz);
+
+        const collinear: Array<{ idx: number; t: number }> = [];
+        for (let k = 0; k < totalV; k++) {
+          if (k === u || k === v) continue;
+          const vk = verts[k];
+          const t = ((vk.x - va.x) * dx + (vk.z - va.z) * dz) / lenSq;
+          if (t <= 1e-4 || t >= 1 - 1e-4) continue;
+          const px = va.x + dx * t;
+          const pz = va.z + dz * t;
+          if (detHypot(vk.x - px, vk.z - pz) < Math.min(1e-3, len * 1e-4)) {
+            collinear.push({ idx: k, t });
+          }
+        }
+        collinear.sort((a, b) => a.t - b.t);
+        let prev = u;
+        for (const col of collinear) {
+          resolvedPairs.push([prev, col.idx]);
+          prev = col.idx;
+        }
+        resolvedPairs.push([prev, v]);
+      }
+
+      for (const [u, v] of resolvedPairs) {
+        const uk = undirKey(u, v);
+        if (existingUndir.has(uk)) {
+          lockedEdges.add(uk);
+          continue;
+        }
+        // Verify segment stays inside the polygon (does not cross any perimeter boundary edge)
+        const mx = (verts[u].x + verts[v].x) * 0.5;
+        const mz = (verts[u].z + verts[v].z) * 0.5;
+        if (!pointInPolygon2D(mx, mz, perimeterVerts)) continue;
+        let crossesBoundary = false;
+        for (let b = 0; b < pCount; b++) {
+          if (segsStrictlyCross(u, v, b, (b + 1) % pCount)) {
+            crossesBoundary = true;
+            break;
+          }
+        }
+        if (crossesBoundary) continue;
+
+        // Collect all internal edges currently crossing open segment (u, v)
+        const crossingQueue: Array<[number, number]> = [];
+        const queuedKeys = new Set<number>();
+        for (let t = 0; t < tris.length; t++) {
+          const tri = tris[t];
+          for (let e = 0; e < 3; e++) {
+            const p = tri[e];
+            const q = tri[(e + 1) % 3];
+            const ek = undirKey(p, q);
+            if (queuedKeys.has(ek)) continue;
+            if (segsStrictlyCross(u, v, p, q)) {
+              if (lockedEdges.has(ek)) {
+                // Respect earlier locked constraint line if two user constraints cross
+                crossingQueue.length = 0;
+                queuedKeys.clear();
+                break;
+              }
+              queuedKeys.add(ek);
+              crossingQueue.push([p, q]);
+            }
+          }
+        }
+
+        let ops = Math.max(16, tris.length * 10);
+        while (crossingQueue.length > 0 && ops-- > 0) {
+          const [p, q] = crossingQueue.shift()!;
+          const ek = undirKey(p, q);
+          queuedKeys.delete(ek);
+          if (lockedEdges.has(ek)) continue;
+
+          const h1 = halfEdges.get(dirKey(p, q));
+          const h2 = halfEdges.get(dirKey(q, p));
+          if (!h1 || !h2) continue;
+
+          const r = h1.opp;
+          const s = h2.opp;
+          if (s === r || existingUndir.has(undirKey(r, s))) continue;
+
+          // Only flip strictly convex quads; defer non-convex quads until neighbors flip
+          if (area2XZ(p, s, r) <= 1e-8 || area2XZ(q, r, s) <= 1e-8) {
+            crossingQueue.push([p, q]);
+            queuedKeys.add(ek);
+            continue;
+          }
+
+          const t1 = h1.triIdx;
+          const t2 = h2.triIdx;
+          unregisterTri(t1);
+          unregisterTri(t2);
+          existingUndir.delete(ek);
+
+          tris[t1] = [p, s, r];
+          tris[t2] = [q, r, s];
+
+          registerTri(t1);
+          registerTri(t2);
+
+          if (segsStrictlyCross(u, v, r, s)) {
+            const rk = undirKey(r, s);
+            if (!queuedKeys.has(rk)) {
+              queuedKeys.add(rk);
+              crossingQueue.push([r, s]);
+            }
+          }
+        }
+
+        if (existingUndir.has(uk)) {
+          lockedEdges.add(uk);
+        }
+      }
+    }
+
+    const maxPasses = Math.max(6, tris.length * 4);
+    for (let pass = 0; pass < maxPasses; pass++) {
+      let flipped = false;
+      for (let t = 0; t < tris.length; t++) {
+        const tri = tris[t];
+        for (let e = 0; e < 3; e++) {
+          const p = tri[e];
+          const q = tri[(e + 1) % 3];
+          const r = tri[(e + 2) % 3];
+          if (lockedEdges.has(undirKey(p, q))) continue;
+          const twin = halfEdges.get(dirKey(q, p));
+          if (!twin || twin.triIdx <= t) continue;
+          const s = twin.opp;
+          if (s === r || s === p || s === q) continue;
+          if (existingUndir.has(undirKey(r, s))) continue;
+          if (
+            distSqXZ(p, q) < 1e-6 ||
+            distSqXZ(r, s) < 1e-6 ||
+            distSqXZ(p, r) < 1e-6 ||
+            distSqXZ(p, s) < 1e-6 ||
+            distSqXZ(q, r) < 1e-6 ||
+            distSqXZ(q, s) < 1e-6
+          ) {
+            continue;
+          }
+          if (distSqXZ(r, s) >= distSqXZ(p, q) - 1e-6) continue;
+          if (area2XZ(p, s, r) <= 1e-8 || area2XZ(q, r, s) <= 1e-8) continue;
+
+          const t2 = twin.triIdx;
+          unregisterTri(t);
+          unregisterTri(t2);
+          existingUndir.delete(undirKey(p, q));
+
+          tris[t] = [p, s, r];
+          tris[t2] = [q, r, s];
+
+          registerTri(t);
+          registerTri(t2);
+          flipped = true;
+          break;
+        }
+      }
+      if (!flipped) break;
+    }
+  }
+
+  return { verts, tris, interiorToVertIdx };
+}
+
+interface SmoothHeightSurfaceModel {
+  verts: PolygonTriangulationVertex[];
+  tris: Array<[number, number, number]>;
+  gx: Float64Array;
+  gz: Float64Array;
+  hasAnySmooth: boolean;
+  evalEdgeBezier: (ia: number, ib: number, t: number) => number;
+  evalTriBezier: (
+    ia: number,
+    ib: number,
+    ic: number,
+    u: number,
+    v: number,
+    w: number
+  ) => number;
+  sampleHeightXZ: (x: number, z: number) => number | null;
+}
+
+function buildPolygonHeightModel(
+  verts: PolygonTriangulationVertex[],
+  tris: Array<[number, number, number]>
+): SmoothHeightSurfaceModel {
+  const m = verts.length;
+  const gx = new Float64Array(m);
+  const gz = new Float64Array(m);
+  const weightSum = new Float64Array(m);
+  const minNbrY = new Float64Array(m).fill(Infinity);
+  const maxNbrY = new Float64Array(m).fill(-Infinity);
+  const hasAnySmooth = verts.some((v) => v.smooth);
+
+  if (hasAnySmooth) {
+    const cornerAng = (
+      vx: number,
+      vz: number,
+      p1x: number,
+      p1z: number,
+      p2x: number,
+      p2z: number
+    ): number => {
+      const e1x = p1x - vx;
+      const e1z = p1z - vz;
+      const e2x = p2x - vx;
+      const e2z = p2z - vz;
+      const l1 = detHypot(e1x, e1z);
+      const l2 = detHypot(e2x, e2z);
+      if (l1 <= 1e-7 || l2 <= 1e-7) return 0;
+      const c = Math.max(-1, Math.min(1, (e1x * e2x + e1z * e2z) / (l1 * l2)));
+      return Math.PI * 0.5 - detAsin(c);
+    };
+
+    const noteNbr = (i: number, nbrY: number): void => {
+      if (nbrY < minNbrY[i]) minNbrY[i] = nbrY;
+      if (nbrY > maxNbrY[i]) maxNbrY[i] = nbrY;
+    };
+
+    for (const [ia, ib, ic] of tris) {
+      const a = verts[ia];
+      const b = verts[ib];
+      const c = verts[ic];
+      noteNbr(ia, b.y);
+      noteNbr(ia, c.y);
+      noteNbr(ib, a.y);
+      noteNbr(ib, c.y);
+      noteNbr(ic, a.y);
+      noteNbr(ic, b.y);
+
+      const det = (b.x - a.x) * (c.z - a.z) - (b.z - a.z) * (c.x - a.x);
+      if (Math.abs(det) <= 1e-8) continue;
+      const sx = ((b.y - a.y) * (c.z - a.z) - (c.y - a.y) * (b.z - a.z)) / det;
+      const sz = ((b.x - a.x) * (c.y - a.y) - (c.x - a.x) * (b.y - a.y)) / det;
+
+      const angA = cornerAng(a.x, a.z, b.x, b.z, c.x, c.z);
+      const angB = cornerAng(b.x, b.z, c.x, c.z, a.x, a.z);
+      const angC = cornerAng(c.x, c.z, a.x, a.z, b.x, b.z);
+      gx[ia] += sx * angA;
+      gz[ia] += sz * angA;
+      weightSum[ia] += angA;
+      gx[ib] += sx * angB;
+      gz[ib] += sz * angB;
+      weightSum[ib] += angB;
+      gx[ic] += sx * angC;
+      gz[ic] += sz * angC;
+      weightSum[ic] += angC;
+    }
+
+    for (let i = 0; i < m; i++) {
+      if (!verts[i].smooth || weightSum[i] <= 1e-7) {
+        gx[i] = 0;
+        gz[i] = 0;
+        continue;
+      }
+      const yi = verts[i].y;
+      // Local extremum (peak or valley): enforce horizontal tangent (0, 0) for a
+      // smooth rounded dome/bowl crest with zero overshoot!
+      if (yi >= maxNbrY[i] - 1e-4 || yi <= minNbrY[i] + 1e-4) {
+        gx[i] = 0;
+        gz[i] = 0;
+      } else {
+        gx[i] /= weightSum[i];
+        gz[i] /= weightSum[i];
+      }
+    }
+  }
+
+  const edgeCtrl = (ia: number, ib: number): [number, number] => {
+    const a = verts[ia];
+    const b = verts[ib];
+    const dy = b.y - a.y;
+    const dx = b.x - a.x;
+    const dz = b.z - a.z;
+    const lo = Math.min(a.y, b.y);
+    const hi = Math.max(a.y, b.y);
+    const clampCtrl = (val: number): number =>
+      Math.max(lo, Math.min(hi, val));
+
+    let b21: number;
+    if (a.smooth) {
+      b21 = clampCtrl(a.y + (gx[ia] * dx + gz[ia] * dz) / 3);
+    } else if (b.smooth) {
+      // Soft S-curve ease-in leaving a sharp/flat vertex toward a smooth hill/valley
+      b21 = a.y + dy * 0.14;
+    } else {
+      b21 = a.y + dy / 3;
+    }
+
+    let b12: number;
+    if (b.smooth) {
+      b12 = clampCtrl(b.y - (gx[ib] * dx + gz[ib] * dz) / 3);
+    } else if (a.smooth) {
+      b12 = b.y - dy * 0.14;
+    } else {
+      b12 = b.y - dy / 3;
+    }
+    return [b21, b12];
+  };
+
+  const evalEdgeBezier = (ia: number, ib: number, t: number): number => {
+    const a = verts[ia];
+    const b = verts[ib];
+    if (!a.smooth && !b.smooth) {
+      return a.y + (b.y - a.y) * t;
+    }
+    const [b21, b12] = edgeCtrl(ia, ib);
+    const mt = 1 - t;
+    return (
+      mt * mt * mt * a.y +
+      3 * mt * mt * t * b21 +
+      3 * mt * t * t * b12 +
+      t * t * t * b.y
+    );
+  };
+
+  const evalTriBezier = (
+    ia: number,
+    ib: number,
+    ic: number,
+    u: number,
+    v: number,
+    w: number
+  ): number => {
+    const a = verts[ia];
+    const b = verts[ib];
+    const c = verts[ic];
+    if (!a.smooth && !b.smooth && !c.smooth) {
+      return a.y * u + b.y * v + c.y * w;
+    }
+    const [b210, b120] = edgeCtrl(ia, ib);
+    const [b021, b012] = edgeCtrl(ib, ic);
+    const [b012c, b102c] = edgeCtrl(ic, ia);
+    // For edge c -> a: first ctrl is near c (b012c -> b102 in (u,v,w)), second is near a (b102c -> b201)
+    const b102 = b012c;
+    const b201 = b102c;
+    const eAvg = (b210 + b120 + b021 + b012 + b102 + b201) / 6;
+    const vAvg = (a.y + b.y + c.y) / 3;
+    const b111 = eAvg + 0.5 * (eAvg - vAvg);
+
+    const u2 = u * u;
+    const v2 = v * v;
+    const w2 = w * w;
+    return (
+      a.y * u2 * u +
+      b.y * v2 * v +
+      c.y * w2 * w +
+      3 *
+        (b210 * u2 * v +
+          b120 * u * v2 +
+          b021 * v2 * w +
+          b012 * v * w2 +
+          b102 * u * w2 +
+          b201 * u2 * w) +
+      6 * b111 * u * v * w
+    );
+  };
+
+  const sampleHeightXZ = (x: number, z: number): number | null => {
+    for (const [ia, ib, ic] of tris) {
+      const a = verts[ia];
+      const b = verts[ib];
+      const c = verts[ic];
+      const total = (b.x - a.x) * (c.z - a.z) - (b.z - a.z) * (c.x - a.x);
+      if (total <= 1e-8) continue;
+      const u = ((b.x - x) * (c.z - z) - (b.z - z) * (c.x - x)) / total;
+      const v = ((c.x - x) * (a.z - z) - (c.z - z) * (a.x - x)) / total;
+      const w = 1 - u - v;
+      if (u >= -1e-4 && v >= -1e-4 && w >= -1e-4) {
+        return evalTriBezier(ia, ib, ic, u, v, w);
+      }
+    }
+    return null;
+  };
+
+  return {
+    verts,
+    tris,
+    gx,
+    gz,
+    hasAnySmooth,
+    evalEdgeBezier,
+    evalTriBezier,
+    sampleHeightXZ,
+  };
+}
+
+function resolvePolygonConstraintIndexPairs(
+  poly: PolygonSurface,
+  vertexToSampledIdx: readonly number[],
+  perimeterSampleCount: number
+): Array<[number, number]> {
+  const lines = poly.constraintLines;
+  if (!lines || lines.length === 0) return [];
+  const interiorLen = poly.interiorPoints?.length ?? 0;
+  const out: Array<[number, number]> = [];
+  const mapRef = (ref: { kind: 'vertex' | 'interior'; index: number }): number => {
+    if (ref.kind === 'vertex') {
+      return ref.index >= 0 && ref.index < vertexToSampledIdx.length
+        ? vertexToSampledIdx[ref.index]
+        : -1;
+    }
+    return ref.index >= 0 && ref.index < interiorLen
+      ? perimeterSampleCount + ref.index
+      : -1;
+  };
+  for (const line of lines) {
+    const ia = mapRef(line.a);
+    const ib = mapRef(line.b);
+    if (ia >= 0 && ib >= 0 && ia !== ib) {
+      out.push([ia, ib]);
+    }
+  }
+  return out;
+}
+
+/**
+ * Evaluates a polygon's local height offset (`y`, relative to the tilted base plane)
+ * at polygon-local `(lx, lz)`, accounting for `vertices[i].y`, `interiorPoints`,
+ * and any constrained triangulation `constraintLines`.
+ */
+export function samplePolygonSurfaceLocalY(
+  poly: PolygonSurface,
+  lx: number,
+  lz: number
+): number {
+  const { sampled, vertexToSampledIdx } = samplePolygonPerimeterWithMap(poly);
+  if (sampled.length < 3) return 0;
+  const constraintPairs = resolvePolygonConstraintIndexPairs(
+    poly,
+    vertexToSampledIdx,
+    sampled.length
+  );
+  const { verts, tris } = triangulatePolygonWithInteriorXZ(
+    sampled,
+    poly.interiorPoints ?? [],
+    constraintPairs
+  );
+  if (tris.length === 0) return 0;
+  const model = buildPolygonHeightModel(verts, tris);
+  return model.sampleHeightXZ(lx, lz) ?? 0;
+}
+
+/**
+ * Expands a `PolygonSurface`'s vertices into a clean perimeter polyline along with
+ * a mapping from each raw vertex index `0..poly.vertices.length-1` to its sampled index.
+ */
+export function samplePolygonPerimeterWithMap(
   poly: PolygonSurface,
   curveSamples = 10
-): SampledPolygonVertex[] {
+): { sampled: SampledPolygonVertex[]; vertexToSampledIdx: number[] } {
   const raw = poly.vertices;
   const n = raw.length;
-  if (n < 3) return [];
+  if (n < 3) return { sampled: [], vertexToSampledIdx: [] };
 
   const out: SampledPolygonVertex[] = [];
-  const pushClean = (v: SampledPolygonVertex) => {
+  const vertexToSampledIdx: number[] = new Array<number>(n).fill(-1);
+  const pushClean = (v: SampledPolygonVertex): number => {
     const prev = out[out.length - 1];
     if (!prev || detHypot(v.x - prev.x, v.z - prev.z) > 1e-4) {
       out.push(v);
     }
+    return out.length - 1;
   };
 
   for (let i = 0; i < n; i++) {
@@ -4087,21 +4765,30 @@ export function samplePolygonPerimeter(
       for (let s = 0; s < steps; s++) {
         const t = s / steps;
         const mt = 1 - t;
-        pushClean({
+        const idx = pushClean({
           x: mt * mt * a.x + 2 * mt * t * cx + t * t * b.x,
           z: mt * mt * a.z + 2 * mt * t * cz + t * t * b.z,
           y: ay + (by - ay) * t,
+          ...(s === 0
+            ? a.smooth
+              ? { smooth: true }
+              : {}
+            : a.smooth && b.smooth
+              ? { smooth: true }
+              : {}),
           bumperToNext: hasBumper,
           wallHeightToNext: wallH,
           skirtHeightToNext: skirtH,
           borderStyleToNext: borderStyle,
         });
+        if (s === 0) vertexToSampledIdx[i] = idx;
       }
     } else {
-      pushClean({
+      vertexToSampledIdx[i] = pushClean({
         x: a.x,
         z: a.z,
         y: ay,
+        ...(a.smooth ? { smooth: true } : {}),
         bumperToNext: hasBumper,
         wallHeightToNext: wallH,
         skirtHeightToNext: skirtH,
@@ -4116,9 +4803,26 @@ export function samplePolygonPerimeter(
     detHypot(out[out.length - 1].x - out[0].x, out[out.length - 1].z - out[0].z) <
       1e-4
   ) {
+    const droppedIdx = out.length - 1;
     out.pop();
+    for (let i = 0; i < n; i++) {
+      if (vertexToSampledIdx[i] === droppedIdx) {
+        vertexToSampledIdx[i] = 0;
+      }
+    }
   }
-  return out;
+  return { sampled: out, vertexToSampledIdx };
+}
+
+/**
+ * Expands a `PolygonSurface`'s vertices into a clean perimeter polyline,
+ * tessellating any edge with a quadratic `curveControl` into smooth sub-segments.
+ */
+export function samplePolygonPerimeter(
+  poly: PolygonSurface,
+  curveSamples = 10
+): SampledPolygonVertex[] {
+  return samplePolygonPerimeterWithMap(poly, curveSamples).sampled;
 }
 
 /**
@@ -4200,7 +4904,7 @@ export function buildPolygonSurface(
   const skirtTriangles: PhysicsTriangle[] = [];
   const curbSegments: CurbSegment[] = [];
   const cliffEdgeTriangles: PhysicsTriangle[] = [];
-  const sampled = samplePolygonPerimeter(poly);
+  const { sampled, vertexToSampledIdx } = samplePolygonPerimeterWithMap(poly);
   if (sampled.length < 3) {
     return { surfaceTriangles, skirtTriangles, curbSegments, cliffEdgeTriangles };
   }
@@ -4232,6 +4936,31 @@ export function buildPolygonSurface(
   }));
 
   let perimeterForEdges = taggedPerimeter;
+  const interiorPts = poly.interiorPoints ?? [];
+  const constraintPairs = resolvePolygonConstraintIndexPairs(
+    poly,
+    vertexToSampledIdx,
+    taggedPerimeter.length
+  );
+  const hasInteriorPts = interiorPts.length > 0;
+  const hasConstraints = constraintPairs.length > 0;
+  const hasSmoothVerts =
+    sampled.some((v) => v.smooth) || interiorPts.some((pt) => pt.smooth);
+
+  // Build interior-point / constrained-edge triangulation & cubic Bezier height model
+  const heightModel =
+    hasInteriorPts || hasConstraints || hasSmoothVerts
+      ? (() => {
+          const triRes = triangulatePolygonWithInteriorXZ(
+            taggedPerimeter,
+            interiorPts,
+            constraintPairs
+          );
+          return triRes.tris.length > 0
+            ? buildPolygonHeightModel(triRes.verts, triRes.tris)
+            : null;
+        })()
+      : null;
 
   // If elevation nodes exist (or terrain carving requires grid resolution), remesh onto
   // a regular alternating-diagonal grid so mounds, bowls & water basins deform cleanly!
@@ -4247,9 +4976,15 @@ export function buildPolygonSurface(
         poly.subdivisionSpacing ?? (isBackdrop ? 0.52 : 0.36)
       )
     );
+    const gridWorldVert = heightModel
+      ? (x: number, z: number, baseY = 0): Vec3Tuple => {
+          const sampledY = heightModel.sampleHeightXZ(x, z);
+          return worldVert(x, z, sampledY !== null ? sampledY : baseY);
+        }
+      : worldVert;
     const remeshed = remeshPolygonOnRegularGrid(
       taggedPerimeter,
-      worldVert,
+      gridWorldVert,
       poly.surface,
       {
         spacing: targetSpacing,
@@ -4259,6 +4994,83 @@ export function buildPolygonSurface(
     );
     surfaceTriangles.push(...remeshed.triangles);
     perimeterForEdges = remeshed.splitPerimeter;
+  } else if (heightModel && heightModel.hasAnySmooth) {
+    // Subdivide every triangle uniformly into S x S barycentric sub-triangles along
+    // the C¹ cubic Bezier height patch so smooth interior & edge vertices form silky-smooth
+    // hills/domes/valleys with ZERO T-junctions!
+    const baseCount = heightModel.tris.length;
+    const maxS = Math.max(2, Math.floor(Math.sqrt(1800 / Math.max(1, baseCount))));
+    const S = Math.max(2, Math.min(5, maxS));
+    const verts = heightModel.verts;
+
+    for (const [ia, ib, ic] of heightModel.tris) {
+      const a = verts[ia];
+      const b = verts[ib];
+      const c = verts[ic];
+      const triHasSmooth = a.smooth || b.smooth || c.smooth;
+      // Row r = 0..S (c weight = r/S), col k = 0..(S-r) (b weight = k/S, a weight = (S-r-k)/S)
+      const grid: Vec3Tuple[][] = [];
+      for (let r = 0; r <= S; r++) {
+        const row: Vec3Tuple[] = [];
+        for (let k = 0; k <= S - r; k++) {
+          const u = (S - r - k) / S;
+          const v = k / S;
+          const w = r / S;
+          const px = a.x * u + b.x * v + c.x * w;
+          const pz = a.z * u + b.z * v + c.z * w;
+          const py = heightModel.evalTriBezier(ia, ib, ic, u, v, w);
+          row.push(worldVert(px, pz, py));
+        }
+        grid.push(row);
+      }
+      for (let r = 0; r < S; r++) {
+        const cols = S - r;
+        for (let k = 0; k < cols; k++) {
+          const p00 = grid[r][k];
+          const p10 = grid[r][k + 1];
+          const p01 = grid[r + 1][k];
+          pushTri(surfaceTriangles, p00, p01, p10, poly.surface, triHasSmooth);
+          if (k + 1 < cols) {
+            const p11 = grid[r + 1][k + 1];
+            pushTri(surfaceTriangles, p10, p01, p11, poly.surface, triHasSmooth);
+          }
+        }
+      }
+    }
+
+    // Subdivide perimeter edges identically using the exact same cubic edge curve so
+    // perimeter skirts & curbs match smooth sloped edges with 0.000 mm gap!
+    const subPerim: SampledPolygonVertex[] = [];
+    const pCount = taggedPerimeter.length;
+    for (let i = 0; i < pCount; i++) {
+      const next = (i + 1) % pCount;
+      const a = taggedPerimeter[i];
+      const b = taggedPerimeter[next];
+      for (let s = 0; s < S; s++) {
+        const t = s / S;
+        subPerim.push({
+          ...a,
+          x: a.x + (b.x - a.x) * t,
+          z: a.z + (b.z - a.z) * t,
+          y: heightModel.evalEdgeBezier(i, next, t),
+        });
+      }
+    }
+    perimeterForEdges = subPerim;
+  } else if (heightModel) {
+    // Crisp faceted slopes from interior points (zero unnecessary subdivision)
+    const verts = heightModel.verts;
+    for (const [ia, ib, ic] of heightModel.tris) {
+      const va = verts[ia];
+      const vb = verts[ib];
+      const vc = verts[ic];
+      const p0 = worldVert(va.x, va.z, va.y);
+      const p1 = worldVert(vb.x, vb.z, vb.y);
+      const p2 = worldVert(vc.x, vc.z, vc.y);
+      const isFlat =
+        Math.abs(va.y - vb.y) < 1e-4 && Math.abs(vb.y - vc.y) < 1e-4;
+      pushTri(surfaceTriangles, p0, p2, p1, poly.surface, isFlat);
+    }
   } else {
     const baseTris = triangulatePolygonXZ(sampled);
     for (const [ia, ib, ic] of baseTris) {

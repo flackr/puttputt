@@ -504,6 +504,7 @@ export function shouldFreezeMotionOwnerAtBase(
     return (
       selection.kind === 'polygon_vertex' ||
       selection.kind === 'polygon_curve' ||
+      selection.kind === 'polygon_interior' ||
       selection.kind === 'elevation' ||
       selection.kind === 'spline_point' ||
       selection.kind === 'bumper_point' ||

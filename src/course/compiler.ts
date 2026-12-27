@@ -67,6 +67,7 @@ import {
 import { computeSmoothVertexNormals } from './smooth-normals.ts';
 import {
   isPipeSplineProfile,
+  resolveHoleGravity,
   resolvePolygonEdgeWallHeight,
   resolveSlidingGateSpec,
   resolveSplineMouth,
@@ -120,6 +121,7 @@ export interface CompiledHoleCacheStats {
 
 export interface CompiledHole {
   holeId: string;
+  gravity: number;
   renderGroup: THREE.Group;
   staticTriangles: PhysicsTriangle[];
   movingObstacles: MovingObstacleController;
@@ -5336,6 +5338,7 @@ export function compileHole(
 
   return {
     holeId: hole.id,
+    gravity: resolveHoleGravity(hole),
     renderGroup,
     staticTriangles: allColliderTriangles,
     movingObstacles,

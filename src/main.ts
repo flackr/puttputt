@@ -437,6 +437,7 @@ async function boot(): Promise<void> {
     })),
     oobMinY: clubhouseCourse.holes[0].oobMinY,
     waterLevel: clubhouseCourse.environment.waterLevel,
+    gravity: activeHole.gravity,
     ballCollisions: false,
   });
   let localBall: BallState = physics.spawnBall(
@@ -718,6 +719,14 @@ async function boot(): Promise<void> {
           e.preventDefault();
           cameraRig.exitDesignerFlyMode();
           store.updateDesigner({ flyMode: false });
+          return;
+        }
+        if (
+          e.code === 'Escape' &&
+          designerEngine.getSnapshot().polygonLineMode
+        ) {
+          e.preventDefault();
+          designerEngine.setPolygonLineMode(false);
           return;
         }
         if (
@@ -2101,6 +2110,7 @@ async function boot(): Promise<void> {
       })),
       oobMinY: holeDef.oobMinY,
       waterLevel: course.environment.waterLevel,
+      gravity: activeHole.gravity,
       ballCollisions,
       teeClearZonePosition: useTeeClearZone ? activeHole.tee.position : null,
       keepOobBallsOffCourse,
@@ -2449,7 +2459,8 @@ async function boot(): Promise<void> {
       store.getState().mode === 'designer' && !snap.playtesting,
       snap.pendingWallPointA,
       snap.polygonInsertAnchor,
-      snap.multiSelection
+      snap.multiSelection,
+      snap.pendingConstraintPointA
     );
     designerGizmos.syncAnimatedGizmos(activeHole.movingObstacles);
     if (designerDragActive && !forceFullRefresh) {
@@ -2488,7 +2499,8 @@ async function boot(): Promise<void> {
         !snap.playtesting,
         snap.pendingWallPointA,
         snap.polygonInsertAnchor,
-        snap.multiSelection
+        snap.multiSelection,
+        snap.pendingConstraintPointA
       );
       designerGizmos.syncAnimatedGizmos(activeHole.movingObstacles);
       store.updateDesigner({ snapshot: snap });
@@ -3121,6 +3133,58 @@ async function boot(): Promise<void> {
           ndcY,
           sceneRenderer.camera
         );
+
+        // Connect Line mode: click two vertices / interior points on the selected shape
+        // to toggle a forced triangulation ridge/fold line without dragging handles.
+        if (dSnap.polygonLineMode && !e.ctrlKey && !e.altKey) {
+          const activePolyId = dSnap.selection?.id;
+          if (
+            picked &&
+            activePolyId &&
+            picked.selection.id === activePolyId &&
+            (picked.selection.kind === 'polygon_vertex' ||
+              picked.selection.kind === 'polygon_interior') &&
+            picked.selection.subIndex !== undefined
+          ) {
+            const res = designerEngine.pickPolygonConstraintPoint(activePolyId, {
+              kind:
+                picked.selection.kind === 'polygon_interior'
+                  ? 'interior'
+                  : 'vertex',
+              index: picked.selection.subIndex,
+            });
+            if (res === 'invalid') {
+              store.setStatusBanner({
+                kind: 'info',
+                text: 'Pick two non-adjacent points on this shape to connect a triangulation line.',
+              });
+            }
+            return;
+          }
+          if (picked && activePolyId && picked.selection.id === activePolyId) {
+            // Clicked another handle on the same shape (e.g. centroid) — ignore so we don't drag it while drawing lines
+            return;
+          }
+          const surfHit = designerGizmos.pickSurfaceOrPlane(
+            ndcX,
+            ndcY,
+            sceneRenderer.camera,
+            activeHole.renderGroup,
+            0
+          );
+          const objHit =
+            surfHit && surfHit.hitSurface
+              ? pickHoleObjectAt(designerEngine.getActiveHole(), surfHit.position)
+              : null;
+          if (objHit && objHit.selection.id === activePolyId) {
+            // Missed a vertex slightly while clicking inside the same polygon — stay in Connect Line mode
+            return;
+          }
+          // Clicking empty space or another object exits Connect Line mode cleanly
+          designerEngine.setPolygonLineMode(false);
+          if (!objHit) return;
+        }
+
         const isVerticalAction = (act: GizmoActionKind): boolean =>
           act === 'move_y' ||
           act === 'piece_rise' ||
@@ -3689,6 +3753,7 @@ async function boot(): Promise<void> {
       })),
       oobMinY: holeDef.oobMinY,
       waterLevel: activeCourse.environment.waterLevel,
+      gravity: activeHole.gravity,
       teePosition: activeHole.tee.position,
       obstacleSampler: activeHole.movingObstacles.hasObstacles()
         ? activeHole.movingObstacles.createPhysicsSampler()
@@ -5797,6 +5862,15 @@ async function boot(): Promise<void> {
 
     designerRoundCorner() {
       designerEngine.roundSelectedCorner();
+    },
+
+    designerTogglePolygonLineMode() {
+      const cur = designerEngine.getSnapshot().polygonLineMode;
+      designerEngine.setPolygonLineMode(!cur);
+    },
+
+    designerClearPolygonLines() {
+      designerEngine.clearSelectedPolygonConstraintLines();
     },
 
     designerSetBumperKind(kind) {

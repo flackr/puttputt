@@ -113,6 +113,7 @@ export function getAnchorableIdFromSelection(
     case 'polygon':
     case 'polygon_vertex':
     case 'polygon_curve':
+    case 'polygon_interior':
     case 'bumper':
     case 'bumper_point':
     case 'wall_opening':

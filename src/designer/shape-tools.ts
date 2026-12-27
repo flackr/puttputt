@@ -20,6 +20,7 @@ import {
   type HoleDefinition,
   type ObstacleInstance,
   type ObstacleKind,
+  type PolygonPointRef,
   type PolygonSurface,
   type PropInstance,
   type PropKind,
@@ -216,6 +217,20 @@ export type AltRemoveCandidate =
       visualPos: Vec3Tuple;
     }
   | {
+      kind: 'polygon_interior';
+      polyId: string;
+      pointIndex: number;
+      position: Vec3Tuple;
+      visualPos: Vec3Tuple;
+    }
+  | {
+      kind: 'polygon_constraint_line';
+      polyId: string;
+      lineIndex: number;
+      position: Vec3Tuple;
+      visualPos: Vec3Tuple;
+    }
+  | {
       kind: 'bumper_point';
       bumperId: string;
       pointIndex: number;
@@ -247,7 +262,201 @@ export type CtrlInsertCandidate =
       t: number;
       position: Vec3Tuple;
       visualPos: Vec3Tuple;
+    }
+  | {
+      kind: 'polygon_interior_insert';
+      polyId: string;
+      position: Vec3Tuple;
+      visualPos: Vec3Tuple;
     };
+
+export function addPolygonInteriorPoint(
+  poly: PolygonSurface,
+  worldPos: Vec3Tuple
+): number {
+  const tiltXSlope = Math.tan(
+    (Math.max(-65, Math.min(65, poly.tiltXDeg ?? 0)) * Math.PI) / 180
+  );
+  const tiltZSlope = Math.tan(
+    (Math.max(-65, Math.min(65, poly.tiltZDeg ?? 0)) * Math.PI) / 180
+  );
+  const lx = Number((worldPos[0] - poly.position[0]).toFixed(3));
+  const lz = Number((worldPos[2] - poly.position[2]).toFixed(3));
+  const planeY = poly.position[1] + lx * tiltXSlope + lz * tiltZSlope;
+  const relY = Number((worldPos[1] - planeY).toFixed(3));
+  if (!poly.interiorPoints) {
+    poly.interiorPoints = [];
+  }
+  poly.interiorPoints.push({
+    x: lx,
+    z: lz,
+    ...(Math.abs(relY) > 0.002 ? { y: relY } : {}),
+  });
+  return poly.interiorPoints.length - 1;
+}
+
+export function deletePolygonInteriorPoint(
+  poly: PolygonSurface,
+  pointIndex: number
+): boolean {
+  if (
+    !poly.interiorPoints ||
+    pointIndex < 0 ||
+    pointIndex >= poly.interiorPoints.length
+  ) {
+    return false;
+  }
+  poly.interiorPoints.splice(pointIndex, 1);
+  if (poly.interiorPoints.length === 0) {
+    delete poly.interiorPoints;
+  }
+  remapPolygonConstraintLinesOnDelete(poly, 'interior', pointIndex);
+  return true;
+}
+
+function isSamePolygonPointRef(a: PolygonPointRef, b: PolygonPointRef): boolean {
+  return a.kind === b.kind && a.index === b.index;
+}
+
+function isAdjacentPolygonPerimeterPair(
+  a: PolygonPointRef,
+  b: PolygonPointRef,
+  vertexCount: number
+): boolean {
+  if (a.kind !== 'vertex' || b.kind !== 'vertex' || vertexCount < 2) {
+    return false;
+  }
+  return (
+    (a.index + 1) % vertexCount === b.index ||
+    (b.index + 1) % vertexCount === a.index
+  );
+}
+
+export function remapPolygonConstraintLinesOnInsert(
+  poly: PolygonSurface,
+  kind: 'vertex' | 'interior',
+  insertIndex: number,
+  delta = 1
+): void {
+  if (!poly.constraintLines || poly.constraintLines.length === 0 || delta === 0) {
+    return;
+  }
+  for (const line of poly.constraintLines) {
+    if (line.a.kind === kind && line.a.index >= insertIndex) {
+      line.a.index += delta;
+    }
+    if (line.b.kind === kind && line.b.index >= insertIndex) {
+      line.b.index += delta;
+    }
+  }
+}
+
+export function remapPolygonConstraintLinesOnDelete(
+  poly: PolygonSurface,
+  kind: 'vertex' | 'interior',
+  deleteIndex: number
+): void {
+  if (!poly.constraintLines || poly.constraintLines.length === 0) return;
+  const nVerts = poly.vertices.length;
+  const next = [];
+  for (const line of poly.constraintLines) {
+    if (
+      (line.a.kind === kind && line.a.index === deleteIndex) ||
+      (line.b.kind === kind && line.b.index === deleteIndex)
+    ) {
+      continue;
+    }
+    const a: PolygonPointRef = {
+      kind: line.a.kind,
+      index:
+        line.a.kind === kind && line.a.index > deleteIndex
+          ? line.a.index - 1
+          : line.a.index,
+    };
+    const b: PolygonPointRef = {
+      kind: line.b.kind,
+      index:
+        line.b.kind === kind && line.b.index > deleteIndex
+          ? line.b.index - 1
+          : line.b.index,
+    };
+    if (
+      isSamePolygonPointRef(a, b) ||
+      isAdjacentPolygonPerimeterPair(a, b, nVerts)
+    ) {
+      continue;
+    }
+    next.push({ a, b });
+  }
+  if (next.length > 0) {
+    poly.constraintLines = next;
+  } else {
+    delete poly.constraintLines;
+  }
+}
+
+export function togglePolygonConstraintLine(
+  poly: PolygonSurface,
+  a: PolygonPointRef,
+  b: PolygonPointRef
+): 'added' | 'removed' | 'invalid' {
+  const nVerts = poly.vertices.length;
+  const nInt = poly.interiorPoints?.length ?? 0;
+  const validRef = (ref: PolygonPointRef): boolean =>
+    ref.kind === 'vertex'
+      ? ref.index >= 0 && ref.index < nVerts
+      : ref.index >= 0 && ref.index < nInt;
+  if (!validRef(a) || !validRef(b)) return 'invalid';
+  if (isSamePolygonPointRef(a, b)) return 'invalid';
+  if (isAdjacentPolygonPerimeterPair(a, b, nVerts)) return 'invalid';
+
+  if (poly.constraintLines) {
+    const existingIdx = poly.constraintLines.findIndex(
+      (line) =>
+        (isSamePolygonPointRef(line.a, a) && isSamePolygonPointRef(line.b, b)) ||
+        (isSamePolygonPointRef(line.a, b) && isSamePolygonPointRef(line.b, a))
+    );
+    if (existingIdx >= 0) {
+      poly.constraintLines.splice(existingIdx, 1);
+      if (poly.constraintLines.length === 0) {
+        delete poly.constraintLines;
+      }
+      return 'removed';
+    }
+  } else {
+    poly.constraintLines = [];
+  }
+
+  poly.constraintLines.push({
+    a: { kind: a.kind, index: a.index },
+    b: { kind: b.kind, index: b.index },
+  });
+  return 'added';
+}
+
+export function deletePolygonConstraintLine(
+  poly: PolygonSurface,
+  lineIndex: number
+): boolean {
+  if (
+    !poly.constraintLines ||
+    lineIndex < 0 ||
+    lineIndex >= poly.constraintLines.length
+  ) {
+    return false;
+  }
+  poly.constraintLines.splice(lineIndex, 1);
+  if (poly.constraintLines.length === 0) {
+    delete poly.constraintLines;
+  }
+  return true;
+}
+
+export function clearPolygonConstraintLines(poly: PolygonSurface): boolean {
+  if (!poly.constraintLines || poly.constraintLines.length === 0) return false;
+  delete poly.constraintLines;
+  return true;
+}
 
 export function insertSplineControlPointAt(
   spline: SplineTrack,
@@ -847,6 +1056,7 @@ export function appendPolygonVertex(
             : {}),
         }),
   });
+  remapPolygonConstraintLinesOnInsert(poly, 'vertex', insertPos, 1);
   const newIdx = insertPos;
   const newN = poly.vertices.length;
 
@@ -965,6 +1175,7 @@ export function roundPolygonCorner(
       : {}),
   };
   poly.vertices.splice(index, 1, t1, t2);
+  remapPolygonConstraintLinesOnInsert(poly, 'vertex', index + 1, 1);
   return index;
 }
 
@@ -1021,6 +1232,7 @@ export function insertPolygonVertexAt(
       curveControl: c2,
     };
     poly.vertices.splice(idx + 1, 0, inserted);
+    remapPolygonConstraintLinesOnInsert(poly, 'vertex', idx + 1, 1);
     return idx + 1;
   }
 
@@ -1030,6 +1242,7 @@ export function insertPolygonVertexAt(
     ...inheritedEdgeProps,
   };
   poly.vertices.splice(idx + 1, 0, inserted);
+  remapPolygonConstraintLinesOnInsert(poly, 'vertex', idx + 1, 1);
   return idx + 1;
 }
 
@@ -1070,6 +1283,7 @@ export function insertPolygonVertexAfter(
       curveControl: c2,
     };
     poly.vertices.splice(index + 1, 0, mid);
+    remapPolygonConstraintLinesOnInsert(poly, 'vertex', index + 1, 1);
     return index + 1;
   }
   const mid = {
@@ -1084,6 +1298,7 @@ export function insertPolygonVertexAfter(
       : {}),
   };
   poly.vertices.splice(index + 1, 0, mid);
+  remapPolygonConstraintLinesOnInsert(poly, 'vertex', index + 1, 1);
   return index + 1;
 }
 
@@ -1094,6 +1309,7 @@ export function deletePolygonVertex(
   if (poly.vertices.length <= 3) return false;
   if (index < 0 || index >= poly.vertices.length) return false;
   poly.vertices.splice(index, 1);
+  remapPolygonConstraintLinesOnDelete(poly, 'vertex', index);
   return true;
 }
 
@@ -2331,7 +2547,8 @@ export function describeHoleSelection(
     }
     case 'polygon':
     case 'polygon_vertex':
-    case 'polygon_curve': {
+    case 'polygon_curve':
+    case 'polygon_interior': {
       const poly = hole.polygons.find((x) => x.id === sel.id);
       const surf = poly?.surface;
       const base =
@@ -2352,9 +2569,11 @@ export function describeHoleSelection(
                       : 'Fairway Shape';
       return sel.kind === 'polygon_vertex' && sel.subIndex !== undefined
         ? `${base} Vertex #${sel.subIndex + 1}`
-        : sel.kind === 'polygon_curve'
-          ? `${base} Curve Handle`
-          : base;
+        : sel.kind === 'polygon_interior' && sel.subIndex !== undefined
+          ? `${base} Interior Pt #${sel.subIndex + 1}`
+          : sel.kind === 'polygon_curve'
+            ? `${base} Curve Handle`
+            : base;
     }
     case 'bumper':
     case 'bumper_point':

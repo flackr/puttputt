@@ -84,6 +84,7 @@ export interface HoleDefinition {
   name: string;
   par: number;                    // 1..10
   maxStrokes?: number;            // Defaults to par + 5 (or room setting)
+  gravity?: number;               // Optional per-hole gravity in m/s² (0.5..40; default 9.81)
   tee: TeeDefinition;             // Tee mat world position, yaw, optional anchorId
   cups: CupDefinition[];          // Standard hole has 1 cup; Clubhouse practice green has 3+
   oobMinY: number;                // Global fall-off reset plane (meters)
@@ -172,11 +173,24 @@ export interface PolygonVertex {
   x: number;
   z: number;
   y?: number;                         // Optional per-vertex elevation override
+  smooth?: boolean;                   // When true, smoothly rounds vertical slope transitions at this vertex
   bumperToNext?: boolean;
   wallHeightToNext?: number;          // Per-edge wall height in meters (0 = open edge)
   borderStyleToNext?: 'bumper' | 'rock_wall';
   skirtHeightToNext?: number;         // Per-edge underside skirt depth override
   curveControl?: [number, number];    // Polygon-local XZ quadratic Bezier control point
+}
+
+export interface PolygonInteriorPoint {
+  x: number;                          // Polygon-local X offset
+  z: number;                          // Polygon-local Z offset
+  y?: number;                         // Vertical elevation offset relative to tilted base plane
+  smooth?: boolean;                   // When true, subdivides along a C¹ cubic Bezier dome/valley patch
+}
+
+export interface PolygonConstraintLine {
+  a: { kind: 'vertex' | 'interior'; index: number };
+  b: { kind: 'vertex' | 'interior'; index: number };
 }
 
 export interface ElevationNode {
@@ -195,6 +209,7 @@ export interface ElevationNode {
 
 - **Cultivated Terrain & Rock Borders:** Polygons support `surface: 'dirt'` (and `'wood_bumper'`) and `borderStyle: 'bumper' | 'rock_wall'` (global or per-edge via `borderStyleToNext`), acting as connecting plazas/edges for walkway splines and `walkway_connector` hubs.
 - **Ponds, Lava Ponds & Frozen Lakes:** Polygons with `surface: 'water'`, `surface: 'lava'`, or recessed `surface: 'ice'` (`recessionDepth > 0`) use the same terrain-carving and bank pipeline as rivers (`bankStyle: 'terrain' | 'rock_wall' | 'none'`), ensuring clean watertight joins with surrounding ground. Lava ponds periodically spit glowing molten lava droplets and act as immediate hazards (`+1` stroke).
+- **Interior Slope Points, Constrained Ridge/Valley Lines & Smooth Slopes:** `interiorPoints?: PolygonInteriorPoint[]` adds interior Steiner vertices triangulated cleanly with the perimeter, and `constraintLines?: PolygonConstraintLine[]` forces specific triangulation edges between any two perimeter vertices or interior points (for exact ridge/valley creases); toggling `smooth: true` on any interior point or edge vertex subdivides the surface along a watertight $C^1$ cubic Bézier patch with smooth normals.
 - **Whole-Polygon Tilt & Basin Fill:** `tiltXDeg` / `tiltZDeg` tilt an entire polygon plane; `fillMaterial: 'water' | 'lava' | 'ice'` + `fillElevation` flood depressed bowls inside a polygon.
 
 ### 2.5 Composable Solids (`SolidPrimitive`)

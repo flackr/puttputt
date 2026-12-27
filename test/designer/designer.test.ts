@@ -9,6 +9,7 @@ import {
   buildAutoJoinedBumpers,
   buildPolygonSurface,
   samplePolygonPerimeter,
+  samplePolygonSurfaceLocalY,
   triangulatePolygonXZ,
 } from '../../src/course/freeform-geometry.ts';
 import {
@@ -2894,6 +2895,338 @@ describe('Hybrid 3D Course Designer engine, snapping, craft checks & storage', (
     gizmos.setHoverHighlight(engine.getActiveHole(), { kind: 'polygon', id: dirtId });
     expect(describeHoleSelection(engine.getActiveHole(), { kind: 'polygon', id: dirtId })).toBe('Dirt Path');
     gizmos.setHoverHighlight(null, null);
+    gizmos.dispose();
+  });
+
+  it('supports per-hole gravity in schema validation, compiler, designer metadata, and physics simulation', () => {
+    const engine = new CourseDesignerEngine(undefined, createMemoryStorage());
+
+    // Default gravity is Earth 9.81 m/s²
+    const earthCompiled = compileHole(
+      engine.getActiveHole(),
+      engine.getCourse().environment.terrainColor
+    );
+    expect(earthCompiled.gravity).toBeCloseTo(9.81, 2);
+
+    // Set Moon gravity (1.62 m/s²) on Hole 1
+    engine.setHoleMeta({ gravity: 1.62 });
+    expect(engine.getActiveHole().gravity).toBeCloseTo(1.62, 2);
+    expect(validateCourseDefinition(engine.getCourse()).valid).toBe(true);
+
+    const moonCompiled = compileHole(
+      engine.getActiveHole(),
+      engine.getCourse().environment.terrainColor
+    );
+    expect(moonCompiled.gravity).toBeCloseTo(1.62, 2);
+
+    // Simulate identical upward launch on Earth vs Moon gravity: Moon reaches much higher apex!
+    const runApex = (compiled: ReturnType<typeof compileHole>): number => {
+      const world = new PhysicsWorld({
+        triangles: compiled.staticTriangles,
+        cups: compiled.cups.map((c) => ({
+          id: c.id,
+          position: c.position,
+          normal: c.normal,
+        })),
+        oobMinY: -5,
+        gravity: compiled.gravity,
+      });
+      const b = world.spawnBall('b1', [0, 0.2, 0]);
+      b.velocity = [0, 3.0, 0];
+      b.atRest = false;
+      let maxY = b.position[1];
+      for (let i = 0; i < 240; i++) {
+        world.step(1 / 240);
+        if (b.position[1] > maxY) maxY = b.position[1];
+      }
+      return maxY;
+    };
+
+    const earthApex = runApex(earthCompiled);
+    const moonApex = runApex(moonCompiled);
+    expect(moonApex).toBeGreaterThan(earthApex + 1.0);
+
+    // Setting back to 9.81 cleans up optional field
+    engine.setHoleMeta({ gravity: 9.81 });
+    expect(engine.getActiveHole().gravity).toBeUndefined();
+
+    // Validation catches out-of-range gravity
+    const invalidCourse = JSON.parse(JSON.stringify(engine.getCourse()));
+    invalidCourse.holes[0].gravity = 0.05;
+    expect(validateCourseDefinition(invalidCourse).valid).toBe(false);
+
+    earthCompiled.dispose();
+    moonCompiled.dispose();
+  });
+
+  it('supports Ctrl+Click interior slope points on shapes, smooth slope subdivision, Alt+Click removal, and rotation', () => {
+    const engine = new CourseDesignerEngine(undefined, createMemoryStorage());
+    engine.setSnapOptions(0, false);
+
+    const hole = engine.getActiveHole();
+    hole.polygons.push({
+      id: 'pg-slope',
+      position: [0, 0, 0],
+      surface: 'fairway',
+      thickness: 0.35,
+      vertices: [
+        { x: -3, z: 3, bumperToNext: true },
+        { x: 3, z: 3, bumperToNext: true },
+        { x: 3, z: -3, bumperToNext: true },
+        { x: -3, z: -3, bumperToNext: true },
+      ],
+    });
+
+    const gizmos = new DesignerGizmos();
+    const cam = new THREE.PerspectiveCamera(50, 1.6, 0.1, 100);
+    cam.position.set(0, 10, 0.01);
+    cam.lookAt(0, 0, 0);
+    cam.updateMatrixWorld(true);
+    cam.updateProjectionMatrix();
+
+    // Unselected -> Ctrl-hover inside polygon returns null
+    expect(gizmos.pickCtrlInsertCandidate(0, 0, cam, hole, null, 1.6)).toBeNull();
+
+    // Selected -> Ctrl-hover at center (0, 0, 0) picks `polygon_interior_insert`
+    const polySel = { kind: 'polygon' as const, id: 'pg-slope' };
+    gizmos.rebuild(hole, polySel, 'select', true);
+    const insertCand = gizmos.pickCtrlInsertCandidate(0, 0, cam, hole, polySel, 1.6);
+    expect(insertCand).toMatchObject({
+      kind: 'polygon_interior_insert',
+      polyId: 'pg-slope',
+    });
+
+    // Apply Ctrl+Click -> inserts interior point and selects `polygon_interior`
+    const created = engine.applyCtrlInsertCandidate(insertCand!, true);
+    expect(created?.selection).toEqual({
+      kind: 'polygon_interior',
+      id: 'pg-slope',
+      subIndex: 0,
+    });
+
+    // Raise interior point to y = 0.8 m -> crisp faceted pyramid (4 triangles, exact peak 0.8 m)
+    engine.applyGizmoDrag('move_y', [0, 0.8, 0], true);
+    let poly = engine.getActiveHole().polygons.find((p) => p.id === 'pg-slope')!;
+    expect(poly.interiorPoints).toHaveLength(1);
+    expect(poly.interiorPoints![0].y).toBeCloseTo(0.8, 2);
+    const faceted = buildPolygonSurface(poly);
+    expect(faceted.surfaceTriangles.filter((t) => t.material === 'fairway')).toHaveLength(4);
+    expect(samplePolygonSurfaceLocalY(poly, 0, 0)).toBeCloseTo(0.8, 2);
+    // Midpoint (1.5, 0) on linear facet is exactly halfway = 0.4 m
+    const linearMidY = samplePolygonSurfaceLocalY(poly, 1.5, 0);
+    expect(linearMidY).toBeCloseTo(0.4, 2);
+
+    // Toggle Smooth Slope on the interior point -> subdivided C¹ cubic Bezier dome with horizontal rounded top!
+    engine.updateSelected({ smooth: true });
+    poly = engine.getActiveHole().polygons.find((p) => p.id === 'pg-slope')!;
+    expect(poly.interiorPoints![0].smooth).toBe(true);
+    const smoothBuilt = buildPolygonSurface(poly);
+    const smoothFairwayTris = smoothBuilt.surfaceTriangles.filter((t) => t.material === 'fairway');
+    expect(smoothFairwayTris.length).toBeGreaterThan(20);
+    // Exact peak interpolation (zero overshoot, exact 0.8 m at center)
+    expect(samplePolygonSurfaceLocalY(poly, 0, 0)).toBeCloseTo(0.8, 2);
+    // Smooth horizontal tangent near peak (0.3 m from center stays close to peak, well above linear cone 0.72 m!)
+    expect(samplePolygonSurfaceLocalY(poly, 0.3, 0)).toBeGreaterThan(0.76);
+
+    // Edge vertex smooth toggle also works cleanly
+    engine.setSelection({ kind: 'polygon_vertex', id: 'pg-slope', subIndex: 0 });
+    engine.updateSelected({ y: 0.4, smooth: true });
+    poly = engine.getActiveHole().polygons.find((p) => p.id === 'pg-slope')!;
+    expect(poly.vertices[0].smooth).toBe(true);
+
+    // Move interior point off-center, then rotate polygon 90° -> interior point rotates cleanly!
+    engine.setSelection({ kind: 'polygon_interior', id: 'pg-slope', subIndex: 0 });
+    engine.moveSelectedTo([1.0, 0, 0], true, true);
+    engine.rotateSelectedBy(90);
+    poly = engine.getActiveHole().polygons.find((p) => p.id === 'pg-slope')!;
+    expect(Math.abs(poly.interiorPoints![0].z)).toBeGreaterThan(0.8);
+
+    // Alt+Hover & Alt+Click removes the interior point cleanly (and is undoable!)
+    const ip = poly.interiorPoints![0];
+    const proj = new THREE.Vector3(ip.x, (ip.y ?? 0) + 0.2, ip.z).project(cam);
+    const remCand = gizmos.pickAltRemoveCandidate(
+      proj.x,
+      proj.y,
+      cam,
+      engine.getActiveHole(),
+      { kind: 'polygon', id: 'pg-slope' },
+      1.6
+    );
+    expect(remCand).toMatchObject({
+      kind: 'polygon_interior',
+      polyId: 'pg-slope',
+      pointIndex: 0,
+    });
+    expect(engine.applyAltRemoveCandidate(remCand!)).toBe(true);
+    expect(engine.getActiveHole().polygons.find((p) => p.id === 'pg-slope')!.interiorPoints).toBeUndefined();
+    engine.undo();
+    expect(engine.getActiveHole().polygons.find((p) => p.id === 'pg-slope')!.interiorPoints).toHaveLength(1);
+
+    gizmos.dispose();
+  });
+
+  it('supports constrained triangulation lines on shapes, Connect Line mode, index remapping, and Alt+Click removal', () => {
+    const engine = new CourseDesignerEngine(undefined, createMemoryStorage());
+    engine.setSnapOptions(0, false);
+
+    // Narrow horizontal diamond: min-length triangulation naturally picks the short 1.6 m
+    // vertical diagonal (0,-0.8)-(0,0.8) so center height at (0,0) = 0.0 m.
+    // Forcing the 8 m horizontal diagonal (-4,0)-(4,0) with raised ends (y = 1.0 m)
+    // must override min-length flipping and produce a 1.0 m ridge through (0,0)!
+    const hole = engine.getActiveHole();
+    hole.polygons.push({
+      id: 'pg-ridge',
+      position: [0, 0, 0],
+      surface: 'fairway',
+      thickness: 0.35,
+      vertices: [
+        { x: -4, z: 0, y: 1.0, bumperToNext: true }, // 0 (west peak)
+        { x: 0, z: 0.8, y: 0.0, bumperToNext: true }, // 1 (south low)
+        { x: 4, z: 0, y: 1.0, bumperToNext: true }, // 2 (east peak)
+        { x: 0, z: -0.8, y: 0.0, bumperToNext: true }, // 3 (north low)
+      ],
+    });
+
+    const getRidgePoly = () =>
+      engine.getActiveHole().polygons.find((p) => p.id === 'pg-ridge')!;
+
+    // Baseline without constraint line: short vertical diagonal (1-3) -> center height = 0 m
+    expect(samplePolygonSurfaceLocalY(getRidgePoly(), 0, 0)).toBeCloseTo(0.0, 2);
+
+    // Enter Connect Line mode on selected polygon
+    engine.setSelection({ kind: 'polygon', id: 'pg-ridge' });
+    engine.setPolygonLineMode(true);
+    expect(engine.getSnapshot().polygonLineMode).toBe(true);
+
+    // Reject adjacent perimeter vertices (0 -> 1 is already a boundary edge)
+    expect(
+      engine.pickPolygonConstraintPoint('pg-ridge', { kind: 'vertex', index: 0 })
+    ).toBe('picked_a');
+    expect(engine.getSnapshot().pendingConstraintPointA).toEqual({
+      polyId: 'pg-ridge',
+      ref: { kind: 'vertex', index: 0 },
+    });
+    expect(
+      engine.pickPolygonConstraintPoint('pg-ridge', { kind: 'vertex', index: 1 })
+    ).toBe('invalid');
+    expect(getRidgePoly().constraintLines).toBeUndefined();
+
+    // Connect vertex 0 (-4,0) to vertex 2 (4,0) -> forced 8 m ridge diagonal!
+    expect(
+      engine.pickPolygonConstraintPoint('pg-ridge', { kind: 'vertex', index: 0 })
+    ).toBe('picked_a');
+    expect(
+      engine.pickPolygonConstraintPoint('pg-ridge', { kind: 'vertex', index: 2 })
+    ).toBe('added');
+    expect(getRidgePoly().constraintLines).toEqual([
+      { a: { kind: 'vertex', index: 0 }, b: { kind: 'vertex', index: 2 } },
+    ]);
+    // Remains in Connect Line mode so user can draw additional lines, with Point A cleared
+    expect(engine.getSnapshot().polygonLineMode).toBe(true);
+    expect(engine.getSnapshot().pendingConstraintPointA).toBeNull();
+
+    // Now center height at (0,0) sits right on the forced 1.0 m ridge!
+    expect(samplePolygonSurfaceLocalY(getRidgePoly(), 0, 0)).toBeCloseTo(1.0, 2);
+    const ridgeBuilt = buildPolygonSurface(getRidgePoly());
+    const ridgeTris = ridgeBuilt.surfaceTriangles.filter(
+      (t) => t.material === 'fairway'
+    );
+    expect(ridgeTris).toHaveLength(2);
+    // Both triangles must share the forced (-4, 1, 0) <-> (4, 1, 0) diagonal edge
+    for (const tri of ridgeTris) {
+      const verts = [tri.a, tri.b, tri.c];
+      expect(verts.some((v) => Math.abs(v[0] + 4) < 0.01)).toBe(true);
+      expect(verts.some((v) => Math.abs(v[0] - 4) < 0.01)).toBe(true);
+    }
+
+    // Inserting a new vertex after vertex 0 (at index 1) must remap vertex 2 -> index 3!
+    engine.setSelection({ kind: 'polygon_vertex', id: 'pg-ridge', subIndex: 0 });
+    expect(engine.insertSubPointOnSelected()).toBe(true);
+    expect(getRidgePoly().constraintLines).toEqual([
+      { a: { kind: 'vertex', index: 0 }, b: { kind: 'vertex', index: 3 } },
+    ]);
+    // Ridge height at (0,0) is still preserved after vertex insertion!
+    expect(samplePolygonSurfaceLocalY(getRidgePoly(), 0, 0)).toBeCloseTo(1.0, 2);
+
+    // Deleting the inserted vertex at index 1 remaps index 3 back to 2 cleanly
+    engine.setSelection({ kind: 'polygon_vertex', id: 'pg-ridge', subIndex: 1 });
+    engine.deleteSelected();
+    expect(getRidgePoly().constraintLines).toEqual([
+      { a: { kind: 'vertex', index: 0 }, b: { kind: 'vertex', index: 2 } },
+    ]);
+
+    // Add two interior points and connect interior-to-interior & interior-to-vertex
+    const polyBeforeInt = getRidgePoly();
+    polyBeforeInt.interiorPoints = [
+      { x: -1.5, z: 0.1, y: 0.9 },
+      { x: 1.5, z: -0.1, y: 0.9 },
+    ];
+    // Clear the original vertex 0-2 line so interior-to-interior is clean & non-crossing
+    expect(engine.clearSelectedPolygonConstraintLines()).toBe(true);
+    expect(getRidgePoly().constraintLines).toBeUndefined();
+
+    engine.setSelection({ kind: 'polygon', id: 'pg-ridge' });
+    engine.setPolygonLineMode(true);
+    expect(
+      engine.pickPolygonConstraintPoint('pg-ridge', { kind: 'interior', index: 0 })
+    ).toBe('picked_a');
+    expect(
+      engine.pickPolygonConstraintPoint('pg-ridge', { kind: 'interior', index: 1 })
+    ).toBe('added');
+    expect(samplePolygonSurfaceLocalY(getRidgePoly(), 0, 0)).toBeCloseTo(0.9, 1);
+
+    // Alt+Hover & Alt+Click on the golden constraint line removes it cleanly (undoable!)
+    const gizmos = new DesignerGizmos();
+    const cam = new THREE.PerspectiveCamera(50, 1.6, 0.1, 100);
+    cam.position.set(0, 10, 0.01);
+    cam.lookAt(0, 0, 0);
+    cam.updateMatrixWorld(true);
+    cam.updateProjectionMatrix();
+    gizmos.rebuild(
+      engine.getActiveHole(),
+      { kind: 'polygon', id: 'pg-ridge' },
+      'select',
+      true,
+      null,
+      null,
+      [],
+      engine.getSnapshot().pendingConstraintPointA
+    );
+    const midProj = new THREE.Vector3(0, 0.9 + 0.19, 0).project(cam);
+    const altLineCand = gizmos.pickAltRemoveCandidate(
+      midProj.x,
+      midProj.y,
+      cam,
+      engine.getActiveHole(),
+      { kind: 'polygon', id: 'pg-ridge' },
+      1.6
+    );
+    expect(altLineCand).toMatchObject({
+      kind: 'polygon_constraint_line',
+      polyId: 'pg-ridge',
+      lineIndex: 0,
+    });
+    expect(engine.applyAltRemoveCandidate(altLineCand!)).toBe(true);
+    expect(getRidgePoly().constraintLines).toBeUndefined();
+    engine.undo();
+    expect(getRidgePoly().constraintLines).toHaveLength(1);
+
+    // Picking the same pair again toggles it back off
+    engine.pickPolygonConstraintPoint('pg-ridge', { kind: 'interior', index: 1 });
+    expect(
+      engine.pickPolygonConstraintPoint('pg-ridge', { kind: 'interior', index: 0 })
+    ).toBe('removed');
+    expect(getRidgePoly().constraintLines).toBeUndefined();
+
+    // Schema validation accepts constraintLines cleanly
+    engine.pickPolygonConstraintPoint('pg-ridge', { kind: 'vertex', index: 0 });
+    engine.pickPolygonConstraintPoint('pg-ridge', { kind: 'vertex', index: 2 });
+    expect(validateCourseDefinition(engine.getCourse()).valid).toBe(true);
+
+    // Exiting Connect Line mode via tool switch or deselect clears state
+    engine.setSelection(null);
+    expect(engine.getSnapshot().polygonLineMode).toBe(false);
+
     gizmos.dispose();
   });
 });

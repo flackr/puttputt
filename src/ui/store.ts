@@ -283,6 +283,8 @@ export interface UiActionHandlers {
   }): void;
   designerToggleEdgeCurve(): void;
   designerRoundCorner(): void;
+  designerTogglePolygonLineMode(): void;
+  designerClearPolygonLines(): void;
   designerSetBumperKind(kind: BumperToolMode): void;
   designerSetObstacleKind(kind: ObstacleKind): void;
   designerSetPropKind(kind: PropKind): void;
@@ -332,6 +334,7 @@ export interface UiActionHandlers {
     name?: string;
     par?: number;
     oobMinY?: number;
+    gravity?: number | null;
   }): void;
   designerSetFeaturedHole(holeIndex?: number): void;
   designerCaptureFeaturedView(): void;

@@ -194,6 +194,8 @@ export interface PhysicsWorldConfig {
   cups: readonly PhysicsCupTarget[];
   oobMinY: number;
   waterLevel?: number;
+  /** Optional per-hole gravity acceleration in m/s² (defaults to Earth `GRAVITY = 9.81`) */
+  gravity?: number;
   ballCollisions?: boolean;
   /** Optional tee surface position (Simultaneous + Collisions): balls placed/reset on the tee ignore ball collisions until they clear `2 * BALL_RADIUS + eps` from the tee */
   teeClearZonePosition?: Vec3Tuple | null;
@@ -281,6 +283,7 @@ export class PhysicsWorld {
   private readonly cups: readonly PhysicsCupTarget[];
   private readonly oobMinY: number;
   private readonly waterLevel: number | undefined;
+  private gravity: number;
   private readonly resetWhenStoppedOffGreen: boolean;
   ballCollisions: boolean;
   private teeBallCenter: Vec3Tuple | null = null;
@@ -313,10 +316,24 @@ export class PhysicsWorld {
     this.cups = config.cups;
     this.oobMinY = config.oobMinY;
     this.waterLevel = config.waterLevel;
+    this.gravity =
+      typeof config.gravity === 'number' && Number.isFinite(config.gravity)
+        ? Math.max(0.5, Math.min(40, config.gravity))
+        : GRAVITY;
     this.ballCollisions = Boolean(config.ballCollisions);
     this.setTeeClearZone(config.teeClearZonePosition ?? null);
     this.keepOobBallsOffCourse = Boolean(config.keepOobBallsOffCourse);
     this.resetWhenStoppedOffGreen = config.resetWhenStoppedOffGreen ?? true;
+  }
+
+  getGravity(): number {
+    return this.gravity;
+  }
+
+  setGravity(gravity: number): void {
+    if (Number.isFinite(gravity)) {
+      this.gravity = Math.max(0.5, Math.min(40, gravity));
+    }
   }
 
   /**
@@ -1603,7 +1620,7 @@ export class PhysicsWorld {
   }
 
   private applyGravityAndClamp(ball: BallState, dt: number): void {
-    ball.velocity[1] -= GRAVITY * dt;
+    ball.velocity[1] -= this.gravity * dt;
     const spd = detHypot3(
       ball.velocity[0],
       ball.velocity[1],
@@ -2469,7 +2486,7 @@ export class PhysicsWorld {
     ball.sinkTimer += dt;
     ball.grounded = false;
     const isLava = liquid === 'lava';
-    const subGravity = GRAVITY * (isLava ? 0.35 : 0.55);
+    const subGravity = this.gravity * (isLava ? 0.35 : 0.55);
     const horizDrag = isLava ? 6.5 : 2.6;
     const vertDrag = isLava ? 7.5 : 3.6;
     const sinkDuration = isLava ? 0.6 : 0.85;
@@ -3200,7 +3217,7 @@ export class PhysicsWorld {
           acc.groundCustomFriction !== undefined
             ? acc.groundCustomFriction
             : computeEffectiveRollingFriction(props, tSpeed);
-        const frictionDecel = (effectiveMu * GRAVITY * ny + 0.11 * tSpeed) * dt;
+        const frictionDecel = (effectiveMu * this.gravity * ny + 0.11 * tSpeed) * dt;
         if (props.boostAccel && tSpeed > 0.025) {
           // Omnidirectional turbo boost along current rolling direction, diminishing
           // smoothly over cumulative boost time in a single shot (full for 1.0s,
@@ -3459,7 +3476,7 @@ export class PhysicsWorld {
         const rx = dx * invR;
         const rz = dz * invR;
         if (radialDist < CUP_RADIUS + BALL_RADIUS * 0.15) {
-          const pull = 3.2 * dt;
+          const pull = 3.2 * (this.gravity / GRAVITY) * dt;
           ball.velocity[0] -= rx * pull;
           ball.velocity[2] -= rz * pull;
         }

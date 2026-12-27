@@ -1,0 +1,7949 @@
+{
+  "schemaVersion": 1,
+  "id": "pirate-cove",
+  "name": "Pirate Cove",
+  "author": "Sarah",
+  "description": "Swashbuckling 9-hole shipwreck lagoon featuring Walk the Plank, rum-barrel wharf, Crow's Nest mast chute, broadside cannon volleys, Maelstrom rogue-wave 360° loop, Smuggler's Sea Cave, swinging ship's anchor, Kraken tentacles, and Dead Man's Treasure Chest.",
+  "theme": "coastal",
+  "updatedAt": 1798396002891,
+  "featuredHoleIndex": 7,
+  "environment": {
+    "skyTopColor": "#0284c7",
+    "skyHorizonColor": "#fed7aa",
+    "fogColor": "#fde68a",
+    "fogNear": 28,
+    "fogFar": 96,
+    "sunDirection": [
+      0.65,
+      0.48,
+      0.58
+    ],
+    "sunColor": "#fff7ed",
+    "ambientColor": "#93c5fd",
+    "waterLevel": -0.45,
+    "waterColor": "#0ea5e9",
+    "terrainColor": "#57534e",
+    "groundColor": "#d6b98c"
+  },
+  "holes": [
+    {
+      "id": "pc-h1",
+      "name": "1. Walk the Plank!",
+      "par": 2,
+      "oobMinY": -3.2,
+      "tee": {
+        "position": [
+          -4.5,
+          0.45,
+          0.25
+        ],
+        "yawDeg": -90,
+        "anchorId": "pc-h1-ship-bow"
+      },
+      "cups": [
+        {
+          "id": "pc-h1-cup",
+          "position": [
+            4.2,
+            0,
+            -0.8
+          ],
+          "flagColor": "#dc2626"
+        }
+      ],
+      "featuredView": {
+        "position": [
+          -6.2,
+          4.4,
+          6.2
+        ],
+        "yawDeg": -45.9,
+        "pitchDeg": -24
+      },
+      "elevationNodes": [
+        {
+          "id": "pc-h1-en1",
+          "x": -6.8,
+          "z": -4.6,
+          "radius": 3,
+          "deltaY": 1.3,
+          "falloff": "smoothstep",
+          "affectGreen": false,
+          "affectIsland": true
+        },
+        {
+          "id": "pc-h1-en2",
+          "x": 6.8,
+          "z": -4.6,
+          "radius": 2.8,
+          "deltaY": 1,
+          "falloff": "smoothstep",
+          "affectGreen": false,
+          "affectIsland": true
+        }
+      ],
+      "pieces": [
+        {
+          "id": "pc-h1-plank",
+          "kind": "ramp",
+          "position": [
+            -1.2,
+            0.45,
+            0.1427
+          ],
+          "yawDeg": -90,
+          "length": 2,
+          "width": 1.2,
+          "deltaY": -0.35,
+          "surface": "fairway",
+          "bumperMaterial": "wood_bumper",
+          "bumperLeft": true,
+          "bumperRight": true,
+          "bumperBack": false,
+          "bumperFront": false,
+          "thickness": 0.45,
+          "bumperRightHeight": 0.12,
+          "bumperLeftHeight": 0.12,
+          "anchorId": "pc-h1-ship-bow"
+        },
+        {
+          "id": "pc-h1-dock-join",
+          "kind": "straight",
+          "position": [
+            0.8,
+            0,
+            0.141
+          ],
+          "yawDeg": -90,
+          "length": 1.25,
+          "width": 1.2,
+          "surface": "fairway",
+          "bumperMaterial": "wood_bumper",
+          "bumperLeft": true,
+          "bumperRight": true,
+          "bumperBack": false,
+          "bumperFront": false,
+          "thickness": 0.45,
+          "anchorId": "pc-h1-plank",
+          "bumperRightHeight": 0.12,
+          "bumperLeftHeight": 0.12
+        }
+      ],
+      "splines": [],
+      "polygons": [
+        {
+          "id": "pc-h1-isl-w",
+          "position": [
+            -4.2,
+            -0.1,
+            0
+          ],
+          "surface": "rough",
+          "thickness": 3.2,
+          "vertices": [
+            {
+              "x": 4.159,
+              "z": 0,
+              "wallHeightToNext": 0,
+              "skirtHeightToNext": 3.2
+            },
+            {
+              "x": 3.932,
+              "z": 2.993,
+              "wallHeightToNext": 0,
+              "skirtHeightToNext": 3.2
+            },
+            {
+              "x": 2.227,
+              "z": 5.084,
+              "wallHeightToNext": 0,
+              "skirtHeightToNext": 3.2
+            },
+            {
+              "x": 0,
+              "z": 5.521,
+              "wallHeightToNext": 0,
+              "skirtHeightToNext": 3.2
+            },
+            {
+              "x": -2.314,
+              "z": 5.284,
+              "wallHeightToNext": 0,
+              "skirtHeightToNext": 3.2
+            },
+            {
+              "x": -3.73,
+              "z": 2.839,
+              "wallHeightToNext": 0,
+              "skirtHeightToNext": 3.2
+            },
+            {
+              "x": -4.296,
+              "z": 0,
+              "wallHeightToNext": 0,
+              "skirtHeightToNext": 3.2
+            },
+            {
+              "x": -4.012,
+              "z": -3.053,
+              "wallHeightToNext": 0,
+              "skirtHeightToNext": 3.2
+            },
+            {
+              "x": -2.097,
+              "z": -4.789,
+              "wallHeightToNext": 0,
+              "skirtHeightToNext": 3.2
+            },
+            {
+              "x": 0,
+              "z": -5.854,
+              "wallHeightToNext": 0,
+              "skirtHeightToNext": 3.2
+            },
+            {
+              "x": 2.275,
+              "z": -5.195,
+              "wallHeightToNext": 0,
+              "skirtHeightToNext": 3.2
+            },
+            {
+              "x": 3.601,
+              "z": -2.741,
+              "wallHeightToNext": 0,
+              "skirtHeightToNext": 3.2
+            }
+          ]
+        },
+        {
+          "id": "pc-h1-isl-e",
+          "position": [
+            4.6,
+            -0.25,
+            -0.4
+          ],
+          "surface": "rough",
+          "thickness": 3.2,
+          "vertices": [
+            {
+              "x": -2.177,
+              "z": -3.829,
+              "wallHeightToNext": 0,
+              "skirtHeightToNext": 3.2
+            },
+            {
+              "x": 0.616,
+              "z": -4.351,
+              "wallHeightToNext": 0,
+              "skirtHeightToNext": 3.2
+            },
+            {
+              "x": 3.193,
+              "z": -4.247,
+              "wallHeightToNext": 0,
+              "skirtHeightToNext": 3.2
+            },
+            {
+              "x": 5.077,
+              "z": -2.905,
+              "wallHeightToNext": 0,
+              "skirtHeightToNext": 3.2
+            },
+            {
+              "x": 4.998,
+              "z": -0.569,
+              "wallHeightToNext": 0,
+              "skirtHeightToNext": 3.2
+            },
+            {
+              "x": 4.422,
+              "z": 1.815,
+              "wallHeightToNext": 0,
+              "skirtHeightToNext": 3.2
+            },
+            {
+              "x": 2.157,
+              "z": 3.68,
+              "wallHeightToNext": 0,
+              "skirtHeightToNext": 3.2
+            },
+            {
+              "x": -0.542,
+              "z": 4.342,
+              "wallHeightToNext": 0,
+              "skirtHeightToNext": 3.2
+            },
+            {
+              "x": -3.279,
+              "z": 4.472,
+              "wallHeightToNext": 0,
+              "skirtHeightToNext": 3.2
+            },
+            {
+              "x": -4.702,
+              "z": 2.743,
+              "wallHeightToNext": 0,
+              "skirtHeightToNext": 3.2
+            },
+            {
+              "x": -5.1,
+              "z": 0.598,
+              "wallHeightToNext": 0,
+              "skirtHeightToNext": 3.2
+            },
+            {
+              "x": -4.429,
+              "z": -1.836,
+              "wallHeightToNext": 0,
+              "skirtHeightToNext": 3.2
+            }
+          ]
+        },
+        {
+          "id": "pc-h1-ship-bow",
+          "position": [
+            0,
+            0.45,
+            0
+          ],
+          "surface": "fairway",
+          "thickness": 1,
+          "bumperHeight": 0.22,
+          "bumperMaterial": "wood_bumper",
+          "vertices": [
+            {
+              "x": -5.2,
+              "z": 2.2,
+              "wallHeightToNext": 0.22,
+              "skirtHeightToNext": 1
+            },
+            {
+              "x": -1.2,
+              "z": 2,
+              "wallHeightToNext": 0.22,
+              "skirtHeightToNext": 1
+            },
+            {
+              "x": -1.2,
+              "z": -2,
+              "wallHeightToNext": 0.22,
+              "skirtHeightToNext": 1
+            },
+            {
+              "x": -4.8,
+              "z": -2.1,
+              "wallHeightToNext": 0.22,
+              "skirtHeightToNext": 1
+            },
+            {
+              "x": -6.4,
+              "z": 0,
+              "wallHeightToNext": 0.22,
+              "skirtHeightToNext": 1
+            }
+          ]
+        },
+        {
+          "id": "pc-h1-raft",
+          "position": [
+            0,
+            0,
+            0
+          ],
+          "surface": "fairway",
+          "thickness": 0.65,
+          "subdivisionSpacing": 0.4,
+          "bumperHeight": 0.12,
+          "bumperMaterial": "wood_bumper",
+          "vertices": [
+            {
+              "x": 2.05,
+              "z": 1.3,
+              "wallHeightToNext": 0.12,
+              "skirtHeightToNext": 0.65
+            },
+            {
+              "x": 5.4,
+              "z": 1.3,
+              "wallHeightToNext": 0.12,
+              "skirtHeightToNext": 0.65
+            },
+            {
+              "x": 5.4,
+              "z": -2,
+              "wallHeightToNext": 0.12,
+              "skirtHeightToNext": 0.65
+            },
+            {
+              "x": 2.05,
+              "z": -2,
+              "wallHeightToNext": 0.12,
+              "skirtHeightToNext": 0.65
+            }
+          ]
+        }
+      ],
+      "obstacles": [],
+      "solids": [
+        {
+          "id": "pc-h1-bowsprit",
+          "shape": "cylinder",
+          "position": [
+            -6.9,
+            0.78,
+            0
+          ],
+          "scale": [
+            0.22,
+            2.4,
+            0.22
+          ],
+          "color": "#78350f",
+          "rollDeg": 78,
+          "materialPreset": "wood_bumper"
+        },
+        {
+          "id": "pc-h1-mast-m",
+          "shape": "cylinder",
+          "position": [
+            -3.6,
+            0.45,
+            -1.65
+          ],
+          "scale": [
+            0.34,
+            3.8,
+            0.34
+          ],
+          "color": "#451a03",
+          "materialPreset": "wood_bumper"
+        },
+        {
+          "id": "pc-h1-mast-yd1",
+          "shape": "box",
+          "position": [
+            -3.6,
+            2.046,
+            -1.65
+          ],
+          "scale": [
+            2.8,
+            0.14,
+            0.14
+          ],
+          "color": "#78350f",
+          "yawDeg": 12,
+          "materialPreset": "wood_bumper"
+        },
+        {
+          "id": "pc-h1-mast-yd2",
+          "shape": "box",
+          "position": [
+            -3.6,
+            3.414,
+            -1.65
+          ],
+          "scale": [
+            2.35,
+            0.14,
+            0.14
+          ],
+          "color": "#78350f",
+          "yawDeg": 12,
+          "materialPreset": "wood_bumper"
+        },
+        {
+          "id": "pc-h1-mast-sail",
+          "shape": "box",
+          "position": [
+            -3.633,
+            2.122,
+            -1.807
+          ],
+          "scale": [
+            2.4,
+            1.292,
+            0.12
+          ],
+          "color": "#f8fafc",
+          "yawDeg": 12,
+          "materialPreset": "stone"
+        },
+        {
+          "id": "pc-h1-mast-flag",
+          "shape": "box",
+          "position": [
+            -3.15,
+            4.07,
+            -1.65
+          ],
+          "scale": [
+            0.9,
+            0.4,
+            0.06
+          ],
+          "color": "#1e293b",
+          "yawDeg": 12,
+          "materialPreset": "stone"
+        },
+        {
+          "id": "pc-h1-rope",
+          "shape": "torus",
+          "position": [
+            2.95,
+            0.08,
+            -0.49
+          ],
+          "scale": [
+            0.68,
+            0.68,
+            0.229
+          ],
+          "color": "#d6b98c",
+          "pitchDeg": 90,
+          "materialPreset": "elastic_bumper"
+        },
+        {
+          "id": "pc-h1-sf1",
+          "shape": "wedge",
+          "position": [
+            -0.2,
+            -0.5,
+            1.9
+          ],
+          "scale": [
+            0.16,
+            0.62,
+            0.72
+          ],
+          "color": "#64748b",
+          "yawDeg": -65,
+          "materialPreset": "stone"
+        },
+        {
+          "id": "pc-h1-sf2",
+          "shape": "wedge",
+          "position": [
+            0.4,
+            -0.5,
+            -1.6
+          ],
+          "scale": [
+            0.16,
+            0.62,
+            0.72
+          ],
+          "color": "#64748b",
+          "yawDeg": 115,
+          "materialPreset": "stone"
+        },
+        {
+          "id": "pc-h1-sf3",
+          "shape": "wedge",
+          "position": [
+            -0.7,
+            -0.5,
+            -2.4
+          ],
+          "scale": [
+            0.16,
+            0.62,
+            0.72
+          ],
+          "color": "#64748b",
+          "yawDeg": 25,
+          "materialPreset": "stone"
+        },
+        {
+          "id": "pc-h1-p1",
+          "shape": "cylinder",
+          "position": [
+            1.9,
+            -0.6,
+            1.9
+          ],
+          "scale": [
+            0.34,
+            1.4,
+            0.34
+          ],
+          "color": "#451a03",
+          "materialPreset": "wood_bumper"
+        },
+        {
+          "id": "pc-h1-p2",
+          "shape": "cylinder",
+          "position": [
+            1.9,
+            -0.6,
+            -2.1
+          ],
+          "scale": [
+            0.34,
+            1.4,
+            0.34
+          ],
+          "color": "#451a03",
+          "materialPreset": "wood_bumper"
+        },
+        {
+          "id": "pc-h1-p3",
+          "shape": "cylinder",
+          "position": [
+            5.4,
+            -0.6,
+            1.7
+          ],
+          "scale": [
+            0.34,
+            1.4,
+            0.34
+          ],
+          "color": "#451a03",
+          "materialPreset": "wood_bumper"
+        },
+        {
+          "id": "pc-h1-b1-b",
+          "shape": "cylinder",
+          "position": [
+            -2.6,
+            0.45,
+            -1.45
+          ],
+          "scale": [
+            0.56,
+            0.72,
+            0.56
+          ],
+          "color": "#78350f",
+          "materialPreset": "elastic_bumper"
+        },
+        {
+          "id": "pc-h1-b1-h1",
+          "shape": "cylinder",
+          "position": [
+            -2.6,
+            0.594,
+            -1.45
+          ],
+          "scale": [
+            0.6,
+            0.08,
+            0.6
+          ],
+          "color": "#1e293b",
+          "materialPreset": "stone"
+        },
+        {
+          "id": "pc-h1-b1-h2",
+          "shape": "cylinder",
+          "position": [
+            -2.6,
+            0.968,
+            -1.45
+          ],
+          "scale": [
+            0.6,
+            0.08,
+            0.6
+          ],
+          "color": "#1e293b",
+          "materialPreset": "stone"
+        },
+        {
+          "id": "pc-h1-c1-c",
+          "shape": "box",
+          "position": [
+            4.6,
+            0,
+            1.25
+          ],
+          "scale": [
+            0.72,
+            0.612,
+            0.72
+          ],
+          "color": "#b45309",
+          "yawDeg": 108,
+          "materialPreset": "wood_bumper"
+        },
+        {
+          "id": "pc-h1-c1-t",
+          "shape": "box",
+          "position": [
+            4.6,
+            0.612,
+            1.25
+          ],
+          "scale": [
+            0.77,
+            0.08,
+            0.77
+          ],
+          "color": "#78350f",
+          "yawDeg": 18,
+          "materialPreset": "wood_bumper"
+        },
+        {
+          "id": "pc-h1-gold-g1",
+          "shape": "cylinder",
+          "position": [
+            3.4,
+            0,
+            -1.85
+          ],
+          "scale": [
+            0.48,
+            0.14,
+            0.48
+          ],
+          "color": "#fbbf24",
+          "materialPreset": "stone"
+        },
+        {
+          "id": "pc-h1-gold-g2",
+          "shape": "cylinder",
+          "position": [
+            3.68,
+            0,
+            -1.67
+          ],
+          "scale": [
+            0.36,
+            0.1,
+            0.36
+          ],
+          "color": "#d97706",
+          "materialPreset": "stone"
+        },
+        {
+          "id": "pc-h1-gold-gem",
+          "shape": "pyramid",
+          "position": [
+            3.25,
+            0.12,
+            -1.75
+          ],
+          "scale": [
+            0.22,
+            0.22,
+            0.22
+          ],
+          "color": "#ef4444",
+          "materialPreset": "stone",
+          "yawDeg": -135
+        },
+        {
+          "id": "pc-h1-rp1",
+          "shape": "cylinder",
+          "position": [
+            -1.1,
+            0.45,
+            0.92
+          ],
+          "scale": [
+            0.16,
+            0.6,
+            0.16
+          ],
+          "color": "#78350f",
+          "materialPreset": "wood_bumper"
+        },
+        {
+          "id": "pc-h1-rp2",
+          "shape": "cylinder",
+          "position": [
+            -1.1,
+            0.45,
+            -0.52
+          ],
+          "scale": [
+            0.16,
+            0.6,
+            0.16
+          ],
+          "color": "#78350f",
+          "materialPreset": "wood_bumper"
+        }
+      ],
+      "props": [
+        {
+          "id": "pc-h1-pm1",
+          "kind": "palm_tree",
+          "position": [
+            -5.8,
+            -0.1,
+            3.6
+          ],
+          "yawDeg": 25,
+          "scale": 1.05
+        },
+        {
+          "id": "pc-h1-pm2",
+          "kind": "palm_tree",
+          "position": [
+            6.4,
+            -0.25,
+            -3.2
+          ],
+          "yawDeg": 140,
+          "scale": 1.1
+        },
+        {
+          "id": "pc-h1-ln1",
+          "kind": "lantern",
+          "position": [
+            -2,
+            0.45,
+            1.65
+          ],
+          "scale": 0.85
+        },
+        {
+          "id": "pc-h1-ln2",
+          "kind": "lantern",
+          "position": [
+            5.2,
+            0,
+            -1.6
+          ],
+          "scale": 0.85
+        }
+      ]
+    },
+    {
+      "id": "pc-h2",
+      "name": "2. Rum-Barrel Harbor Wharf",
+      "par": 3,
+      "oobMinY": -3.6,
+      "tee": {
+        "position": [
+          -4.4,
+          0,
+          2.65
+        ],
+        "yawDeg": 0
+      },
+      "cups": [
+        {
+          "id": "pc-h2-cup",
+          "position": [
+            4.4,
+            0,
+            1.8
+          ],
+          "flagColor": "#dc2626"
+        }
+      ],
+      "featuredView": {
+        "position": [
+          0,
+          6.2,
+          8.2
+        ],
+        "yawDeg": 0,
+        "pitchDeg": -33.8
+      },
+      "elevationNodes": [
+        {
+          "id": "pc-h2-en1",
+          "x": -6.8,
+          "z": -4.8,
+          "radius": 3,
+          "deltaY": 1.4,
+          "falloff": "smoothstep",
+          "affectGreen": false,
+          "affectIsland": true
+        },
+        {
+          "id": "pc-h2-en2",
+          "x": 6.8,
+          "z": -4.8,
+          "radius": 3,
+          "deltaY": 1.3,
+          "falloff": "smoothstep",
+          "affectGreen": false,
+          "affectIsland": true
+        },
+        {
+          "id": "pc-h2-en3",
+          "x": 0,
+          "z": -6.2,
+          "radius": 2.8,
+          "deltaY": 1.1,
+          "falloff": "smoothstep",
+          "affectGreen": false,
+          "affectIsland": true
+        }
+      ],
+      "pieces": [
+        {
+          "id": "pc-h2-c1",
+          "kind": "curve",
+          "position": [
+            -4.4,
+            0,
+            0.9
+          ],
+          "yawDeg": 0,
+          "radius": 2.6,
+          "angleDeg": 90,
+          "width": 2.1,
+          "surface": "fairway",
+          "bumperMaterial": "wood_bumper",
+          "bumperInner": true,
+          "bumperOuter": true,
+          "bumperBack": false,
+          "bumperFront": false,
+          "thickness": 0.9
+        },
+        {
+          "id": "pc-h2-mid",
+          "kind": "straight",
+          "position": [
+            -1.8,
+            0,
+            -1.7
+          ],
+          "yawDeg": -90,
+          "length": 3.6,
+          "width": 2.1,
+          "surface": "fairway",
+          "bumperMaterial": "wood_bumper",
+          "bumperLeft": true,
+          "bumperRight": true,
+          "bumperBack": false,
+          "bumperFront": false,
+          "thickness": 0.9
+        },
+        {
+          "id": "pc-h2-c2",
+          "kind": "curve",
+          "position": [
+            1.8,
+            0,
+            -1.7
+          ],
+          "yawDeg": -90,
+          "radius": 2.6,
+          "angleDeg": 90,
+          "width": 2.1,
+          "surface": "fairway",
+          "bumperMaterial": "wood_bumper",
+          "bumperInner": true,
+          "bumperOuter": true,
+          "bumperBack": false,
+          "bumperFront": false,
+          "thickness": 0.9
+        }
+      ],
+      "splines": [],
+      "polygons": [
+        {
+          "id": "pc-h2-isl",
+          "position": [
+            0,
+            -0.2,
+            0.4
+          ],
+          "surface": "rough",
+          "thickness": 3.2,
+          "vertices": [
+            {
+              "x": 9.663,
+              "z": 0,
+              "wallHeightToNext": 0,
+              "skirtHeightToNext": 3.2
+            },
+            {
+              "x": 8.616,
+              "z": 3.938,
+              "wallHeightToNext": 0,
+              "skirtHeightToNext": 3.2
+            },
+            {
+              "x": 4.536,
+              "z": 6.22,
+              "wallHeightToNext": 0,
+              "skirtHeightToNext": 3.2
+            },
+            {
+              "x": 0,
+              "z": 7.881,
+              "wallHeightToNext": 0,
+              "skirtHeightToNext": 3.2
+            },
+            {
+              "x": -4.828,
+              "z": 6.62,
+              "wallHeightToNext": 0,
+              "skirtHeightToNext": 3.2
+            },
+            {
+              "x": -7.943,
+              "z": 3.63,
+              "wallHeightToNext": 0,
+              "skirtHeightToNext": 3.2
+            },
+            {
+              "x": -10.116,
+              "z": 0,
+              "wallHeightToNext": 0,
+              "skirtHeightToNext": 3.2
+            },
+            {
+              "x": -8.09,
+              "z": -3.698,
+              "wallHeightToNext": 0,
+              "skirtHeightToNext": 3.2
+            },
+            {
+              "x": -4.715,
+              "z": -6.465,
+              "wallHeightToNext": 0,
+              "skirtHeightToNext": 3.2
+            },
+            {
+              "x": 0,
+              "z": -7.985,
+              "wallHeightToNext": 0,
+              "skirtHeightToNext": 3.2
+            },
+            {
+              "x": 4.561,
+              "z": -6.254,
+              "wallHeightToNext": 0,
+              "skirtHeightToNext": 3.2
+            },
+            {
+              "x": 8.443,
+              "z": -3.859,
+              "wallHeightToNext": 0,
+              "skirtHeightToNext": 3.2
+            }
+          ]
+        },
+        {
+          "id": "pc-h2-harbor",
+          "position": [
+            0,
+            -0.1,
+            1.9
+          ],
+          "surface": "water",
+          "thickness": 0.25,
+          "bankStyle": "rock_wall",
+          "vertices": [
+            {
+              "x": 2.8,
+              "z": 0,
+              "wallHeightToNext": 0,
+              "skirtHeightToNext": 0.25
+            },
+            {
+              "x": 2.265,
+              "z": -1.293,
+              "wallHeightToNext": 0,
+              "skirtHeightToNext": 0.25
+            },
+            {
+              "x": 0.865,
+              "z": -2.092,
+              "wallHeightToNext": 0,
+              "skirtHeightToNext": 0.25
+            },
+            {
+              "x": -0.865,
+              "z": -2.092,
+              "wallHeightToNext": 0,
+              "skirtHeightToNext": 0.25
+            },
+            {
+              "x": -2.265,
+              "z": -1.293,
+              "wallHeightToNext": 0,
+              "skirtHeightToNext": 0.25
+            },
+            {
+              "x": -2.8,
+              "z": 0,
+              "wallHeightToNext": 0,
+              "skirtHeightToNext": 0.25
+            },
+            {
+              "x": -2.265,
+              "z": 1.293,
+              "wallHeightToNext": 0,
+              "skirtHeightToNext": 0.25
+            },
+            {
+              "x": -0.865,
+              "z": 2.092,
+              "wallHeightToNext": 0,
+              "skirtHeightToNext": 0.25
+            },
+            {
+              "x": 0.865,
+              "z": 2.092,
+              "wallHeightToNext": 0,
+              "skirtHeightToNext": 0.25
+            },
+            {
+              "x": 2.265,
+              "z": 1.293,
+              "wallHeightToNext": 0,
+              "skirtHeightToNext": 0.25
+            }
+          ]
+        },
+        {
+          "id": "pc-h2-tee-pad",
+          "position": [
+            0,
+            0,
+            0
+          ],
+          "surface": "fairway",
+          "thickness": 0.9,
+          "bumperHeight": 0.12,
+          "bumperMaterial": "wood_bumper",
+          "vertices": [
+            {
+              "x": -5.5,
+              "z": 3.3,
+              "wallHeightToNext": 0.12,
+              "skirtHeightToNext": 0.9
+            },
+            {
+              "x": -3.3,
+              "z": 3.3,
+              "wallHeightToNext": 0.12,
+              "skirtHeightToNext": 0.9
+            },
+            {
+              "x": -3.35,
+              "z": 0.9,
+              "wallHeightToNext": 0.12,
+              "skirtHeightToNext": 0.9
+            },
+            {
+              "x": -5.45,
+              "z": 0.9,
+              "wallHeightToNext": 0.12,
+              "skirtHeightToNext": 0.9
+            }
+          ]
+        },
+        {
+          "id": "pc-h2-cup-pad",
+          "position": [
+            0,
+            0,
+            0
+          ],
+          "surface": "fairway",
+          "thickness": 0.9,
+          "subdivisionSpacing": 0.4,
+          "bumperHeight": 0.12,
+          "bumperMaterial": "wood_bumper",
+          "vertices": [
+            {
+              "x": 3.3,
+              "z": 2.9,
+              "wallHeightToNext": 0.12,
+              "skirtHeightToNext": 0.9
+            },
+            {
+              "x": 5.5,
+              "z": 2.9,
+              "wallHeightToNext": 0.12,
+              "skirtHeightToNext": 0.9
+            },
+            {
+              "x": 5.45,
+              "z": 0.9,
+              "wallHeightToNext": 0.12,
+              "skirtHeightToNext": 0.9
+            },
+            {
+              "x": 3.35,
+              "z": 0.9,
+              "wallHeightToNext": 0.12,
+              "skirtHeightToNext": 0.9
+            }
+          ]
+        }
+      ],
+      "obstacles": [],
+      "groups": [
+        {
+          "id": "pc-h2-b1-grp",
+          "name": "Rolling Rum Barrel A",
+          "position": [
+            -1.6,
+            0,
+            -2.5
+          ],
+          "yawDeg": 0,
+          "memberIds": [
+            "pc-h2-b1-k1",
+            "pc-h2-b1-k2"
+          ],
+          "motion": {
+            "enabled": true,
+            "alternate": true,
+            "startDelaySec": 0,
+            "keyframes": [
+              {
+                "position": [
+                  -1.6,
+                  0,
+                  -0.9
+                ],
+                "rotation": [
+                  0,
+                  0,
+                  0
+                ],
+                "scale": [
+                  1,
+                  1,
+                  1
+                ],
+                "durationSec": 1.85,
+                "delaySec": 0.2,
+                "easing": "ease-in-out"
+              }
+            ]
+          }
+        },
+        {
+          "id": "pc-h2-b2-grp",
+          "name": "Rolling Rum Barrel B",
+          "position": [
+            1.6,
+            0,
+            -0.9
+          ],
+          "yawDeg": 0,
+          "memberIds": [
+            "pc-h2-b2-k1",
+            "pc-h2-b2-k2"
+          ],
+          "motion": {
+            "enabled": true,
+            "alternate": true,
+            "startDelaySec": 0,
+            "keyframes": [
+              {
+                "position": [
+                  1.6,
+                  0,
+                  -2.5
+                ],
+                "rotation": [
+                  0,
+                  0,
+                  0
+                ],
+                "scale": [
+                  1,
+                  1,
+                  1
+                ],
+                "durationSec": 1.85,
+                "delaySec": 0.2,
+                "easing": "ease-in-out"
+              }
+            ]
+          }
+        }
+      ],
+      "solids": [
+        {
+          "id": "pc-h2-b1-k1",
+          "shape": "box",
+          "position": [
+            -1.6,
+            0.04,
+            -2.5
+          ],
+          "scale": [
+            0.52,
+            0.48,
+            0.56
+          ],
+          "color": "#78350f",
+          "materialPreset": "elastic_bumper",
+          "anchorId": "pc-h2-b1-grp"
+        },
+        {
+          "id": "pc-h2-b1-k2",
+          "shape": "box",
+          "position": [
+            -1.6,
+            0.04,
+            -2.5
+          ],
+          "scale": [
+            0.52,
+            0.48,
+            0.56
+          ],
+          "color": "#451a03",
+          "yawDeg": 45,
+          "materialPreset": "elastic_bumper",
+          "anchorId": "pc-h2-b1-grp"
+        },
+        {
+          "id": "pc-h2-b2-k1",
+          "shape": "box",
+          "position": [
+            1.6,
+            0.04,
+            -0.9
+          ],
+          "scale": [
+            0.52,
+            0.48,
+            0.56
+          ],
+          "color": "#78350f",
+          "materialPreset": "elastic_bumper",
+          "anchorId": "pc-h2-b2-grp"
+        },
+        {
+          "id": "pc-h2-b2-k2",
+          "shape": "box",
+          "position": [
+            1.6,
+            0.04,
+            -0.9
+          ],
+          "scale": [
+            0.52,
+            0.48,
+            0.56
+          ],
+          "color": "#451a03",
+          "yawDeg": 45,
+          "materialPreset": "elastic_bumper",
+          "anchorId": "pc-h2-b2-grp"
+        },
+        {
+          "id": "pc-h2-boat",
+          "shape": "box",
+          "position": [
+            0,
+            -0.1,
+            1.65
+          ],
+          "scale": [
+            1.95,
+            0.34,
+            0.85
+          ],
+          "color": "#78350f",
+          "yawDeg": 14,
+          "materialPreset": "wood_bumper"
+        },
+        {
+          "id": "pc-h2-bseat",
+          "shape": "box",
+          "position": [
+            0,
+            0.14,
+            1.65
+          ],
+          "scale": [
+            0.34,
+            0.12,
+            0.78
+          ],
+          "color": "#b45309",
+          "yawDeg": 14,
+          "materialPreset": "wood_bumper"
+        },
+        {
+          "id": "pc-h2-bprow",
+          "shape": "wedge",
+          "position": [
+            1.15,
+            -0.1,
+            1.36
+          ],
+          "scale": [
+            0.85,
+            0.4,
+            0.56
+          ],
+          "color": "#451a03",
+          "yawDeg": -76,
+          "materialPreset": "wood_bumper"
+        },
+        {
+          "id": "pc-h2-sb1-b",
+          "shape": "cylinder",
+          "position": [
+            -2.9,
+            -0.2,
+            -3.55
+          ],
+          "scale": [
+            0.56,
+            0.72,
+            0.56
+          ],
+          "color": "#78350f",
+          "materialPreset": "elastic_bumper"
+        },
+        {
+          "id": "pc-h2-sb1-h1",
+          "shape": "cylinder",
+          "position": [
+            -2.9,
+            -0.056,
+            -3.55
+          ],
+          "scale": [
+            0.6,
+            0.08,
+            0.6
+          ],
+          "color": "#1e293b",
+          "materialPreset": "stone"
+        },
+        {
+          "id": "pc-h2-sb1-h2",
+          "shape": "cylinder",
+          "position": [
+            -2.9,
+            0.318,
+            -3.55
+          ],
+          "scale": [
+            0.6,
+            0.08,
+            0.6
+          ],
+          "color": "#1e293b",
+          "materialPreset": "stone"
+        },
+        {
+          "id": "pc-h2-sb2-b",
+          "shape": "cylinder",
+          "position": [
+            -2.25,
+            -0.2,
+            -3.65
+          ],
+          "scale": [
+            0.56,
+            0.72,
+            0.56
+          ],
+          "color": "#78350f",
+          "materialPreset": "elastic_bumper"
+        },
+        {
+          "id": "pc-h2-sb2-h1",
+          "shape": "cylinder",
+          "position": [
+            -2.25,
+            -0.056,
+            -3.65
+          ],
+          "scale": [
+            0.6,
+            0.08,
+            0.6
+          ],
+          "color": "#1e293b",
+          "materialPreset": "stone"
+        },
+        {
+          "id": "pc-h2-sb2-h2",
+          "shape": "cylinder",
+          "position": [
+            -2.25,
+            0.318,
+            -3.65
+          ],
+          "scale": [
+            0.6,
+            0.08,
+            0.6
+          ],
+          "color": "#1e293b",
+          "materialPreset": "stone"
+        },
+        {
+          "id": "pc-h2-sb3-b",
+          "shape": "cylinder",
+          "position": [
+            2.45,
+            -0.2,
+            -3.6
+          ],
+          "scale": [
+            0.56,
+            0.72,
+            0.56
+          ],
+          "color": "#78350f",
+          "materialPreset": "elastic_bumper"
+        },
+        {
+          "id": "pc-h2-sb3-h1",
+          "shape": "cylinder",
+          "position": [
+            2.45,
+            -0.056,
+            -3.6
+          ],
+          "scale": [
+            0.6,
+            0.08,
+            0.6
+          ],
+          "color": "#1e293b",
+          "materialPreset": "stone"
+        },
+        {
+          "id": "pc-h2-sb3-h2",
+          "shape": "cylinder",
+          "position": [
+            2.45,
+            0.318,
+            -3.6
+          ],
+          "scale": [
+            0.6,
+            0.08,
+            0.6
+          ],
+          "color": "#1e293b",
+          "materialPreset": "stone"
+        },
+        {
+          "id": "pc-h2-sb4-b",
+          "shape": "cylinder",
+          "position": [
+            3.1,
+            -0.2,
+            -3.5
+          ],
+          "scale": [
+            0.56,
+            0.72,
+            0.56
+          ],
+          "color": "#78350f",
+          "materialPreset": "elastic_bumper"
+        },
+        {
+          "id": "pc-h2-sb4-h1",
+          "shape": "cylinder",
+          "position": [
+            3.1,
+            -0.056,
+            -3.5
+          ],
+          "scale": [
+            0.6,
+            0.08,
+            0.6
+          ],
+          "color": "#1e293b",
+          "materialPreset": "stone"
+        },
+        {
+          "id": "pc-h2-sb4-h2",
+          "shape": "cylinder",
+          "position": [
+            3.1,
+            0.318,
+            -3.5
+          ],
+          "scale": [
+            0.6,
+            0.08,
+            0.6
+          ],
+          "color": "#1e293b",
+          "materialPreset": "stone"
+        },
+        {
+          "id": "pc-h2-cr1-c",
+          "shape": "box",
+          "position": [
+            -0.2,
+            -0.2,
+            -3.65
+          ],
+          "scale": [
+            0.85,
+            0.722,
+            0.85
+          ],
+          "color": "#b45309",
+          "yawDeg": 8,
+          "materialPreset": "wood_bumper"
+        },
+        {
+          "id": "pc-h2-cr1-t",
+          "shape": "box",
+          "position": [
+            -0.2,
+            0.522,
+            -3.65
+          ],
+          "scale": [
+            0.9,
+            0.08,
+            0.9
+          ],
+          "color": "#78350f",
+          "yawDeg": 8,
+          "materialPreset": "wood_bumper"
+        },
+        {
+          "id": "pc-h2-cr2-c",
+          "shape": "box",
+          "position": [
+            0.65,
+            -0.2,
+            -3.55
+          ],
+          "scale": [
+            0.72,
+            0.612,
+            0.72
+          ],
+          "color": "#b45309",
+          "yawDeg": -16,
+          "materialPreset": "wood_bumper"
+        },
+        {
+          "id": "pc-h2-cr2-t",
+          "shape": "box",
+          "position": [
+            0.65,
+            0.412,
+            -3.55
+          ],
+          "scale": [
+            0.77,
+            0.08,
+            0.77
+          ],
+          "color": "#78350f",
+          "yawDeg": -16,
+          "materialPreset": "wood_bumper"
+        },
+        {
+          "id": "pc-h2-cr3-c",
+          "shape": "box",
+          "position": [
+            -0.05,
+            0.52,
+            -3.6
+          ],
+          "scale": [
+            0.58,
+            0.493,
+            0.58
+          ],
+          "color": "#b45309",
+          "yawDeg": 22,
+          "materialPreset": "wood_bumper"
+        },
+        {
+          "id": "pc-h2-cr3-t",
+          "shape": "box",
+          "position": [
+            -0.05,
+            1.013,
+            -3.6
+          ],
+          "scale": [
+            0.63,
+            0.08,
+            0.63
+          ],
+          "color": "#78350f",
+          "yawDeg": 22,
+          "materialPreset": "wood_bumper"
+        },
+        {
+          "id": "pc-h2-pil1",
+          "shape": "cylinder",
+          "position": [
+            -2.8,
+            -0.35,
+            1.2
+          ],
+          "scale": [
+            0.32,
+            0.9,
+            0.32
+          ],
+          "color": "#451a03",
+          "materialPreset": "wood_bumper"
+        },
+        {
+          "id": "pc-h2-pil2",
+          "shape": "cylinder",
+          "position": [
+            2.8,
+            -0.35,
+            1.2
+          ],
+          "scale": [
+            0.32,
+            0.9,
+            0.32
+          ],
+          "color": "#451a03",
+          "materialPreset": "wood_bumper"
+        },
+        {
+          "id": "pc-h2-crane-p",
+          "shape": "cylinder",
+          "position": [
+            5.5,
+            -0.2,
+            -1.5
+          ],
+          "scale": [
+            0.32,
+            2.2,
+            0.32
+          ],
+          "color": "#451a03",
+          "materialPreset": "wood_bumper"
+        },
+        {
+          "id": "pc-h2-crane-a",
+          "shape": "box",
+          "position": [
+            4.8,
+            1.75,
+            -1.5
+          ],
+          "scale": [
+            1.85,
+            0.18,
+            0.18
+          ],
+          "color": "#78350f",
+          "rollDeg": -14,
+          "materialPreset": "wood_bumper"
+        }
+      ],
+      "props": [
+        {
+          "id": "pc-h2-pm1",
+          "kind": "palm_tree",
+          "position": [
+            -6.4,
+            -0.2,
+            3.6
+          ],
+          "yawDeg": 40,
+          "scale": 1
+        },
+        {
+          "id": "pc-h2-pm2",
+          "kind": "palm_tree",
+          "position": [
+            6.4,
+            -0.2,
+            3.4
+          ],
+          "yawDeg": 145,
+          "scale": 1.05
+        },
+        {
+          "id": "pc-h2-b1",
+          "kind": "boulder",
+          "position": [
+            -6.2,
+            -0.2,
+            -3.4
+          ],
+          "scale": [
+            1.8,
+            1.4,
+            1.6
+          ],
+          "color": "#334155"
+        },
+        {
+          "id": "pc-h2-ln1",
+          "kind": "lantern",
+          "position": [
+            -3.2,
+            -0.2,
+            -3.3
+          ],
+          "scale": 0.95
+        },
+        {
+          "id": "pc-h2-ln2",
+          "kind": "lantern",
+          "position": [
+            3.2,
+            -0.2,
+            -3.3
+          ],
+          "scale": 0.95
+        }
+      ]
+    },
+    {
+      "id": "pc-h3",
+      "name": "3. The Crow's Nest Mast Drop",
+      "par": 3,
+      "oobMinY": -3.6,
+      "tee": {
+        "position": [
+          -4.4,
+          0.2,
+          1.8
+        ],
+        "yawDeg": -50
+      },
+      "cups": [
+        {
+          "id": "pc-h3-cup",
+          "position": [
+            2.75,
+            0.2,
+            0.5
+          ],
+          "flagColor": "#dc2626",
+          "anchorId": "pc-h3-fore"
+        }
+      ],
+      "featuredView": {
+        "position": [
+          -6.2,
+          5.4,
+          6.8
+        ],
+        "yawDeg": -43.3,
+        "pitchDeg": -26.3
+      },
+      "elevationNodes": [
+        {
+          "id": "pc-h3-en1",
+          "x": -6.8,
+          "z": -5,
+          "radius": 2.8,
+          "deltaY": 1.2,
+          "falloff": "smoothstep",
+          "affectGreen": false,
+          "affectIsland": true
+        },
+        {
+          "id": "pc-h3-en2",
+          "x": 6.8,
+          "z": -4.8,
+          "radius": 2.8,
+          "deltaY": 1.15,
+          "falloff": "smoothstep",
+          "affectGreen": false,
+          "affectIsland": true
+        }
+      ],
+      "pieces": [
+        {
+          "id": "pc-h3-ladder",
+          "kind": "ramp",
+          "position": [
+            -1.8,
+            0.2,
+            0.2
+          ],
+          "yawDeg": -90,
+          "length": 1.9,
+          "width": 1.35,
+          "deltaY": 0.95,
+          "surface": "fairway",
+          "bumperMaterial": "wood_bumper",
+          "bumperLeft": true,
+          "bumperRight": true,
+          "bumperBack": false,
+          "bumperFront": false,
+          "thickness": 0.45
+        }
+      ],
+      "splines": [
+        {
+          "id": "pc-h3-mast-chute",
+          "profile": "tube",
+          "surface": "stone",
+          "bumperMaterial": "stone",
+          "entryHole": true,
+          "entryHoleRadius": 0.175,
+          "startMouth": "open",
+          "endMouth": "shaped",
+          "thickness": 0.2,
+          "samplesPerSegment": 10,
+          "points": [
+            {
+              "position": [
+                1.617,
+                1.093,
+                0.306
+              ],
+              "width": 0.85,
+              "fillAngleDeg": 360
+            },
+            {
+              "position": [
+                2,
+                0.7,
+                -1.25
+              ],
+              "width": 0.85,
+              "fillAngleDeg": 360
+            },
+            {
+              "position": [
+                3.567,
+                0.143,
+                -0.911
+              ],
+              "width": 0.85,
+              "fillAngleDeg": 360
+            }
+          ],
+          "endCapBumper": false,
+          "anchorId": "pc-h3-nest"
+        }
+      ],
+      "polygons": [
+        {
+          "id": "pc-h3-isl",
+          "position": [
+            0.2,
+            -0.25,
+            0
+          ],
+          "surface": "rough",
+          "thickness": 3.2,
+          "vertices": [
+            {
+              "x": 9.642,
+              "z": 0,
+              "wallHeightToNext": 0,
+              "skirtHeightToNext": 3.2
+            },
+            {
+              "x": 8.629,
+              "z": 3.737,
+              "wallHeightToNext": 0,
+              "skirtHeightToNext": 3.2
+            },
+            {
+              "x": 4.536,
+              "z": 5.893,
+              "wallHeightToNext": 0,
+              "skirtHeightToNext": 3.2
+            },
+            {
+              "x": 0,
+              "z": 7.454,
+              "wallHeightToNext": 0,
+              "skirtHeightToNext": 3.2
+            },
+            {
+              "x": -4.838,
+              "z": 6.285,
+              "wallHeightToNext": 0,
+              "skirtHeightToNext": 3.2
+            },
+            {
+              "x": -7.932,
+              "z": 3.435,
+              "wallHeightToNext": 0,
+              "skirtHeightToNext": 3.2
+            },
+            {
+              "x": -10.111,
+              "z": 0,
+              "wallHeightToNext": 0,
+              "skirtHeightToNext": 3.2
+            },
+            {
+              "x": -8.106,
+              "z": -3.51,
+              "wallHeightToNext": 0,
+              "skirtHeightToNext": 3.2
+            },
+            {
+              "x": -4.705,
+              "z": -6.112,
+              "wallHeightToNext": 0,
+              "skirtHeightToNext": 3.2
+            },
+            {
+              "x": 0,
+              "z": -7.571,
+              "wallHeightToNext": 0,
+              "skirtHeightToNext": 3.2
+            },
+            {
+              "x": 4.566,
+              "z": -5.932,
+              "wallHeightToNext": 0,
+              "skirtHeightToNext": 3.2
+            },
+            {
+              "x": 8.426,
+              "z": -3.648,
+              "wallHeightToNext": 0,
+              "skirtHeightToNext": 3.2
+            }
+          ]
+        },
+        {
+          "id": "pc-h3-aft",
+          "position": [
+            0,
+            0.2,
+            0
+          ],
+          "surface": "fairway",
+          "thickness": 0.85,
+          "bumperHeight": 0.22,
+          "bumperMaterial": "wood_bumper",
+          "vertices": [
+            {
+              "x": -5.4,
+              "z": 2.8,
+              "wallHeightToNext": 0.22,
+              "skirtHeightToNext": 0.85
+            },
+            {
+              "x": -1.8,
+              "z": 2.8,
+              "wallHeightToNext": 0.22,
+              "skirtHeightToNext": 0.85
+            },
+            {
+              "x": -1.8,
+              "z": -2.6,
+              "wallHeightToNext": 0.22,
+              "skirtHeightToNext": 0.85
+            },
+            {
+              "x": -5.4,
+              "z": -2.6,
+              "wallHeightToNext": 0.22,
+              "skirtHeightToNext": 0.85
+            }
+          ]
+        },
+        {
+          "id": "pc-h3-nest",
+          "position": [
+            0,
+            1.15,
+            0
+          ],
+          "surface": "fairway",
+          "thickness": 1.25,
+          "bumperHeight": 0.24,
+          "bumperMaterial": "wood_bumper",
+          "vertices": [
+            {
+              "x": 0.1,
+              "z": 1.5,
+              "wallHeightToNext": 0.24,
+              "skirtHeightToNext": 1.25
+            },
+            {
+              "x": 2.1,
+              "z": 1.5,
+              "wallHeightToNext": 0.24,
+              "skirtHeightToNext": 1.25
+            },
+            {
+              "x": 2.1,
+              "z": -1.1,
+              "wallHeightToNext": 0.24,
+              "skirtHeightToNext": 1.25
+            },
+            {
+              "x": 0.1,
+              "z": -1.1,
+              "wallHeightToNext": 0.24,
+              "skirtHeightToNext": 1.25
+            }
+          ]
+        },
+        {
+          "id": "pc-h3-fore",
+          "position": [
+            0,
+            0.2,
+            0
+          ],
+          "surface": "fairway",
+          "thickness": 0.85,
+          "bumperHeight": 0.22,
+          "bumperMaterial": "wood_bumper",
+          "vertices": [
+            {
+              "x": 1.9,
+              "z": 2.4,
+              "wallHeightToNext": 0.22,
+              "skirtHeightToNext": 0.85
+            },
+            {
+              "x": 4.5,
+              "z": 2.25,
+              "wallHeightToNext": 0.22,
+              "skirtHeightToNext": 0.85
+            },
+            {
+              "x": 6.2,
+              "z": -0.2,
+              "wallHeightToNext": 0.22,
+              "skirtHeightToNext": 0.85
+            },
+            {
+              "x": 4.5,
+              "z": -2.4,
+              "wallHeightToNext": 0.22,
+              "skirtHeightToNext": 0.85
+            },
+            {
+              "x": 1.9,
+              "z": -2.4,
+              "wallHeightToNext": 0.22,
+              "skirtHeightToNext": 0.85,
+              "bumperToNext": true
+            },
+            {
+              "x": 1.9,
+              "z": -1.124,
+              "wallHeightToNext": 0,
+              "skirtHeightToNext": 0.85,
+              "bumperToNext": false
+            },
+            {
+              "x": 1.9,
+              "z": 1.426,
+              "bumperToNext": true,
+              "wallHeightToNext": 0.22,
+              "skirtHeightToNext": 0.85
+            }
+          ]
+        }
+      ],
+      "obstacles": [
+        {
+          "id": "pc-h3-boost",
+          "kind": "boost_pad",
+          "position": [
+            -2.4,
+            0.2,
+            0.2
+          ],
+          "yawDeg": -90,
+          "size": [
+            0.85,
+            0.06,
+            0.9
+          ],
+          "material": "boost"
+        }
+      ],
+      "solids": [
+        {
+          "id": "pc-h3-mast-b",
+          "shape": "cylinder",
+          "position": [
+            0.75,
+            1.15,
+            -0.75
+          ],
+          "scale": [
+            0.46,
+            3.3,
+            0.46
+          ],
+          "color": "#451a03",
+          "materialPreset": "wood_bumper"
+        },
+        {
+          "id": "pc-h3-yard",
+          "shape": "box",
+          "position": [
+            0.75,
+            3.1,
+            -0.75
+          ],
+          "scale": [
+            3.2,
+            0.16,
+            0.16
+          ],
+          "color": "#78350f",
+          "yawDeg": 90,
+          "materialPreset": "wood_bumper"
+        },
+        {
+          "id": "pc-h3-sail",
+          "shape": "box",
+          "position": [
+            0.75,
+            2.05,
+            -0.92
+          ],
+          "scale": [
+            2.8,
+            1.05,
+            0.14
+          ],
+          "color": "#f8fafc",
+          "yawDeg": 90,
+          "materialPreset": "stone"
+        },
+        {
+          "id": "pc-h3-jolly",
+          "shape": "box",
+          "position": [
+            0.75,
+            4.1,
+            -0.35
+          ],
+          "scale": [
+            1.05,
+            0.55,
+            0.08
+          ],
+          "color": "#1e293b",
+          "yawDeg": 90,
+          "materialPreset": "stone"
+        },
+        {
+          "id": "pc-h3-keel",
+          "shape": "box",
+          "position": [
+            0.25,
+            -0.45,
+            0
+          ],
+          "scale": [
+            8.8,
+            0.55,
+            4.6
+          ],
+          "color": "#451a03",
+          "materialPreset": "wood_bumper"
+        },
+        {
+          "id": "pc-h3-bowsprit",
+          "shape": "cylinder",
+          "position": [
+            6.229,
+            0.25,
+            -0.169
+          ],
+          "scale": [
+            0.22,
+            2.2,
+            0.22
+          ],
+          "color": "#78350f",
+          "rollDeg": -76,
+          "materialPreset": "wood_bumper"
+        },
+        {
+          "id": "pc-h3-rail-n",
+          "shape": "box",
+          "position": [
+            1.1,
+            1.38,
+            -1.2
+          ],
+          "scale": [
+            2.1,
+            0.28,
+            0.16
+          ],
+          "color": "#fbbf24",
+          "materialPreset": "stone"
+        },
+        {
+          "id": "pc-h3-b1-b",
+          "shape": "cylinder",
+          "position": [
+            -4.7,
+            0.2,
+            -1.8
+          ],
+          "scale": [
+            0.56,
+            0.72,
+            0.56
+          ],
+          "color": "#78350f",
+          "materialPreset": "elastic_bumper"
+        },
+        {
+          "id": "pc-h3-b1-h1",
+          "shape": "cylinder",
+          "position": [
+            -4.7,
+            0.344,
+            -1.8
+          ],
+          "scale": [
+            0.6,
+            0.08,
+            0.6
+          ],
+          "color": "#1e293b",
+          "materialPreset": "stone"
+        },
+        {
+          "id": "pc-h3-b1-h2",
+          "shape": "cylinder",
+          "position": [
+            -4.7,
+            0.718,
+            -1.8
+          ],
+          "scale": [
+            0.6,
+            0.08,
+            0.6
+          ],
+          "color": "#1e293b",
+          "materialPreset": "stone"
+        },
+        {
+          "id": "pc-h3-b2-b",
+          "shape": "cylinder",
+          "position": [
+            -4.1,
+            0.2,
+            -1.95
+          ],
+          "scale": [
+            0.56,
+            0.72,
+            0.56
+          ],
+          "color": "#78350f",
+          "materialPreset": "elastic_bumper"
+        },
+        {
+          "id": "pc-h3-b2-h1",
+          "shape": "cylinder",
+          "position": [
+            -4.1,
+            0.344,
+            -1.95
+          ],
+          "scale": [
+            0.6,
+            0.08,
+            0.6
+          ],
+          "color": "#1e293b",
+          "materialPreset": "stone"
+        },
+        {
+          "id": "pc-h3-b2-h2",
+          "shape": "cylinder",
+          "position": [
+            -4.1,
+            0.718,
+            -1.95
+          ],
+          "scale": [
+            0.6,
+            0.08,
+            0.6
+          ],
+          "color": "#1e293b",
+          "materialPreset": "stone"
+        },
+        {
+          "id": "pc-h3-c1-c",
+          "shape": "box",
+          "position": [
+            4.4,
+            0.2,
+            1.35
+          ],
+          "scale": [
+            0.68,
+            0.578,
+            0.68
+          ],
+          "color": "#b45309",
+          "yawDeg": -14,
+          "materialPreset": "wood_bumper"
+        },
+        {
+          "id": "pc-h3-c1-t",
+          "shape": "box",
+          "position": [
+            4.4,
+            0.778,
+            1.35
+          ],
+          "scale": [
+            0.73,
+            0.08,
+            0.73
+          ],
+          "color": "#78350f",
+          "yawDeg": -14,
+          "materialPreset": "wood_bumper"
+        },
+        {
+          "id": "pc-h3-g-g1",
+          "shape": "cylinder",
+          "position": [
+            4.248,
+            0.2,
+            -1.385
+          ],
+          "scale": [
+            0.48,
+            0.14,
+            0.48
+          ],
+          "color": "#fbbf24",
+          "materialPreset": "stone",
+          "yawDeg": 120,
+          "pitchDeg": 0,
+          "rollDeg": 0
+        },
+        {
+          "id": "pc-h3-g-g2",
+          "shape": "cylinder",
+          "position": [
+            4.266,
+            0.2,
+            -1.715
+          ],
+          "scale": [
+            0.36,
+            0.1,
+            0.36
+          ],
+          "color": "#d97706",
+          "materialPreset": "stone",
+          "yawDeg": 120,
+          "pitchDeg": 0,
+          "rollDeg": 0
+        },
+        {
+          "id": "pc-h3-g-gem",
+          "shape": "pyramid",
+          "position": [
+            4.409,
+            0.32,
+            -1.305
+          ],
+          "scale": [
+            0.22,
+            0.22,
+            0.22
+          ],
+          "color": "#ef4444",
+          "materialPreset": "stone",
+          "yawDeg": 120,
+          "pitchDeg": 0,
+          "rollDeg": 0
+        },
+        {
+          "id": "pc-h3-bk",
+          "shape": "box",
+          "position": [
+            5.2,
+            0.2,
+            0.95
+          ],
+          "scale": [
+            1,
+            0.24,
+            0.18
+          ],
+          "color": "#d97706",
+          "yawDeg": 45,
+          "materialPreset": "elastic_bumper"
+        },
+        {
+          "id": "sol-cylinder-v0o9qo",
+          "shape": "cylinder",
+          "position": [
+            4.916,
+            0.2,
+            0.08
+          ],
+          "scale": [
+            0.48,
+            0.14,
+            0.48
+          ],
+          "color": "#fbbf24",
+          "materialPreset": "stone",
+          "yawDeg": 75,
+          "pitchDeg": 0,
+          "rollDeg": 0
+        },
+        {
+          "id": "sol-cylinder-v0oagd",
+          "shape": "cylinder",
+          "position": [
+            5.163,
+            0.2,
+            -0.142
+          ],
+          "scale": [
+            0.36,
+            0.1,
+            0.36
+          ],
+          "color": "#d97706",
+          "materialPreset": "stone",
+          "yawDeg": 75,
+          "pitchDeg": 0,
+          "rollDeg": 0
+        },
+        {
+          "id": "sol-pyramid-v0oany",
+          "shape": "pyramid",
+          "position": [
+            4.974,
+            0.32,
+            0.25
+          ],
+          "scale": [
+            0.22,
+            0.22,
+            0.22
+          ],
+          "color": "#ef4444",
+          "materialPreset": "stone",
+          "yawDeg": 75,
+          "pitchDeg": 0,
+          "rollDeg": 0
+        },
+        {
+          "id": "sol-cylinder-vbimum",
+          "shape": "cylinder",
+          "position": [
+            5.002,
+            0.2,
+            -0.866
+          ],
+          "scale": [
+            0.48,
+            0.14,
+            0.48
+          ],
+          "color": "#fbbf24",
+          "materialPreset": "stone",
+          "yawDeg": -60,
+          "pitchDeg": 0,
+          "rollDeg": 0
+        },
+        {
+          "id": "sol-cylinder-vbime4",
+          "shape": "cylinder",
+          "position": [
+            4.987,
+            0.2,
+            -0.535
+          ],
+          "scale": [
+            0.36,
+            0.1,
+            0.36
+          ],
+          "color": "#d97706",
+          "materialPreset": "stone",
+          "yawDeg": -60,
+          "pitchDeg": 0,
+          "rollDeg": 0
+        },
+        {
+          "id": "sol-pyramid-vbimmm",
+          "shape": "pyramid",
+          "position": [
+            4.839,
+            0.32,
+            -0.946
+          ],
+          "scale": [
+            0.22,
+            0.22,
+            0.22
+          ],
+          "color": "#ef4444",
+          "materialPreset": "stone",
+          "yawDeg": -60,
+          "pitchDeg": 0,
+          "rollDeg": 0
+        },
+        {
+          "id": "sol-cylinder-vg4kdf",
+          "shape": "cylinder",
+          "position": [
+            3.387,
+            0.2,
+            1.278
+          ],
+          "scale": [
+            0.48,
+            0.14,
+            0.48
+          ],
+          "color": "#fbbf24",
+          "materialPreset": "stone",
+          "yawDeg": 45,
+          "pitchDeg": 0,
+          "rollDeg": 0
+        },
+        {
+          "id": "sol-cylinder-vg4k1o",
+          "shape": "cylinder",
+          "position": [
+            3.712,
+            0.2,
+            1.208
+          ],
+          "scale": [
+            0.36,
+            0.1,
+            0.36
+          ],
+          "color": "#d97706",
+          "materialPreset": "stone",
+          "yawDeg": 45,
+          "pitchDeg": 0,
+          "rollDeg": 0
+        },
+        {
+          "id": "sol-pyramid-vg4kcb",
+          "shape": "pyramid",
+          "position": [
+            3.352,
+            0.32,
+            1.454
+          ],
+          "scale": [
+            0.22,
+            0.22,
+            0.22
+          ],
+          "color": "#ef4444",
+          "materialPreset": "stone",
+          "yawDeg": 45,
+          "pitchDeg": 0,
+          "rollDeg": 0
+        }
+      ],
+      "props": [
+        {
+          "id": "pc-h3-pm1",
+          "kind": "palm_tree",
+          "position": [
+            -6.4,
+            -0.25,
+            3.6
+          ],
+          "yawDeg": 35,
+          "scale": 1
+        },
+        {
+          "id": "pc-h3-pm2",
+          "kind": "palm_tree",
+          "position": [
+            6.6,
+            -0.25,
+            3.4
+          ],
+          "yawDeg": 135,
+          "scale": 1.05
+        },
+        {
+          "id": "pc-h3-ln1",
+          "kind": "lantern",
+          "position": [
+            -2.2,
+            0.2,
+            2.3
+          ],
+          "scale": 0.9
+        },
+        {
+          "id": "pr-palm_tree-vlxy",
+          "kind": "palm_tree",
+          "position": [
+            5.5,
+            -0.25,
+            4.5
+          ],
+          "yawDeg": 0,
+          "scale": 1,
+          "anchorId": "pc-h3-isl"
+        },
+        {
+          "id": "pr-palm_tree-q27t",
+          "kind": "palm_tree",
+          "position": [
+            4.5,
+            -0.25,
+            4
+          ],
+          "yawDeg": 0,
+          "scale": 1,
+          "anchorId": "pc-h3-isl"
+        },
+        {
+          "id": "pr-palm_tree-npqd",
+          "kind": "palm_tree",
+          "position": [
+            5,
+            -0.25,
+            5
+          ],
+          "yawDeg": 0,
+          "scale": 1,
+          "anchorId": "pc-h3-isl"
+        },
+        {
+          "id": "pr-palm_tree-phzl",
+          "kind": "palm_tree",
+          "position": [
+            6.75,
+            -0.25,
+            2.75
+          ],
+          "yawDeg": 0,
+          "scale": 1,
+          "anchorId": "pc-h3-isl"
+        }
+      ],
+      "groups": [
+        {
+          "id": "grp-uswa15",
+          "name": "Group 1",
+          "position": [
+            4.25,
+            0.2,
+            -1.5
+          ],
+          "yawDeg": 120,
+          "pitchDeg": 0,
+          "rollDeg": 0,
+          "scale": [
+            1,
+            1,
+            1
+          ],
+          "memberIds": [
+            "pc-h3-g-g2",
+            "pc-h3-g-g1",
+            "pc-h3-g-gem"
+          ]
+        },
+        {
+          "id": "grp-v0oap0",
+          "name": "Group 1",
+          "position": [
+            5,
+            0.2,
+            0
+          ],
+          "yawDeg": 75,
+          "pitchDeg": 0,
+          "rollDeg": 0,
+          "scale": [
+            1,
+            1,
+            1
+          ],
+          "memberIds": [
+            "sol-cylinder-v0oagd",
+            "sol-cylinder-v0o9qo",
+            "sol-pyramid-v0oany"
+          ]
+        },
+        {
+          "id": "grp-vbimdc",
+          "name": "Group 1",
+          "position": [
+            5,
+            0.2,
+            -0.75
+          ],
+          "yawDeg": -60,
+          "pitchDeg": 0,
+          "rollDeg": 0,
+          "scale": [
+            1,
+            1,
+            1
+          ],
+          "memberIds": [
+            "sol-cylinder-vbime4",
+            "sol-cylinder-vbimum",
+            "sol-pyramid-vbimmm"
+          ]
+        },
+        {
+          "id": "grp-vg4k85",
+          "name": "Group 1",
+          "position": [
+            3.5,
+            0.2,
+            1.25
+          ],
+          "yawDeg": 45,
+          "pitchDeg": 0,
+          "rollDeg": 0,
+          "scale": [
+            1,
+            1,
+            1
+          ],
+          "memberIds": [
+            "sol-cylinder-vg4k1o",
+            "sol-cylinder-vg4kdf",
+            "sol-pyramid-vg4kcb"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "pc-h4",
+      "name": "4. Cannonball Broadside",
+      "par": 3,
+      "oobMinY": -3.6,
+      "tee": {
+        "position": [
+          -4.25,
+          0,
+          -0.25
+        ],
+        "yawDeg": -90,
+        "anchorId": "pc-h4-gundeck"
+      },
+      "cups": [
+        {
+          "id": "pc-h4-cup",
+          "position": [
+            4.8,
+            0.45,
+            -1.2
+          ],
+          "flagColor": "#dc2626"
+        }
+      ],
+      "featuredView": {
+        "position": [
+          -6.2,
+          5.2,
+          6.8
+        ],
+        "yawDeg": -43.3,
+        "pitchDeg": -26.8
+      },
+      "elevationNodes": [
+        {
+          "id": "pc-h4-en1",
+          "x": -6.8,
+          "z": -4.8,
+          "radius": 2.8,
+          "deltaY": 1.2,
+          "falloff": "smoothstep",
+          "affectGreen": false,
+          "affectIsland": true
+        },
+        {
+          "id": "pc-h4-en2",
+          "x": 6.8,
+          "z": 4.6,
+          "radius": 2.8,
+          "deltaY": 1.25,
+          "falloff": "smoothstep",
+          "affectGreen": false,
+          "affectIsland": true
+        }
+      ],
+      "pieces": [
+        {
+          "id": "pc-h4-comp",
+          "kind": "ramp",
+          "position": [
+            2.2,
+            0,
+            -0.2
+          ],
+          "yawDeg": -90,
+          "length": 1.4,
+          "width": 1.8,
+          "deltaY": 0.45,
+          "surface": "fairway",
+          "bumperMaterial": "wood_bumper",
+          "bumperLeft": true,
+          "bumperRight": true,
+          "bumperBack": false,
+          "bumperFront": false,
+          "thickness": 0.45
+        }
+      ],
+      "splines": [],
+      "polygons": [
+        {
+          "id": "pc-h4-isl",
+          "position": [
+            0.2,
+            -0.2,
+            0
+          ],
+          "surface": "rough",
+          "thickness": 3.2,
+          "vertices": [
+            {
+              "x": 9.642,
+              "z": 0,
+              "wallHeightToNext": 0,
+              "skirtHeightToNext": 3.2
+            },
+            {
+              "x": 8.629,
+              "z": 3.944,
+              "wallHeightToNext": 0,
+              "skirtHeightToNext": 3.2
+            },
+            {
+              "x": 4.536,
+              "z": 6.22,
+              "wallHeightToNext": 0,
+              "skirtHeightToNext": 3.2
+            },
+            {
+              "x": 0,
+              "z": 7.868,
+              "wallHeightToNext": 0,
+              "skirtHeightToNext": 3.2
+            },
+            {
+              "x": -4.838,
+              "z": 6.634,
+              "wallHeightToNext": 0,
+              "skirtHeightToNext": 3.2
+            },
+            {
+              "x": -7.932,
+              "z": 3.626,
+              "wallHeightToNext": 0,
+              "skirtHeightToNext": 3.2
+            },
+            {
+              "x": -10.111,
+              "z": 0,
+              "wallHeightToNext": 0,
+              "skirtHeightToNext": 3.2
+            },
+            {
+              "x": -8.106,
+              "z": -3.705,
+              "wallHeightToNext": 0,
+              "skirtHeightToNext": 3.2
+            },
+            {
+              "x": -4.705,
+              "z": -6.451,
+              "wallHeightToNext": 0,
+              "skirtHeightToNext": 3.2
+            },
+            {
+              "x": 0,
+              "z": -7.991,
+              "wallHeightToNext": 0,
+              "skirtHeightToNext": 3.2
+            },
+            {
+              "x": 4.566,
+              "z": -6.261,
+              "wallHeightToNext": 0,
+              "skirtHeightToNext": 3.2
+            },
+            {
+              "x": 8.426,
+              "z": -3.851,
+              "wallHeightToNext": 0,
+              "skirtHeightToNext": 3.2
+            }
+          ]
+        },
+        {
+          "id": "pc-h4-gundeck",
+          "position": [
+            0,
+            0,
+            0
+          ],
+          "surface": "fairway",
+          "thickness": 0.75,
+          "bumperHeight": 0.12,
+          "bumperMaterial": "wood_bumper",
+          "vertices": [
+            {
+              "x": -5.2,
+              "z": 3.1,
+              "wallHeightToNext": 0.12,
+              "skirtHeightToNext": 0.75
+            },
+            {
+              "x": 2.2,
+              "z": 3.1,
+              "wallHeightToNext": 0.12,
+              "skirtHeightToNext": 0.75
+            },
+            {
+              "x": 2.2,
+              "z": -3.1,
+              "wallHeightToNext": 0.12,
+              "skirtHeightToNext": 0.75
+            },
+            {
+              "x": -5.395,
+              "z": -3.115,
+              "wallHeightToNext": 0.12,
+              "skirtHeightToNext": 0.75
+            }
+          ]
+        },
+        {
+          "id": "pc-h4-qdeck",
+          "position": [
+            0,
+            0.45,
+            0
+          ],
+          "surface": "fairway",
+          "thickness": 0.95,
+          "bumperHeight": 0.22,
+          "bumperMaterial": "wood_bumper",
+          "vertices": [
+            {
+              "x": 3.6,
+              "z": 2.6,
+              "wallHeightToNext": 0.22,
+              "skirtHeightToNext": 0.95
+            },
+            {
+              "x": 5.8,
+              "z": 2.6,
+              "wallHeightToNext": 0.22,
+              "skirtHeightToNext": 0.95
+            },
+            {
+              "x": 5.8,
+              "z": -2.6,
+              "wallHeightToNext": 0.22,
+              "skirtHeightToNext": 0.95
+            },
+            {
+              "x": 3.6,
+              "z": -2.6,
+              "wallHeightToNext": 0.22,
+              "skirtHeightToNext": 0.95
+            }
+          ]
+        }
+      ],
+      "obstacles": [],
+      "groups": [
+        {
+          "id": "pc-h4-v1-grp",
+          "name": "Broadside Volley A",
+          "position": [
+            -1,
+            -0.15,
+            -2.6
+          ],
+          "yawDeg": 0,
+          "memberIds": [
+            "pc-h4-v1-ball",
+            "pc-h4-v1-cap",
+            "pc-h4-v1-smk"
+          ],
+          "motion": {
+            "enabled": true,
+            "alternate": true,
+            "startDelaySec": 0,
+            "keyframes": [
+              {
+                "position": [
+                  -1,
+                  -0.15,
+                  2.6
+                ],
+                "rotation": [
+                  0,
+                  0,
+                  0
+                ],
+                "scale": [
+                  1,
+                  1,
+                  1
+                ],
+                "durationSec": 1.9,
+                "delaySec": 0.2,
+                "easing": "ease-in-out"
+              }
+            ]
+          }
+        },
+        {
+          "id": "pc-h4-v2-grp",
+          "name": "Broadside Volley B",
+          "position": [
+            1.1,
+            -0.15,
+            2.6
+          ],
+          "yawDeg": 0,
+          "memberIds": [
+            "pc-h4-v2-ball",
+            "pc-h4-v2-cap",
+            "pc-h4-v2-smk"
+          ],
+          "motion": {
+            "enabled": true,
+            "alternate": true,
+            "startDelaySec": 0,
+            "keyframes": [
+              {
+                "position": [
+                  1.1,
+                  -0.15,
+                  -2.6
+                ],
+                "rotation": [
+                  0,
+                  0,
+                  0
+                ],
+                "scale": [
+                  1,
+                  1,
+                  1
+                ],
+                "durationSec": 1.9,
+                "delaySec": 0.2,
+                "easing": "ease-in-out"
+              }
+            ]
+          }
+        }
+      ],
+      "solids": [
+        {
+          "id": "pc-h4-v1-ball",
+          "shape": "box",
+          "position": [
+            -1,
+            -0.11,
+            -2.6
+          ],
+          "scale": [
+            0.46,
+            0.44,
+            0.46
+          ],
+          "color": "#1e293b",
+          "materialPreset": "elastic_bumper",
+          "anchorId": "pc-h4-v1-grp"
+        },
+        {
+          "id": "pc-h4-v1-cap",
+          "shape": "box",
+          "position": [
+            -1,
+            -0.07,
+            -2.6
+          ],
+          "scale": [
+            0.4,
+            0.36,
+            0.4
+          ],
+          "color": "#334155",
+          "yawDeg": 45,
+          "materialPreset": "elastic_bumper",
+          "anchorId": "pc-h4-v1-grp"
+        },
+        {
+          "id": "pc-h4-v1-smk",
+          "shape": "box",
+          "position": [
+            -1,
+            0.01,
+            -3.22
+          ],
+          "scale": [
+            0.36,
+            0.3,
+            0.36
+          ],
+          "color": "#f8fafc",
+          "materialPreset": "stone",
+          "anchorId": "pc-h4-v1-grp"
+        },
+        {
+          "id": "pc-h4-v2-ball",
+          "shape": "box",
+          "position": [
+            1.1,
+            -0.11,
+            2.6
+          ],
+          "scale": [
+            0.46,
+            0.44,
+            0.46
+          ],
+          "color": "#1e293b",
+          "materialPreset": "elastic_bumper",
+          "anchorId": "pc-h4-v2-grp"
+        },
+        {
+          "id": "pc-h4-v2-cap",
+          "shape": "box",
+          "position": [
+            1.1,
+            -0.07,
+            2.6
+          ],
+          "scale": [
+            0.4,
+            0.36,
+            0.4
+          ],
+          "color": "#334155",
+          "yawDeg": 45,
+          "materialPreset": "elastic_bumper",
+          "anchorId": "pc-h4-v2-grp"
+        },
+        {
+          "id": "pc-h4-v2-smk",
+          "shape": "box",
+          "position": [
+            1.1,
+            0.01,
+            3.22
+          ],
+          "scale": [
+            0.36,
+            0.3,
+            0.36
+          ],
+          "color": "#f8fafc",
+          "materialPreset": "stone",
+          "anchorId": "pc-h4-v2-grp"
+        },
+        {
+          "id": "pc-h4-c1-car",
+          "shape": "box",
+          "position": [
+            -1,
+            -0.1,
+            -3.85
+          ],
+          "scale": [
+            0.68,
+            0.36,
+            0.96
+          ],
+          "color": "#991b1b",
+          "yawDeg": 180,
+          "materialPreset": "wood_bumper"
+        },
+        {
+          "id": "pc-h4-c1-bar",
+          "shape": "cylinder",
+          "position": [
+            -1,
+            0.32,
+            -3.69
+          ],
+          "scale": [
+            0.34,
+            1.35,
+            0.34
+          ],
+          "color": "#1e293b",
+          "yawDeg": 180,
+          "pitchDeg": 90,
+          "materialPreset": "stone"
+        },
+        {
+          "id": "pc-h4-c1-muzzle",
+          "shape": "cylinder",
+          "position": [
+            -1,
+            0.32,
+            -3.03
+          ],
+          "scale": [
+            0.42,
+            0.16,
+            0.42
+          ],
+          "color": "#1e293b",
+          "yawDeg": 180,
+          "pitchDeg": 90,
+          "materialPreset": "stone"
+        },
+        {
+          "id": "pc-h4-c1-breech",
+          "shape": "sphere",
+          "position": [
+            -1,
+            0.28,
+            -4.41
+          ],
+          "scale": [
+            0.22,
+            0.22,
+            0.22
+          ],
+          "color": "#1e293b",
+          "materialPreset": "stone"
+        },
+        {
+          "id": "pc-h4-c2-car",
+          "shape": "box",
+          "position": [
+            1.1,
+            -0.1,
+            -3.85
+          ],
+          "scale": [
+            0.68,
+            0.36,
+            0.96
+          ],
+          "color": "#991b1b",
+          "yawDeg": 180,
+          "materialPreset": "wood_bumper"
+        },
+        {
+          "id": "pc-h4-c2-bar",
+          "shape": "cylinder",
+          "position": [
+            1.1,
+            0.32,
+            -3.69
+          ],
+          "scale": [
+            0.34,
+            1.35,
+            0.34
+          ],
+          "color": "#1e293b",
+          "yawDeg": 180,
+          "pitchDeg": 90,
+          "materialPreset": "stone"
+        },
+        {
+          "id": "pc-h4-c2-muzzle",
+          "shape": "cylinder",
+          "position": [
+            1.1,
+            0.32,
+            -3.03
+          ],
+          "scale": [
+            0.42,
+            0.16,
+            0.42
+          ],
+          "color": "#1e293b",
+          "yawDeg": 180,
+          "pitchDeg": 90,
+          "materialPreset": "stone"
+        },
+        {
+          "id": "pc-h4-c2-breech",
+          "shape": "sphere",
+          "position": [
+            1.1,
+            0.28,
+            -4.41
+          ],
+          "scale": [
+            0.22,
+            0.22,
+            0.22
+          ],
+          "color": "#1e293b",
+          "materialPreset": "stone"
+        },
+        {
+          "id": "pc-h4-c3-car",
+          "shape": "box",
+          "position": [
+            -1,
+            -0.1,
+            3.85
+          ],
+          "scale": [
+            0.68,
+            0.36,
+            0.96
+          ],
+          "color": "#991b1b",
+          "materialPreset": "wood_bumper"
+        },
+        {
+          "id": "pc-h4-c3-bar",
+          "shape": "cylinder",
+          "position": [
+            -1,
+            0.32,
+            3.69
+          ],
+          "scale": [
+            0.34,
+            1.35,
+            0.34
+          ],
+          "color": "#1e293b",
+          "pitchDeg": 90,
+          "materialPreset": "stone"
+        },
+        {
+          "id": "pc-h4-c3-muzzle",
+          "shape": "cylinder",
+          "position": [
+            -1,
+            0.32,
+            3.03
+          ],
+          "scale": [
+            0.42,
+            0.16,
+            0.42
+          ],
+          "color": "#1e293b",
+          "pitchDeg": 90,
+          "materialPreset": "stone"
+        },
+        {
+          "id": "pc-h4-c3-breech",
+          "shape": "sphere",
+          "position": [
+            -1,
+            0.28,
+            4.41
+          ],
+          "scale": [
+            0.22,
+            0.22,
+            0.22
+          ],
+          "color": "#1e293b",
+          "materialPreset": "stone"
+        },
+        {
+          "id": "pc-h4-c4-car",
+          "shape": "box",
+          "position": [
+            1.1,
+            -0.1,
+            3.85
+          ],
+          "scale": [
+            0.68,
+            0.36,
+            0.96
+          ],
+          "color": "#991b1b",
+          "materialPreset": "wood_bumper"
+        },
+        {
+          "id": "pc-h4-c4-bar",
+          "shape": "cylinder",
+          "position": [
+            1.1,
+            0.32,
+            3.69
+          ],
+          "scale": [
+            0.34,
+            1.35,
+            0.34
+          ],
+          "color": "#1e293b",
+          "pitchDeg": 90,
+          "materialPreset": "stone"
+        },
+        {
+          "id": "pc-h4-c4-muzzle",
+          "shape": "cylinder",
+          "position": [
+            1.1,
+            0.32,
+            3.03
+          ],
+          "scale": [
+            0.42,
+            0.16,
+            0.42
+          ],
+          "color": "#1e293b",
+          "pitchDeg": 90,
+          "materialPreset": "stone"
+        },
+        {
+          "id": "pc-h4-c4-breech",
+          "shape": "sphere",
+          "position": [
+            1.1,
+            0.28,
+            4.41
+          ],
+          "scale": [
+            0.22,
+            0.22,
+            0.22
+          ],
+          "color": "#1e293b",
+          "materialPreset": "stone"
+        },
+        {
+          "id": "pc-h4-cb1",
+          "shape": "sphere",
+          "position": [
+            -2,
+            0,
+            -3.85
+          ],
+          "scale": [
+            0.28,
+            0.28,
+            0.28
+          ],
+          "color": "#1e293b",
+          "materialPreset": "stone"
+        },
+        {
+          "id": "pc-h4-cb2",
+          "shape": "sphere",
+          "position": [
+            -2.28,
+            0,
+            -3.85
+          ],
+          "scale": [
+            0.28,
+            0.28,
+            0.28
+          ],
+          "color": "#1e293b",
+          "materialPreset": "stone"
+        },
+        {
+          "id": "pc-h4-cb3",
+          "shape": "sphere",
+          "position": [
+            -2.14,
+            0.24,
+            -3.85
+          ],
+          "scale": [
+            0.28,
+            0.28,
+            0.28
+          ],
+          "color": "#1e293b",
+          "materialPreset": "stone"
+        },
+        {
+          "id": "pc-h4-strail",
+          "shape": "box",
+          "position": [
+            5.9,
+            0.45,
+            0
+          ],
+          "scale": [
+            0.28,
+            0.85,
+            5.4
+          ],
+          "color": "#451a03",
+          "materialPreset": "wood_bumper"
+        },
+        {
+          "id": "pc-h4-stgold",
+          "shape": "box",
+          "position": [
+            5.9,
+            1.25,
+            0
+          ],
+          "scale": [
+            0.34,
+            0.16,
+            5.5
+          ],
+          "color": "#fbbf24",
+          "materialPreset": "stone"
+        },
+        {
+          "id": "pc-h4-bk",
+          "shape": "box",
+          "position": [
+            5.2,
+            0.45,
+            2
+          ],
+          "scale": [
+            1.1,
+            0.24,
+            0.18
+          ],
+          "color": "#d97706",
+          "yawDeg": 45,
+          "materialPreset": "elastic_bumper"
+        }
+      ],
+      "props": [
+        {
+          "id": "pc-h4-pm1",
+          "kind": "palm_tree",
+          "position": [
+            -6.4,
+            -0.2,
+            4.2
+          ],
+          "yawDeg": 40,
+          "scale": 1.05
+        },
+        {
+          "id": "pc-h4-pm2",
+          "kind": "palm_tree",
+          "position": [
+            -6.2,
+            -0.2,
+            -4.4
+          ],
+          "yawDeg": 130,
+          "scale": 1
+        },
+        {
+          "id": "pc-h4-ln1",
+          "kind": "lantern",
+          "position": [
+            5.7,
+            1.35,
+            -2.2
+          ],
+          "scale": 0.9
+        },
+        {
+          "id": "pc-h4-ln2",
+          "kind": "lantern",
+          "position": [
+            5.7,
+            1.35,
+            2.2
+          ],
+          "scale": 0.9
+        }
+      ]
+    },
+    {
+      "id": "pc-h5",
+      "name": "5. The Maelstrom Rogue Wave",
+      "par": 3,
+      "oobMinY": -3.6,
+      "tee": {
+        "position": [
+          -0.9,
+          0.25,
+          4.6
+        ],
+        "yawDeg": 0
+      },
+      "cups": [
+        {
+          "id": "pc-h5-cup",
+          "position": [
+            1,
+            0.25,
+            -4.4
+          ],
+          "flagColor": "#dc2626"
+        }
+      ],
+      "featuredView": {
+        "position": [
+          6.8,
+          4.4,
+          6.8
+        ],
+        "yawDeg": 45,
+        "pitchDeg": -18.9
+      },
+      "elevationNodes": [
+        {
+          "id": "pc-h5-en1",
+          "x": -6.8,
+          "z": -3,
+          "radius": 3,
+          "deltaY": 1.4,
+          "falloff": "smoothstep",
+          "affectGreen": false,
+          "affectIsland": true
+        },
+        {
+          "id": "pc-h5-en2",
+          "x": 6.8,
+          "z": -3,
+          "radius": 3,
+          "deltaY": 1.35,
+          "falloff": "smoothstep",
+          "affectGreen": false,
+          "affectIsland": true
+        }
+      ],
+      "pieces": [
+        {
+          "id": "pc-h5-lead",
+          "kind": "straight",
+          "position": [
+            -0.9,
+            0.25,
+            2
+          ],
+          "yawDeg": 0,
+          "length": 1.4,
+          "width": 1.1,
+          "surface": "fairway",
+          "bumperMaterial": "stone",
+          "bumperLeft": true,
+          "bumperRight": true,
+          "bumperBack": false,
+          "bumperFront": false,
+          "thickness": 0.45
+        },
+        {
+          "id": "pc-h5-wave-loop",
+          "kind": "straight",
+          "position": [
+            -0.9,
+            0.25,
+            0.6
+          ],
+          "yawDeg": 0,
+          "length": 5.6,
+          "width": 1.1,
+          "entryAngleDeg": 0,
+          "exitAngleDeg": 360,
+          "skew": 1.85,
+          "surface": "ice",
+          "bumperMaterial": "stone",
+          "bumperLeft": true,
+          "bumperRight": true,
+          "bumperBack": false,
+          "bumperFront": false,
+          "thickness": 0.2,
+          "anchorId": "pc-h5-lead"
+        },
+        {
+          "id": "pc-h5-exit",
+          "kind": "straight",
+          "position": [
+            0.95,
+            0.25,
+            0.6
+          ],
+          "yawDeg": 0,
+          "length": 2.4,
+          "width": 1.1,
+          "surface": "fairway",
+          "bumperMaterial": "stone",
+          "bumperLeft": true,
+          "bumperRight": true,
+          "bumperBack": false,
+          "bumperFront": false,
+          "thickness": 0.45
+        }
+      ],
+      "splines": [],
+      "polygons": [
+        {
+          "id": "pc-h5-isl",
+          "position": [
+            0,
+            -0.2,
+            0
+          ],
+          "surface": "rough",
+          "thickness": 3.2,
+          "vertices": [
+            {
+              "x": 9.2,
+              "z": 0,
+              "wallHeightToNext": 0,
+              "skirtHeightToNext": 3.2
+            },
+            {
+              "x": 8.294,
+              "z": 4.268,
+              "wallHeightToNext": 0,
+              "skirtHeightToNext": 3.2
+            },
+            {
+              "x": 4.349,
+              "z": 6.713,
+              "wallHeightToNext": 0,
+              "skirtHeightToNext": 3.2
+            },
+            {
+              "x": 0,
+              "z": 8.461,
+              "wallHeightToNext": 0,
+              "skirtHeightToNext": 3.2
+            },
+            {
+              "x": -4.656,
+              "z": 7.188,
+              "wallHeightToNext": 0,
+              "skirtHeightToNext": 3.2
+            },
+            {
+              "x": -7.584,
+              "z": 3.903,
+              "wallHeightToNext": 0,
+              "skirtHeightToNext": 3.2
+            },
+            {
+              "x": -9.678,
+              "z": 0,
+              "wallHeightToNext": 0,
+              "skirtHeightToNext": 3.2
+            },
+            {
+              "x": -7.8,
+              "z": -4.014,
+              "wallHeightToNext": 0,
+              "skirtHeightToNext": 3.2
+            },
+            {
+              "x": -4.49,
+              "z": -6.932,
+              "wallHeightToNext": 0,
+              "skirtHeightToNext": 3.2
+            },
+            {
+              "x": 0,
+              "z": -8.633,
+              "wallHeightToNext": 0,
+              "skirtHeightToNext": 3.2
+            },
+            {
+              "x": 4.386,
+              "z": -6.771,
+              "wallHeightToNext": 0,
+              "skirtHeightToNext": 3.2
+            },
+            {
+              "x": 8.04,
+              "z": -4.138,
+              "wallHeightToNext": 0,
+              "skirtHeightToNext": 3.2
+            }
+          ]
+        },
+        {
+          "id": "pc-h5-south",
+          "position": [
+            0,
+            0.25,
+            0
+          ],
+          "surface": "fairway",
+          "thickness": 0.65,
+          "bumperHeight": 0.12,
+          "bumperMaterial": "stone",
+          "vertices": [
+            {
+              "x": -2.6,
+              "z": 5.4,
+              "wallHeightToNext": 0.12,
+              "skirtHeightToNext": 0.65
+            },
+            {
+              "x": 2.6,
+              "z": 5.4,
+              "wallHeightToNext": 0.12,
+              "skirtHeightToNext": 0.65
+            },
+            {
+              "x": 2.6,
+              "z": 2,
+              "wallHeightToNext": 0.12,
+              "skirtHeightToNext": 0.65
+            },
+            {
+              "x": -2.6,
+              "z": 2,
+              "wallHeightToNext": 0.12,
+              "skirtHeightToNext": 0.65
+            }
+          ]
+        },
+        {
+          "id": "pc-h5-eye",
+          "position": [
+            0,
+            0.25,
+            0
+          ],
+          "surface": "fairway",
+          "thickness": 0.65,
+          "bumperHeight": 0.12,
+          "bumperMaterial": "stone",
+          "vertices": [
+            {
+              "x": -1.6,
+              "z": -1.8,
+              "wallHeightToNext": 0.12,
+              "skirtHeightToNext": 0.65
+            },
+            {
+              "x": 2.8,
+              "z": -1.8,
+              "wallHeightToNext": 0.12,
+              "skirtHeightToNext": 0.65
+            },
+            {
+              "x": 2.8,
+              "z": -5.4,
+              "wallHeightToNext": 0.12,
+              "skirtHeightToNext": 0.65
+            },
+            {
+              "x": -1.6,
+              "z": -5.4,
+              "wallHeightToNext": 0.12,
+              "skirtHeightToNext": 0.65
+            }
+          ]
+        },
+        {
+          "id": "pc-h5-pool-l",
+          "position": [
+            -4.2,
+            -0.05,
+            0
+          ],
+          "surface": "water",
+          "thickness": 0.15,
+          "bankStyle": "rock_wall",
+          "vertices": [
+            {
+              "x": 2,
+              "z": 0,
+              "wallHeightToNext": 0,
+              "skirtHeightToNext": 0.15
+            },
+            {
+              "x": 1.618,
+              "z": -1.881,
+              "wallHeightToNext": 0,
+              "skirtHeightToNext": 0.15
+            },
+            {
+              "x": 0.618,
+              "z": -3.043,
+              "wallHeightToNext": 0,
+              "skirtHeightToNext": 0.15
+            },
+            {
+              "x": -0.618,
+              "z": -3.043,
+              "wallHeightToNext": 0,
+              "skirtHeightToNext": 0.15
+            },
+            {
+              "x": -1.618,
+              "z": -1.881,
+              "wallHeightToNext": 0,
+              "skirtHeightToNext": 0.15
+            },
+            {
+              "x": -2,
+              "z": 0,
+              "wallHeightToNext": 0,
+              "skirtHeightToNext": 0.15
+            },
+            {
+              "x": -1.618,
+              "z": 1.881,
+              "wallHeightToNext": 0,
+              "skirtHeightToNext": 0.15
+            },
+            {
+              "x": -0.618,
+              "z": 3.043,
+              "wallHeightToNext": 0,
+              "skirtHeightToNext": 0.15
+            },
+            {
+              "x": 0.45,
+              "z": 2.75,
+              "wallHeightToNext": 0,
+              "skirtHeightToNext": 0.15
+            },
+            {
+              "x": 1.45,
+              "z": 1.5,
+              "wallHeightToNext": 0,
+              "skirtHeightToNext": 0.15,
+              "y": 0.3
+            }
+          ]
+        },
+        {
+          "id": "pc-h5-pool-r",
+          "position": [
+            4.75,
+            -0.05,
+            0.25
+          ],
+          "surface": "water",
+          "thickness": 0.15,
+          "bankStyle": "rock_wall",
+          "vertices": [
+            {
+              "x": 2,
+              "z": 0,
+              "wallHeightToNext": 0,
+              "skirtHeightToNext": 0.15
+            },
+            {
+              "x": 1.618,
+              "z": -1.881,
+              "wallHeightToNext": 0,
+              "skirtHeightToNext": 0.15
+            },
+            {
+              "x": 0.618,
+              "z": -3.043,
+              "wallHeightToNext": 0,
+              "skirtHeightToNext": 0.15
+            },
+            {
+              "x": -0.618,
+              "z": -3.043,
+              "wallHeightToNext": 0,
+              "skirtHeightToNext": 0.15
+            },
+            {
+              "x": -1.5,
+              "z": -1.75,
+              "wallHeightToNext": 0,
+              "skirtHeightToNext": 0.15
+            },
+            {
+              "x": -2,
+              "z": 0,
+              "wallHeightToNext": 0,
+              "skirtHeightToNext": 0.15
+            },
+            {
+              "x": -1.618,
+              "z": 1.881,
+              "wallHeightToNext": 0,
+              "skirtHeightToNext": 0.15
+            },
+            {
+              "x": -0.618,
+              "z": 3.043,
+              "wallHeightToNext": 0,
+              "skirtHeightToNext": 0.15
+            },
+            {
+              "x": 0.618,
+              "z": 3.043,
+              "wallHeightToNext": 0,
+              "skirtHeightToNext": 0.15
+            },
+            {
+              "x": 1.618,
+              "z": 1.881,
+              "wallHeightToNext": 0,
+              "skirtHeightToNext": 0.15
+            }
+          ],
+          "anchorId": "pc-h5-isl"
+        }
+      ],
+      "obstacles": [
+        {
+          "id": "pc-h5-b1",
+          "kind": "boost_pad",
+          "position": [
+            -0.9,
+            0.25,
+            3.1
+          ],
+          "yawDeg": 0,
+          "size": [
+            0.95,
+            0.06,
+            0.95
+          ],
+          "material": "boost"
+        },
+        {
+          "id": "pc-h5-b2",
+          "kind": "boost_pad",
+          "position": [
+            -0.9,
+            0.25,
+            1.8
+          ],
+          "yawDeg": 0,
+          "size": [
+            0.95,
+            0.06,
+            0.95
+          ],
+          "material": "boost"
+        }
+      ],
+      "solids": [
+        {
+          "id": "pc-h5-wt1",
+          "shape": "torus",
+          "position": [
+            -1.85,
+            100,
+            0.6
+          ],
+          "yawDeg": 90,
+          "scale": [
+            2.95,
+            2.95,
+            0.72
+          ],
+          "color": "#0284c7",
+          "materialPreset": "stone"
+        },
+        {
+          "id": "pc-h5-rib1",
+          "shape": "box",
+          "position": [
+            -4.25,
+            -0.1,
+            1.75
+          ],
+          "scale": [
+            0.24,
+            1.8,
+            0.24
+          ],
+          "color": "#451a03",
+          "rollDeg": -22,
+          "materialPreset": "wood_bumper"
+        },
+        {
+          "id": "pc-h5-rib2",
+          "shape": "box",
+          "position": [
+            -3.8,
+            -0.1,
+            1.5
+          ],
+          "scale": [
+            0.24,
+            1.65,
+            0.24
+          ],
+          "color": "#451a03",
+          "rollDeg": -28,
+          "materialPreset": "wood_bumper"
+        },
+        {
+          "id": "pc-h5-rib3",
+          "shape": "box",
+          "position": [
+            4.25,
+            -0.1,
+            -2
+          ],
+          "scale": [
+            0.24,
+            1.75,
+            0.24
+          ],
+          "color": "#451a03",
+          "rollDeg": 24,
+          "materialPreset": "wood_bumper"
+        },
+        {
+          "id": "pc-h5-f1",
+          "shape": "cone",
+          "position": [
+            -5.8,
+            -0.2,
+            -3.2
+          ],
+          "scale": [
+            1.8,
+            2.5,
+            1.8
+          ],
+          "color": "#334155",
+          "materialPreset": "stone"
+        },
+        {
+          "id": "pc-h5-f2",
+          "shape": "cone",
+          "position": [
+            5.8,
+            -0.2,
+            -3.4
+          ],
+          "scale": [
+            1.7,
+            2.3,
+            1.7
+          ],
+          "color": "#334155",
+          "materialPreset": "stone"
+        },
+        {
+          "id": "pc-h5-f3",
+          "shape": "cone",
+          "position": [
+            5.6,
+            -0.2,
+            3.8
+          ],
+          "scale": [
+            1.5,
+            1.9,
+            1.5
+          ],
+          "color": "#334155",
+          "materialPreset": "stone"
+        },
+        {
+          "id": "pc-h5-bt1",
+          "shape": "cylinder",
+          "position": [
+            -2,
+            0.25,
+            3.5
+          ],
+          "scale": [
+            0.24,
+            0.65,
+            0.24
+          ],
+          "color": "#10b981",
+          "yawDeg": 30,
+          "pitchDeg": 90,
+          "materialPreset": "elastic_bumper"
+        },
+        {
+          "id": "pc-h5-bt1c",
+          "shape": "cylinder",
+          "position": [
+            -1.85,
+            0.25,
+            3.22
+          ],
+          "scale": [
+            0.1,
+            0.16,
+            0.1
+          ],
+          "color": "#d6b98c",
+          "yawDeg": 30,
+          "pitchDeg": 90,
+          "materialPreset": "stone"
+        },
+        {
+          "id": "pc-h5-bt2",
+          "shape": "cylinder",
+          "position": [
+            2,
+            0.25,
+            3.1
+          ],
+          "scale": [
+            0.24,
+            0.65,
+            0.24
+          ],
+          "color": "#10b981",
+          "yawDeg": -25,
+          "pitchDeg": 90,
+          "materialPreset": "elastic_bumper"
+        },
+        {
+          "id": "pc-h5-bt3",
+          "shape": "cylinder",
+          "position": [
+            -0.95,
+            0.25,
+            -4.1
+          ],
+          "scale": [
+            0.24,
+            0.6,
+            0.24
+          ],
+          "color": "#10b981",
+          "yawDeg": 18,
+          "pitchDeg": 90,
+          "materialPreset": "elastic_bumper"
+        },
+        {
+          "id": "pc-h5-g1-g1",
+          "shape": "cylinder",
+          "position": [
+            2.2,
+            0.25,
+            -4.3
+          ],
+          "scale": [
+            0.48,
+            0.14,
+            0.48
+          ],
+          "color": "#fbbf24",
+          "materialPreset": "stone"
+        },
+        {
+          "id": "pc-h5-g1-g2",
+          "shape": "cylinder",
+          "position": [
+            2.48,
+            0.25,
+            -4.12
+          ],
+          "scale": [
+            0.36,
+            0.1,
+            0.36
+          ],
+          "color": "#d97706",
+          "materialPreset": "stone"
+        },
+        {
+          "id": "pc-h5-g1-gem",
+          "shape": "pyramid",
+          "position": [
+            2.05,
+            0.37,
+            -4.2
+          ],
+          "scale": [
+            0.22,
+            0.22,
+            0.22
+          ],
+          "color": "#ef4444",
+          "materialPreset": "stone"
+        },
+        {
+          "id": "pc-h5-br-b",
+          "shape": "cylinder",
+          "position": [
+            1.9,
+            0.25,
+            4.4
+          ],
+          "scale": [
+            0.56,
+            0.72,
+            0.56
+          ],
+          "color": "#78350f",
+          "materialPreset": "elastic_bumper"
+        },
+        {
+          "id": "pc-h5-br-h1",
+          "shape": "cylinder",
+          "position": [
+            1.9,
+            0.394,
+            4.4
+          ],
+          "scale": [
+            0.6,
+            0.08,
+            0.6
+          ],
+          "color": "#1e293b",
+          "materialPreset": "stone"
+        },
+        {
+          "id": "pc-h5-br-h2",
+          "shape": "cylinder",
+          "position": [
+            1.9,
+            0.768,
+            4.4
+          ],
+          "scale": [
+            0.6,
+            0.08,
+            0.6
+          ],
+          "color": "#1e293b",
+          "materialPreset": "stone"
+        }
+      ],
+      "props": [
+        {
+          "id": "pc-h5-b3",
+          "kind": "boulder",
+          "position": [
+            -5.4,
+            -0.2,
+            4.2
+          ],
+          "scale": [
+            1.5,
+            1.2,
+            1.4
+          ],
+          "color": "#334155"
+        },
+        {
+          "id": "pc-h5-ln1",
+          "kind": "lantern",
+          "position": [
+            2.1,
+            0.25,
+            4.9
+          ],
+          "scale": 0.85
+        }
+      ]
+    },
+    {
+      "id": "pc-h6",
+      "name": "6. Smuggler's Sea Cave",
+      "par": 4,
+      "oobMinY": -3.6,
+      "tee": {
+        "position": [
+          -4,
+          0,
+          0.75
+        ],
+        "yawDeg": -90,
+        "anchorId": "pc-h6-west"
+      },
+      "cups": [
+        {
+          "id": "pc-h6-cup",
+          "position": [
+            4.2,
+            0,
+            -1.8
+          ],
+          "flagColor": "#dc2626"
+        }
+      ],
+      "featuredView": {
+        "position": [
+          -6.4,
+          5.2,
+          6.8
+        ],
+        "yawDeg": -43.3,
+        "pitchDeg": -26.3
+      },
+      "elevationNodes": [
+        {
+          "id": "pc-h6-en1",
+          "x": -6.8,
+          "z": -4.8,
+          "radius": 3,
+          "deltaY": 1.75,
+          "falloff": "smoothstep",
+          "affectGreen": false,
+          "affectIsland": true
+        },
+        {
+          "id": "pc-h6-en2",
+          "x": 6.8,
+          "z": -4.8,
+          "radius": 3,
+          "deltaY": 1.65,
+          "falloff": "smoothstep",
+          "affectGreen": false,
+          "affectIsland": true
+        }
+      ],
+      "pieces": [],
+      "splines": [
+        {
+          "id": "pc-h6-slick",
+          "profile": "flat",
+          "surface": "fairway",
+          "bumperMaterial": "stone",
+          "samplesPerSegment": 12,
+          "thickness": 0.65,
+          "points": [
+            {
+              "position": [
+                -2.4,
+                0,
+                -0.746
+              ],
+              "width": 1.25,
+              "surface": "ice"
+            },
+            {
+              "position": [
+                0,
+                0,
+                -2.5
+              ],
+              "width": 1.25,
+              "surface": "ice"
+            },
+            {
+              "position": [
+                2.6,
+                0,
+                -1.479
+              ],
+              "width": 1.35,
+              "surface": "fairway"
+            }
+          ],
+          "startMouth": "shaped",
+          "endMouth": "shaped"
+        },
+        {
+          "id": "sp-8nw5",
+          "profile": "flat",
+          "surface": "fairway",
+          "bumperMaterial": "stone",
+          "samplesPerSegment": 14,
+          "thickness": 0.35,
+          "startCapBumper": false,
+          "endCapBumper": false,
+          "startMouth": "shaped",
+          "endMouth": "shaped",
+          "points": [
+            {
+              "position": [
+                -2.383,
+                0,
+                1.974
+              ],
+              "width": 1.65,
+              "bankDeg": 0,
+              "leftBumper": true,
+              "rightBumper": true
+            },
+            {
+              "position": [
+                -0.233,
+                0.3,
+                3.452
+              ],
+              "width": 1.85,
+              "bankDeg": 0,
+              "leftBumper": true,
+              "rightBumper": true
+            },
+            {
+              "position": [
+                2.617,
+                0,
+                2.073
+              ],
+              "width": 1.7,
+              "bankDeg": 0,
+              "leftBumper": true,
+              "rightBumper": true
+            }
+          ],
+          "anchorId": "pc-h6-west"
+        }
+      ],
+      "polygons": [
+        {
+          "id": "pc-h6-isl",
+          "position": [
+            0,
+            -0.2,
+            0
+          ],
+          "surface": "rough",
+          "thickness": 3.2,
+          "vertices": [
+            {
+              "x": 9.6,
+              "z": 0,
+              "wallHeightToNext": 0,
+              "skirtHeightToNext": 3.2
+            },
+            {
+              "x": 8.655,
+              "z": 4.06,
+              "wallHeightToNext": 0,
+              "skirtHeightToNext": 3.2
+            },
+            {
+              "x": 4.538,
+              "z": 6.386,
+              "wallHeightToNext": 0,
+              "skirtHeightToNext": 3.2
+            },
+            {
+              "x": 0,
+              "z": 8.048,
+              "wallHeightToNext": 0,
+              "skirtHeightToNext": 3.2
+            },
+            {
+              "x": -4.859,
+              "z": 6.838,
+              "wallHeightToNext": 0,
+              "skirtHeightToNext": 3.2
+            },
+            {
+              "x": -7.914,
+              "z": 3.712,
+              "wallHeightToNext": 0,
+              "skirtHeightToNext": 3.2
+            },
+            {
+              "x": -10.098,
+              "z": 0,
+              "wallHeightToNext": 0,
+              "skirtHeightToNext": 3.2
+            },
+            {
+              "x": -8.139,
+              "z": -3.818,
+              "wallHeightToNext": 0,
+              "skirtHeightToNext": 3.2
+            },
+            {
+              "x": -4.685,
+              "z": -6.594,
+              "wallHeightToNext": 0,
+              "skirtHeightToNext": 3.2
+            },
+            {
+              "x": 0,
+              "z": -8.212,
+              "wallHeightToNext": 0,
+              "skirtHeightToNext": 3.2
+            },
+            {
+              "x": 4.577,
+              "z": -6.441,
+              "wallHeightToNext": 0,
+              "skirtHeightToNext": 3.2
+            },
+            {
+              "x": 8.39,
+              "z": -3.936,
+              "wallHeightToNext": 0,
+              "skirtHeightToNext": 3.2
+            }
+          ]
+        },
+        {
+          "id": "pc-h6-west",
+          "position": [
+            0,
+            0,
+            0
+          ],
+          "surface": "fairway",
+          "thickness": 0.65,
+          "bumperHeight": 0.12,
+          "bumperMaterial": "stone",
+          "vertices": [
+            {
+              "x": -5.2,
+              "z": 3,
+              "wallHeightToNext": 0.12,
+              "skirtHeightToNext": 0.65
+            },
+            {
+              "x": -2.278,
+              "z": 3.251,
+              "wallHeightToNext": 0.12,
+              "skirtHeightToNext": 0.65,
+              "y": 0.131
+            },
+            {
+              "x": -2.769,
+              "z": -1.251,
+              "wallHeightToNext": 0.12,
+              "skirtHeightToNext": 0.65
+            },
+            {
+              "x": -5.2,
+              "z": -1.6,
+              "wallHeightToNext": 0.12,
+              "skirtHeightToNext": 0.65
+            }
+          ]
+        },
+        {
+          "id": "pc-h6-east",
+          "position": [
+            0,
+            0,
+            0
+          ],
+          "surface": "fairway",
+          "thickness": 0.65,
+          "bumperHeight": 0.12,
+          "bumperMaterial": "stone",
+          "vertices": [
+            {
+              "x": 2.987,
+              "z": 2.838,
+              "wallHeightToNext": 0.12,
+              "skirtHeightToNext": 0.65
+            },
+            {
+              "x": 5.2,
+              "z": 3,
+              "wallHeightToNext": 0.12,
+              "skirtHeightToNext": 0.65
+            },
+            {
+              "x": 5.2,
+              "z": -3,
+              "wallHeightToNext": 0.12,
+              "skirtHeightToNext": 0.65
+            },
+            {
+              "x": 2.6,
+              "z": -3,
+              "wallHeightToNext": 0.12,
+              "skirtHeightToNext": 0.65
+            }
+          ]
+        }
+      ],
+      "obstacles": [],
+      "solids": [
+        {
+          "id": "pc-h6-arch1",
+          "shape": "arch",
+          "position": [
+            -3.8,
+            -0.2,
+            0.7
+          ],
+          "yawDeg": 90,
+          "scale": [
+            5.2,
+            3.2,
+            0.85
+          ],
+          "color": "#1e293b",
+          "materialPreset": "stone"
+        },
+        {
+          "id": "pc-h6-arch2",
+          "shape": "arch",
+          "position": [
+            0,
+            -0.2,
+            -2.5
+          ],
+          "yawDeg": 90,
+          "scale": [
+            2.2,
+            2.1,
+            0.75
+          ],
+          "color": "#334155",
+          "materialPreset": "stone"
+        },
+        {
+          "id": "pc-h6-st1",
+          "shape": "cone",
+          "position": [
+            -0.2,
+            -0.2,
+            0.2
+          ],
+          "scale": [
+            2.4,
+            2.6,
+            2.2
+          ],
+          "color": "#1e293b",
+          "materialPreset": "stone"
+        },
+        {
+          "id": "pc-h6-st2",
+          "shape": "cone",
+          "position": [
+            0.85,
+            -0.2,
+            0.45
+          ],
+          "scale": [
+            1.5,
+            1.85,
+            1.5
+          ],
+          "color": "#334155",
+          "materialPreset": "stone"
+        },
+        {
+          "id": "pc-h6-st3",
+          "shape": "cone",
+          "position": [
+            -1,
+            -0.2,
+            0.6
+          ],
+          "scale": [
+            1.3,
+            1.5,
+            1.3
+          ],
+          "color": "#334155",
+          "materialPreset": "stone"
+        },
+        {
+          "id": "pc-h6-sc1",
+          "shape": "cone",
+          "position": [
+            -3.8,
+            2.35,
+            0.3
+          ],
+          "scale": [
+            0.35,
+            0.8,
+            0.35
+          ],
+          "color": "#334155",
+          "pitchDeg": 180,
+          "materialPreset": "stone"
+        },
+        {
+          "id": "pc-h6-sc2",
+          "shape": "cone",
+          "position": [
+            -3.8,
+            2.25,
+            1.2
+          ],
+          "scale": [
+            0.3,
+            0.7,
+            0.3
+          ],
+          "color": "#334155",
+          "pitchDeg": 180,
+          "materialPreset": "stone"
+        },
+        {
+          "id": "pc-h6-cr1-c",
+          "shape": "box",
+          "position": [
+            -0.4,
+            -0.2,
+            1.1
+          ],
+          "scale": [
+            0.68,
+            0.578,
+            0.68
+          ],
+          "color": "#b45309",
+          "yawDeg": 20,
+          "materialPreset": "wood_bumper"
+        },
+        {
+          "id": "pc-h6-cr1-t",
+          "shape": "box",
+          "position": [
+            -0.5,
+            0.378,
+            1
+          ],
+          "scale": [
+            0.73,
+            0.08,
+            0.73
+          ],
+          "color": "#78350f",
+          "yawDeg": 20,
+          "materialPreset": "wood_bumper"
+        },
+        {
+          "id": "pc-h6-br1-b",
+          "shape": "cylinder",
+          "position": [
+            0.45,
+            -0.2,
+            1.35
+          ],
+          "scale": [
+            0.56,
+            0.72,
+            0.56
+          ],
+          "color": "#78350f",
+          "materialPreset": "elastic_bumper"
+        },
+        {
+          "id": "pc-h6-br1-h1",
+          "shape": "cylinder",
+          "position": [
+            0.45,
+            -0.056,
+            1.35
+          ],
+          "scale": [
+            0.6,
+            0.08,
+            0.6
+          ],
+          "color": "#1e293b",
+          "materialPreset": "stone"
+        },
+        {
+          "id": "pc-h6-br1-h2",
+          "shape": "cylinder",
+          "position": [
+            0.45,
+            0.318,
+            1.35
+          ],
+          "scale": [
+            0.6,
+            0.08,
+            0.6
+          ],
+          "color": "#1e293b",
+          "materialPreset": "stone"
+        },
+        {
+          "id": "pc-h6-gd1-g1",
+          "shape": "cylinder",
+          "position": [
+            4.6,
+            0,
+            2.1
+          ],
+          "scale": [
+            0.48,
+            0.14,
+            0.48
+          ],
+          "color": "#fbbf24",
+          "materialPreset": "stone"
+        },
+        {
+          "id": "pc-h6-gd1-g2",
+          "shape": "cylinder",
+          "position": [
+            4.88,
+            0,
+            2.28
+          ],
+          "scale": [
+            0.36,
+            0.1,
+            0.36
+          ],
+          "color": "#d97706",
+          "materialPreset": "stone"
+        },
+        {
+          "id": "pc-h6-gd1-gem",
+          "shape": "pyramid",
+          "position": [
+            4.45,
+            0.12,
+            2.2
+          ],
+          "scale": [
+            0.22,
+            0.22,
+            0.22
+          ],
+          "color": "#ef4444",
+          "materialPreset": "stone"
+        },
+        {
+          "id": "pc-h6-gd2-g1",
+          "shape": "cylinder",
+          "position": [
+            -4.6,
+            0,
+            -0.9
+          ],
+          "scale": [
+            0.48,
+            0.14,
+            0.48
+          ],
+          "color": "#fbbf24",
+          "materialPreset": "stone"
+        },
+        {
+          "id": "pc-h6-gd2-g2",
+          "shape": "cylinder",
+          "position": [
+            -4.32,
+            0,
+            -0.72
+          ],
+          "scale": [
+            0.36,
+            0.1,
+            0.36
+          ],
+          "color": "#d97706",
+          "materialPreset": "stone"
+        },
+        {
+          "id": "pc-h6-gd2-gem",
+          "shape": "pyramid",
+          "position": [
+            -4.75,
+            0.12,
+            -0.8
+          ],
+          "scale": [
+            0.22,
+            0.22,
+            0.22
+          ],
+          "color": "#ef4444",
+          "materialPreset": "stone"
+        },
+        {
+          "id": "pc-h6-bk",
+          "shape": "box",
+          "position": [
+            4.5,
+            0,
+            -2.4
+          ],
+          "scale": [
+            1.1,
+            0.24,
+            0.18
+          ],
+          "color": "#d97706",
+          "yawDeg": -45,
+          "materialPreset": "elastic_bumper"
+        },
+        {
+          "id": "pc-h6-rf1",
+          "shape": "box",
+          "position": [
+            3,
+            -0.2,
+            -4.5
+          ],
+          "scale": [
+            3,
+            2.2,
+            1.4
+          ],
+          "color": "#1e293b",
+          "yawDeg": 15,
+          "materialPreset": "stone"
+        },
+        {
+          "id": "pc-h6-rf2",
+          "shape": "box",
+          "position": [
+            -3.2,
+            -0.2,
+            -4
+          ],
+          "scale": [
+            3.2,
+            2.4,
+            1.4
+          ],
+          "color": "#1e293b",
+          "yawDeg": -12,
+          "materialPreset": "stone"
+        }
+      ],
+      "props": [
+        {
+          "id": "pc-h6-b1",
+          "kind": "boulder",
+          "position": [
+            5.9,
+            -0.2,
+            3.8
+          ],
+          "scale": [
+            1.8,
+            1.5,
+            1.5
+          ],
+          "color": "#1e293b"
+        },
+        {
+          "id": "pc-h6-ln1",
+          "kind": "lantern",
+          "position": [
+            -1.4,
+            -0.2,
+            -2.2
+          ],
+          "scale": 0.9
+        },
+        {
+          "id": "pc-h6-ln2",
+          "kind": "lantern",
+          "position": [
+            1.5,
+            -0.2,
+            -2.2
+          ],
+          "scale": 0.9
+        },
+        {
+          "id": "pc-h6-ln3",
+          "kind": "lantern",
+          "position": [
+            0,
+            -0.2,
+            4.75
+          ],
+          "scale": 0.9,
+          "anchorId": "pc-h6-isl"
+        }
+      ]
+    },
+    {
+      "id": "pc-h7",
+      "name": "7. The Swinging Ship's Anchor",
+      "par": 3,
+      "oobMinY": -3.6,
+      "tee": {
+        "position": [
+          -4.5,
+          0.55,
+          0
+        ],
+        "yawDeg": -87,
+        "anchorId": "pc-h7-west"
+      },
+      "cups": [
+        {
+          "id": "pc-h7-cup",
+          "position": [
+            4.2,
+            0.55,
+            -1.6
+          ],
+          "flagColor": "#dc2626"
+        }
+      ],
+      "featuredView": {
+        "position": [
+          -5.8,
+          5.2,
+          6.8
+        ],
+        "yawDeg": -40.6,
+        "pitchDeg": -24.5
+      },
+      "elevationNodes": [
+        {
+          "id": "pc-h7-en1",
+          "x": -6.8,
+          "z": -4.6,
+          "radius": 2.8,
+          "deltaY": 1.6,
+          "falloff": "smoothstep",
+          "affectGreen": false,
+          "affectIsland": true
+        },
+        {
+          "id": "pc-h7-en2",
+          "x": 6.8,
+          "z": 4.4,
+          "radius": 2.8,
+          "deltaY": 1.55,
+          "falloff": "smoothstep",
+          "affectGreen": false,
+          "affectIsland": true
+        }
+      ],
+      "pieces": [
+        {
+          "id": "pc-h7-gangplank",
+          "kind": "bridge",
+          "position": [
+            -2.2,
+            0.55,
+            0
+          ],
+          "yawDeg": -90,
+          "length": 4.4,
+          "width": 1.55,
+          "surface": "fairway",
+          "bumperMaterial": "wood_bumper",
+          "bumperLeft": true,
+          "bumperRight": true,
+          "bumperBack": false,
+          "bumperFront": false,
+          "thickness": 0.25
+        }
+      ],
+      "splines": [],
+      "polygons": [
+        {
+          "id": "pc-h7-isl-w",
+          "position": [
+            -4.2,
+            -0.15,
+            0.4
+          ],
+          "surface": "rough",
+          "thickness": 3.2,
+          "vertices": [
+            {
+              "x": 3.591,
+              "z": 0,
+              "wallHeightToNext": 0,
+              "skirtHeightToNext": 3.2
+            },
+            {
+              "x": 3.413,
+              "z": 2.8,
+              "wallHeightToNext": 0,
+              "skirtHeightToNext": 3.2
+            },
+            {
+              "x": 1.911,
+              "z": 4.703,
+              "wallHeightToNext": 0,
+              "skirtHeightToNext": 3.2
+            },
+            {
+              "x": 0,
+              "z": 5.16,
+              "wallHeightToNext": 0,
+              "skirtHeightToNext": 3.2
+            },
+            {
+              "x": -2.002,
+              "z": 4.928,
+              "wallHeightToNext": 0,
+              "skirtHeightToNext": 3.2
+            },
+            {
+              "x": -3.202,
+              "z": 2.627,
+              "wallHeightToNext": 0,
+              "skirtHeightToNext": 3.2
+            },
+            {
+              "x": -3.733,
+              "z": 0,
+              "wallHeightToNext": 0,
+              "skirtHeightToNext": 3.2
+            },
+            {
+              "x": -3.457,
+              "z": -2.837,
+              "wallHeightToNext": 0,
+              "skirtHeightToNext": 3.2
+            },
+            {
+              "x": -1.805,
+              "z": -4.444,
+              "wallHeightToNext": 0,
+              "skirtHeightToNext": 3.2
+            },
+            {
+              "x": 0,
+              "z": -5.485,
+              "wallHeightToNext": 0,
+              "skirtHeightToNext": 3.2
+            },
+            {
+              "x": 1.955,
+              "z": -4.811,
+              "wallHeightToNext": 0,
+              "skirtHeightToNext": 3.2
+            },
+            {
+              "x": 3.113,
+              "z": -2.554,
+              "wallHeightToNext": 0,
+              "skirtHeightToNext": 3.2
+            }
+          ]
+        },
+        {
+          "id": "pc-h7-isl-e",
+          "position": [
+            4.4,
+            -0.15,
+            -0.4
+          ],
+          "surface": "rough",
+          "thickness": 3.2,
+          "vertices": [
+            {
+              "x": 4.008,
+              "z": 0,
+              "wallHeightToNext": 0,
+              "skirtHeightToNext": 3.2
+            },
+            {
+              "x": 3.161,
+              "z": 2.594,
+              "wallHeightToNext": 0,
+              "skirtHeightToNext": 3.2
+            },
+            {
+              "x": 1.895,
+              "z": 4.665,
+              "wallHeightToNext": 0,
+              "skirtHeightToNext": 3.2
+            },
+            {
+              "x": 0,
+              "z": 5.63,
+              "wallHeightToNext": 0,
+              "skirtHeightToNext": 3.2
+            },
+            {
+              "x": -1.797,
+              "z": 4.422,
+              "wallHeightToNext": 0,
+              "skirtHeightToNext": 3.2
+            },
+            {
+              "x": -3.389,
+              "z": 2.781,
+              "wallHeightToNext": 0,
+              "skirtHeightToNext": 3.2
+            },
+            {
+              "x": -3.855,
+              "z": 0,
+              "wallHeightToNext": 0,
+              "skirtHeightToNext": 3.2
+            },
+            {
+              "x": -3.129,
+              "z": -2.567,
+              "wallHeightToNext": 0,
+              "skirtHeightToNext": 3.2
+            },
+            {
+              "x": -1.997,
+              "z": -4.915,
+              "wallHeightToNext": 0,
+              "skirtHeightToNext": 3.2
+            },
+            {
+              "x": 0,
+              "z": -5.298,
+              "wallHeightToNext": 0,
+              "skirtHeightToNext": 3.2
+            },
+            {
+              "x": 1.851,
+              "z": -4.555,
+              "wallHeightToNext": 0,
+              "skirtHeightToNext": 3.2
+            },
+            {
+              "x": 3.467,
+              "z": -2.844,
+              "wallHeightToNext": 0,
+              "skirtHeightToNext": 3.2
+            }
+          ]
+        },
+        {
+          "id": "pc-h7-west",
+          "position": [
+            0,
+            0.55,
+            0
+          ],
+          "surface": "fairway",
+          "thickness": 1,
+          "bumperHeight": 0.12,
+          "bumperMaterial": "wood_bumper",
+          "vertices": [
+            {
+              "x": -5.2,
+              "z": 2.8,
+              "wallHeightToNext": 0.12,
+              "skirtHeightToNext": 1
+            },
+            {
+              "x": -2.2,
+              "z": 2.8,
+              "wallHeightToNext": 0.12,
+              "skirtHeightToNext": 1
+            },
+            {
+              "x": -2.2,
+              "z": -2.2,
+              "wallHeightToNext": 0.12,
+              "skirtHeightToNext": 1
+            },
+            {
+              "x": -5.2,
+              "z": -2.2,
+              "wallHeightToNext": 0.12,
+              "skirtHeightToNext": 1
+            }
+          ]
+        },
+        {
+          "id": "pc-h7-east",
+          "position": [
+            0,
+            0.55,
+            0
+          ],
+          "surface": "fairway",
+          "thickness": 1,
+          "bumperHeight": 0.12,
+          "bumperMaterial": "wood_bumper",
+          "vertices": [
+            {
+              "x": 2.2,
+              "z": 2.2,
+              "wallHeightToNext": 0.12,
+              "skirtHeightToNext": 1
+            },
+            {
+              "x": 5.2,
+              "z": 2.2,
+              "wallHeightToNext": 0.12,
+              "skirtHeightToNext": 1
+            },
+            {
+              "x": 5.2,
+              "z": -2.8,
+              "wallHeightToNext": 0.12,
+              "skirtHeightToNext": 1
+            },
+            {
+              "x": 2.2,
+              "z": -2.8,
+              "wallHeightToNext": 0.12,
+              "skirtHeightToNext": 1
+            }
+          ]
+        }
+      ],
+      "obstacles": [],
+      "groups": [
+        {
+          "id": "pc-h7-anc-grp",
+          "name": "Swinging Ship Anchor",
+          "position": [
+            0,
+            2.75,
+            0
+          ],
+          "yawDeg": 0,
+          "pitchDeg": 0,
+          "rollDeg": -77,
+          "memberIds": [
+            "pc-h7-anc-shank",
+            "pc-h7-anc-stock",
+            "pc-h7-anc-fluke-b",
+            "pc-h7-anc-fluke-l",
+            "pc-h7-anc-fluke-r"
+          ],
+          "motion": {
+            "enabled": true,
+            "alternate": true,
+            "startDelaySec": 0,
+            "keyframes": [
+              {
+                "position": [
+                  0,
+                  2.75,
+                  0
+                ],
+                "rotation": [
+                  0,
+                  0,
+                  28
+                ],
+                "scale": [
+                  1,
+                  1,
+                  1
+                ],
+                "durationSec": 1.95,
+                "delaySec": 0.15,
+                "easing": "ease-in-out"
+              }
+            ]
+          }
+        }
+      ],
+      "solids": [
+        {
+          "id": "pc-h7-anc-shank",
+          "shape": "box",
+          "position": [
+            -1.546,
+            1.401,
+            0
+          ],
+          "scale": [
+            0.22,
+            2.1,
+            0.22
+          ],
+          "color": "#7c2d12",
+          "materialPreset": "elastic_bumper",
+          "anchorId": "pc-h7-anc-grp",
+          "yawDeg": 0,
+          "pitchDeg": 0,
+          "rollDeg": -49
+        },
+        {
+          "id": "pc-h7-anc-stock",
+          "shape": "box",
+          "position": [
+            -0.302,
+            2.487,
+            0
+          ],
+          "scale": [
+            0.18,
+            0.18,
+            1.2
+          ],
+          "color": "#78350f",
+          "materialPreset": "stone",
+          "anchorId": "pc-h7-anc-grp",
+          "yawDeg": 0,
+          "pitchDeg": 0,
+          "rollDeg": -49
+        },
+        {
+          "id": "pc-h7-anc-fluke-b",
+          "shape": "box",
+          "position": [
+            -1.645,
+            1.321,
+            0
+          ],
+          "scale": [
+            0.22,
+            0.24,
+            1.55
+          ],
+          "color": "#7c2d12",
+          "materialPreset": "elastic_bumper",
+          "anchorId": "pc-h7-anc-grp",
+          "yawDeg": 0,
+          "pitchDeg": 0,
+          "rollDeg": -49
+        },
+        {
+          "id": "pc-h7-anc-fluke-l",
+          "shape": "wedge",
+          "position": [
+            -1.478,
+            1.465,
+            -0.78
+          ],
+          "scale": [
+            0.34,
+            0.48,
+            0.34
+          ],
+          "color": "#1e293b",
+          "yawDeg": 90,
+          "materialPreset": "elastic_bumper",
+          "anchorId": "pc-h7-anc-grp",
+          "pitchDeg": 49,
+          "rollDeg": 0
+        },
+        {
+          "id": "pc-h7-anc-fluke-r",
+          "shape": "wedge",
+          "position": [
+            -1.478,
+            1.465,
+            0.78
+          ],
+          "scale": [
+            0.34,
+            0.48,
+            0.34
+          ],
+          "color": "#1e293b",
+          "yawDeg": -90,
+          "materialPreset": "elastic_bumper",
+          "anchorId": "pc-h7-anc-grp",
+          "pitchDeg": -49,
+          "rollDeg": 0
+        },
+        {
+          "id": "pc-h7-dv-l",
+          "shape": "box",
+          "position": [
+            0,
+            -0.2,
+            -1.65
+          ],
+          "scale": [
+            0.42,
+            3.75,
+            0.42
+          ],
+          "color": "#451a03",
+          "materialPreset": "wood_bumper"
+        },
+        {
+          "id": "pc-h7-dv-r",
+          "shape": "box",
+          "position": [
+            0,
+            -1.05,
+            1.65
+          ],
+          "scale": [
+            0.42,
+            4.4,
+            0.42
+          ],
+          "color": "#451a03",
+          "materialPreset": "wood_bumper"
+        },
+        {
+          "id": "pc-h7-dv-top",
+          "shape": "box",
+          "position": [
+            0,
+            3.25,
+            0
+          ],
+          "scale": [
+            0.46,
+            0.36,
+            3.7
+          ],
+          "color": "#78350f",
+          "materialPreset": "wood_bumper"
+        },
+        {
+          "id": "pc-h7-ring",
+          "shape": "torus",
+          "position": [
+            0,
+            2.75,
+            0
+          ],
+          "scale": [
+            0.46,
+            0.46,
+            0.25
+          ],
+          "color": "#1e293b",
+          "yawDeg": 90,
+          "materialPreset": "stone"
+        },
+        {
+          "id": "pc-h7-sf1",
+          "shape": "wedge",
+          "position": [
+            -1,
+            -0.5,
+            -2
+          ],
+          "scale": [
+            0.16,
+            0.62,
+            0.72
+          ],
+          "color": "#64748b",
+          "yawDeg": -40,
+          "materialPreset": "stone"
+        },
+        {
+          "id": "pc-h7-sf2",
+          "shape": "wedge",
+          "position": [
+            0.9,
+            -0.5,
+            2.3
+          ],
+          "scale": [
+            0.16,
+            0.62,
+            0.72
+          ],
+          "color": "#64748b",
+          "yawDeg": 145,
+          "materialPreset": "stone"
+        },
+        {
+          "id": "pc-h7-m1-m",
+          "shape": "cylinder",
+          "position": [
+            5.2,
+            0.55,
+            1.4
+          ],
+          "scale": [
+            0.34,
+            3.6,
+            0.34
+          ],
+          "color": "#451a03",
+          "materialPreset": "wood_bumper"
+        },
+        {
+          "id": "pc-h7-m1-yd1",
+          "shape": "box",
+          "position": [
+            5.2,
+            2.062,
+            1.4
+          ],
+          "scale": [
+            2.8,
+            0.14,
+            0.14
+          ],
+          "color": "#78350f",
+          "yawDeg": -20,
+          "materialPreset": "wood_bumper"
+        },
+        {
+          "id": "pc-h7-m1-yd2",
+          "shape": "box",
+          "position": [
+            5.2,
+            3.358,
+            1.4
+          ],
+          "scale": [
+            2.35,
+            0.14,
+            0.14
+          ],
+          "color": "#78350f",
+          "yawDeg": -20,
+          "materialPreset": "wood_bumper"
+        },
+        {
+          "id": "pc-h7-m1-sail",
+          "shape": "box",
+          "position": [
+            5.255,
+            2.134,
+            1.25
+          ],
+          "scale": [
+            2.4,
+            1.224,
+            0.12
+          ],
+          "color": "#f8fafc",
+          "yawDeg": -20,
+          "materialPreset": "stone"
+        },
+        {
+          "id": "pc-h7-m1-flag",
+          "shape": "box",
+          "position": [
+            5.65,
+            3.97,
+            1.4
+          ],
+          "scale": [
+            0.9,
+            0.4,
+            0.06
+          ],
+          "color": "#1e293b",
+          "yawDeg": -20,
+          "materialPreset": "stone"
+        },
+        {
+          "id": "pc-h7-br1-b",
+          "shape": "cylinder",
+          "position": [
+            -4.5,
+            0.55,
+            -1.4
+          ],
+          "scale": [
+            0.56,
+            0.72,
+            0.56
+          ],
+          "color": "#78350f",
+          "materialPreset": "elastic_bumper"
+        },
+        {
+          "id": "pc-h7-br1-h1",
+          "shape": "cylinder",
+          "position": [
+            -4.5,
+            0.694,
+            -1.4
+          ],
+          "scale": [
+            0.6,
+            0.08,
+            0.6
+          ],
+          "color": "#1e293b",
+          "materialPreset": "stone"
+        },
+        {
+          "id": "pc-h7-br1-h2",
+          "shape": "cylinder",
+          "position": [
+            -4.5,
+            1.068,
+            -1.4
+          ],
+          "scale": [
+            0.6,
+            0.08,
+            0.6
+          ],
+          "color": "#1e293b",
+          "materialPreset": "stone"
+        },
+        {
+          "id": "pc-h7-cr1-c",
+          "shape": "box",
+          "position": [
+            -3.6,
+            0.55,
+            -1.5
+          ],
+          "scale": [
+            0.65,
+            0.552,
+            0.65
+          ],
+          "color": "#b45309",
+          "yawDeg": 12,
+          "materialPreset": "wood_bumper"
+        },
+        {
+          "id": "pc-h7-cr1-t",
+          "shape": "box",
+          "position": [
+            -3.6,
+            1.103,
+            -1.5
+          ],
+          "scale": [
+            0.7,
+            0.08,
+            0.7
+          ],
+          "color": "#78350f",
+          "yawDeg": 12,
+          "materialPreset": "wood_bumper"
+        },
+        {
+          "id": "pc-h7-bk",
+          "shape": "box",
+          "position": [
+            4.6,
+            0.55,
+            -2.2
+          ],
+          "scale": [
+            1,
+            0.24,
+            0.18
+          ],
+          "color": "#d97706",
+          "yawDeg": -45,
+          "materialPreset": "elastic_bumper"
+        },
+        {
+          "id": "pc-h7-gd-g1",
+          "shape": "cylinder",
+          "position": [
+            3.4,
+            0.55,
+            -2
+          ],
+          "scale": [
+            0.48,
+            0.14,
+            0.48
+          ],
+          "color": "#fbbf24",
+          "materialPreset": "stone"
+        },
+        {
+          "id": "pc-h7-gd-g2",
+          "shape": "cylinder",
+          "position": [
+            3.68,
+            0.55,
+            -1.82
+          ],
+          "scale": [
+            0.36,
+            0.1,
+            0.36
+          ],
+          "color": "#d97706",
+          "materialPreset": "stone"
+        },
+        {
+          "id": "pc-h7-gd-gem",
+          "shape": "pyramid",
+          "position": [
+            3.25,
+            0.67,
+            -1.9
+          ],
+          "scale": [
+            0.22,
+            0.22,
+            0.22
+          ],
+          "color": "#ef4444",
+          "materialPreset": "stone"
+        }
+      ],
+      "props": [
+        {
+          "id": "pc-h7-pm1",
+          "kind": "palm_tree",
+          "position": [
+            -5.8,
+            -0.15,
+            3.6
+          ],
+          "yawDeg": 25,
+          "scale": 1
+        },
+        {
+          "id": "pc-h7-b1",
+          "kind": "boulder",
+          "position": [
+            -6,
+            -0.15,
+            -3.2
+          ],
+          "scale": [
+            1.6,
+            1.4,
+            1.4
+          ],
+          "color": "#334155"
+        },
+        {
+          "id": "pc-h7-b2",
+          "kind": "boulder",
+          "position": [
+            6,
+            -0.15,
+            -3.4
+          ],
+          "scale": [
+            1.7,
+            1.3,
+            1.5
+          ],
+          "color": "#334155"
+        },
+        {
+          "id": "pc-h7-ln1",
+          "kind": "lantern",
+          "position": [
+            -2.4,
+            0.55,
+            1.5
+          ],
+          "scale": 0.9
+        }
+      ]
+    },
+    {
+      "id": "pc-h8",
+      "name": "8. Kraken Tentacle Reef",
+      "par": 4,
+      "oobMinY": -3.6,
+      "tee": {
+        "position": [
+          -4.324,
+          0,
+          2.282
+        ],
+        "yawDeg": -66.8
+      },
+      "cups": [
+        {
+          "id": "pc-h8-cup",
+          "position": [
+            4.6,
+            0,
+            -1.6
+          ],
+          "flagColor": "#dc2626"
+        }
+      ],
+      "featuredView": {
+        "position": [
+          -5.8,
+          5.4,
+          7.2
+        ],
+        "yawDeg": -39.2,
+        "pitchDeg": -26.1
+      },
+      "elevationNodes": [
+        {
+          "id": "pc-h8-en1",
+          "x": -6.8,
+          "z": -4.6,
+          "radius": 2.8,
+          "deltaY": 1.3,
+          "falloff": "smoothstep",
+          "affectGreen": false,
+          "affectIsland": true
+        },
+        {
+          "id": "pc-h8-en2",
+          "x": 6.8,
+          "z": 4.6,
+          "radius": 2.8,
+          "deltaY": 1.2,
+          "falloff": "smoothstep",
+          "affectGreen": false,
+          "affectIsland": true
+        }
+      ],
+      "pieces": [],
+      "splines": [
+        {
+          "id": "pc-h8-reef",
+          "profile": "flat",
+          "surface": "fairway",
+          "bumperMaterial": "wood_bumper",
+          "samplesPerSegment": 12,
+          "thickness": 0.7,
+          "points": [
+            {
+              "position": [
+                -4.6,
+                0,
+                2.4
+              ],
+              "width": 2
+            },
+            {
+              "position": [
+                -1.8,
+                0,
+                1.2
+              ],
+              "width": 2.1
+            },
+            {
+              "position": [
+                0.4,
+                0,
+                0.3
+              ],
+              "width": 2.1
+            },
+            {
+              "position": [
+                1.985,
+                0,
+                -0.701
+              ],
+              "width": 2.1
+            },
+            {
+              "position": [
+                3.134,
+                -0.0306,
+                -1.1936
+              ],
+              "width": 1.981
+            }
+          ],
+          "startMouth": "closed",
+          "endMouth": "shaped",
+          "endCapBumper": false
+        }
+      ],
+      "polygons": [
+        {
+          "id": "pc-h8-isl",
+          "position": [
+            0,
+            -0.2,
+            0
+          ],
+          "surface": "rough",
+          "thickness": 3.2,
+          "vertices": [
+            {
+              "x": 9.6,
+              "z": 0,
+              "wallHeightToNext": 0,
+              "skirtHeightToNext": 3.2
+            },
+            {
+              "x": 8.655,
+              "z": 4.06,
+              "wallHeightToNext": 0,
+              "skirtHeightToNext": 3.2
+            },
+            {
+              "x": 4.538,
+              "z": 6.386,
+              "wallHeightToNext": 0,
+              "skirtHeightToNext": 3.2
+            },
+            {
+              "x": 0,
+              "z": 8.048,
+              "wallHeightToNext": 0,
+              "skirtHeightToNext": 3.2
+            },
+            {
+              "x": -4.859,
+              "z": 6.838,
+              "wallHeightToNext": 0,
+              "skirtHeightToNext": 3.2
+            },
+            {
+              "x": -7.914,
+              "z": 3.712,
+              "wallHeightToNext": 0,
+              "skirtHeightToNext": 3.2
+            },
+            {
+              "x": -10.098,
+              "z": 0,
+              "wallHeightToNext": 0,
+              "skirtHeightToNext": 3.2
+            },
+            {
+              "x": -8.139,
+              "z": -3.818,
+              "wallHeightToNext": 0,
+              "skirtHeightToNext": 3.2
+            },
+            {
+              "x": -4.685,
+              "z": -6.594,
+              "wallHeightToNext": 0,
+              "skirtHeightToNext": 3.2
+            },
+            {
+              "x": 0,
+              "z": -8.212,
+              "wallHeightToNext": 0,
+              "skirtHeightToNext": 3.2
+            },
+            {
+              "x": 4.577,
+              "z": -6.441,
+              "wallHeightToNext": 0,
+              "skirtHeightToNext": 3.2
+            },
+            {
+              "x": 8.39,
+              "z": -3.936,
+              "wallHeightToNext": 0,
+              "skirtHeightToNext": 3.2
+            }
+          ]
+        },
+        {
+          "id": "pc-h8-bow",
+          "position": [
+            0,
+            0,
+            0
+          ],
+          "surface": "fairway",
+          "thickness": 0.75,
+          "bumperHeight": 0.22,
+          "bumperMaterial": "wood_bumper",
+          "vertices": [
+            {
+              "x": 3.283,
+              "z": -0.171,
+              "wallHeightToNext": 0.1,
+              "skirtHeightToNext": 0.75,
+              "y": -0.05,
+              "bumperToNext": true
+            },
+            {
+              "x": 5.5,
+              "z": -0.6,
+              "wallHeightToNext": 0.1,
+              "skirtHeightToNext": 0.75,
+              "bumperToNext": true
+            },
+            {
+              "x": 6.4,
+              "z": -1.8,
+              "wallHeightToNext": 0.14,
+              "skirtHeightToNext": 0.75,
+              "bumperToNext": true
+            },
+            {
+              "x": 5,
+              "z": -3.2,
+              "wallHeightToNext": 0.14,
+              "skirtHeightToNext": 0.75,
+              "bumperToNext": true
+            },
+            {
+              "x": 2.9,
+              "z": -2.8,
+              "wallHeightToNext": 0.14,
+              "skirtHeightToNext": 0.75,
+              "bumperToNext": true
+            }
+          ]
+        },
+        {
+          "id": "pc-h8-lagoon",
+          "position": [
+            -0.6,
+            -0.05,
+            -2.8
+          ],
+          "surface": "water",
+          "thickness": 0.2,
+          "bankStyle": "rock_wall",
+          "vertices": [
+            {
+              "x": 3.1,
+              "z": -0.45,
+              "wallHeightToNext": 0,
+              "skirtHeightToNext": 0.2
+            },
+            {
+              "x": 2.589,
+              "z": -1.087,
+              "wallHeightToNext": 0,
+              "skirtHeightToNext": 0.2
+            },
+            {
+              "x": 0.989,
+              "z": -1.759,
+              "wallHeightToNext": 0,
+              "skirtHeightToNext": 0.2
+            },
+            {
+              "x": -0.989,
+              "z": -1.759,
+              "wallHeightToNext": 0,
+              "skirtHeightToNext": 0.2
+            },
+            {
+              "x": -2.589,
+              "z": -1.087,
+              "wallHeightToNext": 0,
+              "skirtHeightToNext": 0.2
+            },
+            {
+              "x": -3.2,
+              "z": 0,
+              "wallHeightToNext": 0,
+              "skirtHeightToNext": 0.2
+            },
+            {
+              "x": -2.589,
+              "z": 1.087,
+              "wallHeightToNext": 0,
+              "skirtHeightToNext": 0.2
+            },
+            {
+              "x": -0.989,
+              "z": 1.759,
+              "wallHeightToNext": 0,
+              "skirtHeightToNext": 0.2
+            },
+            {
+              "x": 0.85,
+              "z": 1.3,
+              "wallHeightToNext": 0,
+              "skirtHeightToNext": 0.2
+            },
+            {
+              "x": 2.35,
+              "z": 0.55,
+              "wallHeightToNext": 0,
+              "skirtHeightToNext": 0.2,
+              "y": 0.05
+            }
+          ]
+        }
+      ],
+      "obstacles": [],
+      "groups": [
+        {
+          "id": "pc-h8-t1-grp",
+          "name": "Kraken Tentacle pc-h8-t1",
+          "position": [
+            -1.8,
+            0,
+            1
+          ],
+          "yawDeg": 0,
+          "pitchDeg": 0,
+          "rollDeg": -26,
+          "memberIds": [
+            "pc-h8-t1-s1",
+            "pc-h8-t1-s2",
+            "pc-h8-t1-tip"
+          ],
+          "motion": {
+            "enabled": true,
+            "alternate": true,
+            "startDelaySec": 0,
+            "keyframes": [
+              {
+                "position": [
+                  -1.8,
+                  0,
+                  1
+                ],
+                "rotation": [
+                  0,
+                  0,
+                  26
+                ],
+                "scale": [
+                  1,
+                  1,
+                  1
+                ],
+                "durationSec": 1.8,
+                "delaySec": 0.2,
+                "easing": "ease-in-out"
+              }
+            ]
+          }
+        },
+        {
+          "id": "pc-h8-t2-grp",
+          "name": "Kraken Tentacle pc-h8-t2",
+          "position": [
+            0.2,
+            0,
+            0.3
+          ],
+          "yawDeg": 0,
+          "pitchDeg": 0,
+          "rollDeg": -26,
+          "memberIds": [
+            "pc-h8-t2-s1",
+            "pc-h8-t2-s2",
+            "pc-h8-t2-tip"
+          ],
+          "motion": {
+            "enabled": true,
+            "alternate": true,
+            "phaseSec": 0.9,
+            "startDelaySec": 0,
+            "keyframes": [
+              {
+                "position": [
+                  0.2,
+                  0,
+                  0.3
+                ],
+                "rotation": [
+                  0,
+                  0,
+                  26
+                ],
+                "scale": [
+                  1,
+                  1,
+                  1
+                ],
+                "durationSec": 1.8,
+                "delaySec": 0.2,
+                "easing": "ease-in-out"
+              }
+            ]
+          }
+        },
+        {
+          "id": "pc-h8-t3-grp",
+          "name": "Kraken Tentacle pc-h8-t3",
+          "position": [
+            2,
+            0,
+            -0.7
+          ],
+          "yawDeg": 0,
+          "pitchDeg": 0,
+          "rollDeg": -26,
+          "memberIds": [
+            "pc-h8-t3-s1",
+            "pc-h8-t3-s2",
+            "pc-h8-t3-tip"
+          ],
+          "motion": {
+            "enabled": true,
+            "alternate": true,
+            "phaseSec": 1.8,
+            "startDelaySec": 0,
+            "keyframes": [
+              {
+                "position": [
+                  2,
+                  0,
+                  -0.7
+                ],
+                "rotation": [
+                  0,
+                  0,
+                  26
+                ],
+                "scale": [
+                  1,
+                  1,
+                  1
+                ],
+                "durationSec": 1.8,
+                "delaySec": 0.2,
+                "easing": "ease-in-out"
+              }
+            ]
+          }
+        }
+      ],
+      "solids": [
+        {
+          "id": "pc-h8-t1-s1",
+          "shape": "box",
+          "position": [
+            -1.8,
+            0.04,
+            1
+          ],
+          "scale": [
+            0.36,
+            0.95,
+            0.36
+          ],
+          "color": "#6d28d9",
+          "materialPreset": "elastic_bumper",
+          "anchorId": "pc-h8-t1-grp"
+        },
+        {
+          "id": "pc-h8-t1-s2",
+          "shape": "box",
+          "position": [
+            -1.8,
+            0.85,
+            0.86
+          ],
+          "scale": [
+            0.28,
+            0.9,
+            0.28
+          ],
+          "color": "#8b5cf6",
+          "pitchDeg": -22,
+          "materialPreset": "elastic_bumper",
+          "anchorId": "pc-h8-t1-grp"
+        },
+        {
+          "id": "pc-h8-t1-tip",
+          "shape": "pyramid",
+          "position": [
+            -1.8,
+            1.62,
+            0.62
+          ],
+          "scale": [
+            0.24,
+            0.52,
+            0.24
+          ],
+          "color": "#f472b6",
+          "pitchDeg": -36,
+          "materialPreset": "elastic_bumper",
+          "anchorId": "pc-h8-t1-grp"
+        },
+        {
+          "id": "pc-h8-t2-s1",
+          "shape": "box",
+          "position": [
+            0.2,
+            0.04,
+            0.3
+          ],
+          "scale": [
+            0.36,
+            0.95,
+            0.36
+          ],
+          "color": "#6d28d9",
+          "materialPreset": "elastic_bumper",
+          "anchorId": "pc-h8-t2-grp"
+        },
+        {
+          "id": "pc-h8-t2-s2",
+          "shape": "box",
+          "position": [
+            0.2,
+            0.85,
+            0.16
+          ],
+          "scale": [
+            0.28,
+            0.9,
+            0.28
+          ],
+          "color": "#8b5cf6",
+          "pitchDeg": -22,
+          "materialPreset": "elastic_bumper",
+          "anchorId": "pc-h8-t2-grp"
+        },
+        {
+          "id": "pc-h8-t2-tip",
+          "shape": "pyramid",
+          "position": [
+            0.2,
+            1.62,
+            -0.08
+          ],
+          "scale": [
+            0.24,
+            0.52,
+            0.24
+          ],
+          "color": "#f472b6",
+          "pitchDeg": -36,
+          "materialPreset": "elastic_bumper",
+          "anchorId": "pc-h8-t2-grp"
+        },
+        {
+          "id": "pc-h8-t3-s1",
+          "shape": "box",
+          "position": [
+            2,
+            0.04,
+            -0.7
+          ],
+          "scale": [
+            0.36,
+            0.95,
+            0.36
+          ],
+          "color": "#6d28d9",
+          "materialPreset": "elastic_bumper",
+          "anchorId": "pc-h8-t3-grp"
+        },
+        {
+          "id": "pc-h8-t3-s2",
+          "shape": "box",
+          "position": [
+            2,
+            0.85,
+            -0.84
+          ],
+          "scale": [
+            0.28,
+            0.9,
+            0.28
+          ],
+          "color": "#8b5cf6",
+          "pitchDeg": -22,
+          "materialPreset": "elastic_bumper",
+          "anchorId": "pc-h8-t3-grp"
+        },
+        {
+          "id": "pc-h8-t3-tip",
+          "shape": "pyramid",
+          "position": [
+            2,
+            1.62,
+            -1.08
+          ],
+          "scale": [
+            0.24,
+            0.52,
+            0.24
+          ],
+          "color": "#f472b6",
+          "pitchDeg": -36,
+          "materialPreset": "elastic_bumper",
+          "anchorId": "pc-h8-t3-grp"
+        },
+        {
+          "id": "pc-h8-khead",
+          "shape": "sphere",
+          "position": [
+            -0.6,
+            -0.1,
+            -3.15
+          ],
+          "scale": [
+            2.25,
+            2.15,
+            2.2
+          ],
+          "color": "#6d28d9",
+          "materialPreset": "stone"
+        },
+        {
+          "id": "pc-h8-khood",
+          "shape": "cone",
+          "position": [
+            -0.6,
+            1.6,
+            -3.35
+          ],
+          "scale": [
+            1.9,
+            1.6,
+            1.9
+          ],
+          "color": "#8b5cf6",
+          "pitchDeg": -14,
+          "materialPreset": "stone"
+        },
+        {
+          "id": "pc-h8-eye-l",
+          "shape": "sphere",
+          "position": [
+            -1.25,
+            0.85,
+            -2.2
+          ],
+          "scale": [
+            0.42,
+            0.42,
+            0.3
+          ],
+          "color": "#fbbf24",
+          "materialPreset": "stone"
+        },
+        {
+          "id": "pc-h8-eye-r",
+          "shape": "sphere",
+          "position": [
+            0.05,
+            0.85,
+            -2.2
+          ],
+          "scale": [
+            0.42,
+            0.42,
+            0.3
+          ],
+          "color": "#fbbf24",
+          "materialPreset": "stone"
+        },
+        {
+          "id": "pc-h8-pup-l",
+          "shape": "box",
+          "position": [
+            -1.25,
+            0.96,
+            -2.06
+          ],
+          "scale": [
+            0.1,
+            0.24,
+            0.08
+          ],
+          "color": "#1e293b",
+          "materialPreset": "stone"
+        },
+        {
+          "id": "pc-h8-pup-r",
+          "shape": "box",
+          "position": [
+            0.05,
+            0.96,
+            -2.06
+          ],
+          "scale": [
+            0.1,
+            0.24,
+            0.08
+          ],
+          "color": "#1e293b",
+          "materialPreset": "stone"
+        },
+        {
+          "id": "pc-h8-cor1",
+          "shape": "sphere",
+          "position": [
+            1.6,
+            -0.2,
+            2.2
+          ],
+          "scale": [
+            1.2,
+            0.9,
+            1.1
+          ],
+          "color": "#f472b6",
+          "materialPreset": "stone"
+        },
+        {
+          "id": "pc-h8-cor2",
+          "shape": "sphere",
+          "position": [
+            2.6,
+            -0.2,
+            2.5
+          ],
+          "scale": [
+            0.95,
+            0.8,
+            0.95
+          ],
+          "color": "#fb923c",
+          "materialPreset": "stone"
+        },
+        {
+          "id": "pc-h8-bows",
+          "shape": "cylinder",
+          "position": [
+            6,
+            0.14,
+            -1.85
+          ],
+          "scale": [
+            0.22,
+            2,
+            0.22
+          ],
+          "color": "#78350f",
+          "rollDeg": -72,
+          "materialPreset": "wood_bumper"
+        },
+        {
+          "id": "pc-h8-br-b",
+          "shape": "cylinder",
+          "position": [
+            -3.6,
+            0,
+            3.3
+          ],
+          "scale": [
+            0.56,
+            0.72,
+            0.56
+          ],
+          "color": "#78350f",
+          "materialPreset": "elastic_bumper"
+        },
+        {
+          "id": "pc-h8-br-h1",
+          "shape": "cylinder",
+          "position": [
+            -3.6,
+            0.144,
+            3.3
+          ],
+          "scale": [
+            0.6,
+            0.08,
+            0.6
+          ],
+          "color": "#1e293b",
+          "materialPreset": "stone"
+        },
+        {
+          "id": "pc-h8-br-h2",
+          "shape": "cylinder",
+          "position": [
+            -3.6,
+            0.518,
+            3.3
+          ],
+          "scale": [
+            0.6,
+            0.08,
+            0.6
+          ],
+          "color": "#1e293b",
+          "materialPreset": "stone"
+        },
+        {
+          "id": "pc-h8-gd-g1",
+          "shape": "cylinder",
+          "position": [
+            4.6,
+            0,
+            -2.85
+          ],
+          "scale": [
+            0.48,
+            0.14,
+            0.48
+          ],
+          "color": "#fbbf24",
+          "materialPreset": "stone"
+        },
+        {
+          "id": "pc-h8-gd-g2",
+          "shape": "cylinder",
+          "position": [
+            4.88,
+            0,
+            -2.67
+          ],
+          "scale": [
+            0.36,
+            0.1,
+            0.36
+          ],
+          "color": "#d97706",
+          "materialPreset": "stone"
+        },
+        {
+          "id": "pc-h8-gd-gem",
+          "shape": "pyramid",
+          "position": [
+            4.45,
+            0.12,
+            -2.75
+          ],
+          "scale": [
+            0.22,
+            0.22,
+            0.22
+          ],
+          "color": "#ef4444",
+          "materialPreset": "stone"
+        }
+      ],
+      "props": [
+        {
+          "id": "pc-h8-pm1",
+          "kind": "palm_tree",
+          "position": [
+            -6.4,
+            -0.2,
+            -3
+          ],
+          "yawDeg": 40,
+          "scale": 1.05
+        },
+        {
+          "id": "pc-h8-b1",
+          "kind": "boulder",
+          "position": [
+            5.4,
+            -0.2,
+            3.4
+          ],
+          "scale": [
+            1.8,
+            1.3,
+            1.6
+          ],
+          "color": "#e7c896"
+        },
+        {
+          "id": "pc-h8-ln1",
+          "kind": "lantern",
+          "position": [
+            -5.4,
+            0,
+            2.8
+          ],
+          "scale": 0.9
+        }
+      ]
+    },
+    {
+      "id": "pc-h9",
+      "name": "9. Dead Man's Treasure Chest",
+      "par": 5,
+      "oobMinY": -3.6,
+      "tee": {
+        "position": [
+          -4.364,
+          0.25,
+          2.815
+        ],
+        "yawDeg": -51.8
+      },
+      "cups": [
+        {
+          "id": "pc-h9-cup",
+          "position": [
+            4.1,
+            0.55,
+            -1.6
+          ],
+          "flagColor": "#fbbf24"
+        }
+      ],
+      "featuredView": {
+        "position": [
+          -5.8,
+          5.2,
+          6.8
+        ],
+        "yawDeg": -44.2,
+        "pitchDeg": -24.8
+      },
+      "elevationNodes": [
+        {
+          "id": "pc-h9-en1",
+          "x": -6.8,
+          "z": -4.8,
+          "radius": 3,
+          "deltaY": 1.45,
+          "falloff": "smoothstep",
+          "affectGreen": false,
+          "affectIsland": true
+        },
+        {
+          "id": "pc-h9-en2",
+          "x": 6.8,
+          "z": 4.6,
+          "radius": 3,
+          "deltaY": 1.35,
+          "falloff": "smoothstep",
+          "affectGreen": false,
+          "affectIsland": true
+        }
+      ],
+      "pieces": [
+        {
+          "id": "pc-h9-ramp",
+          "kind": "ramp",
+          "position": [
+            1.75,
+            0.25,
+            -1.6
+          ],
+          "yawDeg": -90,
+          "length": 1.45,
+          "width": 1.65,
+          "deltaY": 0.3,
+          "surface": "fairway",
+          "bumperMaterial": "wood_bumper",
+          "bumperLeft": true,
+          "bumperRight": true,
+          "bumperBack": false,
+          "bumperFront": false,
+          "thickness": 0.45
+        }
+      ],
+      "splines": [
+        {
+          "id": "pc-h9-hull",
+          "profile": "flat",
+          "surface": "fairway",
+          "bumperMaterial": "wood_bumper",
+          "samplesPerSegment": 12,
+          "thickness": 0.85,
+          "points": [
+            {
+              "position": [
+                -4.6,
+                0.25,
+                3
+              ],
+              "width": 2.1
+            },
+            {
+              "position": [
+                -1.8,
+                0.25,
+                0.8
+              ],
+              "width": 2.2
+            },
+            {
+              "position": [
+                -0.2,
+                0.25,
+                -1.5
+              ],
+              "width": 2
+            },
+            {
+              "position": [
+                1.75,
+                0.25,
+                -1.6
+              ],
+              "width": 1.65
+            }
+          ],
+          "startMouth": "closed",
+          "endMouth": "shaped"
+        }
+      ],
+      "polygons": [
+        {
+          "id": "pc-h9-isl",
+          "position": [
+            0.2,
+            -0.2,
+            0
+          ],
+          "surface": "rough",
+          "thickness": 3.2,
+          "vertices": [
+            {
+              "x": 9.843,
+              "z": 0,
+              "wallHeightToNext": 0,
+              "skirtHeightToNext": 3.2
+            },
+            {
+              "x": 8.809,
+              "z": 4.152,
+              "wallHeightToNext": 0,
+              "skirtHeightToNext": 3.2
+            },
+            {
+              "x": 4.631,
+              "z": 6.547,
+              "wallHeightToNext": 0,
+              "skirtHeightToNext": 3.2
+            },
+            {
+              "x": 0,
+              "z": 8.282,
+              "wallHeightToNext": 0,
+              "skirtHeightToNext": 3.2
+            },
+            {
+              "x": -4.939,
+              "z": 6.983,
+              "wallHeightToNext": 0,
+              "skirtHeightToNext": 3.2
+            },
+            {
+              "x": -8.098,
+              "z": 3.817,
+              "wallHeightToNext": 0,
+              "skirtHeightToNext": 3.2
+            },
+            {
+              "x": -10.321,
+              "z": 0,
+              "wallHeightToNext": 0,
+              "skirtHeightToNext": 3.2
+            },
+            {
+              "x": -8.275,
+              "z": -3.9,
+              "wallHeightToNext": 0,
+              "skirtHeightToNext": 3.2
+            },
+            {
+              "x": -4.803,
+              "z": -6.791,
+              "wallHeightToNext": 0,
+              "skirtHeightToNext": 3.2
+            },
+            {
+              "x": 0,
+              "z": -8.412,
+              "wallHeightToNext": 0,
+              "skirtHeightToNext": 3.2
+            },
+            {
+              "x": 4.661,
+              "z": -6.591,
+              "wallHeightToNext": 0,
+              "skirtHeightToNext": 3.2
+            },
+            {
+              "x": 8.601,
+              "z": -4.054,
+              "wallHeightToNext": 0,
+              "skirtHeightToNext": 3.2
+            }
+          ]
+        },
+        {
+          "id": "pc-h9-bunker",
+          "position": [
+            0,
+            0.25,
+            0
+          ],
+          "surface": "sand",
+          "thickness": 0,
+          "bumperHeight": 0,
+          "vertices": [
+            {
+              "x": -1.1,
+              "z": -0.75,
+              "wallHeightToNext": 0,
+              "skirtHeightToNext": 0
+            },
+            {
+              "x": 0.8,
+              "z": -0.75,
+              "wallHeightToNext": 0,
+              "skirtHeightToNext": 0
+            },
+            {
+              "x": 0.8,
+              "z": -2.35,
+              "wallHeightToNext": 0,
+              "skirtHeightToNext": 0
+            },
+            {
+              "x": -1.1,
+              "z": -2.35,
+              "wallHeightToNext": 0,
+              "skirtHeightToNext": 0
+            }
+          ]
+        },
+        {
+          "id": "pc-h9-chest",
+          "position": [
+            0,
+            0.55,
+            0
+          ],
+          "surface": "fairway",
+          "thickness": 0.9,
+          "bumperHeight": 0.24,
+          "bumperMaterial": "stone",
+          "vertices": [
+            {
+              "x": 3.2,
+              "z": -0.4,
+              "wallHeightToNext": 0.24,
+              "skirtHeightToNext": 0.9
+            },
+            {
+              "x": 5.2,
+              "z": -0.4,
+              "wallHeightToNext": 0.24,
+              "skirtHeightToNext": 0.9
+            },
+            {
+              "x": 5.2,
+              "z": -2.8,
+              "wallHeightToNext": 0.24,
+              "skirtHeightToNext": 0.9
+            },
+            {
+              "x": 3.2,
+              "z": -2.8,
+              "wallHeightToNext": 0.24,
+              "skirtHeightToNext": 0.9
+            }
+          ]
+        }
+      ],
+      "obstacles": [],
+      "groups": [
+        {
+          "id": "pc-h9-helm-grp",
+          "name": "Spinning Ship's Helm Wheel",
+          "position": [
+            -1.8,
+            0.25,
+            0.8
+          ],
+          "yawDeg": 0,
+          "memberIds": [
+            "pc-h9-helm-a",
+            "pc-h9-helm-b"
+          ],
+          "motion": {
+            "enabled": true,
+            "alternate": false,
+            "startDelaySec": 0,
+            "keyframes": [
+              {
+                "position": [
+                  -1.8,
+                  0.25,
+                  0.8
+                ],
+                "rotation": [
+                  180,
+                  0,
+                  0
+                ],
+                "scale": [
+                  1,
+                  1,
+                  1
+                ],
+                "durationSec": 1.9,
+                "delaySec": 0,
+                "easing": "linear"
+              },
+              {
+                "position": [
+                  -1.8,
+                  0.25,
+                  0.8
+                ],
+                "rotation": [
+                  360,
+                  0,
+                  0
+                ],
+                "scale": [
+                  1,
+                  1,
+                  1
+                ],
+                "durationSec": 1.9,
+                "delaySec": 0,
+                "easing": "linear"
+              }
+            ]
+          }
+        },
+        {
+          "id": "pc-h9-lid-grp",
+          "name": "Treasure Chest Lid",
+          "position": [
+            4.8,
+            0.72,
+            -1.6
+          ],
+          "yawDeg": 0,
+          "pitchDeg": 0,
+          "rollDeg": 0,
+          "memberIds": [
+            "pc-h9-lid-wood",
+            "pc-h9-lid-band1",
+            "pc-h9-lid-band2",
+            "pc-h9-lid-lock"
+          ],
+          "motion": {
+            "enabled": true,
+            "alternate": true,
+            "startDelaySec": 0.2,
+            "keyframes": [
+              {
+                "position": [
+                  4.8,
+                  0.72,
+                  -1.6
+                ],
+                "rotation": [
+                  0,
+                  0,
+                  -68
+                ],
+                "scale": [
+                  1,
+                  1,
+                  1
+                ],
+                "durationSec": 1.9,
+                "delaySec": 3.25,
+                "easing": "ease-in-out"
+              }
+            ]
+          }
+        }
+      ],
+      "solids": [
+        {
+          "id": "pc-h9-helm-a",
+          "shape": "box",
+          "position": [
+            -1.8,
+            0.29,
+            0.8
+          ],
+          "scale": [
+            1.55,
+            0.22,
+            0.16
+          ],
+          "color": "#78350f",
+          "materialPreset": "elastic_bumper",
+          "anchorId": "pc-h9-helm-grp"
+        },
+        {
+          "id": "pc-h9-helm-b",
+          "shape": "box",
+          "position": [
+            -1.8,
+            0.29,
+            0.8
+          ],
+          "scale": [
+            0.16,
+            0.22,
+            1.55
+          ],
+          "color": "#fbbf24",
+          "materialPreset": "elastic_bumper",
+          "anchorId": "pc-h9-helm-grp"
+        },
+        {
+          "id": "pc-h9-lid-wood",
+          "shape": "box",
+          "position": [
+            4.2,
+            0.84,
+            -1.6
+          ],
+          "scale": [
+            1.65,
+            0.34,
+            2.35
+          ],
+          "color": "#451a03",
+          "materialPreset": "elastic_bumper",
+          "anchorId": "pc-h9-lid-grp"
+        },
+        {
+          "id": "pc-h9-lid-band1",
+          "shape": "box",
+          "position": [
+            4.2,
+            0.86,
+            -2.55
+          ],
+          "scale": [
+            1.72,
+            0.38,
+            0.18
+          ],
+          "color": "#fbbf24",
+          "materialPreset": "stone",
+          "anchorId": "pc-h9-lid-grp"
+        },
+        {
+          "id": "pc-h9-lid-band2",
+          "shape": "box",
+          "position": [
+            4.2,
+            0.86,
+            -0.65
+          ],
+          "scale": [
+            1.72,
+            0.38,
+            0.18
+          ],
+          "color": "#fbbf24",
+          "materialPreset": "stone",
+          "anchorId": "pc-h9-lid-grp"
+        },
+        {
+          "id": "pc-h9-lid-lock",
+          "shape": "box",
+          "position": [
+            3.34,
+            0.78,
+            -1.6
+          ],
+          "scale": [
+            0.14,
+            0.32,
+            0.36
+          ],
+          "color": "#fbbf24",
+          "materialPreset": "stone",
+          "anchorId": "pc-h9-lid-grp"
+        },
+        {
+          "id": "pc-h9-cw-n",
+          "shape": "box",
+          "position": [
+            4.2,
+            -0.2,
+            -3.05
+          ],
+          "scale": [
+            2.45,
+            1.05,
+            0.34
+          ],
+          "color": "#451a03",
+          "materialPreset": "wood_bumper"
+        },
+        {
+          "id": "pc-h9-cw-s",
+          "shape": "box",
+          "position": [
+            4.2,
+            -0.2,
+            -0.15
+          ],
+          "scale": [
+            2.45,
+            1.05,
+            0.34
+          ],
+          "color": "#451a03",
+          "materialPreset": "wood_bumper"
+        },
+        {
+          "id": "pc-h9-cw-e",
+          "shape": "box",
+          "position": [
+            5.38,
+            -0.2,
+            -1.6
+          ],
+          "scale": [
+            0.34,
+            1.05,
+            3.1
+          ],
+          "color": "#451a03",
+          "materialPreset": "wood_bumper"
+        },
+        {
+          "id": "pc-h9-cg-n",
+          "shape": "box",
+          "position": [
+            4.2,
+            -0.2,
+            -3.22
+          ],
+          "scale": [
+            2.5,
+            1.08,
+            0.1
+          ],
+          "color": "#fbbf24",
+          "materialPreset": "stone"
+        },
+        {
+          "id": "pc-h9-cg-s",
+          "shape": "box",
+          "position": [
+            4.2,
+            -0.2,
+            0.02
+          ],
+          "scale": [
+            2.5,
+            1.08,
+            0.1
+          ],
+          "color": "#fbbf24",
+          "materialPreset": "stone"
+        },
+        {
+          "id": "pc-h9-g1-g1",
+          "shape": "cylinder",
+          "position": [
+            3.4,
+            0.55,
+            -2.55
+          ],
+          "scale": [
+            0.48,
+            0.14,
+            0.48
+          ],
+          "color": "#fbbf24",
+          "materialPreset": "stone"
+        },
+        {
+          "id": "pc-h9-g1-g2",
+          "shape": "cylinder",
+          "position": [
+            3.68,
+            0.55,
+            -2.37
+          ],
+          "scale": [
+            0.36,
+            0.1,
+            0.36
+          ],
+          "color": "#d97706",
+          "materialPreset": "stone"
+        },
+        {
+          "id": "pc-h9-g1-gem",
+          "shape": "pyramid",
+          "position": [
+            3.25,
+            0.67,
+            -2.45
+          ],
+          "scale": [
+            0.22,
+            0.22,
+            0.22
+          ],
+          "color": "#ef4444",
+          "materialPreset": "stone"
+        },
+        {
+          "id": "pc-h9-g2-g1",
+          "shape": "cylinder",
+          "position": [
+            4.8,
+            0.55,
+            -0.68
+          ],
+          "scale": [
+            0.48,
+            0.14,
+            0.48
+          ],
+          "color": "#fbbf24",
+          "materialPreset": "stone"
+        },
+        {
+          "id": "pc-h9-g2-g2",
+          "shape": "cylinder",
+          "position": [
+            5.08,
+            0.55,
+            -0.5
+          ],
+          "scale": [
+            0.36,
+            0.1,
+            0.36
+          ],
+          "color": "#d97706",
+          "materialPreset": "stone"
+        },
+        {
+          "id": "pc-h9-g2-gem",
+          "shape": "pyramid",
+          "position": [
+            4.65,
+            0.67,
+            -0.58
+          ],
+          "scale": [
+            0.22,
+            0.22,
+            0.22
+          ],
+          "color": "#ef4444",
+          "materialPreset": "stone"
+        },
+        {
+          "id": "pc-h9-g3-g1",
+          "shape": "cylinder",
+          "position": [
+            2.4,
+            -0.2,
+            0.35
+          ],
+          "scale": [
+            0.48,
+            0.14,
+            0.48
+          ],
+          "color": "#fbbf24",
+          "materialPreset": "stone"
+        },
+        {
+          "id": "pc-h9-g3-g2",
+          "shape": "cylinder",
+          "position": [
+            2.68,
+            -0.2,
+            0.53
+          ],
+          "scale": [
+            0.36,
+            0.1,
+            0.36
+          ],
+          "color": "#d97706",
+          "materialPreset": "stone"
+        },
+        {
+          "id": "pc-h9-g3-gem",
+          "shape": "pyramid",
+          "position": [
+            2.25,
+            -0.08,
+            0.45
+          ],
+          "scale": [
+            0.22,
+            0.22,
+            0.22
+          ],
+          "color": "#ef4444",
+          "materialPreset": "stone"
+        },
+        {
+          "id": "pc-h9-g4-g1",
+          "shape": "cylinder",
+          "position": [
+            3.6,
+            -0.2,
+            1
+          ],
+          "scale": [
+            0.48,
+            0.14,
+            0.48
+          ],
+          "color": "#fbbf24",
+          "materialPreset": "stone"
+        },
+        {
+          "id": "pc-h9-g4-g2",
+          "shape": "cylinder",
+          "position": [
+            3.88,
+            -0.2,
+            1.18
+          ],
+          "scale": [
+            0.36,
+            0.1,
+            0.36
+          ],
+          "color": "#d97706",
+          "materialPreset": "stone"
+        },
+        {
+          "id": "pc-h9-g4-gem",
+          "shape": "pyramid",
+          "position": [
+            3.45,
+            -0.08,
+            1.1
+          ],
+          "scale": [
+            0.22,
+            0.22,
+            0.22
+          ],
+          "color": "#ef4444",
+          "materialPreset": "stone"
+        },
+        {
+          "id": "pc-h9-mast-m",
+          "shape": "cylinder",
+          "position": [
+            -3.6,
+            -0.2,
+            -1.8
+          ],
+          "scale": [
+            0.34,
+            4.2,
+            0.34
+          ],
+          "color": "#451a03",
+          "materialPreset": "wood_bumper"
+        },
+        {
+          "id": "pc-h9-mast-yd1",
+          "shape": "box",
+          "position": [
+            -3.6,
+            1.564,
+            -1.8
+          ],
+          "scale": [
+            2.8,
+            0.14,
+            0.14
+          ],
+          "color": "#78350f",
+          "yawDeg": -32,
+          "materialPreset": "wood_bumper"
+        },
+        {
+          "id": "pc-h9-mast-yd2",
+          "shape": "box",
+          "position": [
+            -3.6,
+            3.076,
+            -1.8
+          ],
+          "scale": [
+            2.35,
+            0.14,
+            0.14
+          ],
+          "color": "#78350f",
+          "yawDeg": -32,
+          "materialPreset": "wood_bumper"
+        },
+        {
+          "id": "pc-h9-mast-sail",
+          "shape": "box",
+          "position": [
+            -3.515,
+            1.648,
+            -1.936
+          ],
+          "scale": [
+            2.4,
+            1.428,
+            0.12
+          ],
+          "color": "#f8fafc",
+          "yawDeg": -32,
+          "materialPreset": "stone"
+        },
+        {
+          "id": "pc-h9-mast-flag",
+          "shape": "box",
+          "position": [
+            -3.15,
+            3.82,
+            -1.8
+          ],
+          "scale": [
+            0.9,
+            0.4,
+            0.06
+          ],
+          "color": "#1e293b",
+          "yawDeg": -32,
+          "materialPreset": "stone"
+        },
+        {
+          "id": "pc-h9-b1-b",
+          "shape": "cylinder",
+          "position": [
+            -2.8,
+            -0.2,
+            3.8
+          ],
+          "scale": [
+            0.56,
+            0.72,
+            0.56
+          ],
+          "color": "#78350f",
+          "materialPreset": "elastic_bumper"
+        },
+        {
+          "id": "pc-h9-b1-h1",
+          "shape": "cylinder",
+          "position": [
+            -2.8,
+            -0.056,
+            3.8
+          ],
+          "scale": [
+            0.6,
+            0.08,
+            0.6
+          ],
+          "color": "#1e293b",
+          "materialPreset": "stone"
+        },
+        {
+          "id": "pc-h9-b1-h2",
+          "shape": "cylinder",
+          "position": [
+            -2.8,
+            0.318,
+            3.8
+          ],
+          "scale": [
+            0.6,
+            0.08,
+            0.6
+          ],
+          "color": "#1e293b",
+          "materialPreset": "stone"
+        },
+        {
+          "id": "pc-h9-cr1-c",
+          "shape": "box",
+          "position": [
+            0.4,
+            -0.2,
+            2.2
+          ],
+          "scale": [
+            0.78,
+            0.663,
+            0.78
+          ],
+          "color": "#b45309",
+          "yawDeg": 22,
+          "materialPreset": "wood_bumper"
+        },
+        {
+          "id": "pc-h9-cr1-t",
+          "shape": "box",
+          "position": [
+            0.4,
+            0.463,
+            2.2
+          ],
+          "scale": [
+            0.83,
+            0.08,
+            0.83
+          ],
+          "color": "#78350f",
+          "yawDeg": 22,
+          "materialPreset": "wood_bumper"
+        },
+        {
+          "id": "pc-h9-g5-g1",
+          "shape": "cylinder",
+          "position": [
+            4.9,
+            0.55,
+            -2.55
+          ],
+          "scale": [
+            0.48,
+            0.14,
+            0.48
+          ],
+          "color": "#fbbf24",
+          "materialPreset": "stone"
+        },
+        {
+          "id": "pc-h9-g5-g2",
+          "shape": "cylinder",
+          "position": [
+            5.18,
+            0.55,
+            -2.37
+          ],
+          "scale": [
+            0.36,
+            0.1,
+            0.36
+          ],
+          "color": "#d97706",
+          "materialPreset": "stone"
+        },
+        {
+          "id": "pc-h9-g5-gem",
+          "shape": "pyramid",
+          "position": [
+            4.75,
+            0.67,
+            -2.45
+          ],
+          "scale": [
+            0.22,
+            0.22,
+            0.22
+          ],
+          "color": "#ef4444",
+          "materialPreset": "stone"
+        }
+      ],
+      "props": [
+        {
+          "id": "pc-h9-pm1",
+          "kind": "palm_tree",
+          "position": [
+            -6.4,
+            -0.2,
+            3.8
+          ],
+          "yawDeg": 40,
+          "scale": 1.05
+        },
+        {
+          "id": "pc-h9-pm2",
+          "kind": "palm_tree",
+          "position": [
+            6.8,
+            -0.2,
+            -3.2
+          ],
+          "yawDeg": 140,
+          "scale": 1.1
+        },
+        {
+          "id": "pc-h9-ln1",
+          "kind": "lantern",
+          "position": [
+            2.6,
+            0.25,
+            -2.9
+          ],
+          "scale": 0.9
+        },
+        {
+          "id": "pc-h9-ln2",
+          "kind": "lantern",
+          "position": [
+            5.5,
+            0.85,
+            -3.05
+          ],
+          "scale": 0.9
+        }
+      ]
+    }
+  ]
+}

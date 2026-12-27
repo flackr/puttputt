@@ -9,6 +9,16 @@
     "hash": "9fae974891fc726edd9242c7f6ccf6d3258a2a9cc6e0d3321b0d2f1f533f1599",
     "holeIndex": 6
   },
+  "emerald-temple": {
+    "file": "emerald-temple.jpg",
+    "hash": "ebc5a99f7c4f323a5aef983e74b6efc033f1b03476d3b13a2bacf1a2b0a13580",
+    "holeIndex": 1
+  },
+  "pirate-cove": {
+    "file": "pirate-cove.jpg",
+    "hash": "7c39c4abaec36f3fd8d5cd6504eb21c52a9a63badfa1416112d9fd0de54d0022",
+    "holeIndex": 7
+  },
   "sunset-canyon": {
     "file": "sunset-canyon.jpg",
     "hash": "a3e12e67cbe1ac37a1d4c8ba6d8392fa9b4ad1eac3735954889897ffbb046c41",

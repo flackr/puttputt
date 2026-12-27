@@ -1045,42 +1045,63 @@ export class DomUiController {
       return `${sunkCard}`;
     }
 
+    const desktopCanPuttNow =
+      p.ballAtRest && !p.sunk && (m.phase === 'clubhouse' || m.canPutt);
+    const desktopIdleLabel = '⛳ PUTT — CLICK, DRAG, OR SWIPE UP';
     const desktopBar = `
-      <div class="putt-hud-bar" data-key="putt-hud-bar">
-        <span class="stroke-badge">Strokes: <strong>${p.strokes}${onCourse ? `/${m.strokeCap}` : ''}</strong></span>
-        <span class="putt-hint">
-          ${
-            p.placingBall
-              ? 'Click anywhere on the green to drop your ball'
-              : p.ballAtRest
-                ? p.armed
-                  ? 'Pull back & push forward to putt (Click or Esc to cancel)'
-                  : 'Ready to putt'
-                : 'Ball rolling…'
-          }
-        </span>
-        ${onCourse ? '' : `<button class="chip-btn ${p.placingBall ? 'chip-accent' : ''}" data-action="place-ball">📍 Place (B)</button>`}
+      <div class="desktop-putt-hud" data-key="desktop-putt-hud">
         ${
-          onCourse && !p.sunk && (m.isLocalTurn || m.mode !== 'turn_based')
-            ? `<button class="chip-btn" data-action="reset-last-safe" ${p.canResetBall ? '' : 'disabled'} title="${p.canResetBall ? 'Reset ball to previous lie (+1 stroke)' : 'Cannot reset from the initial tee'}">↺ Reset (+1)</button>`
+          !p.placingBall
+            ? `<div id="desktop-putt-btn" class="desktop-putt-btn ${p.armed ? 'armed' : ''} ${desktopCanPuttNow || p.armed ? '' : 'disabled'}" data-idle-label="${desktopIdleLabel}" role="button" aria-label="Putt">
+                 ${
+                   p.armed
+                     ? '⛳ SWING TO PUTT • CLICK OR ESC TO CANCEL'
+                     : desktopCanPuttNow
+                       ? desktopIdleLabel
+                       : 'BALL ROLLING…'
+                 }
+               </div>`
             : ''
         }
-        ${replayShotBtn}
-        <button class="chip-btn" data-action="align-cup">Aim Cup (R)</button>
+        <div class="putt-hud-bar" data-key="putt-hud-bar">
+          <span class="stroke-badge">Strokes: <strong>${p.strokes}${onCourse ? `/${m.strokeCap}` : ''}</strong></span>
+          <span class="putt-hint">
+            ${
+              p.placingBall
+                ? 'Click anywhere on the green to drop your ball'
+                : p.armed
+                  ? 'Pull back & push forward to putt (Click or Esc to cancel)'
+                  : p.rotating
+                    ? 'Move mouse to rotate view (Click or Esc to stop)'
+                    : p.ballAtRest
+                      ? 'Click/drag anywhere to rotate • Click or drag PUTT above'
+                      : 'Ball rolling… (Click/drag anywhere to rotate)'
+            }
+          </span>
+          ${onCourse ? '' : `<button class="chip-btn ${p.placingBall ? 'chip-accent' : ''}" data-action="place-ball">📍 Place (B)</button>`}
+          ${
+            onCourse && !p.sunk && (m.isLocalTurn || m.mode !== 'turn_based')
+              ? `<button class="chip-btn" data-action="reset-last-safe" ${p.canResetBall ? '' : 'disabled'} title="${p.canResetBall ? 'Reset ball to previous lie (+1 stroke)' : 'Cannot reset from the initial tee'}">↺ Reset (+1)</button>`
+              : ''
+          }
+          ${replayShotBtn}
+          <button class="chip-btn" data-action="align-cup">Aim Cup (R)</button>
+        </div>
       </div>
     `;
 
     // Swipe pad sits ABOVE the control buttons (with a healthy bottom margin) so users
     // never accidentally trigger native OS swipe-up-from-bottom gestures!
+    const mobileIdleLabel = '⛳ SWIPE UP TO PUTT • SPEED & ANGLE CONTROL SHOT';
     const mobileTouchControls = `
       <div class="mobile-putt-hud" data-key="mobile-putt-hud">
         ${
           p.placingBall
             ? `<div class="roam-hint">Tap anywhere on the green to place your ball</div>`
-            : `<div id="touch-putt-pad" class="touch-putt-pad ${p.armed ? 'armed' : ''}">
+            : `<div id="touch-putt-pad" class="touch-putt-pad ${p.armed ? 'armed' : ''} ${p.ballAtRest || p.armed ? '' : 'disabled'}" data-idle-label="${mobileIdleLabel}" role="button" aria-label="Putt">
                  ${
                    p.ballAtRest
-                     ? 'SWIPE UP FROM HERE • SPEED & ANGLE CONTROL PUTT'
+                     ? mobileIdleLabel
                      : 'BALL ROLLING…'
                  }
                </div>`
@@ -2600,7 +2621,9 @@ export class DomUiController {
 
   private readonly onTouchStart = (e: TouchEvent): void => {
     const target = this.getEventElement(e.target);
-    const touchPad = target?.closest<HTMLElement>('#touch-putt-pad');
+    const touchPad = target?.closest<HTMLElement>(
+      '#touch-putt-pad, #desktop-putt-btn'
+    );
     if (touchPad) {
       e.preventDefault();
       const t = e.changedTouches[0];
@@ -2623,6 +2646,12 @@ export class DomUiController {
 
   private readonly onPointerDown = (e: PointerEvent): void => {
     const target = this.getEventElement(e.target);
+    const desktopPuttBtn = target?.closest<HTMLElement>('#desktop-putt-btn');
+    if (desktopPuttBtn && e.pointerType !== 'touch' && e.button === 0) {
+      e.preventDefault();
+      this.store.getHandlers().beginMousePutt?.(e);
+      return;
+    }
     const motionArmBtn = target?.closest<HTMLElement>('#motion-arm-btn');
     if (!motionArmBtn) return;
     e.preventDefault();
@@ -2640,7 +2669,7 @@ export class DomUiController {
 
   private readonly onContextOrSelectStart = (e: Event): void => {
     const target = this.getEventElement(e.target);
-    if (target?.closest('#motion-arm-btn, #touch-putt-pad')) {
+    if (target?.closest('#motion-arm-btn, #touch-putt-pad, #desktop-putt-btn')) {
       e.preventDefault();
     }
   };

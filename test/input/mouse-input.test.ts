@@ -109,17 +109,17 @@ function createMockMouseEnv(options?: { deferLock?: boolean }) {
 }
 
 describe('MouseSwingInput pointer lock & click-or-drag putting', () => {
-  test('click without dragging locks pointer, keeps putter armed after mouseup, and keeps pointer locked after strike until follow-through slows down', () => {
+  test('PUTT button click without dragging locks pointer, keeps putter armed after mouseup, and keeps pointer locked after strike until follow-through slows down', () => {
     const env = createMockMouseEnv();
     const input = new MouseSwingInput(env.canvas, env.host);
     input.setEnabled(true);
 
-    // Click down -> arms putter and acquires pointer lock
-    env.canvas.dispatch('pointerdown', {
+    // Mousedown inside the bottom PUTT button -> arms putter and acquires pointer lock
+    input.beginSwingFromButton({
       button: 0,
       pointerType: 'mouse',
       clientX: 400,
-      clientY: 300,
+      clientY: 600,
     });
     expect(input.isArmed()).toBe(true);
     expect(env.requestCount).toBe(1);
@@ -129,7 +129,7 @@ describe('MouseSwingInput pointer lock & click-or-drag putting', () => {
     env.winBus.dispatch('pointermove', {
       pointerType: 'mouse',
       clientX: 402,
-      clientY: 301,
+      clientY: 601,
       movementX: 2,
       movementY: 1,
     });
@@ -183,23 +183,23 @@ describe('MouseSwingInput pointer lock & click-or-drag putting', () => {
     input.dispose();
   });
 
-  test('click without dragging exits pointer lock and disarms when clicking a second time or losing pointer lock', () => {
+  test('PUTT button click without dragging exits pointer lock and disarms when clicking a second time or losing pointer lock', () => {
     const env = createMockMouseEnv();
     const input = new MouseSwingInput(env.canvas, env.host);
     input.setEnabled(true);
 
-    // Click to arm
-    env.canvas.dispatch('pointerdown', {
+    // Click PUTT button to arm
+    input.beginSwingFromButton({
       button: 0,
       pointerType: 'mouse',
       clientX: 300,
-      clientY: 300,
+      clientY: 600,
     });
     env.winBus.dispatch('pointerup', { button: 0, pointerType: 'mouse' });
     expect(input.isArmed()).toBe(true);
     expect(env.lockEl).toBe(env.canvas);
 
-    // Second click disarms and exits pointer lock
+    // Second click (delivered to locked canvas) disarms and exits pointer lock
     env.canvas.dispatch('pointerdown', {
       button: 0,
       pointerType: 'mouse',
@@ -211,12 +211,12 @@ describe('MouseSwingInput pointer lock & click-or-drag putting', () => {
     env.winBus.dispatch('pointerup', { button: 0, pointerType: 'mouse' });
     expect(input.isArmed()).toBe(false);
 
-    // Re-arm via click, then lose pointer lock externally (e.g. Esc) -> disarms!
-    env.canvas.dispatch('pointerdown', {
+    // Re-arm via PUTT button click, then lose pointer lock externally (e.g. Esc) -> disarms!
+    input.beginSwingFromButton({
       button: 0,
       pointerType: 'mouse',
       clientX: 300,
-      clientY: 300,
+      clientY: 600,
     });
     env.winBus.dispatch('pointerup', { button: 0, pointerType: 'mouse' });
     expect(input.isArmed()).toBe(true);
@@ -228,16 +228,16 @@ describe('MouseSwingInput pointer lock & click-or-drag putting', () => {
     input.dispose();
   });
 
-  test('dragging while holding mouse down disarms and exits pointer lock upon mouse release', () => {
+  test('dragging from PUTT button while holding mouse down disarms and exits pointer lock upon mouse release', () => {
     const env = createMockMouseEnv();
     const input = new MouseSwingInput(env.canvas, env.host);
     input.setEnabled(true);
 
-    env.canvas.dispatch('pointerdown', {
+    input.beginSwingFromButton({
       button: 0,
       pointerType: 'mouse',
       clientX: 400,
-      clientY: 300,
+      clientY: 600,
     });
     expect(input.isArmed()).toBe(true);
     expect(env.lockEl).toBe(env.canvas);
@@ -268,16 +268,16 @@ describe('MouseSwingInput pointer lock & click-or-drag putting', () => {
     input.dispose();
   });
 
-  test('drag-to-putt strike keeps pointer locked until mouse button is released', () => {
+  test('drag-to-putt strike from PUTT button keeps pointer locked until mouse button is released', () => {
     const env = createMockMouseEnv();
     const input = new MouseSwingInput(env.canvas, env.host);
     input.setEnabled(true);
 
-    env.canvas.dispatch('pointerdown', {
+    input.beginSwingFromButton({
       button: 0,
       pointerType: 'mouse',
       clientX: 400,
-      clientY: 300,
+      clientY: 600,
     });
     env.winBus.dispatch('pointermove', {
       pointerType: 'mouse',
@@ -341,11 +341,11 @@ describe('MouseSwingInput pointer lock & click-or-drag putting', () => {
     const input = new MouseSwingInput(env.canvas, env.host);
     input.setEnabled(true);
 
-    env.canvas.dispatch('pointerdown', {
+    input.beginSwingFromButton({
       button: 0,
       pointerType: 'mouse',
       clientX: 400,
-      clientY: 300,
+      clientY: 600,
     });
     expect(env.requestCount).toBe(1);
     expect(env.lockEl).toBeNull();
@@ -368,7 +368,7 @@ describe('MouseSwingInput pointer lock & click-or-drag putting', () => {
     const input = new MouseSwingInput(env.canvas, env.host);
     input.setEnabled(true);
 
-    env.canvas.dispatch('pointerdown', {
+    input.beginSwingFromButton({
       button: 0,
       pointerType: 'mouse',
       clientX: 120,
@@ -423,6 +423,123 @@ describe('MouseSwingInput pointer lock & click-or-drag putting', () => {
     });
     input.update(putter, [0, 0, 0], true, 0, DEFAULT_SETTINGS, 1 / 60);
     expect(putter.position[2]).toBeGreaterThan(0.12);
+
+    input.dispose();
+  });
+
+  test('clicking and dragging anywhere on canvas rotates view with pointer lock, ignores first locked move, and unlocks on mouseup', () => {
+    const env = createMockMouseEnv();
+    const input = new MouseSwingInput(env.canvas, env.host);
+    input.setEnabled(true);
+
+    // Left-click down on canvas rotates instead of arming the putter
+    env.canvas.dispatch('pointerdown', {
+      button: 0,
+      pointerType: 'mouse',
+      clientX: 400,
+      clientY: 300,
+    });
+    expect(input.isArmed()).toBe(false);
+    expect(input.isAimingDrag()).toBe(true);
+    expect(env.requestCount).toBe(1);
+    expect(env.lockEl).toBe(env.canvas);
+
+    // First non-zero pointermove after lock entry is ignored cleanly
+    env.winBus.dispatch('pointermove', {
+      pointerType: 'mouse',
+      clientX: 400,
+      clientY: 300,
+      movementX: 600,
+      movementY: -350,
+    });
+    expect(input.consumeAimYawDelta()).toBe(0);
+    expect(input.consumeAimPitchDelta()).toBe(0);
+
+    // Subsequent drag rotates yaw and pitch with unlimited pointer-locked deltas
+    env.winBus.dispatch('pointermove', {
+      pointerType: 'mouse',
+      clientX: 400,
+      clientY: 300,
+      movementX: 80,
+      movementY: 30,
+    });
+    expect(input.consumeAimYawDelta()).toBeLessThan(-0.2);
+    expect(input.consumeAimPitchDelta()).toBeGreaterThan(0.05);
+
+    // Releasing after dragging exits pointer lock and stops rotating
+    env.winBus.dispatch('pointerup', { button: 0, pointerType: 'mouse' });
+    expect(input.isAimingDrag()).toBe(false);
+    expect(env.lockEl).toBeNull();
+    expect(env.exitCount).toBe(1);
+
+    input.dispose();
+  });
+
+  test('clicking anywhere on canvas without moving keeps pointer lock for rotation until a second click or Esc', () => {
+    const env = createMockMouseEnv();
+    const input = new MouseSwingInput(env.canvas, env.host);
+    input.setEnabled(true);
+
+    // Click without dragging
+    env.canvas.dispatch('pointerdown', {
+      button: 0,
+      pointerType: 'mouse',
+      clientX: 350,
+      clientY: 260,
+    });
+    expect(input.isAimingDrag()).toBe(true);
+    expect(env.lockEl).toBe(env.canvas);
+
+    // First post-lock warp move is skipped and does NOT count as a drag
+    env.winBus.dispatch('pointermove', {
+      pointerType: 'mouse',
+      clientX: 640,
+      clientY: 360,
+      movementX: 290,
+      movementY: 100,
+    });
+    env.winBus.dispatch('pointerup', { button: 0, pointerType: 'mouse' });
+
+    // Stays locked & rotating after release!
+    expect(input.isAimingDrag()).toBe(true);
+    expect(env.lockEl).toBe(env.canvas);
+    expect(env.exitCount).toBe(0);
+
+    // Free mouse movement rotates camera smoothly
+    env.winBus.dispatch('pointermove', {
+      pointerType: 'mouse',
+      clientX: 640,
+      clientY: 360,
+      movementX: -50,
+      movementY: 20,
+    });
+    expect(input.consumeAimYawDelta()).toBeGreaterThan(0.1);
+    expect(input.consumeAimPitchDelta()).toBeGreaterThan(0.05);
+
+    // Second click stops rotating and exits pointer lock
+    env.canvas.dispatch('pointerdown', {
+      button: 0,
+      pointerType: 'mouse',
+      clientX: 640,
+      clientY: 360,
+    });
+    expect(input.isAimingDrag()).toBe(false);
+    expect(env.lockEl).toBeNull();
+    expect(env.exitCount).toBe(1);
+    env.winBus.dispatch('pointerup', { button: 0, pointerType: 'mouse' });
+    expect(input.isAimingDrag()).toBe(false);
+
+    // Re-enter click-to-rotate, then lose pointer lock externally (Esc) -> stops rotating cleanly
+    env.canvas.dispatch('pointerdown', {
+      button: 0,
+      pointerType: 'mouse',
+      clientX: 300,
+      clientY: 300,
+    });
+    env.winBus.dispatch('pointerup', { button: 0, pointerType: 'mouse' });
+    expect(input.isAimingDrag()).toBe(true);
+    env.setLock(null);
+    expect(input.isAimingDrag()).toBe(false);
 
     input.dispose();
   });

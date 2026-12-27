@@ -458,8 +458,8 @@ export function getTutorialStepView(
         totalSteps,
         badge: `Step ${stepNumber} of ${totalSteps}`,
         title: 'Aim Your Shot',
-        body: 'Right-click & drag (or press A / D) to rotate your aim around the ball. Press R (or click Aim Cup) to line straight up with a cup.',
-        actionHint: 'Right-click & drag, press A / D, or click Aim Cup (R)',
+        body: 'Click & drag anywhere (or press A / D) to rotate your aim around the ball. Click without moving to stay locked until a second click, or press R to line up with a cup.',
+        actionHint: 'Click & drag anywhere, press A / D, or click Aim Cup (R)',
         kind: 'try',
         placement: 'top-clear-bottom',
       };
@@ -511,7 +511,7 @@ export function getTutorialStepView(
         totalSteps,
         badge: `Step ${stepNumber} of ${totalSteps}`,
         title: 'Swing to Putt',
-        body: 'Click (or hold Left-Click), pull back slightly, and push the mouse forward smoothly through the ball. Your swing speed determines shot power!',
+        body: 'Click or drag inside the PUTT button at the bottom, pull back slightly, and push the mouse forward smoothly through the ball. Your swing speed determines shot power!',
         actionHint: 'Strike the ball to continue',
         kind: 'try',
         placement: 'top-clear-bottom',
@@ -834,8 +834,8 @@ export function getControlsGuideModel(state: AppUiState): ControlsGuideModel {
               { keys: '✎ Edit', label: 'Back to Editor' },
             ]
           : [
-              { keys: 'Left-Click / Drag', label: 'Swing' },
-              { keys: 'Right-Click + Drag', label: 'Aim / Tilt' },
+              { keys: 'PUTT Button', label: 'Click / Drag Swing' },
+              { keys: 'Click / Drag Scene', label: 'Rotate / Tilt' },
               { keys: 'A / D · R', label: 'Turn / Aim Cup' },
               { keys: '✎ Edit', label: 'Exit Playtest' },
             ],
@@ -1005,8 +1005,8 @@ export function getControlsGuideModel(state: AppUiState): ControlsGuideModel {
 
   // Desktop Classic Putting
   const classicItems: ControlsGuideItem[] = [
-    { keys: 'Left-Click / Drag', label: 'Pull & Push Swing' },
-    { keys: 'Right-Click + Drag', label: 'Aim / Tilt' },
+    { keys: 'PUTT Button', label: 'Click / Drag Swing' },
+    { keys: 'Click / Drag Scene', label: 'Rotate / Tilt' },
     { keys: 'A / D · R', label: 'Turn / Aim Cup' },
     { keys: 'H', label: 'Hole Overview' },
     { keys: 'W', label: 'Walk Mode' },

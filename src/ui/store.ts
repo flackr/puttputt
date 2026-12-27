@@ -77,6 +77,7 @@ export interface PuttingHudState {
   sunk: boolean;
   sunkCupLabel: string | null;
   armed: boolean;
+  rotating: boolean;
   placingBall: boolean;
   motionPermission: MotionPermissionState;
   magicAwayFromBall: boolean;
@@ -384,6 +385,7 @@ export interface UiActionHandlers {
   flipMotionSide(): void;
   magicGoToBall(): void;
   beginTouchPadSwing(touch: Touch, padEl?: HTMLElement | null): void;
+  beginMousePutt(e: PointerEvent): void;
   cycleSpectateTarget(delta: -1 | 1): void;
   toggleSpectateView(): void;
   toggleScorecard(): void;
@@ -575,6 +577,7 @@ export class AppStore {
         sunk: false,
         sunkCupLabel: null,
         armed: false,
+        rotating: false,
         placingBall: false,
         motionPermission: 'unknown',
         magicAwayFromBall: false,

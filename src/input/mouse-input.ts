@@ -84,16 +84,23 @@ export function computeMouseClubSpeed(
 }
 
 /**
- * Desktop 1:1 direct mouse-driven physical putter swing.
+ * Desktop 1:1 direct mouse-driven physical putter swing & pointer-locked aim rotation.
  *
- * Supports both effortless click-to-putt and classic click-and-drag:
- * - Left-click down arms the putter and requests pointer lock for unconstrained swings.
- * - Click without dragging: stays armed and locked after release so you can swipe freely
- *   without holding the button; exits pointer lock & disarms when you hit the ball,
- *   click again, or lose pointer lock (e.g. Esc).
- * - Click and drag: releases pointer lock & disarms as soon as you hit the ball or
- *   release the mouse button.
- * - Right-click and drag orbits aiming angle.
+ * Classic Putting Mode (touchpad-friendly):
+ * - Mousedown/click inside the bottom PUTT button (`beginSwingFromButton`) arms the putter
+ *   and requests pointer lock for unconstrained swings.
+ *   - Click without dragging: stays armed and locked after release until you hit the ball,
+ *     click again, or lose pointer lock (e.g. Esc).
+ *   - Click and drag: disarms and releases pointer lock when you release the mouse button
+ *     (or after follow-through if you strike the ball).
+ * - Clicking and dragging anywhere else on the canvas rotates aim/pitch, also acquiring
+ *   pointer lock on pointerdown for unlimited dragging:
+ *   - Click and drag: stops rotating and releases pointer lock on mouse release.
+ *   - Click without dragging: keeps pointer lock & rotation active until a second click or Esc.
+ * - Both ignore the first non-zero pointermove after pointer lock is acquired.
+ *
+ * Walk-Putting Mode:
+ * - Already in first-person pointer lock; left-click arms/disarms swing, right-click rotates aim.
  */
 export class MouseSwingInput {
   private readonly canvas: MouseSwingEventTarget;
@@ -108,7 +115,7 @@ export class MouseSwingInput {
   private draggedWhileHeld = false;
   private dragAccumPx = 0;
   private ownedPointerLock = false;
-  private sawPointerLockForSwing = false;
+  private sawPointerLockForAction = false;
   private pendingLockRelease = false;
   private skipNextLockedMove = false;
   private postStrikeLockMode: 'none' | 'wait_release' | 'wait_slow' = 'none';
@@ -116,6 +123,10 @@ export class MouseSwingInput {
   private postStrikeQuietSec = 0;
   private postStrikeElapsedSec = 0;
   private aimingDrag = false;
+  private aimButtonHeld = false;
+  private aimButton = -1;
+  private aimDraggedWhileHeld = false;
+  private aimDragAccumPx = 0;
   private lastSwingX = 0;
   private lastSwingY = 0;
   private lastAimX = 0;
@@ -165,11 +176,14 @@ export class MouseSwingInput {
     this.enabled = enabled;
     if (!enabled) {
       this.cancelSwing();
-      this.aimingDrag = false;
+      this.cancelAiming();
     }
   }
 
   setWalkPuttingMode(active: boolean, handedness: Handedness = 'right'): void {
+    if (active !== this.walkPuttingMode && this.aimingDrag) {
+      this.cancelAiming();
+    }
     this.walkPuttingMode = active;
     this.handedness = handedness;
   }
@@ -184,6 +198,12 @@ export class MouseSwingInput {
 
   isFollowThroughActive(): boolean {
     return this.followThroughTimer > 0;
+  }
+
+  cancelActiveInteraction(): void {
+    if (this.armed) this.cancelSwing();
+    if (this.aimingDrag) this.cancelAiming();
+    if (this.postStrikeLockMode !== 'none') this.releaseOwnedPointerLock();
   }
 
   /**
@@ -214,8 +234,33 @@ export class MouseSwingInput {
     } else {
       this.buttonHeld = false;
       this.postStrikeLockMode = 'none';
-      this.releaseSwingPointerLock();
+      this.releaseOwnedPointerLock();
     }
+  }
+
+  /**
+   * Starts (or toggles off) a desktop mouse putt from the translucent bottom PUTT button.
+   * Requests pointer lock on the 3D canvas for unlimited swing travel.
+   */
+  beginSwingFromButton(
+    e: Pick<PointerEvent, 'button' | 'pointerType' | 'clientX' | 'clientY'>
+  ): void {
+    if (!this.enabled || this.walkPuttingMode || e.pointerType === 'touch') return;
+    if (e.button !== 0) return;
+
+    if (this.postStrikeLockMode === 'wait_slow') {
+      this.releaseOwnedPointerLock();
+      return;
+    }
+    if (this.armed) {
+      this.cancelSwing();
+      return;
+    }
+    if (this.aimingDrag) {
+      this.cancelAiming();
+    }
+    if (!this.canSwing) return;
+    this.armSwing(e.clientX, e.clientY);
   }
 
   consumeAimYawDelta(): number {
@@ -234,12 +279,12 @@ export class MouseSwingInput {
     return Boolean(this.host && this.host.doc.pointerLockElement === this.canvas);
   }
 
-  private requestSwingPointerLock(): void {
+  private requestOwnedPointerLock(): void {
     if (!this.host || typeof this.canvas.requestPointerLock !== 'function') {
       return;
     }
     this.ownedPointerLock = true;
-    this.sawPointerLockForSwing = false;
+    this.sawPointerLockForAction = false;
     this.pendingLockRelease = false;
     this.skipNextLockedMove = false;
     try {
@@ -259,11 +304,11 @@ export class MouseSwingInput {
     }
   }
 
-  private releaseSwingPointerLock(): void {
+  private releaseOwnedPointerLock(): void {
     const wasOwned = this.ownedPointerLock;
-    const sawLock = this.sawPointerLockForSwing;
+    const sawLock = this.sawPointerLockForAction;
     this.ownedPointerLock = false;
-    this.sawPointerLockForSwing = false;
+    this.sawPointerLockForAction = false;
     this.skipNextLockedMove = false;
     this.postStrikeLockMode = 'none';
     this.postStrikeMovePx = 0;
@@ -288,6 +333,52 @@ export class MouseSwingInput {
     }
   }
 
+  private armSwing(clientX: number, clientY: number): void {
+    this.armed = true;
+    this.buttonHeld = true;
+    this.draggedWhileHeld = false;
+    this.dragAccumPx = 0;
+    this.followThroughTimer = 0;
+    this.lastSwingX = clientX;
+    this.lastSwingY = clientY;
+    this.forwardOffset = PUTTER_ADDRESS_OFFSET;
+    this.rawForwardOffset = PUTTER_ADDRESS_OFFSET;
+    this.rawLateralOffset = 0;
+    this.maxBackswingMeters = -PUTTER_ADDRESS_OFFSET;
+    this.lateralOffset = 0;
+    this.faceTwistRad = 0;
+    this.pendingForwardDelta = 0;
+    this.pendingLateralDelta = 0;
+    this.ringCount = 0;
+    if (this.isCanvasPointerLocked()) {
+      // Pointer lock already owned (e.g. Walk Mode) — keep it active after swing ends!
+      this.ownedPointerLock = false;
+      this.sawPointerLockForAction = true;
+      this.pendingLockRelease = false;
+    } else {
+      this.requestOwnedPointerLock();
+    }
+  }
+
+  private startAiming(button: number, clientX: number, clientY: number): void {
+    this.aimingDrag = true;
+    this.aimButtonHeld = true;
+    this.aimButton = button;
+    this.aimDraggedWhileHeld = false;
+    this.aimDragAccumPx = 0;
+    this.lastAimX = clientX;
+    this.lastAimY = clientY;
+    if (!this.walkPuttingMode) {
+      if (this.isCanvasPointerLocked()) {
+        this.ownedPointerLock = false;
+        this.sawPointerLockForAction = true;
+        this.pendingLockRelease = false;
+      } else {
+        this.requestOwnedPointerLock();
+      }
+    }
+  }
+
   private cancelSwing(): void {
     this.armed = false;
     this.buttonHeld = false;
@@ -303,7 +394,17 @@ export class MouseSwingInput {
     this.pendingLateralDelta = 0;
     this.ringCount = 0;
     this.skipNextLockedMove = false;
-    this.releaseSwingPointerLock();
+    this.releaseOwnedPointerLock();
+  }
+
+  private cancelAiming(): void {
+    this.aimingDrag = false;
+    this.aimButtonHeld = false;
+    this.aimButton = -1;
+    this.aimDraggedWhileHeld = false;
+    this.aimDragAccumPx = 0;
+    this.skipNextLockedMove = false;
+    this.releaseOwnedPointerLock();
   }
 
   private readonly onPointerLockChange = (): void => {
@@ -312,12 +413,13 @@ export class MouseSwingInput {
       if (
         this.pendingLockRelease ||
         (!this.armed &&
+          !this.aimingDrag &&
           this.postStrikeLockMode === 'none' &&
           this.ownedPointerLock)
       ) {
         this.pendingLockRelease = false;
         this.ownedPointerLock = false;
-        this.sawPointerLockForSwing = false;
+        this.sawPointerLockForAction = false;
         try {
           const res = this.host?.doc.exitPointerLock?.() as unknown;
           if (res && typeof (res as Promise<unknown>).catch === 'function') {
@@ -328,8 +430,8 @@ export class MouseSwingInput {
         }
         return;
       }
-      if (this.armed || this.postStrikeLockMode !== 'none') {
-        this.sawPointerLockForSwing = true;
+      if (this.armed || this.aimingDrag || this.postStrikeLockMode !== 'none') {
+        this.sawPointerLockForAction = true;
         // Skip the first non-zero pointermove after acquiring pointer lock so any
         // synthetic browser/OS cursor warp on lock entry is ignored cleanly.
         this.skipNextLockedMove = true;
@@ -338,19 +440,23 @@ export class MouseSwingInput {
     }
 
     // Pointer lock was lost (e.g. Esc, alt-tab, or exiting lock)
-    const shouldDisarm = this.armed && this.sawPointerLockForSwing;
+    const shouldDisarm = this.armed && this.sawPointerLockForAction;
+    const shouldStopAim = this.aimingDrag && this.sawPointerLockForAction;
     this.ownedPointerLock = false;
-    this.sawPointerLockForSwing = false;
+    this.sawPointerLockForAction = false;
     this.pendingLockRelease = false;
     this.skipNextLockedMove = false;
     this.postStrikeLockMode = 'none';
     if (shouldDisarm) {
       this.cancelSwing();
     }
+    if (shouldStopAim) {
+      this.cancelAiming();
+    }
   };
 
   private readonly onPointerLockError = (): void => {
-    if (this.ownedPointerLock && !this.sawPointerLockForSwing) {
+    if (this.ownedPointerLock && !this.sawPointerLockForAction) {
       this.ownedPointerLock = false;
       this.pendingLockRelease = false;
     }
@@ -365,52 +471,45 @@ export class MouseSwingInput {
   private readonly onPointerDown = (e: PointerEvent): void => {
     if (!this.enabled || e.pointerType === 'touch') return;
 
-    if (e.button === 0 && this.postStrikeLockMode === 'wait_slow') {
+    if (
+      (e.button === 0 || e.button === 2) &&
+      this.postStrikeLockMode === 'wait_slow'
+    ) {
       // Explicit click while waiting for follow-through to settle immediately releases pointer lock
-      this.releaseSwingPointerLock();
+      this.releaseOwnedPointerLock();
       return;
     }
 
-    if (e.button === 0 && this.canSwing) {
-      // Second click while click-to-putt is armed: cleanly disarm and exit pointer lock!
-      if (this.armed) {
-        this.cancelSwing();
-        return;
+    if (this.walkPuttingMode) {
+      if (e.button === 0 && this.canSwing) {
+        if (this.armed) {
+          this.cancelSwing();
+          return;
+        }
+        this.armSwing(e.clientX, e.clientY);
+      } else if (e.button === 2) {
+        if (this.armed) {
+          this.cancelSwing();
+        }
+        this.startAiming(2, e.clientX, e.clientY);
       }
-      this.armed = true;
-      this.buttonHeld = true;
-      this.draggedWhileHeld = false;
-      this.dragAccumPx = 0;
-      this.followThroughTimer = 0;
-      this.lastSwingX = e.clientX;
-      this.lastSwingY = e.clientY;
-      this.forwardOffset = PUTTER_ADDRESS_OFFSET;
-      this.rawForwardOffset = PUTTER_ADDRESS_OFFSET;
-      this.rawLateralOffset = 0;
-      this.maxBackswingMeters = -PUTTER_ADDRESS_OFFSET;
-      this.lateralOffset = 0;
-      this.faceTwistRad = 0;
-      this.pendingForwardDelta = 0;
-      this.pendingLateralDelta = 0;
-      this.ringCount = 0;
-      if (this.isCanvasPointerLocked()) {
-        // Pointer lock already owned by Walk Mode — keep it active after swing ends!
-        this.ownedPointerLock = false;
-        this.sawPointerLockForSwing = true;
-        this.pendingLockRelease = false;
-      } else {
-        this.requestSwingPointerLock();
-      }
-    } else if (
-      e.button === 2 ||
-      (e.button === 0 && !this.canSwing && !this.walkPuttingMode)
-    ) {
-      if (this.armed) {
-        this.cancelSwing();
-      }
-      this.aimingDrag = true;
-      this.lastAimX = e.clientX;
-      this.lastAimY = e.clientY;
+      return;
+    }
+
+    // Classic desktop putting mode:
+    // - A second click while click-to-putt or click-to-rotate is active cleanly exits pointer lock!
+    if (this.armed && (e.button === 0 || e.button === 2)) {
+      this.cancelSwing();
+      return;
+    }
+    if (this.aimingDrag && (e.button === 0 || e.button === 2)) {
+      this.cancelAiming();
+      return;
+    }
+
+    // Clicking or dragging anywhere outside the bottom PUTT button rotates view with pointer lock
+    if (e.button === 0 || e.button === 2) {
+      this.startAiming(e.button, e.clientX, e.clientY);
     }
   };
 
@@ -476,6 +575,12 @@ export class MouseSwingInput {
       if (this.shouldSkipMoveDelta(dx, dy, locked)) {
         return;
       }
+      if (this.aimButtonHeld) {
+        this.aimDragAccumPx += Math.hypot(dx, dy);
+        if (this.aimDragAccumPx >= MOUSE_CLICK_DRAG_THRESHOLD_PX) {
+          this.aimDraggedWhileHeld = true;
+        }
+      }
       this.aimYawDelta -=
         dx * (this.walkPuttingMode ? 0.0042 : 0.0055) * this.lookSensitivity;
       if (!this.walkPuttingMode) {
@@ -488,7 +593,7 @@ export class MouseSwingInput {
     if (e.button === 0) {
       if (this.postStrikeLockMode === 'wait_release') {
         this.buttonHeld = false;
-        this.releaseSwingPointerLock();
+        this.releaseOwnedPointerLock();
       } else if (this.armed && this.buttonHeld) {
         this.buttonHeld = false;
         if (this.draggedWhileHeld) {
@@ -501,8 +606,14 @@ export class MouseSwingInput {
         this.buttonHeld = false;
       }
     }
-    if (e.button === 2 || (e.button === 0 && this.aimingDrag)) {
-      this.aimingDrag = false;
+    if (this.aimingDrag && this.aimButtonHeld && e.button === this.aimButton) {
+      this.aimButtonHeld = false;
+      if (this.walkPuttingMode || this.aimDraggedWhileHeld) {
+        // User dragged while holding and released -> stop rotating & exit pointer lock.
+        this.cancelAiming();
+      }
+      // Otherwise (classic mode click without moving): keep rotating in pointer lock
+      // until a second click or pointer lock loss!
     }
   };
 
@@ -528,7 +639,7 @@ export class MouseSwingInput {
         this.postStrikeQuietSec >= MOUSE_POST_STRIKE_SETTLE_SEC ||
         this.postStrikeElapsedSec >= MOUSE_POST_STRIKE_MAX_HOLD_SEC
       ) {
-        this.releaseSwingPointerLock();
+        this.releaseOwnedPointerLock();
       }
     }
     this.canSwing = ballAtRest;
@@ -703,7 +814,7 @@ export class MouseSwingInput {
   }
 
   dispose(): void {
-    this.releaseSwingPointerLock();
+    this.releaseOwnedPointerLock();
     this.canvas.removeEventListener('pointerdown', this.onPointerDown as EventListener);
     this.host?.win.removeEventListener('pointermove', this.onPointerMove as EventListener);
     this.host?.win.removeEventListener('pointerup', this.onPointerUp as EventListener);

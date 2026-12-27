@@ -46,11 +46,11 @@ describe('Interactive Tutorial, Bottom-Left Controls Guide, and SW Update Banner
       'bottom-clear-top'
     );
 
-    // Entering putting view auto-advances to aiming (using "Right-click & drag" phrasing)
+    // Entering putting view auto-advances to aiming (using "Click & drag anywhere" phrasing)
     store.updatePutting({ active: true, walkMode: false });
     expect(store.getState().tutorial.step).toBe('aiming');
     const aimView = getTutorialStepView(store.getState());
-    expect(aimView?.body.toLowerCase()).toContain('right-click & drag');
+    expect(aimView?.body.toLowerCase()).toContain('click & drag anywhere');
     expect(aimView?.placement).toBe('top-clear-bottom');
 
     // 3. Aiming -> auto-advances to swinging
@@ -328,9 +328,10 @@ describe('Interactive Tutorial, Bottom-Left Controls Guide, and SW Update Banner
     store.updatePutting({ active: true, walkMode: false });
     const classicModel = getControlsGuideModel(store.getState());
     expect(classicModel.modeTitle).toBe('Classic Putting');
-    expect(classicModel.items.some((i) => i.keys.includes('Right-Click'))).toBe(
-      true
-    );
+    expect(classicModel.items.some((i) => i.keys === 'PUTT Button')).toBe(true);
+    expect(
+      classicModel.items.some((i) => i.keys === 'Click / Drag Scene')
+    ).toBe(true);
     expect(classicModel.items.some((i) => i.keys === 'H')).toBe(true);
     expect(classicModel.items.some((i) => i.keys.includes('V'))).toBe(false);
 

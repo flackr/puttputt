@@ -159,11 +159,20 @@ export class TouchSwingInput {
     return this.swingTouchId !== null;
   }
 
+  isDrivingPutter(): boolean {
+    return (
+      this.swingTouchId !== null ||
+      this.pendingStrike !== null ||
+      this.followThroughTimer > 0
+    );
+  }
+
   private updatePadVisual(armed: boolean, powerPct = 0): void {
     const el =
       this.activePadEl ??
       (typeof document !== 'undefined'
-        ? document.getElementById('touch-putt-pad')
+        ? (document.getElementById('touch-putt-pad') ??
+          document.getElementById('desktop-putt-btn'))
         : null);
     if (!el) return;
     el.classList.toggle('armed', armed);
@@ -173,7 +182,8 @@ export class TouchSwingInput {
           ? `SWIPING UP • ${Math.round(powerPct)}% POWER`
           : 'SWIPE UP THROUGH BALL & RELEASE';
     } else {
-      el.textContent = 'SWIPE UP FROM HERE • SPEED & ANGLE CONTROL PUTT';
+      el.textContent =
+        el.dataset.idleLabel ?? '⛳ SWIPE UP TO PUTT • SPEED & ANGLE CONTROL SHOT';
     }
   }
 

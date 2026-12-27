@@ -4708,6 +4708,7 @@ async function boot(): Promise<void> {
       }
       const isArmedNow =
         mouseSwing.isArmed() ||
+        mouseSwing.isAimingDrag() ||
         touchSwing.isArmed() ||
         motionSwing.isArmed() ||
         st.putting.armed;
@@ -4839,7 +4840,10 @@ async function boot(): Promise<void> {
       !replayPlayer.isActive();
 
     mouseSwing.setEnabled(useFlatDrivers && !isMobile);
-    touchSwing.setEnabled(useFlatDrivers && isMobile, isMotion);
+    touchSwing.setEnabled(
+      useFlatDrivers && (isMobile || !st.putting.walkMode),
+      isMotion
+    );
     motionSwing.setEnabled(useFlatDrivers && isMobile && isMotion);
 
     if (
@@ -5572,7 +5576,12 @@ async function boot(): Promise<void> {
     beginTouchPadSwing(touch, padEl) {
       // Never trigger a store re-render on touchstart — replacing innerHTML destroys
       // the touch target and aborts mobile browsers' active touchmove/touchend stream!
+      mouseSwing.cancelActiveInteraction();
       touchSwing.beginPadTouch(touch, padEl);
+    },
+
+    beginMousePutt(e) {
+      mouseSwing.beginSwingFromButton(e);
     },
 
     cycleSpectateTarget(delta) {
@@ -6705,6 +6714,7 @@ async function boot(): Promise<void> {
   const peerSpatialPositions: Record<string, Vec3Tuple> = {};
   let prevTimeMs = performance.now();
   let lastArmedUi = false;
+  let lastRotatingUi = false;
   let lastPeerSyncMs = 0;
   let tutAimBaselineYaw: number | null = null;
 
@@ -7073,13 +7083,15 @@ async function boot(): Promise<void> {
       }
 
       // Always allow rotating & tilting the camera view (even while the ball is in motion!)
-      if (currentState.platform === 'mobile') {
-        aimYawRad += touchSwing.consumeAimYawDelta();
-        cameraRig.adjustPuttPitch(touchSwing.consumeAimPitchDelta());
-      } else {
+      aimYawRad += touchSwing.consumeAimYawDelta();
+      cameraRig.adjustPuttPitch(touchSwing.consumeAimPitchDelta());
+      if (currentState.platform !== 'mobile') {
         aimYawRad += mouseSwing.consumeAimYawDelta();
         cameraRig.adjustPuttPitch(mouseSwing.consumeAimPitchDelta());
       }
+
+      const desktopUsingTouch =
+        currentState.platform !== 'mobile' && touchSwing.isDrivingPutter();
 
       if (!canPuttRightNow) {
         if (currentState.platform === 'mobile') {
@@ -7102,6 +7114,8 @@ async function boot(): Promise<void> {
           } else {
             touchSwing.update(putterState, localBall.position, false, aimYawRad, dt);
           }
+        } else if (desktopUsingTouch) {
+          touchSwing.update(putterState, localBall.position, false, aimYawRad, dt);
         } else {
           mouseSwing.update(
             putterState,
@@ -7135,6 +7149,14 @@ async function boot(): Promise<void> {
             dt
           );
         }
+      } else if (desktopUsingTouch) {
+        touchSwing.update(
+          putterState,
+          localBall.position,
+          localBall.atRest,
+          aimYawRad,
+          dt
+        );
       } else {
         mouseSwing.update(
           putterState,
@@ -7147,11 +7169,21 @@ async function boot(): Promise<void> {
       }
 
       const nowArmed = putterState.active;
-      if (!touchSwing.isArmed() && nowArmed !== lastArmedUi) {
-        lastArmedUi = nowArmed;
-        store.updatePutting({ armed: nowArmed });
+      const nowRotating =
+        currentState.platform === 'desktop' && mouseSwing.isAimingDrag();
+      if (
+        (!touchSwing.isArmed() && nowArmed !== lastArmedUi) ||
+        nowRotating !== lastRotatingUi
+      ) {
+        if (!touchSwing.isArmed()) lastArmedUi = nowArmed;
+        lastRotatingUi = nowRotating;
+        store.updatePutting({ armed: lastArmedUi, rotating: nowRotating });
       }
     } else {
+      if (lastRotatingUi) {
+        lastRotatingUi = false;
+        store.updatePutting({ rotating: false });
+      }
       putterState.active = false;
       putterState.visible = false;
     }
@@ -7306,6 +7338,7 @@ async function boot(): Promise<void> {
         currentState.settings.handedness
       );
       mouseSwing.setEnabled(wantClassicMousePutt || wantWalkMousePutt);
+      touchSwing.setEnabled(wantClassicMousePutt, false);
     }
 
     if (spectatingActive && !replayPlayer.isActive()) {

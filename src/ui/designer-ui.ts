@@ -1148,6 +1148,19 @@ function renderSelectionInspectorCard(
         }
         <details class="des-advanced" data-key="adv-spline-heights">
           <summary>Advanced: Rail &amp; Skirt Heights</summary>
+          ${
+            sp.profile !== 'river'
+              ? `
+            <label class="des-inline-field" style="margin-bottom:6px;">
+              <span>Rail Material</span>
+              <select class="select-input compact" data-sel-str="bumperMaterial">
+                <option value="wood_bumper" ${(sp.bumperMaterial ?? (sp.profile === 'cliff_ledge' || sp.profile === 'tube' ? 'stone' : 'wood_bumper')) === 'wood_bumper' ? 'selected' : ''}>Wood</option>
+                <option value="stone" ${(sp.bumperMaterial ?? (sp.profile === 'cliff_ledge' || sp.profile === 'tube' ? 'stone' : 'wood_bumper')) === 'stone' ? 'selected' : ''}>Stone</option>
+              </select>
+            </label>
+          `
+              : ''
+          }
           <div class="des-num-grid">
             ${numField('Rail H', 'bumperHeight', sp.bumperHeight ?? 0.12, 0.02)}
             ${numField('Skirt H', 'thickness', sp.thickness ?? (sp.profile === 'cliff_ledge' ? 3.6 : 0.35), 0.05)}
@@ -1339,6 +1352,19 @@ function renderSelectionInspectorCard(
                 <option value="rock_wall" ${poly.borderStyle === 'rock_wall' ? 'selected' : ''}>Rock Wall (Wall H = size)</option>
               </select>
             </label>
+            ${
+              (poly.borderStyle ?? 'bumper') !== 'rock_wall'
+                ? `
+            <label class="des-inline-field">
+              <span>Rail Material</span>
+              <select class="select-input compact" data-sel-str="bumperMaterial">
+                <option value="wood_bumper" ${(poly.bumperMaterial ?? 'wood_bumper') === 'wood_bumper' ? 'selected' : ''}>Wood</option>
+                <option value="stone" ${poly.bumperMaterial === 'stone' ? 'selected' : ''}>Stone</option>
+              </select>
+            </label>
+            `
+                : ''
+            }
             ${
               poly.surface === 'ice'
                 ? `<div class="des-num-grid">${numField('Pond Depth', 'recessionDepth', poly.recessionDepth ?? 0, 0.05)}</div>`
@@ -1803,6 +1829,30 @@ export function renderDesignerStudioHtml(
     )
     .join('');
 
+  const savedOpts = state.designer.savedCourses
+    .map(
+      (c) =>
+        `<option value="course:${esc(c.id)}">${esc(c.name)} (${c.holeCount}h)</option>`
+    )
+    .join('');
+  const builtinOpts = state.courses
+    .filter((c) => c.source === 'builtin')
+    .map(
+      (c) =>
+        `<option value="course:${esc(c.id)}">${esc(c.name)} (${c.holeCount}h)</option>`
+    )
+    .join('');
+  const loadCoursePicker = `
+    <select id="des-load-course" class="select-input compact des-load-select" aria-label="Load Course" title="Load a course into the Designer">
+      <option value="" selected>📂 Load…</option>
+      <option value="__new__">＋ New Blank Course</option>
+      <option value="__import__">⬆ Import JSON…</option>
+      ${savedOpts ? `<optgroup label="Saved Custom Courses">${savedOpts}</optgroup>` : ''}
+      ${builtinOpts ? `<optgroup label="Built-in Courses">${builtinOpts}</optgroup>` : ''}
+    </select>
+    <input id="des-toolbar-import-file" type="file" accept=".json,.puttputt.json" style="display:none" />
+  `;
+
   const topBar = `
     <header class="top-bar des-top-bar" data-key="des-top-bar">
       <div class="brand-cluster">
@@ -1821,9 +1871,13 @@ export function renderDesignerStudioHtml(
       </div>
 
       <div class="top-actions">
+        ${loadCoursePicker}
         <button class="chip-btn" data-action="des-undo" ${snap.canUndo ? '' : 'disabled'} title="Undo (Ctrl+Z)">↶</button>
         <button class="chip-btn" data-action="des-redo" ${snap.canRedo ? '' : 'disabled'} title="Redo (Ctrl+Y)">↷</button>
         <button class="chip-btn" data-action="des-refresh" title="Refresh hole geometry (full uncached rebuild)">🔄</button>
+        <button class="chip-btn ${state.designer.flyMode ? 'chip-live' : ''}" data-action="des-fly-mode" title="Toggle Free Fly Camera (F) — WASD in any direction">
+          ${state.designer.flyMode ? '🛸 Flying (F)' : '🛸 Fly (F)'}
+        </button>
         <button class="chip-btn ${snap.playtesting ? 'chip-live' : 'chip-accent'}" data-action="des-playtest">
           ${snap.playtesting ? '✎ Edit' : '▶ Playtest'}
         </button>
@@ -1987,6 +2041,13 @@ export function renderDesignerStudioHtml(
       <div class="divider"></div>
       ${qualityBadge}
     </aside>
+    ${
+      state.designer.flyMode
+        ? '<div class="des-hover-pill des-fly-pill" data-key="des-hover-pill">🛸 Fly Mode — WASD fly in look direction • Space/C up/down • Shift fast • F or Esc to edit</div>'
+        : state.designer.hoveredLabel
+          ? `<div class="des-hover-pill" data-key="des-hover-pill">${esc(state.designer.hoveredLabel)}</div>`
+          : ''
+    }
   `;
 }
 
@@ -2038,6 +2099,9 @@ export function attachDesignerEvents(
           return;
         case 'des-playtest':
           handlers.designerTogglePlaytest?.();
+          return;
+        case 'des-fly-mode':
+          handlers.designerToggleFlyMode?.();
           return;
         case 'des-drop-ball': {
           const st = store.getState();
@@ -2327,11 +2391,32 @@ export function attachDesignerEvents(
     if (!el) return;
     const handlers = store.getHandlers();
 
-    if (el.id === 'des-import-file') {
+    if (el.id === 'des-import-file' || el.id === 'des-toolbar-import-file') {
       const input = el as HTMLInputElement;
       const file = input.files?.[0];
       if (file) {
         void file.text().then((txt) => handlers.designerImportJson?.(txt));
+        input.value = '';
+      }
+      return;
+    }
+
+    if (el.id === 'des-load-course') {
+      const selEl = el as HTMLSelectElement;
+      const val = selEl.value;
+      selEl.value = '';
+      selEl.blur();
+      if (!val) return;
+      if (val === '__new__') {
+        handlers.designerNewCourse?.();
+      } else if (val === '__import__') {
+        const fileInput = root.querySelector<HTMLInputElement>(
+          '#des-toolbar-import-file'
+        );
+        fileInput?.click();
+      } else if (val.startsWith('course:')) {
+        const cid = val.slice('course:'.length);
+        handlers.designerOpenSaved?.(cid);
       }
       return;
     }

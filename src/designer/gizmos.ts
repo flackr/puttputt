@@ -1,5 +1,6 @@
 import * as THREE from 'three';
 import type { Vec3Tuple } from '../core/types.ts';
+import { samplePolygonPerimeter } from '../course/freeform-geometry.ts';
 import { buildModularPiece } from '../course/modular-pieces.ts';
 import { resolveSlidingGateSpec, type HoleDefinition } from '../course/schema.ts';
 import {
@@ -219,6 +220,20 @@ export class DesignerGizmos {
   private readonly motionRootIds = new Set<string>();
   private readonly scratchPoseMat = new THREE.Matrix4();
   private readonly scratchMatElems = new Float64Array(16);
+
+  // Reusable hover highlight wireframe (pooled LineSegments, zero per-frame allocations!)
+  private readonly hoverHighlightGroup = new THREE.Group();
+  private readonly hoverLineGeo = new THREE.BufferGeometry();
+  private readonly hoverMaxSegs = 256;
+  private readonly hoverPositions = new Float32Array(256 * 6);
+  private readonly hoverLineMesh: THREE.LineSegments;
+  private readonly matHoverLine = new THREE.LineBasicMaterial({
+    color: 0x38bdf8,
+    transparent: true,
+    opacity: 0.96,
+    depthTest: false,
+  });
+  private lastHoverKey = '';
 
   // Reusable billboarded circular "+" / "-" modifier hover preview gizmo (zero per-frame allocations!)
   private readonly ctrlPreviewGroup = new THREE.Group();
@@ -481,6 +496,22 @@ export class DesignerGizmos {
     );
     this.issueHighlightGroup.visible = false;
     this.group.add(this.issueHighlightGroup);
+
+    // Build reusable pre-selection hover highlight wireframe
+    this.hoverLineGeo.setAttribute(
+      'position',
+      new THREE.BufferAttribute(this.hoverPositions, 3)
+    );
+    this.hoverLineGeo.setDrawRange(0, 0);
+    this.hoverLineMesh = new THREE.LineSegments(
+      this.hoverLineGeo,
+      this.matHoverLine
+    );
+    this.hoverLineMesh.renderOrder = 32;
+    this.hoverLineMesh.frustumCulled = false;
+    this.hoverHighlightGroup.add(this.hoverLineMesh);
+    this.hoverHighlightGroup.visible = false;
+    this.group.add(this.hoverHighlightGroup);
   }
 
   private clearDynamic(): void {
@@ -1145,30 +1176,57 @@ export class DesignerGizmos {
       }
     }
 
-    // 2. Tee & Cup handles
-    this.addHandle(
-      hole.tee.position,
-      { kind: 'tee', id: 'tee' },
-      selection,
-      this.matTee,
-      false,
-      0.26,
-      this.parentFor('tee', false)
+    const multiIds = new Set<string>(
+      (multiSelection ?? [])
+        .map((s) => getGroupableIdFromSelection(s))
+        .filter((id): id is string => Boolean(id))
     );
-    for (const cup of hole.cups) {
+    const selectedGroupMembers = new Set<string>();
+    const expandGroupSelection = (sel: DesignerSelection | null): void => {
+      if (!sel) return;
+      if (
+        (sel.kind === 'group' || sel.kind === 'motion_node') &&
+        hole.groups?.some((g) => g.id === sel.id)
+      ) {
+        const desc = collectGroupDescendantIds(hole, sel.id);
+        for (const eid of desc.entityIds) selectedGroupMembers.add(eid);
+        for (const gid of desc.childGroupIds) selectedGroupMembers.add(gid);
+      }
+    };
+    expandGroupSelection(selection);
+    for (const ms of multiSelection ?? []) expandGroupSelection(ms);
+    const isEntitySelected = (id: string): boolean =>
+      selection?.id === id || multiIds.has(id) || selectedGroupMembers.has(id);
+
+    // 2. Tee & Cup handles (only shown when selected or in move_tee / move_cup tool)
+    if (selection?.kind === 'tee' || tool === 'move_tee') {
       this.addHandle(
-        cup.position,
-        { kind: 'cup', id: cup.id },
+        hole.tee.position,
+        { kind: 'tee', id: 'tee' },
         selection,
-        this.matCup,
+        this.matTee,
         false,
         0.26,
-        this.parentFor(cup.id, false)
+        this.parentFor('tee', false)
       );
     }
+    for (const cup of hole.cups) {
+      if (isEntitySelected(cup.id) || tool === 'move_cup') {
+        this.addHandle(
+          cup.position,
+          { kind: 'cup', id: cup.id },
+          selection,
+          this.matCup,
+          false,
+          0.26,
+          this.parentFor(cup.id, false)
+        );
+      }
+    }
 
-    // 3. Modular pieces (center handle — at motion centroid when root, animated when child)
+    // 3. Modular pieces (center handle only shown when selected)
     for (const piece of hole.pieces) {
+      if (!isEntitySelected(piece.id)) continue;
       this.addHandle(
         getEntityHandlePosition(piece.position, piece.motion),
         { kind: 'piece', id: piece.id },
@@ -1180,8 +1238,12 @@ export class DesignerGizmos {
       );
     }
 
-    // 4. Splines (whole-path handle at center of gravity of all drawn nodes; polyline & points animate with motion root!)
+    // 4. Splines (whole-path handle & control points only shown when selected or placing splines)
     for (const sp of hole.splines) {
+      const showSpline =
+        isEntitySelected(sp.id) ||
+        (tool === 'place_spline' && selection?.id === sp.id);
+      if (!showSpline) continue;
       const spParent = this.parentFor(sp.id, false);
       if (sp.points.length >= 2 || hasActiveMotionPath(sp.motion)) {
         this.addHandle(
@@ -1217,8 +1279,12 @@ export class DesignerGizmos {
       }
     }
 
-    // 5. Polygons (whole-shape handle at center of gravity of all drawn vertices; outline/verts/curves animate!)
+    // 5. Polygons (centroid handle, outline, vertices & curves only shown when selected or actively drawing!)
     for (const poly of hole.polygons) {
+      const showPoly =
+        isEntitySelected(poly.id) ||
+        polygonInsertAnchor?.polyId === poly.id;
+      if (!showPoly) continue;
       const polyParent = this.parentFor(poly.id, false);
       if (poly.vertices.length >= 2 || hasActiveMotionPath(poly.motion)) {
         this.addHandle(
@@ -1232,12 +1298,7 @@ export class DesignerGizmos {
         );
       }
 
-      const showVerts =
-        selection?.id === poly.id ||
-        poly.surface === 'fairway' ||
-        poly.surface === 'sand' ||
-        poly.surface === 'ice' ||
-        poly.surface === 'boost';
+      const showVerts = true;
 
       if (showVerts) {
         const tiltXSlope = Math.tan(
@@ -1428,9 +1489,12 @@ export class DesignerGizmos {
       }
     }
 
-    // 6. Standalone Line & Spline Bumper Walls
+    // 6. Standalone Line & Spline Bumper Walls (only shown when selected or actively placing bumpers)
     if (hole.bumpers) {
       for (const bm of hole.bumpers) {
+        if (!isEntitySelected(bm.id) && !(tool === 'place_bumper' && selection?.id === bm.id)) {
+          continue;
+        }
         const bmParent = this.parentFor(bm.id, false);
         if (bm.points.length >= 2 || hasActiveMotionPath(bm.motion)) {
           this.addHandle(
@@ -1470,9 +1534,11 @@ export class DesignerGizmos {
       }
     }
 
-    // 6b. Two-point perimeter wall openings (Remove Wall spans with draggable A/B handles!)
+    // 6b. Two-point perimeter wall openings (shown when selected or in wall tool)
     if (hole.wallOpenings) {
       for (const op of hole.wallOpenings) {
+        const showOp = isEntitySelected(op.id) || tool === 'place_bumper';
+        if (!showOp) continue;
         const opParent = this.parentFor(op.ownerId, false);
         const geo = new THREE.BufferGeometry().setFromPoints([
           new THREE.Vector3(op.pointA[0], op.pointA[1] + 0.16, op.pointA[2]),
@@ -1483,24 +1549,26 @@ export class DesignerGizmos {
         line.renderOrder = 22;
         opParent.add(line);
 
-        this.addHandle(
-          op.pointA,
-          { kind: 'wall_opening_a', id: op.id },
-          selection,
-          this.matCup,
-          true,
-          0.18,
-          opParent
-        );
-        this.addHandle(
-          op.pointB,
-          { kind: 'wall_opening_b', id: op.id },
-          selection,
-          this.matCup,
-          true,
-          0.18,
-          opParent
-        );
+        if (isEntitySelected(op.id)) {
+          this.addHandle(
+            op.pointA,
+            { kind: 'wall_opening_a', id: op.id },
+            selection,
+            this.matCup,
+            true,
+            0.18,
+            opParent
+          );
+          this.addHandle(
+            op.pointB,
+            { kind: 'wall_opening_b', id: op.id },
+            selection,
+            this.matCup,
+            true,
+            0.18,
+            opParent
+          );
+        }
       }
     }
 
@@ -1519,8 +1587,9 @@ export class DesignerGizmos {
       this.dynamicGroup.add(ring);
     }
 
-    // 7. Obstacles (with two-point span handles on sliding gates!)
+    // 7. Obstacles (center & sliding gate handles only shown when selected)
     for (const obs of hole.obstacles) {
+      if (!isEntitySelected(obs.id)) continue;
       const obsAnimParent = this.parentFor(obs.id, false);
       if (obs.kind === 'sliding_gate') {
         let pA = obs.pointA;
@@ -1573,8 +1642,9 @@ export class DesignerGizmos {
       );
     }
 
-    // 7. Props
+    // 7. Props (only shown when selected)
     for (const prop of hole.props) {
+      if (!isEntitySelected(prop.id)) continue;
       this.addHandle(
         getEntityHandlePosition(prop.position, prop.motion),
         { kind: 'prop', id: prop.id },
@@ -1586,8 +1656,9 @@ export class DesignerGizmos {
       );
     }
 
-    // 7b. Composable 3D Solids
+    // 7b. Composable 3D Solids (only shown when selected)
     for (const solid of hole.solids ?? []) {
+      if (!isEntitySelected(solid.id)) continue;
       this.addHandle(
         getEntityHandlePosition(solid.position, solid.motion),
         { kind: 'solid', id: solid.id },
@@ -1599,17 +1670,13 @@ export class DesignerGizmos {
       );
     }
 
-    // 7c. Hierarchical Groups (central pivot handle at motion centroid; wireframe box animates!)
-    const multiIds = new Set<string>(
-      (multiSelection ?? [])
-        .map((s) => getGroupableIdFromSelection(s))
-        .filter((id): id is string => Boolean(id))
-    );
+    // 7c. Hierarchical Groups (central pivot handle & wireframe box only shown when selected)
     for (const grp of hole.groups ?? []) {
       const isGrpSelected =
         ((selection?.kind === 'group' || selection?.kind === 'motion_node') &&
           selection.id === grp.id) ||
         multiIds.has(grp.id);
+      if (!isGrpSelected) continue;
       this.addHandle(
         getEntityHandlePosition(grp.position, grp.motion),
         { kind: 'group', id: grp.id },
@@ -2003,7 +2070,7 @@ export class DesignerGizmos {
     activeSelection: DesignerSelection | null,
     aspect = 1.6
   ): CtrlInsertCandidate | null {
-    if (!this.group.visible) return null;
+    if (!this.group.visible || !activeSelection) return null;
     this.scratchNdc.set(ndcX, ndcY);
     this.raycaster.setFromCamera(this.scratchNdc, camera);
 
@@ -2012,11 +2079,16 @@ export class DesignerGizmos {
     let bestScore = Infinity;
     let best: CtrlInsertCandidate | null = null;
 
-    // 1. Open spline start/end extension & spline line insertion
+    // 1. Open spline start/end extension & spline line insertion (strictly scoped to selected spline!)
+    if (
+      activeSelection.kind === 'spline' ||
+      activeSelection.kind === 'spline_point'
+    ) {
     for (const sp of hole.splines) {
+      if (sp.id !== activeSelection.id) continue;
       const n = sp.points.length;
       if (n < 2) continue;
-      const selBonus = activeSelection?.id === sp.id ? 0.008 : 0;
+      const selBonus = 0.008;
 
       if (!sp.closed) {
         const ends: Array<{ end: 'start' | 'end'; idx: number; nbr: number }> = [
@@ -2126,12 +2198,19 @@ export class DesignerGizmos {
         }
       }
     }
+    }
 
-    // 2. Polygon perimeter edge insertion (straight AND curved quadratic Bezier edges!)
+    // 2. Polygon perimeter edge insertion (strictly scoped to selected polygon!)
+    if (
+      activeSelection.kind === 'polygon' ||
+      activeSelection.kind === 'polygon_vertex' ||
+      activeSelection.kind === 'polygon_curve'
+    ) {
     for (const poly of hole.polygons) {
+      if (poly.id !== activeSelection.id) continue;
       const n = poly.vertices.length;
       if (n < 3) continue;
-      const selBonus = activeSelection?.id === poly.id ? 0.008 : 0;
+      const selBonus = 0.008;
       const tiltXSlope = Math.tan(
         (Math.max(-65, Math.min(65, poly.tiltXDeg ?? 0)) * Math.PI) / 180
       );
@@ -2213,12 +2292,14 @@ export class DesignerGizmos {
         }
       }
     }
+    }
 
     return best;
   }
 
   /**
-   * Finds the closest removable point under the cursor when holding Alt/Option in Select mode:
+   * Finds the closest removable point under the cursor when holding Alt/Option in Select mode,
+   * strictly scoped to the currently selected spline, polygon, or bumper:
    *  - Spline control points (only when `points.length > 2`)
    *  - Polygon vertices (only when `vertices.length > 3`)
    *  - Standalone bumper points (only when `points.length > 2`)
@@ -2231,15 +2312,20 @@ export class DesignerGizmos {
     activeSelection: DesignerSelection | null,
     aspect = 1.6
   ): AltRemoveCandidate | null {
-    if (!this.group.visible) return null;
+    if (!this.group.visible || !activeSelection) return null;
 
     const POINT_THRESH = 0.085;
     let bestScore = Infinity;
     let best: AltRemoveCandidate | null = null;
 
+    if (
+      activeSelection.kind === 'spline' ||
+      activeSelection.kind === 'spline_point'
+    ) {
     for (const sp of hole.splines) {
+      if (sp.id !== activeSelection.id) continue;
       if (sp.points.length <= 2) continue;
-      const selBonus = activeSelection?.id === sp.id ? 0.008 : 0;
+      const selBonus = 0.008;
       for (let i = 0; i < sp.points.length; i++) {
         const pt = sp.points[i].position;
         const visualPos: Vec3Tuple = [pt[0], pt[1] + 0.22, pt[2]];
@@ -2263,10 +2349,17 @@ export class DesignerGizmos {
         }
       }
     }
+    }
 
+    if (
+      activeSelection.kind === 'polygon' ||
+      activeSelection.kind === 'polygon_vertex' ||
+      activeSelection.kind === 'polygon_curve'
+    ) {
     for (const poly of hole.polygons) {
+      if (poly.id !== activeSelection.id) continue;
       if (poly.vertices.length <= 3) continue;
-      const selBonus = activeSelection?.id === poly.id ? 0.008 : 0;
+      const selBonus = 0.008;
       const tiltXSlope = Math.tan(
         (Math.max(-65, Math.min(65, poly.tiltXDeg ?? 0)) * Math.PI) / 180
       );
@@ -2303,11 +2396,17 @@ export class DesignerGizmos {
         }
       }
     }
+    }
 
-    if (hole.bumpers) {
+    if (
+      hole.bumpers &&
+      (activeSelection.kind === 'bumper' ||
+        activeSelection.kind === 'bumper_point')
+    ) {
       for (const bm of hole.bumpers) {
+        if (bm.id !== activeSelection.id) continue;
         if (bm.points.length <= 2) continue;
-        const selBonus = activeSelection?.id === bm.id ? 0.008 : 0;
+        const selBonus = 0.008;
         for (let i = 0; i < bm.points.length; i++) {
           const pt = bm.points[i];
           const visualPos: Vec3Tuple = [pt[0], pt[1] + 0.2, pt[2]];
@@ -2532,8 +2631,228 @@ export class DesignerGizmos {
     this.issueHighlightGroup.visible = true;
   }
 
+  /**
+   * Renders a lightweight pre-selection 3D outline around the object currently under
+   * the cursor (zero per-frame heap allocations via pooled LineSegments buffer).
+   */
+  setHoverHighlight(
+    hole: HoleDefinition | null,
+    selection: DesignerSelection | null
+  ): void {
+    const key =
+      hole && selection && this.group.visible
+        ? `${selection.kind}:${selection.id}`
+        : '';
+    if (!key) {
+      this.lastHoverKey = '';
+      this.hoverHighlightGroup.visible = false;
+      return;
+    }
+    if (key === this.lastHoverKey && this.hoverHighlightGroup.visible) {
+      return;
+    }
+    this.lastHoverKey = key;
+
+    let segIdx = 0;
+    const pos = this.hoverPositions;
+    const maxSegs = this.hoverMaxSegs;
+    const pushSeg = (
+      ax: number,
+      ay: number,
+      az: number,
+      bx: number,
+      by: number,
+      bz: number
+    ): void => {
+      if (segIdx >= maxSegs) return;
+      const o = segIdx * 6;
+      pos[o] = ax;
+      pos[o + 1] = ay;
+      pos[o + 2] = az;
+      pos[o + 3] = bx;
+      pos[o + 4] = by;
+      pos[o + 5] = bz;
+      segIdx++;
+    };
+    const pushBox = (
+      x0: number,
+      y0: number,
+      z0: number,
+      x1: number,
+      y1: number,
+      z1: number
+    ): void => {
+      pushSeg(x0, y0, z0, x1, y0, z0);
+      pushSeg(x1, y0, z0, x1, y0, z1);
+      pushSeg(x1, y0, z1, x0, y0, z1);
+      pushSeg(x0, y0, z1, x0, y0, z0);
+      pushSeg(x0, y1, z0, x1, y1, z0);
+      pushSeg(x1, y1, z0, x1, y1, z1);
+      pushSeg(x1, y1, z1, x0, y1, z1);
+      pushSeg(x0, y1, z1, x0, y1, z0);
+      pushSeg(x0, y0, z0, x0, y1, z0);
+      pushSeg(x1, y0, z0, x1, y1, z0);
+      pushSeg(x1, y0, z1, x1, y1, z1);
+      pushSeg(x0, y0, z1, x0, y1, z1);
+    };
+
+    if (selection!.kind === 'polygon' || selection!.kind === 'polygon_vertex' || selection!.kind === 'polygon_curve') {
+      const poly = hole!.polygons.find((p) => p.id === selection!.id);
+      if (poly && poly.vertices.length >= 2) {
+        const tiltXSlope = Math.tan(
+          (Math.max(-65, Math.min(65, poly.tiltXDeg ?? 0)) * Math.PI) / 180
+        );
+        const tiltZSlope = Math.tan(
+          (Math.max(-65, Math.min(65, poly.tiltZDeg ?? 0)) * Math.PI) / 180
+        );
+        const verts =
+          poly.vertices.length >= 3
+            ? samplePolygonPerimeter(poly, 8)
+            : poly.vertices.map((v) => ({ x: v.x, z: v.z, y: v.y ?? 0 }));
+        const m = verts.length;
+        const step = Math.max(1, Math.ceil(m / (maxSegs - 4)));
+        const pts: Array<[number, number, number]> = [];
+        for (let i = 0; i < m; i += step) {
+          const v = verts[i];
+          const wy =
+            poly.position[1] +
+            v.y +
+            v.x * tiltXSlope +
+            v.z * tiltZSlope +
+            0.1;
+          pts.push([poly.position[0] + v.x, wy, poly.position[2] + v.z]);
+        }
+        const count = m >= 3 ? pts.length : pts.length - 1;
+        for (let i = 0; i < count; i++) {
+          const a = pts[i];
+          const b = pts[(i + 1) % pts.length];
+          pushSeg(a[0], a[1], a[2], b[0], b[1], b[2]);
+        }
+      }
+    } else if (selection!.kind === 'spline' || selection!.kind === 'spline_point') {
+      const sp = hole!.splines.find((s) => s.id === selection!.id);
+      if (sp && sp.points.length >= 2) {
+        const n = sp.points.length;
+        const count = sp.closed ? n : n - 1;
+        for (let i = 0; i < count; i++) {
+          const a = sp.points[i].position;
+          const b = sp.points[(i + 1) % n].position;
+          const dx = b[0] - a[0];
+          const dz = b[2] - a[2];
+          const len = Math.hypot(dx, dz) || 1;
+          const rx = -dz / len;
+          const rz = dx / len;
+          const hwA = sp.points[i].width * 0.5;
+          const hwB = sp.points[(i + 1) % n].width * 0.5;
+          pushSeg(
+            a[0] - rx * hwA,
+            a[1] + 0.14,
+            a[2] - rz * hwA,
+            b[0] - rx * hwB,
+            b[1] + 0.14,
+            b[2] - rz * hwB
+          );
+          pushSeg(
+            a[0] + rx * hwA,
+            a[1] + 0.14,
+            a[2] + rz * hwA,
+            b[0] + rx * hwB,
+            b[1] + 0.14,
+            b[2] + rz * hwB
+          );
+        }
+      }
+    } else if (selection!.kind === 'piece') {
+      const p = hole!.pieces.find((x) => x.id === selection!.id);
+      if (p) {
+        const built = buildModularPiece(
+          {
+            ...p,
+            bumperLeft: true,
+            bumperRight: true,
+            bumperFront: true,
+            bumperBack: true,
+            bumperInner: true,
+            bumperOuter: true,
+          },
+          { deferCurbs: true }
+        );
+        for (const seg of built.curbSegments) {
+          if (seg.virtualOpen) continue;
+          pushSeg(
+            seg.p0[0],
+            seg.p0[1] + 0.15,
+            seg.p0[2],
+            seg.p1[0],
+            seg.p1[1] + 0.15,
+            seg.p1[2]
+          );
+        }
+      }
+    } else if (selection!.kind === 'bumper' || selection!.kind === 'bumper_point') {
+      const bm = hole!.bumpers?.find((x) => x.id === selection!.id);
+      if (bm && bm.points.length >= 2) {
+        const count = bm.closed ? bm.points.length : bm.points.length - 1;
+        for (let i = 0; i < count; i++) {
+          const a = bm.points[i];
+          const b = bm.points[(i + 1) % bm.points.length];
+          pushSeg(a[0], a[1] + 0.2, a[2], b[0], b[1] + 0.2, b[2]);
+        }
+      }
+    } else if (
+      selection!.kind === 'wall_opening' ||
+      selection!.kind === 'wall_opening_a' ||
+      selection!.kind === 'wall_opening_b'
+    ) {
+      const op = hole!.wallOpenings?.find((x) => x.id === selection!.id);
+      if (op) {
+        pushSeg(
+          op.pointA[0],
+          op.pointA[1] + 0.22,
+          op.pointA[2],
+          op.pointB[0],
+          op.pointB[1] + 0.22,
+          op.pointB[2]
+        );
+      }
+    } else if (selection!.kind === 'tee') {
+      const t = hole!.tee.position;
+      pushBox(t[0] - 0.5, t[1], t[2] - 0.3, t[0] + 0.5, t[1] + 0.35, t[2] + 0.3);
+    } else if (selection!.kind === 'cup') {
+      const cup = hole!.cups.find((c) => c.id === selection!.id);
+      if (cup) {
+        const c = cup.position;
+        pushBox(c[0] - 0.35, c[1], c[2] - 0.35, c[0] + 0.35, c[1] + 1.2, c[2] + 0.35);
+      }
+    } else if (selection!.kind === 'group') {
+      const b = getGroupBounds(hole!, selection!.id);
+      if (b) {
+        pushBox(b.min[0], b.min[1], b.min[2], b.max[0], b.max[1], b.max[2]);
+      }
+    } else {
+      const b = getEntityWorldBounds(hole!, selection!.id);
+      if (b) {
+        pushBox(b.min[0], b.min[1], b.min[2], b.max[0], b.max[1], b.max[2]);
+      }
+    }
+
+    if (segIdx === 0) {
+      this.hoverHighlightGroup.visible = false;
+      return;
+    }
+
+    const posAttr = this.hoverLineGeo.getAttribute(
+      'position'
+    ) as THREE.BufferAttribute;
+    posAttr.needsUpdate = true;
+    this.hoverLineGeo.setDrawRange(0, segIdx * 2);
+    this.hoverHighlightGroup.visible = true;
+  }
+
   dispose(): void {
     this.clearDynamic();
+    this.hoverLineGeo.dispose();
+    this.matHoverLine.dispose();
     this.issueTriFillGeo.dispose();
     this.issueTriWireGeo.dispose();
     this.issueRingGeo.dispose();

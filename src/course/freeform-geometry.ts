@@ -4380,6 +4380,15 @@ export function buildPolygonSurface(
         );
       }
       if (edgeWallHeights[i] > 0.001) {
+        const edgeBorderStyle = perimeterForEdges[i].borderStyleToNext;
+        const edgeMat: SurfaceMaterialId =
+          edgeBorderStyle === 'rock_wall'
+            ? 'stone'
+            : edgeBorderStyle === 'bumper' &&
+                bumperMat === 'stone' &&
+                poly.borderStyle === 'rock_wall'
+              ? 'wood_bumper'
+              : bumperMat;
         pushCurbSegment(
           curbSegments,
           worldVerts[i],
@@ -4388,8 +4397,8 @@ export function buildPolygonSurface(
           edgeOuts[i][1],
           bumperW,
           edgeWallHeights[i],
-          bumperMat,
-          perimeterForEdges[i].borderStyleToNext
+          edgeMat,
+          edgeBorderStyle
         );
       }
     }
@@ -4433,6 +4442,15 @@ export function buildPolygonSurface(
         }
       }
       if (edgeWallHeights[i] > 0.001) {
+        const edgeBorderStyle = perimeterForEdges[i].borderStyleToNext;
+        const edgeMat: SurfaceMaterialId =
+          edgeBorderStyle === 'rock_wall'
+            ? 'stone'
+            : edgeBorderStyle === 'bumper' &&
+                bumperMat === 'stone' &&
+                poly.borderStyle === 'rock_wall'
+              ? 'wood_bumper'
+              : bumperMat;
         pushCurbSegment(
           curbSegments,
           worldVerts[i],
@@ -4441,8 +4459,8 @@ export function buildPolygonSurface(
           edgeOuts[i][1],
           bumperW,
           edgeWallHeights[i],
-          bumperMat,
-          perimeterForEdges[i].borderStyleToNext
+          edgeMat,
+          edgeBorderStyle
         );
       }
     }

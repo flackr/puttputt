@@ -41,6 +41,7 @@ import {
   getSplineHandlePosition,
 } from '../../src/designer/motion-tools.ts';
 import {
+  describeHoleSelection,
   findNearestShapeVertexSnapTarget,
   pickHoleObjectAt,
 } from '../../src/designer/shape-tools.ts';
@@ -1993,9 +1994,24 @@ describe('Hybrid 3D Course Designer engine, snapping, craft checks & storage', (
       return [v.x, v.y];
     };
 
-    // 1. Hovering near the middle of the spline line picks `spline_insert`
+    // 1. Hovering near the middle of the spline line picks `spline_insert` ONLY when that spline is selected!
     const [midX, midY] = projectNdc([0, 0.42, 2]);
-    const midCand = gizmos.pickCtrlInsertCandidate(midX, midY, cam, hole, null, 1.6);
+    // Unselected or different object selected -> Ctrl-insert returns null!
+    expect(gizmos.pickCtrlInsertCandidate(midX, midY, cam, hole, null, 1.6)).toBeNull();
+    expect(
+      gizmos.pickCtrlInsertCandidate(
+        midX,
+        midY,
+        cam,
+        hole,
+        { kind: 'polygon', id: 'pg-ctrl' },
+        1.6
+      )
+    ).toBeNull();
+
+    const spSel = { kind: 'spline' as const, id: 'sp-ctrl' };
+    const pgSel = { kind: 'polygon' as const, id: 'pg-ctrl' };
+    const midCand = gizmos.pickCtrlInsertCandidate(midX, midY, cam, hole, spSel, 1.6);
     expect(midCand).toMatchObject({
       kind: 'spline_insert',
       splineId: 'sp-ctrl',
@@ -2034,7 +2050,7 @@ describe('Hybrid 3D Course Designer engine, snapping, craft checks & storage', (
       endY,
       cam,
       engine.getActiveHole(),
-      null,
+      spSel,
       1.6
     );
     expect(endCand).toMatchObject({
@@ -2059,7 +2075,7 @@ describe('Hybrid 3D Course Designer engine, snapping, craft checks & storage', (
       startY,
       cam,
       engine.getActiveHole(),
-      null,
+      spSel,
       1.6
     );
     expect(startCand).toMatchObject({
@@ -2076,15 +2092,17 @@ describe('Hybrid 3D Course Designer engine, snapping, craft checks & storage', (
     });
     expect(engine.getActiveHole().splines.find((s) => s.id === 'sp-ctrl')!.points).toHaveLength(4);
 
-    // 5. Hovering on a polygon's curved quadratic Bezier edge picks `polygon_insert` and splits via de Casteljau!
-    // Midpoint of quadratic Bezier from (2,1) -> ctrl(2.6,0) -> (2,-1) is local (2.3, 0) -> world (2.3, 0.1, -2)
+    // 5. Hovering on a polygon's curved quadratic Bezier edge picks `polygon_insert` ONLY when that polygon is selected!
     const [polyX, polyY] = projectNdc([2.3, 0.26, -2]);
+    expect(
+      gizmos.pickCtrlInsertCandidate(polyX, polyY, cam, engine.getActiveHole(), spSel, 1.6)
+    ).toBeNull();
     const polyCand = gizmos.pickCtrlInsertCandidate(
       polyX,
       polyY,
       cam,
       engine.getActiveHole(),
-      null,
+      pgSel,
       1.6
     );
     expect(polyCand).toMatchObject({
@@ -2104,17 +2122,20 @@ describe('Hybrid 3D Course Designer engine, snapping, craft checks & storage', (
     expect(updatedPoly.vertices[2].curveControl).toBeDefined();
     expect(updatedPoly.vertices[2].x).toBeCloseTo(2.3, 1);
 
-    // 6. Alt/Option + Hover/Click on a spline point (> 2 pts) shows "-" preview & removes it!
+    // 6. Alt/Option + Hover/Click on a spline point (> 2 pts) ONLY targets the selected spline!
     const spNow = engine.getActiveHole().splines.find((s) => s.id === 'sp-ctrl')!;
     expect(spNow.points).toHaveLength(4);
     const pt2 = spNow.points[2].position;
     const [remSpX, remSpY] = projectNdc([pt2[0], pt2[1] + 0.22, pt2[2]]);
+    expect(
+      gizmos.pickAltRemoveCandidate(remSpX, remSpY, cam, engine.getActiveHole(), pgSel, 1.6)
+    ).toBeNull();
     const remSpCand = gizmos.pickAltRemoveCandidate(
       remSpX,
       remSpY,
       cam,
       engine.getActiveHole(),
-      null,
+      spSel,
       1.6
     );
     expect(remSpCand).toMatchObject({
@@ -2134,7 +2155,7 @@ describe('Hybrid 3D Course Designer engine, snapping, craft checks & storage', (
       remSp2Y,
       cam,
       engine.getActiveHole(),
-      null,
+      spSel,
       1.6
     );
     expect(engine.applyAltRemoveCandidate(remSpCand2!)).toBe(true);
@@ -2147,19 +2168,22 @@ describe('Hybrid 3D Course Designer engine, snapping, craft checks & storage', (
         minSpY,
         cam,
         engine.getActiveHole(),
-        null,
+        spSel,
         1.6
       )
     ).toBeNull();
 
-    // 7. Alt/Option + Hover/Click on a polygon vertex (> 3 verts) removes it & is undoable!
+    // 7. Alt/Option + Hover/Click on a polygon vertex (> 3 verts) ONLY targets the selected polygon!
     const [remPgX, remPgY] = projectNdc([2.3, 0.28, -2]);
+    expect(
+      gizmos.pickAltRemoveCandidate(remPgX, remPgY, cam, engine.getActiveHole(), spSel, 1.6)
+    ).toBeNull();
     const remPgCand = gizmos.pickAltRemoveCandidate(
       remPgX,
       remPgY,
       cam,
       engine.getActiveHole(),
-      null,
+      pgSel,
       1.6
     );
     expect(remPgCand).toMatchObject({
@@ -2741,5 +2765,135 @@ describe('Hybrid 3D Course Designer engine, snapping, craft checks & storage', (
       return acc + area2 * 0.5;
     }, 0);
     expect(lArea).toBeCloseTo(20, 5);
+  });
+
+  it('rotates all selection types via rotateSelectedBy (Q/E) and disables grid+socket snapping with Alt (suppressSnap)', () => {
+    const engine = new CourseDesignerEngine(undefined, createMemoryStorage());
+    engine.setSnapOptions(0.5, true);
+
+    const hole = engine.getActiveHole();
+    const pieceId = hole.pieces[0].id;
+    // Rotate modular piece
+    engine.setSelection({ kind: 'piece', id: pieceId });
+    expect(engine.rotateSelectedBy(15)).toBe(true);
+    expect(engine.getActiveHole().pieces[0].yawDeg).toBeCloseTo(15, 1);
+
+    // Rotate solid primitive
+    const solidId = engine.placeSolidAt([3, 0, 0]);
+    engine.setSelection({ kind: 'solid', id: solidId });
+    expect(engine.rotateSelectedBy(-15)).toBe(true);
+    expect(engine.getActiveHole().solids?.find((s) => s.id === solidId)?.yawDeg).toBeCloseTo(-15, 1);
+
+    // Rotate drawn polygon 90° around its centroid
+    engine.setPolygonDrawOptions({ mode: 'draw' });
+    engine.setPolygonPreset('fairway_green');
+    const polyId = engine.placePolygonAt([4, 0, 0], true);
+    engine.placePolygonAt([8, 0, 0], true);
+    engine.placePolygonAt([8, 0, -2], true);
+    engine.setSelection({ kind: 'polygon', id: polyId });
+    const centroidBefore = getPolygonHandlePosition(
+      engine.getActiveHole().polygons.find((p) => p.id === polyId)!
+    );
+    expect(engine.rotateSelectedBy(90)).toBe(true);
+    const polyAfter = engine.getActiveHole().polygons.find((p) => p.id === polyId)!;
+    const centroidAfter = getPolygonHandlePosition(polyAfter);
+    expect(centroidAfter[0]).toBeCloseTo(centroidBefore[0], 2);
+    expect(centroidAfter[2]).toBeCloseTo(centroidBefore[2], 2);
+    // Vertex 0 moved cleanly off its original X/Z after 90° rotation
+    expect(Math.hypot(polyAfter.vertices[0].x, polyAfter.vertices[0].z)).toBeGreaterThan(0.5);
+
+    // Dragging with suppressSnap = true disables BOTH gridSnap (0.5m) AND socket/vertex snapping!
+    engine.setSelection({ kind: 'polygon_vertex', id: polyId, subIndex: 0 });
+    engine.moveSelectedTo([4.13, 0, -0.17], true, true);
+    const v0 = engine.getActiveHole().polygons.find((p) => p.id === polyId)!.vertices[0];
+    expect(polyAfter.position[0] + v0.x).toBeCloseTo(4.13, 2);
+    expect(polyAfter.position[2] + v0.z).toBeCloseTo(-0.17, 2);
+  });
+
+  it('maintains per-player entity-scoped undo/redo in multiplayer and surfaces conflict errors without clobbering peers', () => {
+    const engine = new CourseDesignerEngine(undefined, createMemoryStorage());
+    engine.setSnapOptions(0, false);
+    engine.setCollaborativeState(true, 'Alice');
+
+    const pieceAId = engine.getActiveHole().pieces[0].id;
+    const pieceBId = engine.placeModularPieceAt([5, 0, 0], 0, true);
+    const pieceBInitialX = engine.getActiveHole().pieces.find((p) => p.id === pieceBId)!.position[0];
+
+    // Alice moves Piece A to x = 2
+    engine.setSelection({ kind: 'piece', id: pieceAId });
+    engine.moveSelectedTo([2, 0, 3.2], true, true);
+    expect(engine.getActiveHole().pieces.find((p) => p.id === pieceAId)!.position[0]).toBeCloseTo(2, 2);
+
+    // Peer Bob moves Piece B to x = 9 and syncs remotely
+    const remoteCourse1 = JSON.parse(JSON.stringify(engine.getCourse()));
+    remoteCourse1.holes[0].pieces.find((p: { id: string }) => p.id === pieceBId).position[0] = 9;
+    engine.applyRemoteCourse(remoteCourse1, 0, 99, 'Bob');
+
+    // Alice undoes her edit to Piece A -> Piece A reverts to 0, while Bob's Piece B stays at x = 9!
+    const undoOk = engine.undoWithResult();
+    expect(undoOk.ok).toBe(true);
+    expect(engine.getActiveHole().pieces.find((p) => p.id === pieceAId)!.position[0]).toBeCloseTo(0, 2);
+    expect(engine.getActiveHole().pieces.find((p) => p.id === pieceBId)!.position[0]).toBeCloseTo(9, 2);
+
+    // Now Alice edits Piece A again, then Bob ALSO edits Piece A -> conflict!
+    engine.setSelection({ kind: 'piece', id: pieceAId });
+    engine.moveSelectedTo([3, 0, 3.2], true, true);
+    const remoteCourse2 = JSON.parse(JSON.stringify(engine.getCourse()));
+    remoteCourse2.holes[0].pieces.find((p: { id: string }) => p.id === pieceAId).position[0] = -4;
+    engine.applyRemoteCourse(remoteCourse2, 0, 105, 'Bob');
+
+    // Alice hits undo -> refused with conflict error, Bob's x = -4 is NOT clobbered!
+    const conflictRes = engine.undoWithResult();
+    expect(conflictRes.ok).toBe(false);
+    expect(conflictRes.conflict).toBe(true);
+    expect(conflictRes.message).toMatch(/another player/i);
+    expect(engine.getActiveHole().pieces.find((p) => p.id === pieceAId)!.position[0]).toBeCloseTo(-4, 2);
+    expect(pieceBInitialX).toBeCloseTo(5, 2);
+  });
+
+  it('shows controls/vertices only for selected objects, highlights hovered objects, and avoids unintended stone walls', () => {
+    const engine = new CourseDesignerEngine(undefined, createMemoryStorage());
+    engine.setSnapOptions(0, false);
+    engine.setPolygonDrawOptions({ mode: 'preset' });
+    engine.setPolygonPreset('dirt_path');
+    const dirtId = engine.placePolygonAt([4, 0, 0]);
+
+    // Switching dirt path from Rock Wall to Wood Bumper resets stone bumperMaterial -> wood_bumper (no gray walls!)
+    engine.setSelection({ kind: 'polygon', id: dirtId });
+    engine.updateSelected({ borderStyle: 'bumper' });
+    const dirtPoly = engine.getActiveHole().polygons.find((p) => p.id === dirtId)!;
+    expect(dirtPoly.borderStyle).toBe('bumper');
+    expect(dirtPoly.bumperMaterial).toBe('wood_bumper');
+    const builtDirt = buildPolygonSurface(dirtPoly);
+    expect(builtDirt.surfaceTriangles.some((t) => t.material === 'stone')).toBe(false);
+    expect(builtDirt.surfaceTriangles.some((t) => t.material === 'wood_bumper')).toBe(true);
+
+    // Unselected objects show ZERO vertex/piece handles in DesignerGizmos; selecting reveals them!
+    const gizmos = new DesignerGizmos();
+    gizmos.rebuild(engine.getActiveHole(), null, 'select', true);
+    let handleCountUnselected = 0;
+    gizmos.group.traverse((c) => {
+      const sel = (c.userData as { selection?: { kind?: string } })?.selection;
+      if (sel?.kind === 'polygon_vertex' || sel?.kind === 'piece') {
+        handleCountUnselected++;
+      }
+    });
+    expect(handleCountUnselected).toBe(0);
+
+    gizmos.rebuild(engine.getActiveHole(), { kind: 'polygon', id: dirtId }, 'select', true);
+    let vertCountSelected = 0;
+    gizmos.group.traverse((c) => {
+      const sel = (c.userData as { selection?: { kind?: string; id?: string } })?.selection;
+      if (sel?.kind === 'polygon_vertex' && sel.id === dirtId) {
+        vertCountSelected++;
+      }
+    });
+    expect(vertCountSelected).toBe(dirtPoly.vertices.length);
+
+    // Hover highlight activates cleanly and describeHoleSelection labels objects
+    gizmos.setHoverHighlight(engine.getActiveHole(), { kind: 'polygon', id: dirtId });
+    expect(describeHoleSelection(engine.getActiveHole(), { kind: 'polygon', id: dirtId })).toBe('Dirt Path');
+    gizmos.setHoverHighlight(null, null);
+    gizmos.dispose();
   });
 });

@@ -33,6 +33,11 @@ import {
   getSolidCenter,
 } from '../course/solid-geometry.ts';
 import type { DesignerSelection } from './editor-state.ts';
+import {
+  getBumperHandlePosition,
+  getPolygonHandlePosition,
+  getSplineHandlePosition,
+} from './motion-tools.ts';
 
 export type PolygonPresetId =
   | 'fairway_green'
@@ -2155,9 +2160,34 @@ export function pickHoleObjectAt(
         if (d.dist < 0.25 && Math.abs(hy - segY) < 0.4) {
           return {
             selection: { kind: 'bumper', id: bm.id },
-            anchorPos: [hx, segY, hz],
+            anchorPos: getBumperHandlePosition(bm),
           };
         }
+      }
+    }
+  }
+
+  // 4b. Wall Openings
+  if (hole.wallOpenings) {
+    for (const op of hole.wallOpenings) {
+      const d = pointToSegDistXZ(
+        hx,
+        hz,
+        op.pointA[0],
+        op.pointA[2],
+        op.pointB[0],
+        op.pointB[2]
+      );
+      const segY = op.pointA[1] + (op.pointB[1] - op.pointA[1]) * d.t;
+      if (d.dist < 0.28 && Math.abs(hy - segY) < 0.45) {
+        return {
+          selection: { kind: 'wall_opening', id: op.id },
+          anchorPos: [
+            (op.pointA[0] + op.pointB[0]) * 0.5,
+            segY,
+            (op.pointA[2] + op.pointB[2]) * 0.5,
+          ],
+        };
       }
     }
   }
@@ -2215,9 +2245,10 @@ export function pickHoleObjectAt(
     }
   }
   if (bestSpline) {
+    const sp = hole.splines.find((s) => s.id === bestSpline.id);
     return {
       selection: { kind: 'spline', id: bestSpline.id },
-      anchorPos: bestSpline.pos,
+      anchorPos: sp ? getSplineHandlePosition(sp) : bestSpline.pos,
     };
   }
 
@@ -2245,9 +2276,110 @@ export function pickHoleObjectAt(
   if (bestPoly) {
     return {
       selection: { kind: 'polygon', id: bestPoly.poly.id },
-      anchorPos: [...bestPoly.poly.position],
+      anchorPos: getPolygonHandlePosition(bestPoly.poly),
     };
   }
 
   return null;
+}
+
+/**
+ * Returns a concise human-readable label for a hovered or selected object in the Designer.
+ */
+export function describeHoleSelection(
+  hole: HoleDefinition,
+  sel: DesignerSelection
+): string {
+  switch (sel.kind) {
+    case 'tee':
+      return 'Tee Pad';
+    case 'cup':
+      return 'Cup / Flag';
+    case 'group': {
+      const g = hole.groups?.find((x) => x.id === sel.id);
+      return g ? `Group: ${g.name}` : 'Group';
+    }
+    case 'piece': {
+      const p = hole.pieces.find((x) => x.id === sel.id);
+      if (!p) return 'Track Piece';
+      if (p.kind === 'green_pad') return 'Green Pad';
+      if (p.kind === 'walkway_connector') return 'Walkway Hub';
+      const ang = Math.abs(p.angleDeg ?? (p.kind === 'curve' ? 90 : 0));
+      return ang > 0.5 ? 'Curved Track' : 'Track Segment';
+    }
+    case 'spline':
+    case 'spline_point': {
+      const sp = hole.splines.find((x) => x.id === sel.id);
+      const prof = sp?.profile;
+      const base =
+        prof === 'river'
+          ? sp?.surface === 'lava'
+            ? 'Lava River'
+            : 'River'
+          : prof === 'walkway'
+            ? 'Walkway'
+            : prof === 'tube'
+              ? 'Pipe / Tube'
+              : prof === 'half_pipe'
+                ? 'Half-Pipe'
+                : prof === 'cliff_ledge'
+                  ? 'Cliff Ledge'
+                  : 'Spline Path';
+      return sel.kind === 'spline_point' && sel.subIndex !== undefined
+        ? `${base} Pt #${sel.subIndex + 1}`
+        : base;
+    }
+    case 'polygon':
+    case 'polygon_vertex':
+    case 'polygon_curve': {
+      const poly = hole.polygons.find((x) => x.id === sel.id);
+      const surf = poly?.surface;
+      const base =
+        surf === 'rough'
+          ? 'Island / Cliff'
+          : surf === 'sand'
+            ? 'Sand Trap'
+            : surf === 'ice'
+              ? 'Ice Surface'
+              : surf === 'water'
+                ? 'Water Pond'
+                : surf === 'lava'
+                  ? 'Lava Pond'
+                  : surf === 'boost'
+                    ? 'Boost Pad'
+                    : surf === 'dirt'
+                      ? 'Dirt Path'
+                      : 'Fairway Shape';
+      return sel.kind === 'polygon_vertex' && sel.subIndex !== undefined
+        ? `${base} Vertex #${sel.subIndex + 1}`
+        : sel.kind === 'polygon_curve'
+          ? `${base} Curve Handle`
+          : base;
+    }
+    case 'bumper':
+    case 'bumper_point':
+      return sel.kind === 'bumper_point' ? 'Bumper Wall Point' : 'Bumper Wall';
+    case 'wall_opening':
+    case 'wall_opening_a':
+    case 'wall_opening_b':
+      return 'Wall Opening';
+    case 'obstacle':
+    case 'obstacle_point': {
+      const o = hole.obstacles.find((x) => x.id === sel.id);
+      return o ? o.kind.replace(/_/g, ' ').replace(/\b\w/g, (c) => c.toUpperCase()) : 'Obstacle';
+    }
+    case 'prop': {
+      const pr = hole.props.find((x) => x.id === sel.id);
+      return pr ? pr.kind.replace(/_/g, ' ').replace(/\b\w/g, (c) => c.toUpperCase()) : 'Prop';
+    }
+    case 'solid': {
+      const s = hole.solids?.find((x) => x.id === sel.id);
+      return s ? `Solid ${s.shape.charAt(0).toUpperCase()}${s.shape.slice(1)}` : 'Solid';
+    }
+    case 'hole_elevation':
+    case 'elevation':
+      return 'Elevation Sculpt Node';
+    case 'motion_node':
+      return `Motion Keyframe #${(sel.subIndex ?? 0) + 1}`;
+  }
 }

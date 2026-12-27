@@ -551,6 +551,7 @@ export class CameraRigController {
   private overviewDragAccumPx = 0;
   private overviewInteracted = false;
   private designerOrbitMode = false;
+  private designerFlyMode = false;
   private mouseLookSensitivity = 1.0;
   private lastPointerX = 0;
   private lastPointerY = 0;
@@ -626,6 +627,7 @@ export class CameraRigController {
 
   setDesignerOrbitMode(enabled: boolean): void {
     this.designerOrbitMode = enabled;
+    this.designerFlyMode = false;
     if (enabled) {
       if (document.pointerLockElement === this.canvas) {
         document.exitPointerLock?.();
@@ -633,6 +635,107 @@ export class CameraRigController {
       this.mode = 'orbit';
       this.isPointerDragging = false;
     }
+  }
+
+  isDesignerFlyMode(): boolean {
+    return this.designerFlyMode;
+  }
+
+  /**
+   * Enters walk-like 3D free-fly camera mode in the Course Designer (WASD flies
+   * along the exact 3D look vector, Space/C moves vertically, Shift boosts speed).
+   * Preserves the exact current camera position & orientation with zero jump.
+   */
+  enterDesignerFlyMode(requestLock = true): void {
+    if (!this.designerFlyMode) {
+      this.camera.updateMatrixWorld(true);
+      this.camera.getWorldPosition(this.fpPos);
+      this.camera.getWorldQuaternion(this.scratchWorldQuat);
+      this.scratchForward
+        .set(0, 0, -1)
+        .applyQuaternion(this.scratchWorldQuat)
+        .normalize();
+      const horiz = Math.hypot(this.scratchForward.x, this.scratchForward.z) || 1;
+      this.fpYaw = Math.atan2(-this.scratchForward.x, -this.scratchForward.z);
+      this.fpPitch = Math.max(
+        -1.45,
+        Math.min(1.45, Math.atan2(this.scratchForward.y, horiz))
+      );
+      this.designerFlyMode = true;
+      this.fpHovering = true;
+      this.walkPutting = false;
+      this.isPointerDragging = false;
+      this.mode = 'free_walk';
+      this.syncDesktopCamera();
+    }
+
+    if (
+      requestLock &&
+      typeof this.canvas.requestPointerLock === 'function' &&
+      document.pointerLockElement !== this.canvas
+    ) {
+      try {
+        const result = this.canvas.requestPointerLock() as unknown;
+        if (result && typeof (result as Promise<void>).catch === 'function') {
+          void (result as Promise<void>).catch(() => {
+            // Pointer lock may be rejected without a direct user gesture
+          });
+        }
+      } catch {
+        // Ignore if pointer lock is unsupported in this browser
+      }
+    }
+  }
+
+  /**
+   * Exits Designer Fly Mode cleanly back to orbit editing, preserving the exact
+   * current camera position and view direction by placing the orbit pivot ahead
+   * along the look ray.
+   */
+  exitDesignerFlyMode(): void {
+    if (document.pointerLockElement === this.canvas) {
+      document.exitPointerLock?.();
+    }
+    if (this.designerFlyMode) {
+      const sinY = Math.sin(this.fpYaw);
+      const cosY = Math.cos(this.fpYaw);
+      const cosP = Math.cos(this.fpPitch);
+      const sinP = Math.sin(this.fpPitch);
+      const fwdX = -sinY * cosP;
+      const fwdY = sinP;
+      const fwdZ = -cosY * cosP;
+
+      // Pick a natural pivot distance along the current view ray (ground intersection if looking down, else 8 m)
+      let dist = 8.5;
+      if (fwdY < -0.08 && this.fpPos.y > 0.4) {
+        const tGround = (0 - this.fpPos.y) / fwdY;
+        if (tGround >= 2.5 && tGround <= 24) {
+          dist = tGround;
+        }
+      }
+      this.desiredTarget.set(
+        this.fpPos.x + fwdX * dist,
+        this.fpPos.y + fwdY * dist,
+        this.fpPos.z + fwdZ * dist
+      );
+      this.target.copy(this.desiredTarget);
+      this.desiredDistance = Math.max(2.5, Math.min(28, dist));
+      this.distance = this.desiredDistance;
+      // Orbit offset = camPos - target = (-fwdX, -fwdY, -fwdZ) * dist
+      this.desiredYaw = Math.atan2(-fwdX, -fwdZ);
+      this.yaw = this.desiredYaw;
+      this.desiredPitch = Math.max(
+        -0.55,
+        Math.min(1.48, Math.asin(Math.max(-0.999, Math.min(0.999, -fwdY))))
+      );
+      this.pitch = this.desiredPitch;
+    }
+    this.designerFlyMode = false;
+    this.fpHovering = false;
+    this.isPointerDragging = false;
+    this.mode = 'orbit';
+    this.designerOrbitMode = true;
+    this.syncDesktopCamera();
   }
 
   focusOrbitOn(target: Vec3Tuple, distance = 12.5, pitch = 0.62, yaw = 0.42): void {
@@ -1736,6 +1839,12 @@ export class CameraRigController {
     }
 
     if (this.mode === 'putting' || this.mode === 'magic_window') return;
+    if (this.designerFlyMode) {
+      if (!this.pointerLocked && e.button === 0) {
+        this.enterDesignerFlyMode(true);
+      }
+      return;
+    }
     if (this.designerOrbitMode) {
       // In Designer edit mode, left-click edits/selects; right-drag, middle-drag, or Alt+left-drag orbits
       const allowOrbit = e.button === 2 || e.button === 1 || (e.button === 0 && e.altKey);
@@ -2506,6 +2615,38 @@ export class CameraRigController {
     }
 
     if (this.mode === 'free_walk') {
+      if (this.designerFlyMode) {
+        const fastHeld =
+          this.keysPressed.has('ShiftLeft') ||
+          this.keysPressed.has('ShiftRight');
+        const upHeld =
+          this.keysPressed.has('Space') || this.keysPressed.has('KeyE');
+        const downHeld =
+          this.keysPressed.has('KeyC') || this.keysPressed.has('KeyQ');
+        const flySpeed = fastHeld ? 16.0 : 7.5;
+        const sinY = Math.sin(this.fpYaw);
+        const cosY = Math.cos(this.fpYaw);
+        const cosP = Math.cos(this.fpPitch);
+        const sinP = Math.sin(this.fpPitch);
+        const vert = (upHeld ? 1 : 0) - (downHeld ? 1 : 0);
+        if (fwd !== 0 || strafe !== 0 || vert !== 0) {
+          const hLen = Math.hypot(fwd, strafe) || 1;
+          const nf = fwd !== 0 || strafe !== 0 ? fwd / hLen : 0;
+          const ns = fwd !== 0 || strafe !== 0 ? strafe / hLen : 0;
+          this.fpPos.x += (-sinY * cosP * nf + cosY * ns) * flySpeed * dt;
+          this.fpPos.y += (sinP * nf + vert) * flySpeed * dt;
+          this.fpPos.z += (-cosY * cosP * nf - sinY * ns) * flySpeed * dt;
+          this.fpPos.y = Math.max(-12, Math.min(60, this.fpPos.y));
+          const r = Math.hypot(this.fpPos.x, this.fpPos.z);
+          if (r > 68) {
+            const s = 68 / r;
+            this.fpPos.x *= s;
+            this.fpPos.z *= s;
+          }
+        }
+        this.syncDesktopCamera();
+        return;
+      }
       if (this.walkPutting) {
         return;
       }

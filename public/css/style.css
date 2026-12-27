@@ -1561,6 +1561,36 @@ select optgroup {
   font-size: 12px;
 }
 
+.des-load-select {
+  max-width: 124px;
+  background: rgba(15, 23, 42, 0.72);
+  border-color: rgba(148, 163, 184, 0.35);
+}
+
+.des-hover-pill {
+  position: fixed;
+  left: 50%;
+  bottom: 16px;
+  transform: translateX(-50%);
+  z-index: 25;
+  pointer-events: none;
+  padding: 6px 14px;
+  border-radius: 999px;
+  background: rgba(15, 23, 42, 0.86);
+  border: 1px solid rgba(56, 189, 248, 0.55);
+  color: #e0f2fe;
+  font-size: 12px;
+  font-weight: 600;
+  letter-spacing: 0.01em;
+  box-shadow: 0 4px 16px rgba(0, 0, 0, 0.35);
+  white-space: nowrap;
+}
+
+.des-fly-pill {
+  border-color: rgba(74, 222, 128, 0.7);
+  color: #dcfce7;
+}
+
 .des-sel-card {
   display: flex;
   flex-direction: column;

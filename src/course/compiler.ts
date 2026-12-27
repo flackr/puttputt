@@ -49,6 +49,7 @@ import {
   clipCurbsByHalfPlaneNear,
   clipTrianglesByHalfPlaneNear,
   resolveHoleJunctions,
+  type CurbCutout,
   type OpenTrackEnd,
   type OwnerSurfaceMeta,
 } from './junction-solver.ts';
@@ -4416,6 +4417,44 @@ export function compileHole(
     hole.wallOpenings && hole.wallOpenings.length > 0
       ? applyWallOpenings(mergedCurbs, hole.wallOpenings)
       : mergedCurbs;
+  if (hole.wallOpenings && hole.wallOpenings.length > 0 && skirtTriangles.length > 0) {
+    // When a wall opening connects two adjacent fairways/surfaces, cut the vertical
+    // stone skirt along the opening too so no gray interior wall lingers across the doorway.
+    const openingSkirtCutouts: CurbCutout[] = [];
+    for (const op of hole.wallOpenings) {
+      const mx = (op.pointA[0] + op.pointB[0]) * 0.5;
+      const my = (op.pointA[1] + op.pointB[1]) * 0.5;
+      const mz = (op.pointA[2] + op.pointB[2]) * 0.5;
+      const odx = op.pointB[0] - op.pointA[0];
+      const odz = op.pointB[2] - op.pointA[2];
+      const oLen = detHypot(odx, odz);
+      if (oLen < 1e-4) continue;
+      const nx = -odz / oLen;
+      const nz = odx / oLen;
+      const sideA = sampleSurfaceAtXZ(mx + nx * 0.32, mz + nz * 0.32, my, staticTriangles);
+      const sideB = sampleSurfaceAtXZ(mx - nx * 0.32, mz - nz * 0.32, my, staticTriangles);
+      const hasBothSides =
+        sideA !== null &&
+        sideB !== null &&
+        Math.abs(sideA.y - my) <= 0.35 &&
+        Math.abs(sideB.y - my) <= 0.35;
+      if (hasBothSides) {
+        openingSkirtCutouts.push({
+          ownerId: '__wall_opening__',
+          a: op.pointA,
+          b: op.pointB,
+          y: my,
+        });
+      }
+    }
+    if (openingSkirtCutouts.length > 0) {
+      skirtTriangles = applySkirtCutouts(
+        skirtTriangles,
+        '__wall_opening__',
+        openingSkirtCutouts
+      );
+    }
+  }
   const finalCurbs = cutCurbsByDoorways(afterManualOpenings, walkwayDoorwayCuts);
 
   // Stitch & miter ALL touching curbs across pieces, splines, and polygons into

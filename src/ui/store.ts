@@ -155,6 +155,8 @@ export interface DesignerUiState {
   snapshot: DesignerSnapshot | null;
   quality: HoleQualityReport | null;
   savedCourses: SavedCourseSummary[];
+  flyMode: boolean;
+  hoveredLabel: string | null;
 }
 
 export interface PendingSharedReplayPrompt {
@@ -352,6 +354,7 @@ export interface UiActionHandlers {
   designerDeleteParent(): void;
   designerClearSelection(): void;
   designerTogglePlaytest(): void;
+  designerToggleFlyMode?(): void;
   designerDropBallTool(): void;
   designerLaunchPlay(): Promise<void>;
   returnToClubhouse(): void;
@@ -601,6 +604,8 @@ export class AppStore {
         snapshot: null,
         quality: null,
         savedCourses,
+        flyMode: false,
+        hoveredLabel: null,
       },
       statusBanner: null,
       pendingInviteCode: null,

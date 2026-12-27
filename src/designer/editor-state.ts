@@ -11,6 +11,7 @@ import {
   resolveSlidingGateSpec,
   type CourseDefinition,
   type CourseThemeId,
+  type DesignerGroup,
   type HoleDefinition,
   type HoleViewpoint,
   type MotionEasingKind,
@@ -183,11 +184,13 @@ import {
 import {
   createDefaultMotionPath,
   findMotionOwnerInHole,
+  getBumperCentroid,
   getBumperHandlePosition,
   getEntityHandlePosition,
   getMotionNodePose,
   getPolygonCentroidWorld,
   getPolygonHandlePosition,
+  getSplineCentroid,
   getSplineHandlePosition,
   listAllMotionOwnersInHole,
   shouldFreezeMotionOwnerAtBase,
@@ -253,6 +256,250 @@ export interface DesignerSnapshot {
   revision: number;
   collaborativeActive: boolean;
   lastEditorAlias: string | null;
+}
+
+export interface UndoActionResult {
+  ok: boolean;
+  conflict?: boolean;
+  message?: string;
+}
+
+interface ScopedUndoEntry {
+  before: CourseDefinition;
+  after: CourseDefinition;
+}
+
+const ENTITY_ARRAY_KEYS = [
+  'pieces',
+  'splines',
+  'polygons',
+  'obstacles',
+  'props',
+  'cups',
+  'solids',
+  'bumpers',
+  'wallOpenings',
+  'groups',
+] as const;
+
+type EntityArrayKey = (typeof ENTITY_ARRAY_KEYS)[number];
+
+interface IdEntity {
+  id: string;
+}
+
+function stableJson(v: unknown): string {
+  return JSON.stringify(v ?? null);
+}
+
+function cloneJson<T>(v: T): T {
+  return JSON.parse(JSON.stringify(v)) as T;
+}
+
+/**
+ * Applies a scoped entity-level patch (`fromCourse` -> `toCourse`) onto `liveCourse`
+ * for per-player multiplayer undo/redo.
+ *
+ * Only fields and entity IDs that actually changed between `fromCourse` and `toCourse`
+ * are touched on `liveCourse`, leaving every teammate's edits to other objects or holes
+ * completely intact. If another player modified or deleted any of the same entities or
+ * course/hole properties since this edit, returns `{ ok: false, conflict: true, message }`
+ * without mutating `liveCourse`.
+ */
+export function applyScopedCoursePatch(
+  liveCourse: CourseDefinition,
+  fromCourse: CourseDefinition,
+  toCourse: CourseDefinition
+): { ok: true; course: CourseDefinition } | { ok: false; conflict: true; message: string } {
+  const next = cloneCourse(liveCourse);
+
+  // 1. Course-level metadata
+  const courseMetaKeys = [
+    'name',
+    'description',
+    'theme',
+    'featuredHoleIndex',
+    'environment',
+  ] as const;
+  for (const key of courseMetaKeys) {
+    const fVal = fromCourse[key];
+    const tVal = toCourse[key];
+    if (stableJson(fVal) === stableJson(tVal)) continue;
+    const lVal = next[key];
+    if (stableJson(lVal) !== stableJson(fVal)) {
+      return {
+        ok: false,
+        conflict: true,
+        message: 'Cannot undo: another player changed course settings.',
+      };
+    }
+    if (tVal === undefined) {
+      delete (next as unknown as Record<string, unknown>)[key];
+    } else {
+      (next as unknown as Record<string, unknown>)[key] = cloneJson(tVal);
+    }
+  }
+
+  // 2. Hole additions, deletions & reordering
+  const fromHoleMap = new Map(fromCourse.holes.map((h) => [h.id, h]));
+  const toHoleMap = new Map(toCourse.holes.map((h) => [h.id, h]));
+
+  // Holes present in `from` but removed in `to` (e.g. undoing an Add Hole)
+  for (const fh of fromCourse.holes) {
+    if (toHoleMap.has(fh.id)) continue;
+    const liveIdx = next.holes.findIndex((h) => h.id === fh.id);
+    if (liveIdx < 0) continue; // already gone
+    if (stableJson(next.holes[liveIdx]) !== stableJson(fh)) {
+      return {
+        ok: false,
+        conflict: true,
+        message: `Cannot undo: another player edited "${next.holes[liveIdx].name}".`,
+      };
+    }
+    next.holes.splice(liveIdx, 1);
+  }
+
+  // Holes absent in `from` but restored in `to` (e.g. undoing a Delete Hole)
+  for (let idx = 0; idx < toCourse.holes.length; idx++) {
+    const th = toCourse.holes[idx];
+    if (fromHoleMap.has(th.id)) continue;
+    if (next.holes.some((h) => h.id === th.id)) {
+      return {
+        ok: false,
+        conflict: true,
+        message: `Cannot undo: hole "${th.name}" was already recreated.`,
+      };
+    }
+    const insertAt = Math.min(idx, next.holes.length);
+    next.holes.splice(insertAt, 0, cloneJson(th));
+  }
+
+  // Pure hole reorder (same IDs in different order)
+  const fromIds = fromCourse.holes.map((h) => h.id);
+  const toIds = toCourse.holes.map((h) => h.id);
+  if (
+    fromIds.length === toIds.length &&
+    fromIds.every((id) => toHoleMap.has(id)) &&
+    fromIds.some((id, i) => id !== toIds[i])
+  ) {
+    const liveIds = next.holes.map((h) => h.id);
+    if (stableJson(liveIds) !== stableJson(fromIds)) {
+      return {
+        ok: false,
+        conflict: true,
+        message: 'Cannot undo: another player changed the hole order.',
+      };
+    }
+    const liveById = new Map(next.holes.map((h) => [h.id, h]));
+    next.holes = toIds
+      .map((id) => liveById.get(id))
+      .filter((h): h is HoleDefinition => Boolean(h));
+  }
+
+  // 3. Per-hole field & entity-level diffs
+  for (const fh of fromCourse.holes) {
+    const th = toHoleMap.get(fh.id);
+    if (!th) continue;
+    if (stableJson(fh) === stableJson(th)) continue;
+
+    const liveHole = next.holes.find((h) => h.id === fh.id);
+    if (!liveHole) {
+      return {
+        ok: false,
+        conflict: true,
+        message: `Cannot undo: another player deleted "${fh.name}".`,
+      };
+    }
+
+    // Hole scalar / non-ID fields
+    const holeFieldKeys = [
+      'name',
+      'par',
+      'oobMinY',
+      'featuredView',
+      'tee',
+      'elevationNodes',
+    ] as const;
+    for (const key of holeFieldKeys) {
+      const fVal = fh[key];
+      const tVal = th[key];
+      if (stableJson(fVal) === stableJson(tVal)) continue;
+      const lVal = liveHole[key];
+      if (stableJson(lVal) !== stableJson(fVal)) {
+        return {
+          ok: false,
+          conflict: true,
+          message: `Cannot undo: another player modified ${key === 'tee' ? 'the tee' : key === 'elevationNodes' ? 'terrain sculpting' : 'hole settings'}.`,
+        };
+      }
+      if (tVal === undefined) {
+        delete (liveHole as unknown as Record<string, unknown>)[key];
+      } else {
+        (liveHole as unknown as Record<string, unknown>)[key] = cloneJson(tVal);
+      }
+    }
+
+    // ID-keyed entity collections
+    for (const arrKey of ENTITY_ARRAY_KEYS) {
+      const fArr = ((fh[arrKey] as unknown as IdEntity[] | undefined) ?? []);
+      const tArr = ((th[arrKey] as unknown as IdEntity[] | undefined) ?? []);
+      if (stableJson(fArr) === stableJson(tArr)) continue;
+
+      const fMap = new Map(fArr.map((item) => [item.id, item]));
+      const tMap = new Map(tArr.map((item) => [item.id, item]));
+      const existingLive = liveHole[arrKey] as unknown as IdEntity[] | undefined;
+      const liveArr: IdEntity[] = existingLive ? [...existingLive] : [];
+
+      // Modified or deleted (relative to `from -> to`)
+      for (const fItem of fArr) {
+        const tItem = tMap.get(fItem.id);
+        if (tItem && stableJson(fItem) === stableJson(tItem)) continue;
+
+        const liveIdx = liveArr.findIndex((x) => x.id === fItem.id);
+        if (liveIdx < 0) {
+          return {
+            ok: false,
+            conflict: true,
+            message: 'Cannot undo: another player deleted this object.',
+          };
+        }
+        if (stableJson(liveArr[liveIdx]) !== stableJson(fItem)) {
+          return {
+            ok: false,
+            conflict: true,
+            message: 'Cannot undo: another player modified this object.',
+          };
+        }
+
+        if (tItem) {
+          liveArr[liveIdx] = cloneJson(tItem);
+        } else {
+          liveArr.splice(liveIdx, 1);
+        }
+      }
+
+      // Re-inserted (present in `to`, absent in `from`)
+      for (const tItem of tArr) {
+        if (fMap.has(tItem.id)) continue;
+        if (liveArr.some((x) => x.id === tItem.id)) {
+          return {
+            ok: false,
+            conflict: true,
+            message: 'Cannot undo: another player recreated this object.',
+          };
+        }
+        liveArr.push(cloneJson(tItem));
+      }
+
+      if (liveArr.length === 0 && th[arrKey] === undefined && existingLive === undefined) {
+        delete (liveHole as unknown as Record<string, unknown>)[arrKey];
+      } else {
+        (liveHole as unknown as Record<EntityArrayKey, unknown>)[arrKey] = liveArr;
+      }
+    }
+  }
+
+  return { ok: true, course: next };
 }
 
 export interface PlacementSnapPreview {
@@ -337,8 +584,9 @@ export class CourseDesignerEngine {
   private collaborativeActive = false;
   private lastEditorAlias: string | null = null;
 
-  private readonly undoStack: CourseDefinition[] = [];
-  private readonly redoStack: CourseDefinition[] = [];
+  private readonly undoStack: ScopedUndoEntry[] = [];
+  private readonly redoStack: ScopedUndoEntry[] = [];
+  private dragUndoPending = false;
   private readonly recentChanges: DesignerChangeRecord[] = [];
   private readonly storage?: StorageLike | null;
   private readonly listeners = new Set<
@@ -483,11 +731,19 @@ export class CourseDesignerEngine {
   }
 
   private pushUndo(): void {
-    this.undoStack.push(cloneCourse(this.course));
+    const snap = cloneCourse(this.course);
+    this.undoStack.push({ before: snap, after: cloneCourse(snap) });
     if (this.undoStack.length > MAX_HISTORY) {
       this.undoStack.shift();
     }
     this.redoStack.length = 0;
+  }
+
+  private finalizeTopUndoAfter(): void {
+    const top = this.undoStack[this.undoStack.length - 1];
+    if (top) {
+      top.after = cloneCourse(this.course);
+    }
   }
 
   snapScalar(v: number): number {
@@ -1539,6 +1795,7 @@ export class CourseDesignerEngine {
   loadCourse(course: CourseDefinition, holeIndex = 0): void {
     this.undoStack.length = 0;
     this.redoStack.length = 0;
+    this.dragUndoPending = false;
     this.course = cloneCourse(course);
     if (this.course.holes.length === 0) {
       this.course.holes.push(createStarterHole(0));
@@ -1583,11 +1840,15 @@ export class CourseDesignerEngine {
   ): void {
     if (recordUndo) {
       this.pushUndo();
+      this.dragUndoPending = false;
     }
     const selBefore = this.selection ? { ...this.selection } : null;
     mutator(this.course, this.course.holes[this.activeHoleIndex]);
     this.course.updatedAt = Date.now();
     this.revision++;
+    if (recordUndo || this.dragUndoPending) {
+      this.finalizeTopUndoAfter();
+    }
     const inferredLabel =
       changeLabel ??
       (recordUndo
@@ -1604,6 +1865,7 @@ export class CourseDesignerEngine {
    */
   beginDragUndo(): void {
     this.pushUndo();
+    this.dragUndoPending = true;
     this.activePieceDragSnap = null;
     this.activeVertexDragSnap = null;
     if (this.selection?.kind === 'piece') {
@@ -1928,21 +2190,58 @@ export class CourseDesignerEngine {
     this.dragPieceBaseline = null;
     this.activePieceDragSnap = null;
     this.activeVertexDragSnap = null;
-    if (!pending) return;
-    this.mutateCourse((_, hole) => {
-      const p = hole.pieces.find((x) => x.id === pending.pieceId);
-      if (!p) return;
-      applyPieceDragSnap(p, pending.snap, hole, true);
-      autoAnchorMovedObject(hole, p.id);
-    }, false);
+    if (pending) {
+      this.mutateCourse((_, hole) => {
+        const p = hole.pieces.find((x) => x.id === pending.pieceId);
+        if (!p) return;
+        applyPieceDragSnap(p, pending.snap, hole, true);
+        autoAnchorMovedObject(hole, p.id);
+      }, false);
+    }
+    if (this.dragUndoPending) {
+      this.dragUndoPending = false;
+      const top = this.undoStack[this.undoStack.length - 1];
+      if (top) {
+        const bNorm = { ...top.before, updatedAt: 0 };
+        const aNorm = { ...top.after, updatedAt: 0 };
+        if (stableJson(bNorm) === stableJson(aNorm)) {
+          this.undoStack.pop();
+          this.emit(false);
+        }
+      }
+    }
   }
 
-  undo(): boolean {
-    const prev = this.undoStack.pop();
-    if (!prev) return false;
+  undoWithResult(): UndoActionResult {
+    const entry = this.undoStack.pop();
+    if (!entry) return { ok: false };
+    this.dragUndoPending = false;
     const selBefore = this.selection ? { ...this.selection } : null;
-    this.redoStack.push(cloneCourse(this.course));
-    this.course = prev;
+
+    if (this.collaborativeActive) {
+      const patched = applyScopedCoursePatch(
+        this.course,
+        entry.after,
+        entry.before
+      );
+      if (!patched.ok) {
+        this.emit(false);
+        return { ok: false, conflict: true, message: patched.message };
+      }
+      this.redoStack.push({
+        before: cloneCourse(entry.before),
+        after: cloneCourse(entry.after),
+      });
+      this.course = patched.course;
+    } else {
+      this.redoStack.push({
+        before: cloneCourse(entry.before),
+        after: cloneCourse(this.course),
+      });
+      this.course = cloneCourse(entry.before);
+    }
+
+    this.course.updatedAt = Date.now();
     this.activeHoleIndex = Math.max(
       0,
       Math.min(this.course.holes.length - 1, this.activeHoleIndex)
@@ -1951,15 +2250,43 @@ export class CourseDesignerEngine {
     this.revision++;
     this.recordChange('undo', selBefore, false);
     this.emit(true);
-    return true;
+    return { ok: true };
   }
 
-  redo(): boolean {
-    const next = this.redoStack.pop();
-    if (!next) return false;
+  redoWithResult(): UndoActionResult {
+    const entry = this.redoStack.pop();
+    if (!entry) return { ok: false };
+    this.dragUndoPending = false;
     const selBefore = this.selection ? { ...this.selection } : null;
-    this.undoStack.push(cloneCourse(this.course));
-    this.course = next;
+
+    if (this.collaborativeActive) {
+      const patched = applyScopedCoursePatch(
+        this.course,
+        entry.before,
+        entry.after
+      );
+      if (!patched.ok) {
+        this.emit(false);
+        return {
+          ok: false,
+          conflict: true,
+          message: patched.message.replace('Cannot undo:', 'Cannot redo:'),
+        };
+      }
+      this.undoStack.push({
+        before: cloneCourse(entry.before),
+        after: cloneCourse(entry.after),
+      });
+      this.course = patched.course;
+    } else {
+      this.undoStack.push({
+        before: cloneCourse(this.course),
+        after: cloneCourse(entry.after),
+      });
+      this.course = cloneCourse(entry.after);
+    }
+
+    this.course.updatedAt = Date.now();
     this.activeHoleIndex = Math.max(
       0,
       Math.min(this.course.holes.length - 1, this.activeHoleIndex)
@@ -1968,7 +2295,15 @@ export class CourseDesignerEngine {
     this.revision++;
     this.recordChange('redo', selBefore, false);
     this.emit(true);
-    return true;
+    return { ok: true };
+  }
+
+  undo(): boolean {
+    return this.undoWithResult().ok;
+  }
+
+  redo(): boolean {
+    return this.redoWithResult().ok;
   }
 
   // --- Course & Hole Metadata / Multi-Hole Management ---
@@ -2931,8 +3266,12 @@ export class CourseDesignerEngine {
   ): boolean {
     if (!this.selection) return false;
     const sel = this.selection;
-    const sx = this.snapScalar(worldPos[0]);
-    const sz = this.snapScalar(worldPos[2]);
+    const sx = suppressSnap
+      ? Number(worldPos[0].toFixed(3))
+      : this.snapScalar(worldPos[0]);
+    const sz = suppressSnap
+      ? Number(worldPos[2].toFixed(3))
+      : this.snapScalar(worldPos[2]);
     let moved = false;
 
     this.mutateCourse((_, hole) => {
@@ -3114,8 +3453,9 @@ export class CourseDesignerEngine {
         if (sp && pt) {
           const isEnd = sel.subIndex === 0 || sel.subIndex === sp.points.length - 1;
           const isWalkwaySp = sp.profile === 'walkway';
+          const allowSnap = this.socketSnap && !suppressSnap;
           const sock =
-            isEnd && this.socketSnap
+            isEnd && allowSnap
               ? findNearestSocket(
                   hole,
                   [worldPos[0], worldPos[2]],
@@ -3130,7 +3470,7 @@ export class CourseDesignerEngine {
             snapSplinePointToSocket(sp, sel.subIndex, sock, hole);
           } else {
             const shapeEdge =
-              isEnd && this.socketSnap && isWalkwaySp
+              isEnd && allowSnap && isWalkwaySp
                 ? findNearestShapeEdgeTarget(
                     hole,
                     [worldPos[0], worldPos[2]],
@@ -3143,7 +3483,7 @@ export class CourseDesignerEngine {
               snapSplinePointToWall(sp, sel.subIndex, shapeEdge);
             } else {
               const wall =
-                isEnd && this.socketSnap
+                isEnd && allowSnap
                   ? findNearestWallTarget(
                       hole,
                       [worldPos[0], worldPos[2]],
@@ -3179,15 +3519,16 @@ export class CourseDesignerEngine {
         const bm = hole.bumpers?.find((x) => x.id === sel.id);
         const pt = bm?.points[sel.subIndex];
         if (bm && pt) {
-          const snap = this.socketSnap
-            ? findNearestBumperSnapPoint(
-                hole,
-                [worldPos[0], worldPos[2]],
-                0.45,
-                bm.id,
-                sel.subIndex
-              )
-            : null;
+          const snap =
+            this.socketSnap && !suppressSnap
+              ? findNearestBumperSnapPoint(
+                  hole,
+                  [worldPos[0], worldPos[2]],
+                  0.45,
+                  bm.id,
+                  sel.subIndex
+                )
+              : null;
           if (snap) {
             pt[0] = snap.position[0];
             pt[1] = snap.position[1];
@@ -3204,9 +3545,10 @@ export class CourseDesignerEngine {
       ) {
         const op = hole.wallOpenings?.find((x) => x.id === sel.id);
         if (op) {
-          const snapped = this.socketSnap
-            ? snapPointToHoleWallEdge(hole, [sx, worldPos[1], sz], op.ownerId, 0.9)
-            : null;
+          const snapped =
+            this.socketSnap && !suppressSnap
+              ? snapPointToHoleWallEdge(hole, [sx, worldPos[1], sz], op.ownerId, 0.9)
+              : null;
           const targetPt: Vec3Tuple = snapped
             ? [...snapped.position]
             : [sx, Number(worldPos[1].toFixed(3)), sz];
@@ -3326,9 +3668,10 @@ export class CourseDesignerEngine {
             obs.pointA = [spec.center[0] - rx, spec.center[1], spec.center[2] - rz];
             obs.pointB = [spec.center[0] + rx, spec.center[1], spec.center[2] + rz];
           }
-          const wall = this.socketSnap
-            ? findNearestWallTarget(hole, [worldPos[0], worldPos[2]], 0.45)
-            : null;
+          const wall =
+            this.socketSnap && !suppressSnap
+              ? findNearestWallTarget(hole, [worldPos[0], worldPos[2]], 0.45)
+              : null;
           const targetPt: Vec3Tuple = wall
             ? [...wall.position]
             : [sx, Number(worldPos[1].toFixed(3)), sz];
@@ -3382,7 +3725,7 @@ export class CourseDesignerEngine {
     const sel = this.selection;
     let changed = false;
     const snapY = (v: number): number =>
-      this.gridSnap > 0
+      this.gridSnap > 0 && !suppressSnap
         ? Number((Math.round(v / 0.05) * 0.05).toFixed(3))
         : Number(v.toFixed(3));
 
@@ -3589,7 +3932,8 @@ export class CourseDesignerEngine {
       if (action === 'rotate_yaw') {
         const computeYaw = (ox: number, oz: number): number => {
           const raw = (Math.atan2(-(worldPos[0] - ox), -(worldPos[2] - oz)) * 180) / Math.PI;
-          const snapped = this.gridSnap > 0 ? Math.round(raw / 5) * 5 : raw;
+          const snapped =
+            this.gridSnap > 0 && !suppressSnap ? Math.round(raw / 5) * 5 : raw;
           return Number(snapped.toFixed(1));
         };
         if (sel.kind === 'piece') {
@@ -3839,6 +4183,230 @@ export class CourseDesignerEngine {
     }, recordUndo);
 
     return changed;
+  }
+
+  /**
+   * Rotates the currently selected object (or multi-selection / group / drawn shape / spline / bumper /
+   * solid / motion node) by `deltaYawDeg` around its anchor or centroid (used by Q/E hotkeys).
+   */
+  rotateSelectedBy(deltaYawDeg: number): boolean {
+    if (!this.selection || Math.abs(deltaYawDeg) < 1e-4) return false;
+    const sel = this.selection;
+    let rotated = false;
+
+    const normYaw = (deg: number): number => {
+      let r = ((deg % 360) + 360) % 360;
+      if (r > 180) r -= 360;
+      return Number(r.toFixed(1));
+    };
+    const rad = (deltaYawDeg * Math.PI) / 180;
+    const cosY = Math.cos(rad);
+    const sinY = Math.sin(rad);
+    const rotXZ = (
+      x: number,
+      z: number,
+      cx: number,
+      cz: number
+    ): [number, number] => {
+      const dx = x - cx;
+      const dz = z - cz;
+      return [
+        Number((cx + dx * cosY + dz * sinY).toFixed(3)),
+        Number((cz - dx * sinY + dz * cosY).toFixed(3)),
+      ];
+    };
+
+    this.mutateCourse(
+      (_, hole) => {
+        if (this.multiSelection.length > 1) {
+          const entityIds = new Set<string>();
+          const groupIds = new Set<string>();
+          const pivots: Vec3Tuple[] = [];
+          for (const ms of this.multiSelection) {
+            const id = getGroupableIdFromSelection(ms);
+            if (!id) continue;
+            const pos = getEntityWorldAnchor(hole, id);
+            if (pos) pivots.push(pos);
+            if (hole.groups?.some((g) => g.id === id)) {
+              groupIds.add(id);
+              const desc = collectGroupDescendantIds(hole, id);
+              for (const e of desc.entityIds) entityIds.add(e);
+              for (const cg of desc.childGroupIds) groupIds.add(cg);
+            } else {
+              entityIds.add(id);
+            }
+          }
+          if (pivots.length > 0) {
+            const cx = pivots.reduce((a, p) => a + p[0], 0) / pivots.length;
+            const cz = pivots.reduce((a, p) => a + p[2], 0) / pivots.length;
+            const cy = pivots.reduce((a, p) => a + p[1], 0) / pivots.length;
+            const syntheticGroup: DesignerGroup = {
+              id: '__multi_rot__',
+              name: 'multi',
+              position: [cx, cy, cz],
+              yawDeg: 0,
+              memberIds: [...entityIds, ...groupIds],
+            };
+            rotateGroupAroundPivot(hole, syntheticGroup, deltaYawDeg);
+            rotated = true;
+          }
+          return;
+        }
+
+        const anchorOwnerId = this.getWholeObjectAnchorId(sel, hole);
+        const beforeFrame = anchorOwnerId
+          ? captureAnchorFrame(hole, anchorOwnerId)
+          : null;
+
+        if (sel.kind === 'group') {
+          const grp = hole.groups?.find((g) => g.id === sel.id);
+          if (grp) {
+            rotateGroupAroundPivot(hole, grp, deltaYawDeg);
+            rotated = true;
+          }
+        } else if (sel.kind === 'piece') {
+          const p = hole.pieces.find((x) => x.id === sel.id);
+          if (p) {
+            p.yawDeg = normYaw(p.yawDeg + deltaYawDeg);
+            rotated = true;
+          }
+        } else if (sel.kind === 'obstacle') {
+          const o = hole.obstacles.find((x) => x.id === sel.id);
+          if (o) {
+            o.yawDeg = normYaw((o.yawDeg ?? 0) + deltaYawDeg);
+            if (o.pointA) {
+              const [nx, nz] = rotXZ(
+                o.pointA[0],
+                o.pointA[2],
+                o.position[0],
+                o.position[2]
+              );
+              o.pointA = [nx, o.pointA[1], nz];
+            }
+            if (o.pointB) {
+              const [nx, nz] = rotXZ(
+                o.pointB[0],
+                o.pointB[2],
+                o.position[0],
+                o.position[2]
+              );
+              o.pointB = [nx, o.pointB[1], nz];
+            }
+            rotated = true;
+          }
+        } else if (sel.kind === 'prop') {
+          const pr = hole.props.find((x) => x.id === sel.id);
+          if (pr) {
+            pr.yawDeg = normYaw((pr.yawDeg ?? 0) + deltaYawDeg);
+            rotated = true;
+          }
+        } else if (sel.kind === 'solid') {
+          const s = hole.solids?.find((x) => x.id === sel.id);
+          if (s) {
+            s.yawDeg = normYaw((s.yawDeg ?? 0) + deltaYawDeg);
+            rotated = true;
+          }
+        } else if (sel.kind === 'tee') {
+          hole.tee.yawDeg = normYaw(hole.tee.yawDeg + deltaYawDeg);
+          rotated = true;
+        } else if (
+          sel.kind === 'polygon' ||
+          sel.kind === 'polygon_vertex' ||
+          sel.kind === 'polygon_curve'
+        ) {
+          const poly = hole.polygons.find((x) => x.id === sel.id);
+          if (poly && poly.vertices.length > 0) {
+            const c = getPolygonCentroidWorld(poly);
+            const clx = c[0] - poly.position[0];
+            const clz = c[2] - poly.position[2];
+            for (const v of poly.vertices) {
+              const [nx, nz] = rotXZ(v.x, v.z, clx, clz);
+              v.x = nx;
+              v.z = nz;
+              if (v.curveControl) {
+                const [cx, cz] = rotXZ(
+                  v.curveControl[0],
+                  v.curveControl[1],
+                  clx,
+                  clz
+                );
+                v.curveControl = [cx, cz];
+              }
+            }
+            if (poly.elevationNodes) {
+              for (const n of poly.elevationNodes) {
+                const [nx, nz] = rotXZ(n.x, n.z, clx, clz);
+                n.x = nx;
+                n.z = nz;
+              }
+            }
+            rotated = true;
+          }
+        } else if (sel.kind === 'spline' || sel.kind === 'spline_point') {
+          const sp = hole.splines.find((x) => x.id === sel.id);
+          if (sp && sp.points.length > 0) {
+            const c = getSplineCentroid(sp);
+            for (const pt of sp.points) {
+              const [nx, nz] = rotXZ(pt.position[0], pt.position[2], c[0], c[2]);
+              pt.position[0] = nx;
+              pt.position[2] = nz;
+            }
+            rotated = true;
+          }
+        } else if (sel.kind === 'bumper' || sel.kind === 'bumper_point') {
+          const bm = hole.bumpers?.find((x) => x.id === sel.id);
+          if (bm && bm.points.length > 0) {
+            const c = getBumperCentroid(bm);
+            for (const pt of bm.points) {
+              const [nx, nz] = rotXZ(pt[0], pt[2], c[0], c[2]);
+              pt[0] = nx;
+              pt[2] = nz;
+            }
+            rotated = true;
+          }
+        } else if (sel.kind === 'motion_node' && sel.subIndex !== undefined) {
+          const owner = findMotionOwnerInHole(hole, sel.id);
+          if (owner) {
+            if (sel.subIndex === 0) {
+              const p = hole.pieces.find((x) => x.id === owner.id);
+              const o = hole.obstacles.find((x) => x.id === owner.id);
+              const pr = hole.props.find((x) => x.id === owner.id);
+              const s = hole.solids?.find((x) => x.id === owner.id);
+              const g = hole.groups?.find((x) => x.id === owner.id);
+              if (p) {
+                p.yawDeg = normYaw(p.yawDeg + deltaYawDeg);
+                rotated = true;
+              } else if (o) {
+                o.yawDeg = normYaw((o.yawDeg ?? 0) + deltaYawDeg);
+                rotated = true;
+              } else if (pr) {
+                pr.yawDeg = normYaw((pr.yawDeg ?? 0) + deltaYawDeg);
+                rotated = true;
+              } else if (s) {
+                s.yawDeg = normYaw((s.yawDeg ?? 0) + deltaYawDeg);
+                rotated = true;
+              } else if (g) {
+                rotateGroupAroundPivot(hole, g, deltaYawDeg);
+                rotated = true;
+              }
+            } else {
+              const kf = owner.getMotion()?.keyframes[sel.subIndex - 1];
+              if (kf) {
+                kf.rotation[0] = normYaw(kf.rotation[0] + deltaYawDeg);
+                rotated = true;
+              }
+            }
+          }
+        }
+
+        if (rotated && anchorOwnerId && beforeFrame) {
+          propagateAnchorDelta(hole, anchorOwnerId, beforeFrame);
+        }
+      },
+      true,
+      'rotate_selected'
+    );
+    return rotated;
   }
 
   /**
@@ -4301,6 +4869,14 @@ export class CourseDesignerEngine {
             if (spWalkable) delete sp.walkable;
             else sp.walkable = false;
           }
+          const spBumperMat = str('bumperMaterial');
+          if (
+            spBumperMat === 'wood_bumper' ||
+            spBumperMat === 'stone' ||
+            spBumperMat === 'elastic_bumper'
+          ) {
+            sp.bumperMaterial = spBumperMat;
+          }
           if (sel.kind === 'spline_point' && sel.subIndex !== undefined) {
             const pt = sp.points[sel.subIndex];
             if (pt) {
@@ -4361,6 +4937,7 @@ export class CourseDesignerEngine {
             const tiltZDeg = num('tiltZDeg');
             const surface = str('surface');
             const borderStyle = str('borderStyle');
+            const bumperMaterial = str('bumperMaterial');
             const recessionDepth = num('recessionDepth');
             const bankStyle = str('bankStyle');
             const fillMaterial = str('fillMaterial');
@@ -4385,6 +4962,16 @@ export class CourseDesignerEngine {
             }
             if (borderStyle === 'bumper' || borderStyle === 'rock_wall') {
               poly.borderStyle = borderStyle;
+              if (borderStyle === 'bumper' && poly.bumperMaterial === 'stone') {
+                poly.bumperMaterial = 'wood_bumper';
+              }
+            }
+            if (
+              bumperMaterial === 'wood_bumper' ||
+              bumperMaterial === 'stone' ||
+              bumperMaterial === 'elastic_bumper'
+            ) {
+              poly.bumperMaterial = bumperMaterial;
             }
             if (recessionDepth !== undefined) {
               const clamped = Math.max(0, Math.min(4.0, recessionDepth));

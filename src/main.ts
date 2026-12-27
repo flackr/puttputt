@@ -318,6 +318,10 @@ async function boot(): Promise<void> {
         }
       },
       isSwingArmed: () => mouseSwing.isArmed(),
+      canDesignerKeyOrbit: () => {
+        const snap = designerEngine.getSnapshot();
+        return !snap.selection && snap.multiSelection.length === 0;
+      },
       xrControllers,
     }
   );

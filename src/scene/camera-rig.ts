@@ -449,6 +449,7 @@ export class CameraRigController {
   private skipNextLockedMove = false;
   private onPointerLockChange?: (locked: boolean) => void;
   private isSwingArmed?: () => boolean;
+  private canDesignerKeyOrbit?: () => boolean;
 
   // Orbit mode state
   private target = new THREE.Vector3(0, 0.65, -1.6);
@@ -588,6 +589,7 @@ export class CameraRigController {
     options: {
       onPointerLockChange?: (locked: boolean) => void;
       isSwingArmed?: () => boolean;
+      canDesignerKeyOrbit?: () => boolean;
       xrControllers?: XrControllerTracker;
     } = {}
   ) {
@@ -597,6 +599,7 @@ export class CameraRigController {
     this.canvas = canvas;
     this.onPointerLockChange = options.onPointerLockChange;
     this.isSwingArmed = options.isSwingArmed;
+    this.canDesignerKeyOrbit = options.canDesignerKeyOrbit;
     this.xrControllers = options.xrControllers ?? null;
 
     // Default XR spawn right in front of the Clubhouse Board overlooking the green
@@ -2782,6 +2785,28 @@ export class CameraRigController {
       this.desiredTarget.x += (-sinY * fwd + cosY * strafe) * moveSpeed * dt;
       this.desiredTarget.z += (-cosY * fwd - sinY * strafe) * moveSpeed * dt;
       this.clampToIslandWalkable(this.desiredTarget);
+    }
+
+    if (
+      this.designerOrbitMode &&
+      this.canDesignerKeyOrbit?.() &&
+      !this.keysPressed.has('ControlLeft') &&
+      !this.keysPressed.has('ControlRight') &&
+      !this.keysPressed.has('MetaLeft') &&
+      !this.keysPressed.has('MetaRight') &&
+      !this.keysPressed.has('AltLeft') &&
+      !this.keysPressed.has('AltRight')
+    ) {
+      const rotDir =
+        (this.keysPressed.has('KeyQ') ? 1 : 0) -
+        (this.keysPressed.has('KeyE') ? 1 : 0);
+      if (rotDir !== 0) {
+        const fast =
+          this.keysPressed.has('ShiftLeft') ||
+          this.keysPressed.has('ShiftRight');
+        const yawRate = fast ? 2.6 : 1.55;
+        this.desiredYaw += rotDir * yawRate * dt;
+      }
     }
 
     const damp = 1 - Math.exp(-8.5 * dt);

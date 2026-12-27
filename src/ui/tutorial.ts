@@ -866,7 +866,7 @@ export function getControlsGuideModel(state: AppUiState): ControlsGuideModel {
             { keys: 'Right-Click + Drag', label: 'Orbit' },
             { keys: 'Scroll', label: 'Zoom' },
             { keys: 'WASD', label: 'Pan' },
-            { keys: 'Q / E', label: 'Rotate' },
+            { keys: 'Q / E', label: 'Rotate Obj / View' },
             { keys: 'Ctrl+Click', label: 'Add Point' },
             { keys: 'Alt+Click', label: 'Remove Point' },
             { keys: 'Shift+Click', label: 'Multi-Select' },

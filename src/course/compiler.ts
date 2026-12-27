@@ -7,6 +7,7 @@ import {
   detTan,
 } from '../core/det-math.ts';
 import type {
+  EntityOwnerRef,
   PhysicsTriangle,
   SurfaceMaterialId,
   Transform3D,
@@ -1567,6 +1568,28 @@ function buildConvexRegion2D(
   return { planes, minX, maxX, minZ, maxZ, evalY };
 }
 
+function tagTrianglesOwner(
+  tris: PhysicsTriangle[],
+  owner: EntityOwnerRef | undefined,
+  startIdx = 0
+): void {
+  if (!owner) return;
+  for (let i = startIdx; i < tris.length; i++) {
+    tris[i].ownerRef = owner;
+  }
+}
+
+function attachFaceOwners(
+  geo: THREE.BufferGeometry,
+  tris: readonly PhysicsTriangle[]
+): void {
+  const owners: Array<EntityOwnerRef | null> = new Array(tris.length);
+  for (let i = 0; i < tris.length; i++) {
+    owners[i] = tris[i].ownerRef ?? null;
+  }
+  geo.userData.faceOwners = owners;
+}
+
 function emitClipPolyTriangles(
   out: PhysicsTriangle[],
   poly: ClipVertex[],
@@ -1574,10 +1597,12 @@ function emitClipPolyTriangles(
   material: SurfaceMaterialId,
   smoothSeam: boolean | undefined,
   boostDirection: Vec3Tuple | undefined,
-  src?: PhysicsTriangle
+  src?: PhysicsTriangle,
+  overrideOwner?: EntityOwnerRef
 ): number {
   if (poly.length < 3) return 0;
   let added = 0;
+  const ownerRef = overrideOwner ?? src?.ownerRef;
   const v0 = poly[0];
   for (let k = 1; k < poly.length - 1; k++) {
     const v1 = poly[k];
@@ -1603,6 +1628,7 @@ function emitClipPolyTriangles(
         ...(src?.customFriction !== undefined
           ? { customFriction: src.customFriction }
           : {}),
+        ...(ownerRef ? { ownerRef } : {}),
       };
       if (boostDirection) {
         tri.boostDirection = boostDirection;
@@ -1654,7 +1680,8 @@ export function imprintConvexRegionsIntoTriangles(
   targetMaterial: SurfaceMaterialId,
   baseY: number,
   elevationNodes: readonly ElevationNode[] = [],
-  boostDirection?: Vec3Tuple
+  boostDirection?: Vec3Tuple,
+  imprintOwner?: EntityOwnerRef
 ): { triangles: PhysicsTriangle[]; imprintedCount: number } {
   if (regions.length === 0) {
     return { triangles, imprintedCount: 0 };
@@ -1791,7 +1818,8 @@ export function imprintConvexRegionsIntoTriangles(
             targetMaterial,
             true,
             boostDirection,
-            cand
+            cand,
+            imprintOwner
           );
           if (added > 0) {
             nextExterior.push(...splitExterior);
@@ -1950,6 +1978,7 @@ export function cutCupHoleFromTriangles(
               ...(tri.customFriction !== undefined
                 ? { customFriction: tri.customFriction }
                 : {}),
+              ...(tri.ownerRef ? { ownerRef: tri.ownerRef } : {}),
             });
           }
         }
@@ -2713,26 +2742,40 @@ function buildMotionAssemblies(
 
     for (const s of rawHole.solids ?? []) {
       if (root.memberIds.has(s.id)) {
+        const startIdx = worldSurfTris.length;
         worldSurfTris.push(...buildSolidTriangles(s));
+        tagTrianglesOwner(worldSurfTris, { kind: 'solid', id: s.id }, startIdx);
       }
     }
     for (const p of rawHole.pieces) {
       if (!root.memberIds.has(p.id)) continue;
       const built = buildModularPiece(p);
+      const sStart = worldSurfTris.length;
+      const kStart = worldSkirtTris.length;
       worldSurfTris.push(...built.surfaceTriangles);
       worldSkirtTris.push(...built.skirtTriangles);
+      tagTrianglesOwner(worldSurfTris, { kind: 'piece', id: p.id }, sStart);
+      tagTrianglesOwner(worldSkirtTris, { kind: 'piece', id: p.id }, kStart);
     }
     for (const sp of rawHole.splines) {
       if (!root.memberIds.has(sp.id)) continue;
       const built = buildSplineTrack(sp);
+      const sStart = worldSurfTris.length;
+      const kStart = worldSkirtTris.length;
       worldSurfTris.push(...built.surfaceTriangles);
       worldSkirtTris.push(...built.skirtTriangles);
+      tagTrianglesOwner(worldSurfTris, { kind: 'spline', id: sp.id }, sStart);
+      tagTrianglesOwner(worldSkirtTris, { kind: 'spline', id: sp.id }, kStart);
     }
     for (const poly of rawHole.polygons) {
       if (!root.memberIds.has(poly.id)) continue;
       const built = buildPolygonSurface(poly);
+      const sStart = worldSurfTris.length;
+      const kStart = worldSkirtTris.length;
       worldSurfTris.push(...built.surfaceTriangles);
       worldSkirtTris.push(...built.skirtTriangles);
+      tagTrianglesOwner(worldSurfTris, { kind: 'polygon', id: poly.id }, sStart);
+      tagTrianglesOwner(worldSkirtTris, { kind: 'polygon', id: poly.id }, kStart);
     }
     const memberBumpers = (rawHole.bumpers ?? []).filter((bm) =>
       root.memberIds.has(bm.id)
@@ -2742,20 +2785,25 @@ function buildMotionAssemblies(
     }
     for (const obs of rawHole.obstacles) {
       if (!root.memberIds.has(obs.id)) continue;
+      const sStart = worldSurfTris.length;
       appendObstacleTriangles(obs, worldSurfTris);
+      tagTrianglesOwner(worldSurfTris, { kind: 'obstacle', id: obs.id }, sStart);
     }
     for (const prop of rawHole.props) {
       if (!root.memberIds.has(prop.id)) continue;
       const obj = buildPropObject(prop);
+      obj.userData.designerOwner = { kind: 'prop', id: prop.id };
       propObjs.push(obj);
       const colliderMat = getPropColliderMaterial(prop.kind);
       if (colliderMat) {
+        const sStart = worldSurfTris.length;
         extractObjectColliderTriangles(
           obj,
           colliderMat,
           worldSurfTris,
           prop.walkable === false
         );
+        tagTrianglesOwner(worldSurfTris, { kind: 'prop', id: prop.id }, sStart);
       }
     }
 
@@ -2796,6 +2844,7 @@ function buildMotionAssemblies(
         matId === 'fairway',
         uvScale
       );
+      attachFaceOwners(geo, tris);
       disposables.push(geo);
       const mesh = new THREE.Mesh(geo, materials.surfaces[matId]);
       mesh.castShadow = true;
@@ -2804,6 +2853,7 @@ function buildMotionAssemblies(
     }
     if (coloredSolidTris.length > 0) {
       const geo = buildColoredSolidsGeometry(coloredSolidTris);
+      attachFaceOwners(geo, coloredSolidTris);
       disposables.push(geo);
       const mesh = new THREE.Mesh(geo, materials.solids);
       mesh.castShadow = true;
@@ -2812,6 +2862,7 @@ function buildMotionAssemblies(
     }
     if (localSkirtTris.length > 0) {
       const geo = buildBufferGeometryFromTriangles(localSkirtTris);
+      attachFaceOwners(geo, localSkirtTris);
       disposables.push(geo);
       const mesh = new THREE.Mesh(geo, materials.skirt);
       mesh.castShadow = true;
@@ -4108,6 +4159,8 @@ export function compileHole(
           waterRockCurbs,
           waterVisuals
         );
+        tagTrianglesOwner(surfTris, { kind: 'polygon', id: pond.id });
+        tagTrianglesOwner(skTris, { kind: 'polygon', id: pond.id });
         waterSurfaceTriangles.push(...surfTris);
         waterSkirtTriangles.push(...skTris);
       }
@@ -4135,6 +4188,8 @@ export function compileHole(
           waterVisuals,
           conn.ponds
         );
+        tagTrianglesOwner(surfTris, { kind: 'spline', id: riv.id });
+        tagTrianglesOwner(skTris, { kind: 'spline', id: riv.id });
         waterSurfaceTriangles.push(...surfTris);
         waterSkirtTriangles.push(...skTris);
       }
@@ -4190,10 +4245,17 @@ export function compileHole(
     }
   }
 
-  for (const tris of ownerTriangles.values()) {
+  const ownerRefById = new Map<string, EntityOwnerRef>();
+  for (const p of hole.pieces) ownerRefById.set(p.id, { kind: 'piece', id: p.id });
+  for (const s of hole.splines) ownerRefById.set(s.id, { kind: 'spline', id: s.id });
+  for (const poly of hole.polygons) ownerRefById.set(poly.id, { kind: 'polygon', id: poly.id });
+
+  for (const [ownerId, tris] of ownerTriangles.entries()) {
+    tagTrianglesOwner(tris, ownerRefById.get(ownerId));
     staticTriangles.push(...tris);
   }
-  for (const skirts of ownerSkirts.values()) {
+  for (const [ownerId, skirts] of ownerSkirts.entries()) {
+    tagTrianglesOwner(skirts, ownerRefById.get(ownerId));
     skirtTriangles.push(...skirts);
   }
 
@@ -4461,7 +4523,9 @@ export function compileHole(
 
   // Stitch & miter ALL touching curbs across pieces, splines, and polygons into
   // continuous watertight rails with zero corner notches or doorway overlaps!
-  buildStitchedCurbs(staticTriangles, finalCurbs);
+  buildStitchedCurbs(staticTriangles, finalCurbs, 0.025, (id) =>
+    ownerRefById.get(id)
+  );
   if (waterRockWallTriangles.length > 0) {
     staticTriangles.push(...waterRockWallTriangles);
   }
@@ -4510,7 +4574,9 @@ export function compileHole(
       regions,
       overlay.surface,
       oy,
-      holeElevNodes
+      holeElevNodes,
+      undefined,
+      { kind: 'polygon', id: overlay.id }
     );
     if (imprinted.imprintedCount === 0 && regions.length > 0) {
       // If a track/green was raised or lowered after placing a flush overlay on it,
@@ -4564,7 +4630,9 @@ export function compileHole(
           flatRegions,
           overlay.surface,
           bestSurfY,
-          holeElevNodes
+          holeElevNodes,
+          undefined,
+          { kind: 'polygon', id: overlay.id }
         );
       }
     }
@@ -4573,6 +4641,10 @@ export function compileHole(
       // Fallback: if placed completely off the fairway (e.g. standalone pad in open space),
       // render the polygon itself so it never silently vanishes.
       const fallback = buildPolygonSurface(overlay, { deferCurbs: true });
+      tagTrianglesOwner(fallback.surfaceTriangles, {
+        kind: 'polygon',
+        id: overlay.id,
+      });
       if (holeElevNodes.length > 0) {
         const tmpMap = new Map<string, PhysicsTriangle[]>([
           [overlay.id, fallback.surfaceTriangles],
@@ -4714,6 +4786,7 @@ export function compileHole(
         if (mj.end === 'start' && !entry.start) entry.start = mj;
         if (mj.end === 'end' && !entry.end) entry.end = mj;
       }
+      tagTrianglesOwner(built.surfaceTriangles, { kind: 'piece', id: wc.id });
       workTriangles.push(...built.surfaceTriangles);
     }
     for (const p of connectorPortals) {
@@ -4730,13 +4803,16 @@ export function compileHole(
         walkwayConnectors: connectorRegions,
         walkwayMiterJoins: miterJoinsBySpline.get(wsp.id),
       });
+      tagTrianglesOwner(built.surfaceTriangles, { kind: 'spline', id: wsp.id });
+      tagTrianglesOwner(built.skirtTriangles, { kind: 'spline', id: wsp.id });
       workTriangles.push(...built.surfaceTriangles);
       skirtTriangles.push(...built.skirtTriangles);
     }
   }
 
   cliffEdgeTriangles = [];
-  for (const entry of ownerCliffEdges.values()) {
+  for (const [ownerId, entry] of ownerCliffEdges.entries()) {
+    tagTrianglesOwner(entry.triangles, ownerRefById.get(ownerId));
     cliffEdgeTriangles.push(...entry.triangles);
   }
 
@@ -4784,7 +4860,8 @@ export function compileHole(
             'boost',
             oy,
             holeElevNodes,
-            boostDir
+            boostDir,
+            { kind: 'obstacle', id: obs.id }
           )
         : { triangles: workTriangles, imprintedCount: 0 };
       workTriangles = imprinted.triangles;
@@ -4806,17 +4883,22 @@ export function compileHole(
         );
         for (let i = startIdx; i < workTriangles.length; i++) {
           workTriangles[i].boostDirection = boostDir;
+          workTriangles[i].ownerRef = { kind: 'obstacle', id: obs.id };
         }
       }
       continue;
     }
+    const obsStart = workTriangles.length;
     appendObstacleTriangles(obs, workTriangles);
+    tagTrianglesOwner(workTriangles, { kind: 'obstacle', id: obs.id }, obsStart);
   }
 
   // Compile composable 3D SolidPrimitives (arbitrary colors & custom physics)
   if (hole.solids && hole.solids.length > 0) {
     for (const solid of hole.solids) {
+      const solidStart = workTriangles.length;
       workTriangles.push(...buildSolidTriangles(solid));
+      tagTrianglesOwner(workTriangles, { kind: 'solid', id: solid.id }, solidStart);
     }
   }
 
@@ -5016,6 +5098,7 @@ export function compileHole(
             uvScale,
             triplanar
           );
+      attachFaceOwners(geo, tris);
       trackOwnedGeo(geo);
       surfaceGeos.push({ matId, geo });
     }
@@ -5029,6 +5112,7 @@ export function compileHole(
             () => buildBufferGeometryFromTriangles(lavaFlowTris, false, 0.55)
           )
         : buildBufferGeometryFromTriangles(lavaFlowTris, false, 0.55);
+      attachFaceOwners(lavaFlowGeo, lavaFlowTris);
       trackOwnedGeo(lavaFlowGeo);
     } else {
       lavaFlowGeo = null;
@@ -5042,6 +5126,7 @@ export function compileHole(
             buildColoredSolidsGeometry(customColoredSolidTris)
           )
         : buildColoredSolidsGeometry(customColoredSolidTris);
+      attachFaceOwners(solidsGeo, customColoredSolidTris);
       trackOwnedGeo(solidsGeo);
     } else {
       solidsGeo = null;
@@ -5056,6 +5141,7 @@ export function compileHole(
             () => buildBufferGeometryFromTriangles(cutSkirtTriangles)
           )
         : buildBufferGeometryFromTriangles(cutSkirtTriangles);
+      attachFaceOwners(skirtGeo, cutSkirtTriangles);
       trackOwnedGeo(skirtGeo);
     } else {
       skirtGeo = null;
@@ -5070,6 +5156,7 @@ export function compileHole(
             () => buildBufferGeometryFromTriangles(cliffEdgeTriangles)
           )
         : buildBufferGeometryFromTriangles(cliffEdgeTriangles);
+      attachFaceOwners(cliffEdgeGeo, cliffEdgeTriangles);
       trackOwnedGeo(cliffEdgeGeo);
     } else {
       cliffEdgeGeo = null;
@@ -5206,6 +5293,7 @@ export function compileHole(
   const teeMesh = new THREE.Mesh(teeGeo, materials.teeMat);
   teeMesh.receiveShadow = true;
   teeMesh.name = 'tee-mat';
+  teeMesh.userData.designerOwner = { kind: 'tee', id: 'tee' };
   renderGroup.add(teeMesh);
 
   // Cup-like rim collars for in-green Pipe Hole tubes (visually distinct metallic sky-ring, no flagpole)
@@ -5240,6 +5328,7 @@ export function compileHole(
   const compiledCups: CompiledCup[] = [];
   for (const sc of sampledCups) {
     const compiled = buildCupVisual(sc.cup, sc.pos, sc.normal, materials);
+    compiled.flagGroup.userData.designerOwner = { kind: 'cup', id: sc.cup.id };
     renderGroup.add(compiled.flagGroup);
     compiledCups.push(compiled);
   }
@@ -5255,6 +5344,7 @@ export function compileHole(
   for (const prop of hole.props) {
     activePropIds.add(prop.id);
     const obj = buildPropObject(prop);
+    obj.userData.designerOwner = { kind: 'prop', id: prop.id };
     renderGroup.add(obj);
 
     const colliderMat = getPropColliderMaterial(prop.kind);

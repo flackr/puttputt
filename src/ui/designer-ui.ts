@@ -29,24 +29,31 @@ import {
   listDirectAnchoredChildren,
   listValidAnchorTargets,
 } from '../designer/anchors.ts';
-import { getGroupableIdFromSelection } from '../designer/grouping.ts';
+import {
+  findLockableEntity,
+  getGroupableIdFromSelection,
+  isSelectionLocked,
+} from '../designer/grouping.ts';
 import {
   findMotionOwnerInHole,
   MOTION_EASING_OPTIONS,
   shouldFreezeMotionOwnerAtBase,
 } from '../designer/motion-tools.ts';
 import { computeMotionCycleDuration } from '../physics/motion-path.ts';
-import type {
-  BumperToolMode,
-  DesignerSelection,
-  DesignerSnapshot,
-  DesignerToolMode,
+import {
+  isSubPointSelection,
+  type BumperToolMode,
+  type DesignerSelection,
+  type DesignerSnapshot,
+  type DesignerToolMode,
 } from '../designer/editor-state.ts';
 import {
   CORE_PIECE_PRESETS,
   type PiecePresetId,
 } from '../designer/piece-palette.ts';
 import {
+  canConvertSelectionToPolygon,
+  listGroupMemberEntries,
   listHoleSceneObjects,
   type DesignerObjectFilter,
   type PolygonPresetId,
@@ -191,8 +198,13 @@ function renderObjectsListPanel(
               snap.selection,
               snap.multiSelection
             );
+            const depthCls =
+              entry.depth && entry.depth > 0
+                ? ` depth-${Math.min(2, entry.depth)}`
+                : '';
+            const lockCls = entry.locked ? ' locked' : '';
             return `<button
-              class="des-obj-row ${selected ? 'selected' : ''}"
+              class="des-obj-row ${selected ? 'selected' : ''}${depthCls}${lockCls}"
               data-key="obj-${esc(entry.key)}"
               data-des-obj-kind="${esc(entry.selection.kind)}"
               data-des-obj-id="${esc(entry.selection.id)}"
@@ -200,6 +212,7 @@ function renderObjectsListPanel(
             >
               <span class="des-obj-icon">${entry.icon}</span>
               <span class="des-obj-label">${esc(entry.label)}</span>
+              ${entry.locked ? '<span class="des-obj-badge" title="Locked (Ctrl+Click in 3D to select)">🔒</span>' : ''}
               ${entry.animated ? '<span class="des-obj-badge" title="Animated">🎬</span>' : ''}
               ${entry.sublabel ? `<span class="des-obj-sub">${esc(entry.sublabel)}</span>` : ''}
             </button>`;
@@ -779,6 +792,50 @@ function renderSelectionInspector(state: AppUiState): string {
     : '';
 
   if (snap.multiSelection.length > 1) {
+    const allSubPoints = snap.multiSelection.every((ms) =>
+      isSubPointSelection(ms)
+    );
+    if (allSubPoints) {
+      const hasPolyPts = snap.multiSelection.some(
+        (ms) =>
+          ms.kind === 'polygon_vertex' || ms.kind === 'polygon_interior'
+      );
+      const anySmooth =
+        hasPolyPts &&
+        snap.multiSelection.every((ms) => {
+          if (ms.subIndex === undefined) return false;
+          const poly = hole.polygons.find((p) => p.id === ms.id);
+          if (!poly) return false;
+          if (ms.kind === 'polygon_vertex') {
+            return Boolean(poly.vertices[ms.subIndex]?.smooth);
+          }
+          if (ms.kind === 'polygon_interior') {
+            return Boolean(poly.interiorPoints?.[ms.subIndex]?.smooth);
+          }
+          return true;
+        });
+      return `
+        ${editGroupBanner}
+        <div class="des-sel-card">
+          <div class="des-sel-header">
+            <strong>🔹 ${snap.multiSelection.length} Vertices Selected</strong>
+            <button class="text-btn danger-text" data-action="des-delete-sel">Delete</button>
+          </div>
+          ${
+            hasPolyPts
+              ? `<label class="checkbox-row small" style="margin-bottom:4px;">
+                   <input type="checkbox" data-sel-bool="smooth" ${anySmooth ? 'checked' : ''} />
+                   <span>Smooth Slope Transition</span>
+                 </label>`
+              : ''
+          }
+          <p class="muted small">
+            Drag any selected vertex to move all together, drag the yellow arrow to raise/lower together, or Shift+Click / Shift+Drag box to change selection.
+          </p>
+        </div>
+      `;
+    }
+
     const itemLabels = snap.multiSelection.map((ms) => {
       if (ms.kind === 'group') {
         const g = hole.groups?.find((x) => x.id === ms.id);
@@ -794,6 +851,9 @@ function renderSelectionInspector(state: AppUiState): string {
       }
       return ms.kind;
     });
+    const allLocked = snap.multiSelection.every((ms) =>
+      isSelectionLocked(hole, ms)
+    );
     return `
       ${editGroupBanner}
       <div class="des-sel-card">
@@ -802,17 +862,18 @@ function renderSelectionInspector(state: AppUiState): string {
           <button class="text-btn danger-text" data-action="des-delete-sel">Delete All</button>
         </div>
         <div class="muted small" style="margin-bottom:4px;">${esc(itemLabels.join(' • '))}</div>
-        <p class="muted small">Drag any highlighted object to move all together, Shift+Click to add/remove, or group them.</p>
+        <p class="muted small">Drag any highlighted object to move all together, Shift+Click or Shift+Drag box to adjust, or group them.</p>
         <div class="des-hole-ops" style="margin-top:6px;">
           <button class="chip-btn chip-accent" data-action="des-group-sel" title="Group selected objects (Ctrl+G)">📦 Group (Ctrl+G)</button>
           <button class="chip-btn" data-action="des-copy-sel" title="Copy selected objects (Ctrl+C)">📋 Copy</button>
+          <button class="chip-btn" data-action="des-toggle-lock" title="Lock or unlock all selected objects">${allLocked ? '🔓 Unlock All' : '🔒 Lock All'}</button>
         </div>
       </div>
     `;
   }
 
   if (!snap.selection) {
-    return `${editGroupBanner}<p class="muted small">Select any object in the scene (or from <strong>Objects</strong> on the left), or click <strong>H${snap.activeHoleIndex + 1}</strong> above for Hole Settings. Shift+Click to multi-select (<strong>Ctrl+G</strong> to group).</p>${
+    return `${editGroupBanner}<p class="muted small">Select any object in the scene (or from <strong>Objects</strong> on the left), or click <strong>H${snap.activeHoleIndex + 1}</strong> above for Hole Settings. Shift+Click or Shift+Drag to multi-select (<strong>Ctrl+G</strong> to group).</p>${
       snap.clipboardKind
         ? `<div class="des-hole-ops" style="margin-top:6px;"><button class="chip-btn" data-action="des-paste">📥 Paste ${snap.clipboardKind === 'hole' ? 'Hole' : 'Objects'}</button></div>`
         : ''
@@ -822,22 +883,43 @@ function renderSelectionInspector(state: AppUiState): string {
 
   const mainCard = renderSelectionInspectorCard(hole, sel, snap);
   if (!mainCard) return editGroupBanner;
-  const clipRow =
+  const isLocked = isSelectionLocked(hole, sel);
+  const isLockable = Boolean(findLockableEntity(hole, sel));
+  const canConvert = !isLocked && canConvertSelectionToPolygon(hole, sel);
+  const lockedBanner = isLocked
+    ? `<div class="des-locked-banner">
+         <span>🔒 Locked (Ctrl+Click to select)</span>
+         <button class="chip-btn" data-action="des-toggle-lock">🔓 Unlock</button>
+       </div>`
+    : '';
+  const canCopy =
     sel.kind !== 'tee' &&
     sel.kind !== 'cup' &&
     sel.kind !== 'hole_elevation' &&
-    sel.kind !== 'motion_node'
+    sel.kind !== 'motion_node';
+  const clipRow =
+    canCopy || isLockable || canConvert
       ? `<div class="des-hole-ops" style="margin-top:6px;">
-           <button class="chip-btn" data-action="des-copy-sel" title="Copy selection (Ctrl+C)">📋 Copy</button>
+           ${canCopy ? '<button class="chip-btn" data-action="des-copy-sel" title="Copy selection (Ctrl+C)">📋 Copy</button>' : ''}
            ${
-             snap.clipboardKind
+             canCopy && snap.clipboardKind
                ? `<button class="chip-btn" data-action="des-paste" title="Paste clipboard (Ctrl+V)">📥 Paste</button>`
+               : ''
+           }
+           ${
+             isLockable
+               ? `<button class="chip-btn ${isLocked ? 'chip-accent' : ''}" data-action="des-toggle-lock" title="Lock object so normal clicks ignore it (Ctrl+Click still selects)">${isLocked ? '🔓 Unlock' : '🔒 Lock'}</button>`
+               : ''
+           }
+           ${
+             canConvert
+               ? `<button class="chip-btn chip-accent" data-action="des-convert-to-shape" title="Convert into an editable vertex shape">⬟ Convert to Shape</button>`
                : ''
            }
          </div>`
       : '';
   const motionCard = renderMotionCard(hole, sel, snap.motionPreviewPlaying);
-  return `${editGroupBanner}${mainCard}${clipRow}${motionCard}${renderAnchorCard(hole, sel, snap.tool === 'pick_anchor')}`;
+  return `${editGroupBanner}${lockedBanner}${mainCard}${clipRow}${motionCard}${renderAnchorCard(hole, sel, snap.tool === 'pick_anchor')}`;
 }
 
 function renderSelectionInspectorCard(
@@ -2025,6 +2107,9 @@ export function renderDesignerStudioHtml(
         <button class="chip-btn" data-action="des-undo" ${snap.canUndo ? '' : 'disabled'} title="Undo (Ctrl+Z)">↶</button>
         <button class="chip-btn" data-action="des-redo" ${snap.canRedo ? '' : 'disabled'} title="Redo (Ctrl+Y)">↷</button>
         <button class="chip-btn" data-action="des-refresh" title="Refresh hole geometry (full uncached rebuild)">🔄</button>
+        <button class="chip-btn ${snap.motionPreviewPlaying ? '' : 'chip-accent'}" data-action="des-motion-preview" title="Pause or resume hole animations">
+          ${snap.motionPreviewPlaying ? '⏸ Pause' : '▶ Play'}
+        </button>
         <button class="chip-btn ${state.designer.flyMode ? 'chip-live' : ''}" data-action="des-fly-mode" title="Toggle Free Fly Camera (F) — WASD in any direction">
           ${state.designer.flyMode ? '🛸 Flying (F)' : '🛸 Fly (F)'}
         </button>
@@ -2121,6 +2206,46 @@ export function renderDesignerStudioHtml(
     !snap.selection &&
     snap.multiSelection.length === 0;
 
+  let selectedGroupMembersHtml = '';
+  if (
+    !state.designer.objectsPanelOpen &&
+    hole &&
+    snap.selection?.kind === 'group'
+  ) {
+    const grp = hole.groups?.find((g) => g.id === snap.selection!.id);
+    const members = grp ? listGroupMemberEntries(hole, grp.id) : [];
+    if (grp && members.length > 0) {
+      const mRows = members
+        .map((entry) => {
+          const depthCls =
+            entry.depth && entry.depth > 0
+              ? ` depth-${Math.min(2, entry.depth)}`
+              : '';
+          const lockCls = entry.locked ? ' locked' : '';
+          return `<button
+            class="des-obj-row${depthCls}${lockCls}"
+            data-key="gm-${esc(entry.key)}"
+            data-des-obj-kind="${esc(entry.selection.kind)}"
+            data-des-obj-id="${esc(entry.selection.id)}"
+            ${entry.selection.subIndex !== undefined ? `data-des-obj-sub="${entry.selection.subIndex}"` : ''}
+          >
+            <span class="des-obj-icon">${entry.icon}</span>
+            <span class="des-obj-label">${esc(entry.label)}</span>
+            ${entry.locked ? '<span class="des-obj-badge" title="Locked">🔒</span>' : ''}
+            ${entry.animated ? '<span class="des-obj-badge" title="Animated">🎬</span>' : ''}
+          </button>`;
+        })
+        .join('');
+      selectedGroupMembersHtml = `
+        <div class="des-group-members-card" data-key="des-group-members">
+          <div class="des-sub-title">📦 ${esc(grp.name || 'Group')} (${members.length})</div>
+          <div class="muted small">Click member below or Ctrl+Click in 3D</div>
+          <div class="des-group-members-list">${mRows}</div>
+        </div>
+      `;
+    }
+  }
+
   return `
     ${topBar}
     ${bannerHtml}
@@ -2133,7 +2258,7 @@ export function renderDesignerStudioHtml(
       ${
         state.designer.objectsPanelOpen
           ? renderObjectsListPanel(hole, snap, state.designer.objectsFilter)
-          : `<div class="des-tool-grid">${toolButtons}</div>${renderSubPalette(state)}`
+          : `<div class="des-tool-grid">${toolButtons}</div>${renderSubPalette(state)}${selectedGroupMembersHtml}`
       }
     </aside>
 
@@ -2366,6 +2491,12 @@ export function attachDesignerEvents(
           return;
         case 'des-exit-group':
           handlers.designerExitGroup?.();
+          return;
+        case 'des-toggle-lock':
+          handlers.designerToggleLock?.();
+          return;
+        case 'des-convert-to-shape':
+          handlers.designerConvertToShape?.();
           return;
         case 'des-copy-sel':
           handlers.designerCopySelection?.();

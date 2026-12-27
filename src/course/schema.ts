@@ -42,11 +42,15 @@ export interface CupDefinition {
   showFlag?: boolean;
   /** Optional parent object ID this cup moves/rotates with in the Course Designer */
   anchorId?: string;
+  /** When true, ignored by normal selection in the Course Designer unless holding Ctrl */
+  locked?: boolean;
 }
 
 export interface TeeDefinition extends Transform3D {
   /** Optional parent object ID this tee moves/rotates with in the Course Designer */
   anchorId?: string;
+  /** When true, ignored by normal selection in the Course Designer unless holding Ctrl */
+  locked?: boolean;
 }
 
 export type SlopeProfileKind =
@@ -156,6 +160,8 @@ export interface ModularPieceInstance {
   motion?: MotionPath;
   /** Whether players can walk/stand on this piece (default: true; set false to prevent walking on it) */
   walkable?: boolean;
+  /** When true, ignored by normal selection in the Course Designer unless holding Ctrl */
+  locked?: boolean;
 }
 
 export interface SplineControlPoint {
@@ -228,6 +234,8 @@ export interface SplineTrack {
   motion?: MotionPath;
   /** Whether players can walk/stand on this spline (default: true; set false to prevent walking on it) */
   walkable?: boolean;
+  /** When true, ignored by normal selection in the Course Designer unless holding Ctrl */
+  locked?: boolean;
 }
 
 /**
@@ -438,6 +446,8 @@ export interface PolygonSurface {
   motion?: MotionPath;
   /** Whether players can walk/stand on this polygon (default: true; set false to prevent walking on it) */
   walkable?: boolean;
+  /** When true, ignored by normal selection in the Course Designer unless holding Ctrl */
+  locked?: boolean;
 }
 
 export type ObstacleKind =
@@ -481,6 +491,8 @@ export interface ObstacleInstance {
   motion?: MotionPath;
   /** Whether players can walk/stand on this obstacle (moving pieces of built-in obstacles default to false) */
   walkable?: boolean;
+  /** When true, ignored by normal selection in the Course Designer unless holding Ctrl */
+  locked?: boolean;
 }
 
 export interface ResolvedSlidingGateSpec {
@@ -577,6 +589,8 @@ export interface PropInstance {
   motion?: MotionPath;
   /** Whether players can walk/stand on this prop's collider (default: true; set false to prevent walking on it) */
   walkable?: boolean;
+  /** When true, ignored by normal selection in the Course Designer unless holding Ctrl */
+  locked?: boolean;
 }
 
 export interface BumperPath {
@@ -594,6 +608,8 @@ export interface BumperPath {
   motion?: MotionPath;
   /** Whether players can walk/stand on this bumper (default: false on top/sides; set false to also disable base support) */
   walkable?: boolean;
+  /** When true, ignored by normal selection in the Course Designer unless holding Ctrl */
+  locked?: boolean;
 }
 
 export interface WallOpening {
@@ -606,6 +622,8 @@ export interface WallOpening {
   ownerId?: string;
   /** Optional parent object ID this wall opening moves/rotates with in the Course Designer */
   anchorId?: string;
+  /** When true, ignored by normal selection in the Course Designer unless holding Ctrl */
+  locked?: boolean;
 }
 
 export interface HoleViewpoint {
@@ -662,6 +680,8 @@ export interface SolidPrimitive {
   anchorId?: string;
   /** Optional keyframe motion path animating this solid */
   motion?: MotionPath;
+  /** When true, ignored by normal selection in the Course Designer unless holding Ctrl */
+  locked?: boolean;
 }
 
 export interface DesignerGroup {
@@ -683,6 +703,8 @@ export interface DesignerGroup {
   anchorId?: string;
   /** Optional keyframe motion path animating the entire group (including nested groups & anchored children) */
   motion?: MotionPath;
+  /** When true, ignored by normal selection in the Course Designer unless holding Ctrl */
+  locked?: boolean;
 }
 
 export const DEFAULT_HOLE_GRAVITY = 9.81;

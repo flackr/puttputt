@@ -1109,6 +1109,7 @@ export class MovingObstacleController {
         this.disposables.push(armGeo);
       }
 
+      root.userData.designerOwner = { kind: 'obstacle', id: obs.id };
       root.add(movingPivot);
       this.group.add(root);
 

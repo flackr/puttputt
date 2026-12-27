@@ -74,7 +74,9 @@ import {
   appendBumperPoint,
   appendPolygonVertex,
   appendSplineControlPoint,
+  canConvertSelectionToPolygon,
   clearPolygonConstraintLines,
+  convertEntityToPolygon,
   createBumperPathAt,
   createDrawnPolygonStart,
   createObstacleAt,
@@ -169,6 +171,149 @@ export interface DesignerSelection {
   subIndex?: number;
 }
 
+export function isSubPointSelection(sel: DesignerSelection | null): boolean {
+  if (!sel || sel.subIndex === undefined) return false;
+  return (
+    sel.kind === 'polygon_vertex' ||
+    sel.kind === 'polygon_interior' ||
+    sel.kind === 'polygon_curve' ||
+    sel.kind === 'spline_point' ||
+    sel.kind === 'bumper_point'
+  );
+}
+
+export function isSameDesignerSelection(
+  a: DesignerSelection | null,
+  b: DesignerSelection | null
+): boolean {
+  if (!a || !b) return false;
+  return a.kind === b.kind && a.id === b.id && a.subIndex === b.subIndex;
+}
+
+export function getSubPointWorldPosition(
+  hole: HoleDefinition,
+  sel: DesignerSelection
+): Vec3Tuple | null {
+  if (sel.subIndex === undefined) return null;
+  if (sel.kind === 'polygon_vertex') {
+    const poly = hole.polygons.find((p) => p.id === sel.id);
+    const v = poly?.vertices[sel.subIndex];
+    if (!poly || !v) return null;
+    const tiltXSlope = Math.tan(
+      (Math.max(-65, Math.min(65, poly.tiltXDeg ?? 0)) * Math.PI) / 180
+    );
+    const tiltZSlope = Math.tan(
+      (Math.max(-65, Math.min(65, poly.tiltZDeg ?? 0)) * Math.PI) / 180
+    );
+    return [
+      poly.position[0] + v.x,
+      poly.position[1] + (v.y ?? 0) + v.x * tiltXSlope + v.z * tiltZSlope,
+      poly.position[2] + v.z,
+    ];
+  }
+  if (sel.kind === 'polygon_interior') {
+    const poly = hole.polygons.find((p) => p.id === sel.id);
+    const ip = poly?.interiorPoints?.[sel.subIndex];
+    if (!poly || !ip) return null;
+    const tiltXSlope = Math.tan(
+      (Math.max(-65, Math.min(65, poly.tiltXDeg ?? 0)) * Math.PI) / 180
+    );
+    const tiltZSlope = Math.tan(
+      (Math.max(-65, Math.min(65, poly.tiltZDeg ?? 0)) * Math.PI) / 180
+    );
+    return [
+      poly.position[0] + ip.x,
+      poly.position[1] + (ip.y ?? 0) + ip.x * tiltXSlope + ip.z * tiltZSlope,
+      poly.position[2] + ip.z,
+    ];
+  }
+  if (sel.kind === 'polygon_curve') {
+    const poly = hole.polygons.find((p) => p.id === sel.id);
+    const v = poly?.vertices[sel.subIndex];
+    if (!poly || !v?.curveControl) return null;
+    return [
+      poly.position[0] + v.curveControl[0],
+      poly.position[1] + (v.y ?? 0),
+      poly.position[2] + v.curveControl[1],
+    ];
+  }
+  if (sel.kind === 'spline_point') {
+    const sp = hole.splines.find((s) => s.id === sel.id);
+    const pt = sp?.points[sel.subIndex];
+    return pt ? [pt.position[0], pt.position[1], pt.position[2]] : null;
+  }
+  if (sel.kind === 'bumper_point') {
+    const bm = hole.bumpers?.find((b) => b.id === sel.id);
+    const pt = bm?.points[sel.subIndex];
+    return pt ? [pt[0], pt[1], pt[2]] : null;
+  }
+  return null;
+}
+
+function translateSubPointBy(
+  hole: HoleDefinition,
+  sel: DesignerSelection,
+  dx: number,
+  dy: number,
+  dz: number
+): boolean {
+  if (sel.subIndex === undefined || isSelectionLocked(hole, sel)) return false;
+  const r3 = (n: number): number => Number(n.toFixed(3));
+  if (sel.kind === 'polygon_vertex') {
+    const poly = hole.polygons.find((p) => p.id === sel.id);
+    const v = poly?.vertices[sel.subIndex];
+    if (!poly || !v) return false;
+    if (dx !== 0) v.x = r3(v.x + dx);
+    if (dz !== 0) v.z = r3(v.z + dz);
+    if (dy !== 0) {
+      const nextY = r3((v.y ?? 0) + dy);
+      if (Math.abs(nextY) < 0.002) delete v.y;
+      else v.y = nextY;
+    }
+    return true;
+  }
+  if (sel.kind === 'polygon_interior') {
+    const poly = hole.polygons.find((p) => p.id === sel.id);
+    const ip = poly?.interiorPoints?.[sel.subIndex];
+    if (!poly || !ip) return false;
+    if (dx !== 0) ip.x = r3(ip.x + dx);
+    if (dz !== 0) ip.z = r3(ip.z + dz);
+    if (dy !== 0) {
+      const nextY = r3((ip.y ?? 0) + dy);
+      if (Math.abs(nextY) < 0.002) delete ip.y;
+      else ip.y = nextY;
+    }
+    return true;
+  }
+  if (sel.kind === 'polygon_curve') {
+    const poly = hole.polygons.find((p) => p.id === sel.id);
+    const v = poly?.vertices[sel.subIndex];
+    if (!poly || !v?.curveControl) return false;
+    v.curveControl[0] = r3(v.curveControl[0] + dx);
+    v.curveControl[1] = r3(v.curveControl[1] + dz);
+    return true;
+  }
+  if (sel.kind === 'spline_point') {
+    const sp = hole.splines.find((s) => s.id === sel.id);
+    const pt = sp?.points[sel.subIndex];
+    if (!pt) return false;
+    pt.position[0] = r3(pt.position[0] + dx);
+    pt.position[1] = r3(pt.position[1] + dy);
+    pt.position[2] = r3(pt.position[2] + dz);
+    return true;
+  }
+  if (sel.kind === 'bumper_point') {
+    const bm = hole.bumpers?.find((b) => b.id === sel.id);
+    const pt = bm?.points[sel.subIndex];
+    if (!pt) return false;
+    pt[0] = r3(pt[0] + dx);
+    pt[1] = r3(pt[1] + dy);
+    pt[2] = r3(pt[2] + dz);
+    return true;
+  }
+  return false;
+}
+
 import {
   buildHoleClipboardPayload,
   buildObjectsClipboardPayload,
@@ -185,9 +330,12 @@ import {
   getEntitySelectionById,
   getEntityWorldAnchor,
   getGroupableIdFromSelection,
+  isSelectionLocked,
   pruneDeletedIdFromGroups,
+  replaceEntityIdReferences,
   rotateGroupAroundPivot,
   scaleGroupAroundPivot,
+  setSelectionLockedDirect,
   translateEntityIds,
   translateGroup,
   translateMotionPath,
@@ -1113,11 +1261,35 @@ export class CourseDesignerEngine {
   }
 
   /**
-   * Shift+Click multi-select toggle: resolves enclosing top-level group (if any)
-   * and adds or removes the target from `multiSelection`.
+   * Shift+Click multi-select toggle: supports both whole objects/groups AND
+   * individual sub-points (polygon vertices/interior points, spline points, bumper points).
    */
   toggleMultiSelect(selection: DesignerSelection): void {
     const hole = this.getActiveHole();
+    if (isSubPointSelection(selection)) {
+      // Seed current sub-point selection if present; replace whole-object selection
+      if (this.multiSelection.length === 0 && this.selection && isSubPointSelection(this.selection)) {
+        this.multiSelection = [{ ...this.selection }];
+      } else if (this.multiSelection.some((s) => !isSubPointSelection(s))) {
+        this.multiSelection = [];
+      }
+      const existingIdx = this.multiSelection.findIndex((s) =>
+        isSameDesignerSelection(s, selection)
+      );
+      if (existingIdx >= 0) {
+        this.multiSelection.splice(existingIdx, 1);
+        this.selection =
+          this.multiSelection.length > 0
+            ? { ...this.multiSelection[this.multiSelection.length - 1] }
+            : null;
+      } else {
+        this.multiSelection.push({ ...selection });
+        this.selection = { ...selection };
+      }
+      this.emit(false);
+      return;
+    }
+
     const id = getGroupableIdFromSelection(selection);
     if (!id) {
       this.setSelection(selection);
@@ -1128,8 +1300,17 @@ export class CourseDesignerEngine {
       ? { kind: 'group', id: top.id }
       : { ...selection };
 
+    // Replace any sub-point multi-selection when toggling whole objects
+    if (this.multiSelection.some((s) => isSubPointSelection(s))) {
+      this.multiSelection = [];
+    }
+
     // Ensure current sole selection is seeded into multiSelection first
-    if (this.multiSelection.length === 0 && this.selection) {
+    if (
+      this.multiSelection.length === 0 &&
+      this.selection &&
+      !isSubPointSelection(this.selection)
+    ) {
       const curId = getGroupableIdFromSelection(this.selection);
       if (curId) {
         this.multiSelection = [{ ...this.selection }];
@@ -1152,7 +1333,47 @@ export class CourseDesignerEngine {
     this.emit(false);
   }
 
+  /**
+   * Replaces the active selection with a batch of objects OR sub-points
+   * (used by Shift+Drag marquee box selection).
+   */
+  setMultiSelection(selections: readonly DesignerSelection[]): void {
+    const deduped: DesignerSelection[] = [];
+    for (const s of selections) {
+      if (
+        !deduped.some((existing) =>
+          isSubPointSelection(s)
+            ? isSameDesignerSelection(existing, s)
+            : existing.kind === s.kind &&
+              existing.id === s.id &&
+              existing.subIndex === s.subIndex
+        )
+      ) {
+        deduped.push({ ...s });
+      }
+    }
+    if (deduped.length === 0) {
+      this.setSelection(null);
+      return;
+    }
+    if (deduped.length === 1) {
+      this.setSelection(deduped[0], false);
+      return;
+    }
+    this.multiSelection = deduped;
+    this.selection = { ...deduped[deduped.length - 1] };
+    this.pendingWallPointA = null;
+    this.polygonInsertAnchor = null;
+    this.clearPolygonLineMode();
+    this.emit(false);
+  }
+
   setPrimaryInMultiSelection(selection: DesignerSelection): void {
+    if (isSubPointSelection(selection)) {
+      this.selection = { ...selection };
+      this.emit(false);
+      return;
+    }
     const hole = this.getActiveHole();
     const id = getGroupableIdFromSelection(selection);
     const top = id ? findTopLevelGroup(hole, id, this.activeEditGroupId) : null;
@@ -1161,6 +1382,75 @@ export class CourseDesignerEngine {
       : { ...selection };
     this.selection = resolved;
     this.emit(false);
+  }
+
+  /** Locks or unlocks the currently selected object(s). Undoable. */
+  setSelectedLocked(locked: boolean): boolean {
+    if (!this.selection) return false;
+    const targets =
+      this.multiSelection.length > 1
+        ? [...this.multiSelection]
+        : [this.selection];
+    let changed = false;
+    this.mutateCourse(
+      (_, hole) => {
+        for (const t of targets) {
+          if (setSelectionLockedDirect(hole, t, locked)) {
+            changed = true;
+          }
+        }
+      },
+      true,
+      locked ? 'lock:sel' : 'unlock:sel'
+    );
+    return changed;
+  }
+
+  /** Toggles the locked flag on the currently selected object(s). */
+  toggleSelectedLocked(): boolean {
+    if (!this.selection) return false;
+    const hole = this.getActiveHole();
+    const currentlyLocked = isSelectionLocked(hole, this.selection);
+    return this.setSelectedLocked(!currentlyLocked);
+  }
+
+  /**
+   * Converts the selected solid, modular piece, spline, or static obstacle into
+   * an editable `PolygonSurface` shape with vertices, migrating group & anchor references.
+   */
+  convertSelectedToShape(): boolean {
+    if (!this.selection) return false;
+    const sel = this.selection;
+    const curHole = this.getActiveHole();
+    if (isSelectionLocked(curHole, sel)) return false;
+    if (!canConvertSelectionToPolygon(curHole, sel)) return false;
+
+    const newId = this.makeUniqueDesignerId('poly');
+    let converted = false;
+    this.mutateCourse(
+      (_, hole) => {
+        const res = convertEntityToPolygon(hole, sel, newId);
+        if (!res) return;
+        const { poly, oldId, oldKind } = res;
+        if (oldKind === 'piece') {
+          hole.pieces = hole.pieces.filter((p) => p.id !== oldId);
+        } else if (oldKind === 'spline') {
+          hole.splines = hole.splines.filter((s) => s.id !== oldId);
+        } else if (oldKind === 'solid') {
+          hole.solids = (hole.solids ?? []).filter((s) => s.id !== oldId);
+        } else if (oldKind === 'obstacle') {
+          hole.obstacles = hole.obstacles.filter((o) => o.id !== oldId);
+        }
+        hole.polygons.push(poly);
+        replaceEntityIdReferences(hole, oldId, poly.id);
+        this.selection = { kind: 'polygon', id: poly.id };
+        this.multiSelection = [{ kind: 'polygon', id: poly.id }];
+        converted = true;
+      },
+      true,
+      `convert-shape:${sel.id}`
+    );
+    return converted;
   }
 
   enterSelectedGroup(): boolean {
@@ -3460,6 +3750,12 @@ export class CourseDesignerEngine {
   ): boolean {
     if (!this.selection) return false;
     const sel = this.selection;
+    if (
+      this.multiSelection.length <= 1 &&
+      isSelectionLocked(this.getActiveHole(), sel)
+    ) {
+      return false;
+    }
     const sx = suppressSnap
       ? Number(worldPos[0].toFixed(3))
       : this.snapScalar(worldPos[0]);
@@ -3473,7 +3769,21 @@ export class CourseDesignerEngine {
       const beforeFrame = anchorOwnerId
         ? captureAnchorFrame(hole, anchorOwnerId)
         : null;
-      if (this.multiSelection.length > 1) {
+      if (
+        this.multiSelection.length > 1 &&
+        this.multiSelection.every((ms) => isSubPointSelection(ms))
+      ) {
+        const primaryPos = getSubPointWorldPosition(hole, sel);
+        if (primaryPos) {
+          const dx = sx - primaryPos[0];
+          const dz = sz - primaryPos[2];
+          for (const ms of this.multiSelection) {
+            if (translateSubPointBy(hole, ms, dx, 0, dz)) {
+              moved = true;
+            }
+          }
+        }
+      } else if (this.multiSelection.length > 1) {
         const primaryId = getGroupableIdFromSelection(sel);
         const primaryPos = primaryId
           ? getEntityWorldAnchor(hole, primaryId)
@@ -3484,6 +3794,7 @@ export class CourseDesignerEngine {
           const entityIds = new Set<string>();
           const groupIds = new Set<string>();
           for (const ms of this.multiSelection) {
+            if (isSelectionLocked(hole, ms)) continue;
             const id = getGroupableIdFromSelection(ms);
             if (!id) continue;
             if (hole.groups?.some((g) => g.id === id)) {
@@ -3495,8 +3806,10 @@ export class CourseDesignerEngine {
               entityIds.add(id);
             }
           }
-          translateEntityIds(hole, entityIds, groupIds, dx, 0, dz);
-          moved = true;
+          if (entityIds.size > 0 || groupIds.size > 0) {
+            translateEntityIds(hole, entityIds, groupIds, dx, 0, dz);
+            moved = true;
+          }
         }
       } else if (sel.kind === 'group') {
         const grp = hole.groups?.find((g) => g.id === sel.id);
@@ -3925,6 +4238,12 @@ export class CourseDesignerEngine {
     }
 
     const sel = this.selection;
+    if (
+      this.multiSelection.length <= 1 &&
+      isSelectionLocked(this.getActiveHole(), sel)
+    ) {
+      return false;
+    }
     let changed = false;
     const snapY = (v: number): number =>
       this.gridSnap > 0 && !suppressSnap
@@ -3939,7 +4258,20 @@ export class CourseDesignerEngine {
       try {
       if (action === 'move_y') {
         const ty = snapY(worldPos[1]);
-        if (this.multiSelection.length > 1) {
+        if (
+          this.multiSelection.length > 1 &&
+          this.multiSelection.every((ms) => isSubPointSelection(ms))
+        ) {
+          const primaryPos = getSubPointWorldPosition(hole, sel);
+          if (primaryPos) {
+            const dy = ty - primaryPos[1];
+            for (const ms of this.multiSelection) {
+              if (translateSubPointBy(hole, ms, 0, dy, 0)) {
+                changed = true;
+              }
+            }
+          }
+        } else if (this.multiSelection.length > 1) {
           const primaryId = getGroupableIdFromSelection(sel);
           const primaryPos = primaryId
             ? getEntityWorldAnchor(hole, primaryId)
@@ -3949,6 +4281,7 @@ export class CourseDesignerEngine {
             const entityIds = new Set<string>();
             const groupIds = new Set<string>();
             for (const ms of this.multiSelection) {
+              if (isSelectionLocked(hole, ms)) continue;
               const id = getGroupableIdFromSelection(ms);
               if (!id) continue;
               if (hole.groups?.some((g) => g.id === id)) {
@@ -3960,8 +4293,10 @@ export class CourseDesignerEngine {
                 entityIds.add(id);
               }
             }
-            translateEntityIds(hole, entityIds, groupIds, 0, dy, 0);
-            changed = true;
+            if (entityIds.size > 0 || groupIds.size > 0) {
+              translateEntityIds(hole, entityIds, groupIds, 0, dy, 0);
+              changed = true;
+            }
           }
         } else if (sel.kind === 'tee') {
           hole.tee.position[1] = ty;
@@ -4454,6 +4789,12 @@ export class CourseDesignerEngine {
   rotateSelectedBy(deltaYawDeg: number): boolean {
     if (!this.selection || Math.abs(deltaYawDeg) < 1e-4) return false;
     const sel = this.selection;
+    if (
+      this.multiSelection.length <= 1 &&
+      isSelectionLocked(this.getActiveHole(), sel)
+    ) {
+      return false;
+    }
     let rotated = false;
 
     const normYaw = (deg: number): number => {
@@ -4703,6 +5044,72 @@ export class CourseDesignerEngine {
     };
 
     this.mutateCourse((_, hole) => {
+      if (
+        this.multiSelection.length > 1 &&
+        this.multiSelection.every((ms) => isSubPointSelection(ms))
+      ) {
+        const smooth = bool('smooth');
+        const y = num('y');
+        const width = num('width');
+        const bankDeg = num('bankDeg');
+        for (const ms of this.multiSelection) {
+          if (ms.subIndex === undefined || isSelectionLocked(hole, ms)) continue;
+          if (ms.kind === 'polygon_vertex') {
+            const poly = hole.polygons.find((p) => p.id === ms.id);
+            const v = poly?.vertices[ms.subIndex];
+            if (!v) continue;
+            if (smooth !== undefined) {
+              if (smooth) v.smooth = true;
+              else delete v.smooth;
+              updated = true;
+            }
+            if (y !== undefined) {
+              if (Math.abs(y) < 0.002) delete v.y;
+              else v.y = Number(y.toFixed(3));
+              updated = true;
+            }
+          } else if (ms.kind === 'polygon_interior') {
+            const poly = hole.polygons.find((p) => p.id === ms.id);
+            const ip = poly?.interiorPoints?.[ms.subIndex];
+            if (!ip) continue;
+            if (smooth !== undefined) {
+              if (smooth) ip.smooth = true;
+              else delete ip.smooth;
+              updated = true;
+            }
+            if (y !== undefined) {
+              if (Math.abs(y) < 0.002) delete ip.y;
+              else ip.y = Number(y.toFixed(3));
+              updated = true;
+            }
+          } else if (ms.kind === 'spline_point') {
+            const sp = hole.splines.find((s) => s.id === ms.id);
+            const pt = sp?.points[ms.subIndex];
+            if (!pt) continue;
+            if (y !== undefined) {
+              pt.position[1] = Number(y.toFixed(3));
+              updated = true;
+            }
+            if (width !== undefined) {
+              pt.width = Math.max(0.25, Math.min(8, Number(width.toFixed(3))));
+              updated = true;
+            }
+            if (bankDeg !== undefined) {
+              pt.bankDeg = Math.max(-65, Math.min(65, bankDeg));
+              updated = true;
+            }
+          } else if (ms.kind === 'bumper_point') {
+            const bm = hole.bumpers?.find((b) => b.id === ms.id);
+            const pt = bm?.points[ms.subIndex];
+            if (pt && y !== undefined) {
+              pt[1] = Number(y.toFixed(3));
+              updated = true;
+            }
+          }
+        }
+        return;
+      }
+
       const anchorOwnerId = this.getWholeObjectAnchorId(sel, hole);
       const beforeFrame = anchorOwnerId
         ? captureAnchorFrame(hole, anchorOwnerId)
@@ -5866,6 +6273,67 @@ export class CourseDesignerEngine {
 
   deleteSelected(): boolean {
     if (!this.selection) return false;
+    if (
+      this.multiSelection.length > 1 &&
+      this.multiSelection.every((ms) => isSubPointSelection(ms))
+    ) {
+      let anyDeleted = false;
+      const targets = [...this.multiSelection];
+      this.mutateCourse(
+        (_, hole) => {
+          // Delete in descending subIndex order per (kind, id) so earlier indices stay valid!
+          const sorted = targets
+            .filter(
+              (ms) =>
+                ms.subIndex !== undefined && !isSelectionLocked(hole, ms)
+            )
+            .sort((a, b) => (b.subIndex ?? 0) - (a.subIndex ?? 0));
+          for (const ms of sorted) {
+            const idx = ms.subIndex!;
+            if (ms.kind === 'polygon_vertex') {
+              const poly = hole.polygons.find((p) => p.id === ms.id);
+              if (poly && deletePolygonVertex(poly, idx)) anyDeleted = true;
+            } else if (ms.kind === 'polygon_interior') {
+              const poly = hole.polygons.find((p) => p.id === ms.id);
+              if (poly && deletePolygonInteriorPoint(poly, idx)) anyDeleted = true;
+            } else if (ms.kind === 'polygon_curve') {
+              const poly = hole.polygons.find((p) => p.id === ms.id);
+              const v = poly?.vertices[idx];
+              if (v?.curveControl) {
+                delete v.curveControl;
+                anyDeleted = true;
+              }
+            } else if (ms.kind === 'spline_point') {
+              const sp = hole.splines.find((s) => s.id === ms.id);
+              if (sp && deleteSplineControlPoint(sp, idx)) anyDeleted = true;
+            } else if (ms.kind === 'bumper_point') {
+              const bm = hole.bumpers?.find((b) => b.id === ms.id);
+              if (bm && deleteBumperPoint(bm, idx)) anyDeleted = true;
+            }
+          }
+          if (anyDeleted) {
+            const first = targets[0];
+            if (
+              first.kind === 'polygon_vertex' ||
+              first.kind === 'polygon_interior' ||
+              first.kind === 'polygon_curve'
+            ) {
+              this.selection = { kind: 'polygon', id: first.id };
+            } else if (first.kind === 'spline_point') {
+              this.selection = { kind: 'spline', id: first.id };
+            } else if (first.kind === 'bumper_point') {
+              this.selection = { kind: 'bumper', id: first.id };
+            } else {
+              this.selection = null;
+            }
+            this.multiSelection = this.selection ? [{ ...this.selection }] : [];
+          }
+        },
+        true,
+        'delete:multi-sub'
+      );
+      return anyDeleted;
+    }
     if (this.multiSelection.length > 1) {
       let anyDeleted = false;
       const targets = [...this.multiSelection];
@@ -5874,6 +6342,7 @@ export class CourseDesignerEngine {
           const dropEntities = new Set<string>();
           const dropGroups = new Set<string>();
           for (const ms of targets) {
+            if (isSelectionLocked(hole, ms)) continue;
             const id = getGroupableIdFromSelection(ms);
             if (!id) continue;
             if (hole.groups?.some((g) => g.id === id)) {
@@ -5916,6 +6385,7 @@ export class CourseDesignerEngine {
     }
     const sel = this.selection;
     if (sel.kind === 'tee' || sel.kind === 'cup') return false;
+    if (isSelectionLocked(this.getActiveHole(), sel)) return false;
 
     let deleted = false;
     this.mutateCourse((_, hole) => {
@@ -6108,6 +6578,7 @@ export class CourseDesignerEngine {
     if (!this.selection) return false;
     const sel = this.selection;
     if (sel.kind === 'tee' || sel.kind === 'cup') return false;
+    if (isSelectionLocked(this.getActiveHole(), sel)) return false;
 
     let deleted = false;
     this.mutateCourse((_, hole) => {

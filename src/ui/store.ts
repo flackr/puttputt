@@ -309,6 +309,8 @@ export interface UiActionHandlers {
   designerUngroupSelected(): void;
   designerEnterGroup(): void;
   designerExitGroup(): void;
+  designerToggleLock(): void;
+  designerConvertToShape(): void;
   designerCopySelection(): void;
   designerCopyHole(): void;
   designerPaste(): void;

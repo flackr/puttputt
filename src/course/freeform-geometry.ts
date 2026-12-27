@@ -5989,6 +5989,7 @@ export function buildAutoJoinedBumpers(
   if (bumpers.length === 0) return { joinedChainCount: 0 };
 
   interface Chain {
+    ownerId: string;
     points: Vec3Tuple[];
     closed: boolean;
     width: number;
@@ -6012,6 +6013,7 @@ export function buildAutoJoinedBumpers(
       groups.set(key, list);
     }
     list.push({
+      ownerId: b.id,
       points: pts,
       closed: Boolean(b.closed) && pts.length >= 3,
       width,
@@ -6100,8 +6102,9 @@ export function buildAutoJoinedBumpers(
         ch.height,
         ch.material
       );
-      if (ch.nonWalkable) {
-        for (let k = startTri; k < surfaceTriangles.length; k++) {
+      for (let k = startTri; k < surfaceTriangles.length; k++) {
+        surfaceTriangles[k].ownerRef = { kind: 'bumper', id: ch.ownerId };
+        if (ch.nonWalkable) {
           surfaceTriangles[k].nonWalkable = true;
           surfaceTriangles[k].walkableBase = false;
         }

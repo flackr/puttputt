@@ -1,5 +1,5 @@
 import * as THREE from 'three';
-import type { Vec3Tuple } from '../core/types.ts';
+import type { EntityOwnerRef, Vec3Tuple } from '../core/types.ts';
 import {
   pointInPolygon2D,
   samplePolygonPerimeter,
@@ -19,17 +19,22 @@ import {
   getAnchorableIdFromSelection,
   listAnchorableObjects,
 } from './anchors.ts';
-import type {
-  DesignerSelection,
-  DesignerToolMode,
-  GizmoActionKind,
-  PlacementSnapPreview,
+import {
+  getSubPointWorldPosition,
+  isSubPointSelection,
+  type DesignerSelection,
+  type DesignerToolMode,
+  type GizmoActionKind,
+  type PlacementSnapPreview,
 } from './editor-state.ts';
 import {
   collectGroupDescendantIds,
+  findTopLevelGroup,
+  getEntityWorldAnchor,
   getEntityWorldBounds,
   getGroupableIdFromSelection,
   getGroupBounds,
+  isSelectionLocked,
 } from './grouping.ts';
 import {
   findMotionOwnerInHole,
@@ -49,6 +54,7 @@ import type { MovingObstacleController } from '../physics/moving-obstacles.ts';
 import { collectHoleSockets } from './piece-palette.ts';
 import {
   collectBumperSnapPoints,
+  pickHoleObjectAt,
   type AltRemoveCandidate,
   type CtrlInsertCandidate,
   type PolygonInsertAnchor,
@@ -230,6 +236,7 @@ export class DesignerGizmos {
     depthTest: false,
   });
   private activeMultiIds = new Set<string>();
+  private activeMultiSubKeys = new Set<string>();
   private readonly animatedGizmoRoots: Array<{
     ownerId: string;
     group: THREE.Group;
@@ -659,8 +666,14 @@ export class DesignerGizmos {
   }
 
   private isInMultiSelection(sel: DesignerSelection): boolean {
+    if (sel.subIndex !== undefined) {
+      if (this.activeMultiSubKeys.size === 0) return false;
+      return this.activeMultiSubKeys.has(
+        `${sel.kind}:${sel.id}:${sel.subIndex}`
+      );
+    }
+    if (this.activeMultiSubKeys.size > 0) return false;
     if (this.activeMultiIds.size <= 1) return false;
-    if (sel.subIndex !== undefined) return false;
     const id = getGroupableIdFromSelection(sel);
     return id !== null && this.activeMultiIds.has(id);
   }
@@ -1252,10 +1265,15 @@ export class DesignerGizmos {
     }
     this.clearDynamic();
     this.activeMultiIds.clear();
+    this.activeMultiSubKeys.clear();
     if (multiSelection && multiSelection.length > 1) {
       for (const s of multiSelection) {
-        const id = getGroupableIdFromSelection(s);
-        if (id) this.activeMultiIds.add(id);
+        if (isSubPointSelection(s) && s.subIndex !== undefined) {
+          this.activeMultiSubKeys.add(`${s.kind}:${s.id}:${s.subIndex}`);
+        } else {
+          const id = getGroupableIdFromSelection(s);
+          if (id) this.activeMultiIds.add(id);
+        }
       }
     }
     if (!visible || !hole) return;
@@ -2210,6 +2228,264 @@ export class DesignerGizmos {
       position: [hit.x, fallbackY, hit.z],
       hitSurface: false,
     };
+  }
+
+  /**
+   * Pixel-exact 3D object picker against the live compiled hole meshes (including
+   * vertical walls, rotated solids, bumpers, skirts, props, and live moving objects!).
+   * Walks intersections strictly front-to-back by camera ray distance, resolving each
+   * triangle's exact `faceOwners` or ancestor `designerOwner` tag, and skipping any
+   * object rejected by `accept` (e.g. locked objects).
+   */
+  pickCourseObject(
+    ndcX: number,
+    ndcY: number,
+    camera: THREE.Camera,
+    courseRoot: THREE.Object3D | null,
+    hole: HoleDefinition,
+    accept?: (selection: DesignerSelection) => boolean
+  ): {
+    selection: DesignerSelection;
+    hitPos: Vec3Tuple;
+    anchorPos: Vec3Tuple;
+  } | null {
+    if (!courseRoot) return null;
+    this.scratchNdc.set(ndcX, ndcY);
+    this.raycaster.setFromCamera(this.scratchNdc, camera);
+    const hits = this.raycaster.intersectObject(courseRoot, true);
+    if (hits.length === 0) return null;
+
+    const resolveOwnerFromHit = (
+      hit: THREE.Intersection
+    ): DesignerSelection | null => {
+      const obj = hit.object;
+      if (obj instanceof THREE.Mesh && typeof hit.faceIndex === 'number') {
+        const owners = obj.geometry.userData.faceOwners as
+          | Array<EntityOwnerRef | null>
+          | undefined;
+        const faceOwner = owners?.[hit.faceIndex];
+        if (faceOwner) {
+          return { kind: faceOwner.kind, id: faceOwner.id };
+        }
+      }
+      let cur: THREE.Object3D | null = obj;
+      while (cur && cur !== courseRoot) {
+        const tag = cur.userData?.designerOwner as EntityOwnerRef | undefined;
+        if (tag) {
+          return { kind: tag.kind, id: tag.id };
+        }
+        cur = cur.parent;
+      }
+      const fallback = pickHoleObjectAt(hole, [
+        hit.point.x,
+        hit.point.y,
+        hit.point.z,
+      ]);
+      return fallback?.selection ?? null;
+    };
+
+    for (let i = 0; i < hits.length; i++) {
+      const hit = hits[i];
+      if (!hit.object.visible) continue;
+      // Check full ancestor visibility
+      let vis = true;
+      let cur: THREE.Object3D | null = hit.object.parent;
+      while (cur && cur !== courseRoot) {
+        if (!cur.visible) {
+          vis = false;
+          break;
+        }
+        cur = cur.parent;
+      }
+      if (!vis) continue;
+
+      const owner = resolveOwnerFromHit(hit);
+      if (!owner) continue;
+      if (accept && !accept(owner)) continue;
+
+      const hitPos: Vec3Tuple = [hit.point.x, hit.point.y, hit.point.z];
+      const anchorPos =
+        owner.kind === 'tee'
+          ? ([...hole.tee.position] as Vec3Tuple)
+          : owner.kind === 'cup'
+            ? ([
+                ...(hole.cups.find((c) => c.id === owner.id)?.position ?? hitPos),
+              ] as Vec3Tuple)
+            : (getEntityWorldAnchor(hole, owner.id) ?? hitPos);
+      return { selection: owner, hitPos, anchorPos };
+    }
+    return null;
+  }
+
+  /**
+   * Shift+Drag marquee selection in NDC screen space (`[minNdcX..maxNdcX] x [minNdcY..maxNdcY]`).
+   * - If a polygon, spline, or bumper (or any of its vertices/sub-points) is currently
+   *   selected and at least one of its vertices/sub-points falls inside the rectangle,
+   *   selects all enclosed vertices/sub-points so they can be moved together!
+   * - Otherwise selects all unlocked top-level objects/groups whose anchor falls inside
+   *   the rectangle.
+   */
+  pickInScreenRect(
+    ndcX0: number,
+    ndcY0: number,
+    ndcX1: number,
+    ndcY1: number,
+    camera: THREE.Camera,
+    hole: HoleDefinition,
+    currentSel: DesignerSelection | null,
+    activeEditGroupId: string | null = null
+  ): DesignerSelection[] {
+    const minX = Math.min(ndcX0, ndcX1);
+    const maxX = Math.max(ndcX0, ndcX1);
+    const minY = Math.min(ndcY0, ndcY1);
+    const maxY = Math.max(ndcY0, ndcY1);
+
+    const isInside = (pt: Vec3Tuple): boolean => {
+      this.scratchProj.set(pt[0], pt[1], pt[2]).project(camera);
+      return (
+        this.scratchProj.z >= -1 &&
+        this.scratchProj.z <= 1 &&
+        this.scratchProj.x >= minX &&
+        this.scratchProj.x <= maxX &&
+        this.scratchProj.y >= minY &&
+        this.scratchProj.y <= maxY
+      );
+    };
+
+    // 1. If a shape/spline/bumper (or its sub-points) is selected, try selecting enclosed vertices first!
+    if (currentSel && !isSelectionLocked(hole, currentSel)) {
+      const subHits: DesignerSelection[] = [];
+      if (
+        currentSel.kind === 'polygon' ||
+        currentSel.kind === 'polygon_vertex' ||
+        currentSel.kind === 'polygon_interior' ||
+        currentSel.kind === 'polygon_curve'
+      ) {
+        const poly = hole.polygons.find((p) => p.id === currentSel.id);
+        if (poly) {
+          for (let i = 0; i < poly.vertices.length; i++) {
+            const s: DesignerSelection = {
+              kind: 'polygon_vertex',
+              id: poly.id,
+              subIndex: i,
+            };
+            const wp = getSubPointWorldPosition(hole, s);
+            if (wp && isInside(wp)) subHits.push(s);
+          }
+          for (let i = 0; i < (poly.interiorPoints?.length ?? 0); i++) {
+            const s: DesignerSelection = {
+              kind: 'polygon_interior',
+              id: poly.id,
+              subIndex: i,
+            };
+            const wp = getSubPointWorldPosition(hole, s);
+            if (wp && isInside(wp)) subHits.push(s);
+          }
+        }
+      } else if (
+        currentSel.kind === 'spline' ||
+        currentSel.kind === 'spline_point'
+      ) {
+        const sp = hole.splines.find((s) => s.id === currentSel.id);
+        if (sp) {
+          for (let i = 0; i < sp.points.length; i++) {
+            const s: DesignerSelection = {
+              kind: 'spline_point',
+              id: sp.id,
+              subIndex: i,
+            };
+            const wp = getSubPointWorldPosition(hole, s);
+            if (wp && isInside(wp)) subHits.push(s);
+          }
+        }
+      } else if (
+        currentSel.kind === 'bumper' ||
+        currentSel.kind === 'bumper_point'
+      ) {
+        const bm = hole.bumpers?.find((b) => b.id === currentSel.id);
+        if (bm) {
+          for (let i = 0; i < bm.points.length; i++) {
+            const s: DesignerSelection = {
+              kind: 'bumper_point',
+              id: bm.id,
+              subIndex: i,
+            };
+            const wp = getSubPointWorldPosition(hole, s);
+            if (wp && isInside(wp)) subHits.push(s);
+          }
+        }
+      }
+      if (subHits.length > 0) {
+        return subHits;
+      }
+    }
+
+    // 2. Otherwise select all unlocked objects/top-level groups enclosed in the rectangle
+    const results: DesignerSelection[] = [];
+    const seenKeys = new Set<string>();
+    const tryAdd = (sel: DesignerSelection, pos: Vec3Tuple | null): void => {
+      if (!pos || !isInside(pos)) return;
+      if (isSelectionLocked(hole, sel)) return;
+      let resolved: DesignerSelection = sel;
+      const gid = getGroupableIdFromSelection(sel);
+      if (gid) {
+        const top = findTopLevelGroup(hole, gid, activeEditGroupId);
+        if (top) {
+          resolved = { kind: 'group', id: top.id };
+          if (isSelectionLocked(hole, resolved)) return;
+        }
+      }
+      const key = `${resolved.kind}:${resolved.id}:${resolved.subIndex ?? ''}`;
+      if (seenKeys.has(key)) return;
+      seenKeys.add(key);
+      results.push(resolved);
+    };
+
+    for (const p of hole.pieces) {
+      tryAdd({ kind: 'piece', id: p.id }, getEntityWorldAnchor(hole, p.id));
+    }
+    for (const sp of hole.splines) {
+      tryAdd({ kind: 'spline', id: sp.id }, getEntityWorldAnchor(hole, sp.id));
+    }
+    for (const poly of hole.polygons) {
+      tryAdd(
+        { kind: 'polygon', id: poly.id },
+        getEntityWorldAnchor(hole, poly.id)
+      );
+    }
+    for (const obs of hole.obstacles) {
+      tryAdd(
+        { kind: 'obstacle', id: obs.id },
+        getEntityWorldAnchor(hole, obs.id)
+      );
+    }
+    for (const prop of hole.props) {
+      tryAdd({ kind: 'prop', id: prop.id }, getEntityWorldAnchor(hole, prop.id));
+    }
+    for (const solid of hole.solids ?? []) {
+      tryAdd(
+        { kind: 'solid', id: solid.id },
+        getEntityWorldAnchor(hole, solid.id)
+      );
+    }
+    for (const bm of hole.bumpers ?? []) {
+      tryAdd(
+        { kind: 'bumper', id: bm.id },
+        getEntityWorldAnchor(hole, bm.id)
+      );
+    }
+    for (const wo of hole.wallOpenings ?? []) {
+      tryAdd(
+        { kind: 'wall_opening', id: wo.id },
+        getEntityWorldAnchor(hole, wo.id)
+      );
+    }
+    tryAdd({ kind: 'tee', id: 'tee' }, hole.tee.position);
+    for (const cup of hole.cups) {
+      tryAdd({ kind: 'cup', id: cup.id }, cup.position);
+    }
+
+    return results;
   }
 
   /**

@@ -188,6 +188,136 @@ export function findParentGroup(
 }
 
 /**
+ * Returns the mutable lockable object record for a DesignerSelection (resolving
+ * sub-point selections to their owning entity).
+ */
+export function findLockableEntity(
+  hole: HoleDefinition,
+  sel: DesignerSelection | null
+): { locked?: boolean } | null {
+  if (!sel) return null;
+  switch (sel.kind) {
+    case 'tee':
+      return hole.tee;
+    case 'cup':
+      return hole.cups.find((c) => c.id === sel.id) ?? hole.cups[0] ?? null;
+    case 'group':
+      return hole.groups?.find((g) => g.id === sel.id) ?? null;
+    case 'piece':
+      return hole.pieces.find((p) => p.id === sel.id) ?? null;
+    case 'spline':
+    case 'spline_point':
+      return hole.splines.find((s) => s.id === sel.id) ?? null;
+    case 'polygon':
+    case 'polygon_vertex':
+    case 'polygon_curve':
+    case 'polygon_interior':
+    case 'elevation':
+      return hole.polygons.find((p) => p.id === sel.id) ?? null;
+    case 'bumper':
+    case 'bumper_point':
+      return hole.bumpers?.find((b) => b.id === sel.id) ?? null;
+    case 'wall_opening':
+    case 'wall_opening_a':
+    case 'wall_opening_b':
+      return hole.wallOpenings?.find((w) => w.id === sel.id) ?? null;
+    case 'solid':
+      return hole.solids?.find((s) => s.id === sel.id) ?? null;
+    case 'obstacle':
+    case 'obstacle_point':
+      return hole.obstacles.find((o) => o.id === sel.id) ?? null;
+    case 'prop':
+      return hole.props.find((p) => p.id === sel.id) ?? null;
+    case 'motion_node': {
+      const ownerSel = getEntitySelectionById(hole, sel.id);
+      return ownerSel ? findLockableEntity(hole, ownerSel) : null;
+    }
+    default:
+      return null;
+  }
+}
+
+/**
+ * Returns true if the selected entity itself is locked OR if any enclosing parent
+ * group is locked.
+ */
+export function isSelectionLocked(
+  hole: HoleDefinition,
+  sel: DesignerSelection | null
+): boolean {
+  if (!sel) return false;
+  const direct = findLockableEntity(hole, sel);
+  if (direct?.locked) return true;
+  const groupableId = getGroupableIdFromSelection(sel);
+  if (!groupableId) return false;
+  let curId = groupableId;
+  const seen = new Set<string>([curId]);
+  while (true) {
+    const parent = findParentGroup(hole, curId);
+    if (!parent || seen.has(parent.id)) break;
+    if (parent.locked) return true;
+    seen.add(parent.id);
+    curId = parent.id;
+  }
+  return false;
+}
+
+/**
+ * Sets or clears `locked` directly on the selected entity (or its owning entity
+ * for sub-point selections). Returns true if the flag changed.
+ */
+export function setSelectionLockedDirect(
+  hole: HoleDefinition,
+  sel: DesignerSelection | null,
+  locked: boolean
+): boolean {
+  const target = findLockableEntity(hole, sel);
+  if (!target) return false;
+  const prev = Boolean(target.locked);
+  if (prev === locked) return false;
+  if (locked) {
+    target.locked = true;
+  } else {
+    delete target.locked;
+  }
+  return true;
+}
+
+/**
+ * Replaces `oldId` with `newId` across all group `memberIds` and entity `anchorId`
+ * references in the hole (used when converting a piece/solid/spline/obstacle to a shape).
+ */
+export function replaceEntityIdReferences(
+  hole: HoleDefinition,
+  oldId: string,
+  newId: string
+): void {
+  if (!oldId || !newId || oldId === newId) return;
+  for (const grp of hole.groups ?? []) {
+    for (let i = 0; i < grp.memberIds.length; i++) {
+      if (grp.memberIds[i] === oldId) {
+        grp.memberIds[i] = newId;
+      }
+    }
+    if (grp.anchorId === oldId) grp.anchorId = newId;
+  }
+  if (hole.tee.anchorId === oldId) hole.tee.anchorId = newId;
+  for (const c of hole.cups) if (c.anchorId === oldId) c.anchorId = newId;
+  for (const p of hole.pieces) if (p.anchorId === oldId) p.anchorId = newId;
+  for (const s of hole.splines) if (s.anchorId === oldId) s.anchorId = newId;
+  for (const poly of hole.polygons) if (poly.anchorId === oldId) poly.anchorId = newId;
+  for (const o of hole.obstacles) if (o.anchorId === oldId) o.anchorId = newId;
+  for (const pr of hole.props) if (pr.anchorId === oldId) pr.anchorId = newId;
+  for (const bm of hole.bumpers ?? []) if (bm.anchorId === oldId) bm.anchorId = newId;
+  for (const wo of hole.wallOpenings ?? []) {
+    if (wo.anchorId === oldId) wo.anchorId = newId;
+    if (wo.ownerId === oldId) wo.ownerId = newId;
+  }
+  for (const so of hole.solids ?? []) if (so.anchorId === oldId) so.anchorId = newId;
+  for (const en of hole.elevationNodes ?? []) if (en.anchorId === oldId) en.anchorId = newId;
+}
+
+/**
  * Resolves the highest enclosing group for `memberId` (or stops one level below
  * `activeEditGroupId` when the user has entered a group to edit its children).
  */

@@ -1692,6 +1692,59 @@ select optgroup {
   font-weight: 700;
 }
 
+.des-obj-row.locked {
+  opacity: 0.72;
+}
+
+.des-obj-row.depth-1 {
+  padding-left: 18px;
+}
+
+.des-obj-row.depth-2 {
+  padding-left: 30px;
+}
+
+.des-group-members-card {
+  margin-top: 8px;
+  padding-top: 8px;
+  border-top: 1px solid rgba(148, 163, 184, 0.22);
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.des-group-members-list {
+  max-height: 210px;
+  overflow-y: auto;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.des-locked-banner {
+  margin-bottom: 6px;
+  padding: 5px 8px;
+  border-radius: 7px;
+  background: rgba(245, 158, 11, 0.16);
+  border: 1px solid rgba(245, 158, 11, 0.45);
+  color: #fde68a;
+  font-size: 11px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+}
+
+#des-marquee-box {
+  position: fixed;
+  pointer-events: none;
+  z-index: 40;
+  border: 1.5px dashed #38bdf8;
+  background: rgba(56, 189, 248, 0.16);
+  border-radius: 3px;
+  display: none;
+}
+
 .des-obj-icon {
   flex-shrink: 0;
   font-size: 12px;

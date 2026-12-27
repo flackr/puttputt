@@ -47,9 +47,11 @@ import {
 import {
   describeHoleSelection,
   findNearestShapeVertexSnapTarget,
+  listGroupMemberEntries,
   listHoleSceneObjects,
   pickHoleObjectAt,
 } from '../../src/designer/shape-tools.ts';
+import { isSelectionLocked } from '../../src/designer/grouping.ts';
 import { AppStore } from '../../src/ui/store.ts';
 import { renderDesignerStudioHtml } from '../../src/ui/designer-ui.ts';
 
@@ -3441,5 +3443,229 @@ describe('Hybrid 3D Course Designer engine, snapping, craft checks & storage', (
     expect(htmlPiece).toContain('<span>Width</span>');
     expect(htmlPiece).not.toContain('<span>Len</span>');
     expect(htmlPiece).not.toContain('<span>Wid</span>');
+  });
+
+  it('supports top-bar Pause button, object locking, group member panel, Convert to Shape, multi-vertex editing, marquee selection, and pixel-exact hit-testing', () => {
+    const engine = new CourseDesignerEngine(undefined, createMemoryStorage());
+    const hole = engine.getActiveHole();
+    const store = new AppStore({ platform: 'desktop', mode: 'designer' }, createMemoryStorage());
+
+    // 1. Top-bar Pause/Play animation button toggles cleanly
+    store.updateDesigner({ snapshot: engine.getSnapshot() });
+    const htmlPlaying = renderDesignerStudioHtml(store.getState(), '', '');
+    expect(htmlPlaying).toContain('data-action="des-motion-preview"');
+    expect(htmlPlaying).toContain('⏸ Pause');
+    engine.setMotionPreviewPlaying(false);
+    store.updateDesigner({ snapshot: engine.getSnapshot() });
+    const htmlPaused = renderDesignerStudioHtml(store.getState(), '', '');
+    expect(htmlPaused).toContain('▶ Play');
+    engine.setMotionPreviewPlaying(true);
+
+    // 2. Object locking blocks move/rotate/delete until unlocked, and group lock locks descendants
+    const solidAId = engine.placeSolidAt([0, 0.5, -2], 0, true);
+    const solidBId = engine.placeSolidAt([2, 0.5, -2], 0, true);
+    engine.setSelection({ kind: 'solid', id: solidAId });
+    expect(engine.toggleSelectedLocked()).toBe(true);
+    expect(isSelectionLocked(hole, { kind: 'solid', id: solidAId })).toBe(true);
+    const solidABefore = [...hole.solids!.find((s) => s.id === solidAId)!.position];
+    expect(engine.moveSelectedTo([5, 0.5, -2])).toBe(false);
+    expect(engine.rotateSelectedBy(45)).toBe(false);
+    expect(engine.deleteSelected()).toBe(false);
+    expect(hole.solids!.find((s) => s.id === solidAId)!.position).toEqual(solidABefore);
+
+    // Locked badge in Objects list and Unlock button in Inspector
+    store.updateDesigner({ snapshot: engine.getSnapshot(), objectsPanelOpen: true });
+    const htmlLocked = renderDesignerStudioHtml(store.getState(), '', '');
+    expect(htmlLocked).toContain('🔓 Unlock');
+    expect(htmlLocked).toContain('🔒');
+
+    // Unlock restores editing
+    expect(engine.toggleSelectedLocked()).toBe(true);
+    expect(isSelectionLocked(hole, { kind: 'solid', id: solidAId })).toBe(false);
+    expect(engine.moveSelectedTo([0.5, 0.5, -2])).toBe(true);
+
+    // 3. Group member list (left panel + indented Objects list) & group lock inheritance
+    engine.setSelection({ kind: 'solid', id: solidAId });
+    engine.toggleMultiSelect({ kind: 'solid', id: solidBId });
+    const grpId = engine.groupSelection('Wall Pair')!;
+    expect(grpId).toBeTruthy();
+
+    const members = listGroupMemberEntries(hole, grpId);
+    expect(members.map((m) => m.selection.id)).toEqual([solidAId, solidBId]);
+
+    const allObjs = listHoleSceneObjects(hole, 'all');
+    const grpIdx = allObjs.findIndex((e) => e.selection.id === grpId);
+    expect(grpIdx).toBeGreaterThanOrEqual(0);
+    expect(allObjs[grpIdx + 1]?.selection.id).toBe(solidAId);
+    expect(allObjs[grpIdx + 1]?.depth).toBe(1);
+    expect(allObjs[grpIdx + 2]?.selection.id).toBe(solidBId);
+    expect(allObjs[grpIdx + 2]?.depth).toBe(1);
+
+    // Left rail renders "Group Members" card even on the Tools tab when a group is selected
+    store.updateDesigner({ snapshot: engine.getSnapshot(), objectsPanelOpen: false });
+    const htmlGroup = renderDesignerStudioHtml(store.getState(), '', '');
+    expect(htmlGroup).toContain('des-group-members');
+    expect(htmlGroup).toContain('Wall Pair');
+
+    // Locking the group locks its descendants too
+    engine.setSelection({ kind: 'group', id: grpId });
+    expect(engine.toggleSelectedLocked()).toBe(true);
+    expect(isSelectionLocked(hole, { kind: 'solid', id: solidAId })).toBe(true);
+    expect(engine.toggleSelectedLocked()).toBe(true);
+
+    // 4. Convert to Shape works for solid (preserving group membership!), modular piece, spline & obstacle
+    engine.setSelection({ kind: 'solid', id: solidAId }, false);
+    store.updateDesigner({ snapshot: engine.getSnapshot() });
+    expect(renderDesignerStudioHtml(store.getState(), '', '')).toContain(
+      'data-action="des-convert-to-shape"'
+    );
+    expect(engine.convertSelectedToShape()).toBe(true);
+    const convertedSolidSel = engine.getSnapshot().selection!;
+    expect(convertedSolidSel.kind).toBe('polygon');
+    expect(hole.solids!.some((s) => s.id === solidAId)).toBe(false);
+    const grpAfter = hole.groups!.find((g) => g.id === grpId)!;
+    expect(grpAfter.memberIds).toContain(convertedSolidSel.id);
+    expect(grpAfter.memberIds).not.toContain(solidAId);
+    // Undo restores the original solid and group reference cleanly
+    expect(engine.undo()).toBe(true);
+    expect(engine.getActiveHole().solids!.some((s) => s.id === solidAId)).toBe(true);
+
+    // Convert a modular piece, a spline, and a wedge_ramp obstacle
+    const pieceId = engine.placeModularPieceAt([4, 0, -4], 0, true);
+    engine.setSelection({ kind: 'piece', id: pieceId });
+    expect(engine.convertSelectedToShape()).toBe(true);
+    const piecePolyId = engine.getSnapshot().selection!.id;
+    const piecePoly = engine.getActiveHole().polygons.find((p) => p.id === piecePolyId)!;
+    expect(piecePoly.vertices.length).toBeGreaterThanOrEqual(4);
+
+    engine.setSplineProfile('flat');
+    const splineId = engine.placeOrExtendSplineAt([-4, 0, -4], true)!;
+    engine.setSelection({ kind: 'spline', id: splineId });
+    expect(engine.convertSelectedToShape()).toBe(true);
+    expect(engine.getSnapshot().selection!.kind).toBe('polygon');
+
+    engine.setObstacleKind('wedge_ramp');
+    const rampId = engine.placeObstacleAt([0, 0, -6], 0, true);
+    engine.setSelection({ kind: 'obstacle', id: rampId });
+    expect(engine.convertSelectedToShape()).toBe(true);
+    expect(engine.getSnapshot().selection!.kind).toBe('polygon');
+
+    // 5. Multi-vertex selection & moving/lifting/smoothing together
+    const editPoly = engine.getActiveHole().polygons.find((p) => p.id === piecePolyId)!;
+    const v0Before = { x: editPoly.vertices[0].x, z: editPoly.vertices[0].z, y: editPoly.vertices[0].y ?? 0 };
+    const v1Before = { x: editPoly.vertices[1].x, z: editPoly.vertices[1].z, y: editPoly.vertices[1].y ?? 0 };
+    engine.setSelection({ kind: 'polygon_vertex', id: piecePolyId, subIndex: 0 });
+    engine.toggleMultiSelect({ kind: 'polygon_vertex', id: piecePolyId, subIndex: 1 });
+    expect(engine.getSnapshot().multiSelection).toHaveLength(2);
+
+    // Move XZ together
+    const v1WorldX = editPoly.position[0] + v1Before.x;
+    const v1WorldZ = editPoly.position[2] + v1Before.z;
+    expect(engine.moveSelectedTo([v1WorldX + 1.0, editPoly.position[1], v1WorldZ - 0.5], true, true)).toBe(true);
+    expect(editPoly.vertices[0].x).toBeCloseTo(v0Before.x + 1.0, 2);
+    expect(editPoly.vertices[0].z).toBeCloseTo(v0Before.z - 0.5, 2);
+    expect(editPoly.vertices[1].x).toBeCloseTo(v1Before.x + 1.0, 2);
+    expect(editPoly.vertices[1].z).toBeCloseTo(v1Before.z - 0.5, 2);
+
+    // Lift Y together
+    expect(
+      engine.applyGizmoDrag('move_y', [0, editPoly.position[1] + 0.4, 0], true, true)
+    ).toBe(true);
+    expect(editPoly.vertices[0].y).toBeCloseTo(v0Before.y + 0.4, 2);
+    expect(editPoly.vertices[1].y).toBeCloseTo(v1Before.y + 0.4, 2);
+
+    // Batch smooth toggle
+    expect(engine.updateSelected({ smooth: true })).toBe(true);
+    expect(editPoly.vertices[0].smooth).toBe(true);
+    expect(editPoly.vertices[1].smooth).toBe(true);
+
+    // 6. Marquee selection (Shift+Drag) & Pixel-exact hit-testing (vertical faces, higher surface over lower solid, locked skip)
+    const hitEngine = new CourseDesignerEngine(undefined, createMemoryStorage());
+    const hitHole = hitEngine.getActiveHole();
+    // Place a tall solid box at (0, 0, -2) height 2m, and an elevated green polygon above another solid at (4, 1.2, 0)
+    const tallSolidId = hitEngine.placeSolidAt([0, 0, -2], 0, true);
+    const tallSolid = hitHole.solids!.find((s) => s.id === tallSolidId)!;
+    tallSolid.scale = [1.2, 2.0, 1.2];
+
+    const lowerSolidId = hitEngine.placeSolidAt([4, 0, 0], 0, true);
+    hitHole.solids!.find((s) => s.id === lowerSolidId)!.scale = [2.4, 0.4, 2.4];
+    hitEngine.setPolygonDrawOptions({ mode: 'preset' });
+    hitEngine.setPolygonPreset('fairway_green');
+    const upperGreenId = hitEngine.placePolygonAt([4, 1.2, 0], true);
+
+    const compiled = compileHole(hitHole);
+    compiled.renderGroup.updateMatrixWorld(true);
+    const gizmos = new DesignerGizmos();
+
+    // Camera looking horizontally at the VERTICAL side face of tallSolid!
+    const sideCam = new THREE.PerspectiveCamera(50, 1.5, 0.1, 100);
+    sideCam.position.set(0, 1.0, 2.0);
+    sideCam.lookAt(0, 1.0, -2.0);
+    sideCam.updateMatrixWorld(true);
+    sideCam.updateProjectionMatrix();
+
+    const sideHit = gizmos.pickCourseObject(0, 0, sideCam, compiled.renderGroup, hitHole);
+    expect(sideHit?.selection).toEqual({ kind: 'solid', id: tallSolidId });
+
+    // Locking tallSolid causes normal pickCourseObject to skip right past it, while locked accept picks it!
+    tallSolid.locked = true;
+    const skippedHit = gizmos.pickCourseObject(
+      0,
+      0,
+      sideCam,
+      compiled.renderGroup,
+      hitHole,
+      (s) => !isSelectionLocked(hitHole, s)
+    );
+    expect(skippedHit?.selection.id).not.toBe(tallSolidId);
+    const ctrlLockedHit = gizmos.pickCourseObject(
+      0,
+      0,
+      sideCam,
+      compiled.renderGroup,
+      hitHole,
+      (s) => isSelectionLocked(hitHole, s)
+    );
+    expect(ctrlLockedHit?.selection).toEqual({ kind: 'solid', id: tallSolidId });
+
+    // Top-down camera over (4, 1.2, 0) hits the upper green, NOT the lower solid beneath it!
+    const topCam = new THREE.PerspectiveCamera(50, 1.5, 0.1, 100);
+    topCam.position.set(4, 14, 0.01);
+    topCam.lookAt(4, 0, 0);
+    topCam.updateMatrixWorld(true);
+    topCam.updateProjectionMatrix();
+
+    const topHit = gizmos.pickCourseObject(0, 0, topCam, compiled.renderGroup, hitHole);
+    expect(topHit?.selection).toEqual({ kind: 'polygon', id: upperGreenId });
+
+    // Marquee over upperGreen while upperGreen is selected -> selects its vertices!
+    const polyMarquee = gizmos.pickInScreenRect(
+      -0.95,
+      -0.95,
+      0.95,
+      0.95,
+      topCam,
+      hitHole,
+      { kind: 'polygon', id: upperGreenId }
+    );
+    expect(polyMarquee.length).toBeGreaterThanOrEqual(4);
+    expect(polyMarquee.every((s) => s.kind === 'polygon_vertex' && s.id === upperGreenId)).toBe(true);
+
+    // Marquee with nothing selected -> selects unlocked objects (upperGreen & lowerSolid) and skips locked tallSolid!
+    const objMarquee = gizmos.pickInScreenRect(
+      -0.95,
+      -0.95,
+      0.95,
+      0.95,
+      topCam,
+      hitHole,
+      null
+    );
+    expect(objMarquee.some((s) => s.id === upperGreenId)).toBe(true);
+    expect(objMarquee.some((s) => s.id === lowerSolidId)).toBe(true);
+    expect(objMarquee.some((s) => s.id === tallSolidId)).toBe(false);
+
+    gizmos.dispose();
+    compiled.dispose();
   });
 });

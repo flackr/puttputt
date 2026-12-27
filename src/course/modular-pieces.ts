@@ -1,5 +1,6 @@
 import { detAtan2, detCos, detHypot, detSin } from '../core/det-math.ts';
 import type {
+  EntityOwnerRef,
   PhysicsTriangle,
   SurfaceMaterialId,
   Vec3Tuple,
@@ -234,7 +235,8 @@ export function buildContinuousCurb(
   closed: boolean,
   width: number,
   height: number | readonly number[],
-  material: SurfaceMaterialId
+  material: SurfaceMaterialId,
+  rawSegOwners?: ReadonlyArray<EntityOwnerRef | undefined>
 ): void {
   const n = rawPoints.length;
   const segCount = closed ? n : n - 1;
@@ -262,6 +264,7 @@ export function buildContinuousCurb(
   let pts: Vec3Tuple[];
   let outs: Array<[number, number]>;
   let heights: number[];
+  let owners: Array<EntityOwnerRef | undefined> | undefined;
   if (flip) {
     if (closed) {
       // Reverse cyclic vertex order and corresponding segment outward normals & heights
@@ -269,20 +272,24 @@ export function buildContinuousCurb(
       for (let i = n - 1; i >= 1; i--) pts.push(rawPoints[i]);
       outs = [];
       heights = [];
+      owners = rawSegOwners ? [] : undefined;
       for (let s = 0; s < segCount; s++) {
         const origSeg = (segCount - 1 - s + segCount) % segCount;
         outs.push(rawSegOuts[origSeg]);
         heights.push(rawHeights[origSeg]);
+        if (owners && rawSegOwners) owners.push(rawSegOwners[origSeg]);
       }
     } else {
       pts = [...rawPoints].reverse();
       outs = [...rawSegOuts].reverse();
       heights = [...rawHeights].reverse();
+      owners = rawSegOwners ? [...rawSegOwners].reverse() : undefined;
     }
   } else {
     pts = rawPoints;
     outs = rawSegOuts;
     heights = rawHeights;
+    owners = rawSegOwners ? [...rawSegOwners] : undefined;
   }
 
   // Compute exact mitered outer vertex Q[i] and smooth horizontal normal (for curved walls)
@@ -391,6 +398,13 @@ export function buildContinuousCurb(
     }
     // Bottom rail cap (-Y) so bumpers are solid when viewed from lower ledges/cliffs
     pushQuad(surfaceTriangles, i0b, i1b, o1b, o0b, material, false);
+
+    const segOwner = owners?.[s];
+    if (segOwner) {
+      for (let k = innerStart; k < surfaceTriangles.length; k++) {
+        surfaceTriangles[k].ownerRef = segOwner;
+      }
+    }
   }
 
   // Emit crisp vertical step faces wherever adjacent mitered wall heights differ
@@ -434,6 +448,7 @@ export function buildContinuousCurb(
     const hStart = heights[0];
     const pStart = pts[0];
     const qStart = outerPts[0];
+    const startCapIdx = surfaceTriangles.length;
     pushQuad(
       surfaceTriangles,
       [qStart[0], qStart[1], qStart[2]],
@@ -443,10 +458,17 @@ export function buildContinuousCurb(
       material,
       false
     );
+    const startOwner = owners?.[0];
+    if (startOwner) {
+      for (let k = startCapIdx; k < surfaceTriangles.length; k++) {
+        surfaceTriangles[k].ownerRef = startOwner;
+      }
+    }
 
     const hEnd = heights[segCount - 1];
     const pEnd = pts[n - 1];
     const qEnd = outerPts[n - 1];
+    const endCapIdx = surfaceTriangles.length;
     pushQuad(
       surfaceTriangles,
       [pEnd[0], pEnd[1], pEnd[2]],
@@ -456,6 +478,12 @@ export function buildContinuousCurb(
       material,
       false
     );
+    const endOwner = owners?.[segCount - 1];
+    if (endOwner) {
+      for (let k = endCapIdx; k < surfaceTriangles.length; k++) {
+        surfaceTriangles[k].ownerRef = endOwner;
+      }
+    }
   }
 
   // Tag bumper top/side faces as non-walkable so standing near a bumper never
@@ -604,7 +632,8 @@ export function pushCurbSegment(
 export function buildStitchedCurbs(
   surfaceTriangles: PhysicsTriangle[],
   segments: readonly CurbSegment[],
-  snapEps = 0.025
+  snapEps = 0.025,
+  resolveOwner?: (ownerId: string) => EntityOwnerRef | undefined
 ): void {
   if (segments.length === 0) return;
 
@@ -687,6 +716,10 @@ export function buildStitchedCurbs(
       const pts: Vec3Tuple[] = [chain[0].p0];
       const outs: Array<[number, number]> = [chain[0].out];
       const segHeights: number[] = [chain[0].height];
+      const segOwners: Array<EntityOwnerRef | undefined> | undefined =
+        resolveOwner
+          ? [chain[0].ownerId ? resolveOwner(chain[0].ownerId) : undefined]
+          : undefined;
       for (let k = 1; k < chain.length; k++) {
         const prev = chain[k - 1];
         const curr = chain[k];
@@ -697,6 +730,9 @@ export function buildStitchedCurbs(
         ]);
         outs.push(curr.out);
         segHeights.push(curr.height);
+        if (segOwners && resolveOwner) {
+          segOwners.push(curr.ownerId ? resolveOwner(curr.ownerId) : undefined);
+        }
       }
       pts.push(chain[chain.length - 1].p1);
 
@@ -707,7 +743,8 @@ export function buildStitchedCurbs(
         false,
         width,
         segHeights,
-        material
+        material,
+        segOwners
       );
     }
 
@@ -726,6 +763,8 @@ export function buildStitchedCurbs(
         const pts: Vec3Tuple[] = [];
         const outs: Array<[number, number]> = [];
         const segHeights: number[] = [];
+        const segOwners: Array<EntityOwnerRef | undefined> | undefined =
+          resolveOwner ? [] : undefined;
         for (let k = 0; k < loop.length; k++) {
           const prev = loop[(k - 1 + loop.length) % loop.length];
           const curr = loop[k];
@@ -736,6 +775,9 @@ export function buildStitchedCurbs(
           ]);
           outs.push(curr.out);
           segHeights.push(curr.height);
+          if (segOwners && resolveOwner) {
+            segOwners.push(curr.ownerId ? resolveOwner(curr.ownerId) : undefined);
+          }
         }
         buildContinuousCurb(
           surfaceTriangles,
@@ -744,12 +786,17 @@ export function buildStitchedCurbs(
           true,
           width,
           segHeights,
-          material
+          material,
+          segOwners
         );
       } else {
         const pts: Vec3Tuple[] = [loop[0].p0];
         const outs: Array<[number, number]> = [loop[0].out];
         const segHeights: number[] = [loop[0].height];
+        const segOwners: Array<EntityOwnerRef | undefined> | undefined =
+          resolveOwner
+            ? [loop[0].ownerId ? resolveOwner(loop[0].ownerId) : undefined]
+            : undefined;
         for (let k = 1; k < loop.length; k++) {
           const prev = loop[k - 1];
           const curr = loop[k];
@@ -760,6 +807,9 @@ export function buildStitchedCurbs(
           ]);
           outs.push(curr.out);
           segHeights.push(curr.height);
+          if (segOwners && resolveOwner) {
+            segOwners.push(curr.ownerId ? resolveOwner(curr.ownerId) : undefined);
+          }
         }
         pts.push(loop[loop.length - 1].p1);
         buildContinuousCurb(
@@ -769,7 +819,8 @@ export function buildStitchedCurbs(
           false,
           width,
           segHeights,
-          material
+          material,
+          segOwners
         );
       }
     }

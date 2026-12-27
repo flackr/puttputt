@@ -15,23 +15,33 @@ import {
   isPipeSplineProfile,
   resolvePolygonEdgeWallHeight,
   resolveSlidingGateSpec,
+  resolveSplineMouth,
   resolveSplinePointFillAngleDeg,
   type BumperPath,
   type ElevationNode,
   type HoleDefinition,
+  type ModularPieceInstance,
   type ObstacleInstance,
   type ObstacleKind,
+  type PolygonInteriorPoint,
   type PolygonPointRef,
   type PolygonSurface,
+  type PolygonVertex,
   type PropInstance,
   type PropKind,
+  type SolidPrimitive,
   type SplineControlPoint,
   type SplineProfileKind,
   type SplineTrack,
   type WallOpening,
 } from '../course/schema.ts';
-import { distanceToSolidObb } from '../course/solid-geometry.ts';
+import {
+  distanceToSolidObb,
+  getSolidBasisWorld,
+  getSolidWorldCorners,
+} from '../course/solid-geometry.ts';
 import type { DesignerSelection } from './editor-state.ts';
+import { findParentGroup, isSelectionLocked } from './grouping.ts';
 import {
   getBumperHandlePosition,
   getPolygonHandlePosition,
@@ -2697,7 +2707,11 @@ export interface HoleObjectListEntry {
   label: string;
   category: Exclude<DesignerObjectFilter, 'all' | 'animated'>;
   animated: boolean;
+  locked: boolean;
   sublabel?: string;
+  /** Nesting indentation depth when listed under a parent group in 'all' view or Group Members panel */
+  depth?: number;
+  parentGroupId?: string;
 }
 
 const BUILTIN_ANIMATED_OBSTACLE_KINDS = new Set<ObstacleKind>([
@@ -2707,45 +2721,44 @@ const BUILTIN_ANIMATED_OBSTACLE_KINDS = new Set<ObstacleKind>([
   'rotating_sweeper',
 ]);
 
-/**
- * Lists every editable object in a hole for the Designer Objects panel,
- * supporting category/animation filtering and automatic numbering of duplicates.
- */
-export function listHoleSceneObjects(
-  hole: HoleDefinition,
-  filter: DesignerObjectFilter = 'all'
-): HoleObjectListEntry[] {
+function buildRawHoleObjectEntries(hole: HoleDefinition): HoleObjectListEntry[] {
   const raw: HoleObjectListEntry[] = [];
 
+  const teeSel: DesignerSelection = { kind: 'tee', id: 'tee' };
   raw.push({
     key: 'tee:tee',
-    selection: { kind: 'tee', id: 'tee' },
+    selection: teeSel,
     icon: '🟢',
     label: 'Tee Pad',
     category: 'other',
     animated: false,
+    locked: isSelectionLocked(hole, teeSel),
   });
 
   for (let i = 0; i < hole.cups.length; i++) {
     const cup = hole.cups[i];
+    const sel: DesignerSelection = { kind: 'cup', id: cup.id };
     raw.push({
       key: `cup:${cup.id}`,
-      selection: { kind: 'cup', id: cup.id },
+      selection: sel,
       icon: '🚩',
       label: hole.cups.length > 1 ? `Cup #${i + 1}` : 'Cup / Flag',
       category: 'other',
       animated: false,
+      locked: isSelectionLocked(hole, sel),
     });
   }
 
   for (const grp of hole.groups ?? []) {
+    const sel: DesignerSelection = { kind: 'group', id: grp.id };
     raw.push({
       key: `group:${grp.id}`,
-      selection: { kind: 'group', id: grp.id },
+      selection: sel,
       icon: '📦',
       label: grp.name || 'Group',
       category: 'groups',
       animated: hasActiveMotionPath(grp.motion),
+      locked: isSelectionLocked(hole, sel),
       sublabel: `${grp.memberIds.length} item${grp.memberIds.length === 1 ? '' : 's'}`,
     });
   }
@@ -2759,6 +2772,7 @@ export function listHoleSceneObjects(
       label: describeHoleSelection(hole, sel),
       category: 'tracks',
       animated: hasActiveMotionPath(piece.motion),
+      locked: isSelectionLocked(hole, sel),
     });
   }
 
@@ -2771,6 +2785,7 @@ export function listHoleSceneObjects(
       label: describeHoleSelection(hole, sel),
       category: 'tracks',
       animated: hasActiveMotionPath(sp.motion),
+      locked: isSelectionLocked(hole, sel),
     });
   }
 
@@ -2783,6 +2798,7 @@ export function listHoleSceneObjects(
       label: describeHoleSelection(hole, sel),
       category: 'shapes',
       animated: hasActiveMotionPath(poly.motion),
+      locked: isSelectionLocked(hole, sel),
     });
   }
 
@@ -2797,6 +2813,7 @@ export function listHoleSceneObjects(
       animated:
         hasActiveMotionPath(obs.motion) ||
         BUILTIN_ANIMATED_OBSTACLE_KINDS.has(obs.kind),
+      locked: isSelectionLocked(hole, sel),
     });
   }
 
@@ -2809,6 +2826,7 @@ export function listHoleSceneObjects(
       label: describeHoleSelection(hole, sel),
       category: 'solids',
       animated: hasActiveMotionPath(solid.motion),
+      locked: isSelectionLocked(hole, sel),
     });
   }
 
@@ -2821,6 +2839,7 @@ export function listHoleSceneObjects(
       label: describeHoleSelection(hole, sel),
       category: 'props',
       animated: hasActiveMotionPath(prop.motion),
+      locked: isSelectionLocked(hole, sel),
     });
   }
 
@@ -2833,6 +2852,7 @@ export function listHoleSceneObjects(
       label: describeHoleSelection(hole, sel),
       category: 'other',
       animated: hasActiveMotionPath(bm.motion),
+      locked: isSelectionLocked(hole, sel),
     });
   }
 
@@ -2845,6 +2865,7 @@ export function listHoleSceneObjects(
       label: describeHoleSelection(hole, sel),
       category: 'other',
       animated: false,
+      locked: isSelectionLocked(hole, sel),
     });
   }
 
@@ -2861,6 +2882,7 @@ export function listHoleSceneObjects(
       label: `Elevation Sculpt #${i + 1}`,
       category: 'other',
       animated: false,
+      locked: false,
     });
   }
 
@@ -2878,7 +2900,860 @@ export function listHoleSceneObjects(
     }
   }
 
-  if (filter === 'all') return raw;
-  if (filter === 'animated') return raw.filter((item) => item.animated);
-  return raw.filter((item) => item.category === filter);
+  return raw;
 }
+
+/**
+ * Lists every editable object in a hole for the Designer Objects panel,
+ * supporting category/animation filtering, automatic numbering of duplicates,
+ * and nested group hierarchy in the `'all'` view.
+ */
+export function listHoleSceneObjects(
+  hole: HoleDefinition,
+  filter: DesignerObjectFilter = 'all'
+): HoleObjectListEntry[] {
+  const raw = buildRawHoleObjectEntries(hole);
+
+  if (filter === 'animated') return raw.filter((item) => item.animated);
+  if (filter !== 'all') return raw.filter((item) => item.category === filter);
+
+  const groups = hole.groups ?? [];
+  if (groups.length === 0) return raw;
+
+  // Organize grouped members indented directly beneath their parent group!
+  const byId = new Map<string, HoleObjectListEntry>();
+  for (const entry of raw) {
+    if (entry.selection.kind !== 'hole_elevation' && entry.selection.kind !== 'tee') {
+      byId.set(entry.selection.id, entry);
+    }
+  }
+  const groupById = new Map(groups.map((g) => [g.id, g]));
+  const groupedIds = new Set<string>();
+  for (const g of groups) {
+    for (const mid of g.memberIds) groupedIds.add(mid);
+  }
+
+  const ordered: HoleObjectListEntry[] = [];
+  const emitted = new Set<string>();
+
+  const emitGroupTree = (
+    groupId: string,
+    depth: number,
+    parentGroupId?: string
+  ): void => {
+    if (emitted.has(`group:${groupId}`)) return;
+    const entry = byId.get(groupId);
+    if (!entry) return;
+    emitted.add(entry.key);
+    ordered.push({ ...entry, depth, parentGroupId });
+    const grp = groupById.get(groupId);
+    if (!grp) return;
+    for (const mid of grp.memberIds) {
+      if (groupById.has(mid)) {
+        emitGroupTree(mid, depth + 1, groupId);
+      } else {
+        const mEntry = byId.get(mid);
+        if (mEntry && !emitted.has(mEntry.key)) {
+          emitted.add(mEntry.key);
+          ordered.push({ ...mEntry, depth: depth + 1, parentGroupId: groupId });
+        }
+      }
+    }
+  };
+
+  for (const entry of raw) {
+    if (emitted.has(entry.key)) continue;
+    const isGroupable =
+      entry.selection.kind !== 'hole_elevation' &&
+      entry.selection.kind !== 'tee' &&
+      entry.selection.kind !== 'cup';
+    if (isGroupable && groupedIds.has(entry.selection.id)) {
+      // Will be emitted under its parent group
+      continue;
+    }
+    if (entry.selection.kind === 'group') {
+      emitGroupTree(entry.selection.id, 0);
+    } else {
+      emitted.add(entry.key);
+      ordered.push({ ...entry, depth: 0 });
+    }
+  }
+
+  // Fallback for any orphaned/cyclic group entries so nothing is ever hidden
+  for (const entry of raw) {
+    if (!emitted.has(entry.key)) {
+      emitted.add(entry.key);
+      ordered.push({ ...entry, depth: 0 });
+    }
+  }
+
+  return ordered;
+}
+
+/**
+ * Returns the ordered member list (including nested child groups) for a specific
+ * `DesignerGroup`, used by the left-rail "Group Members" panel when a group is selected.
+ */
+export function listGroupMemberEntries(
+  hole: HoleDefinition,
+  groupId: string
+): HoleObjectListEntry[] {
+  const groups = hole.groups ?? [];
+  const rootGroup = groups.find((g) => g.id === groupId);
+  if (!rootGroup) return [];
+
+  const raw = buildRawHoleObjectEntries(hole);
+  const byId = new Map<string, HoleObjectListEntry>();
+  for (const entry of raw) {
+    if (entry.selection.kind !== 'hole_elevation' && entry.selection.kind !== 'tee') {
+      byId.set(entry.selection.id, entry);
+    }
+  }
+  const groupById = new Map(groups.map((g) => [g.id, g]));
+  const result: HoleObjectListEntry[] = [];
+  const visited = new Set<string>([groupId]);
+
+  const walk = (grp: (typeof groups)[number], depth: number): void => {
+    for (const mid of grp.memberIds) {
+      if (visited.has(mid)) continue;
+      visited.add(mid);
+      const entry = byId.get(mid);
+      if (!entry) continue;
+      result.push({ ...entry, depth, parentGroupId: grp.id });
+      const childGrp = groupById.get(mid);
+      if (childGrp) {
+        walk(childGrp, depth + 1);
+      }
+    }
+  };
+  walk(rootGroup, 0);
+  return result;
+}
+
+const CONVERTIBLE_OBSTACLE_KINDS = new Set<ObstacleKind>([
+  'wedge_ramp',
+  'bank_ramp',
+  'dome_bump',
+  'boost_pad',
+  'bumper_block',
+  'bumper_cylinder',
+  'bumper_pin',
+  'bounce_rock',
+]);
+
+/**
+ * Returns true if the selected entity can be converted into an editable
+ * `PolygonSurface` shape with vertices (pieces, splines, solids, and static obstacles).
+ */
+export function canConvertSelectionToPolygon(
+  hole: HoleDefinition,
+  sel: DesignerSelection | null
+): boolean {
+  if (!sel) return false;
+  if (sel.kind === 'piece') {
+    return hole.pieces.some((p) => p.id === sel.id);
+  }
+  if (sel.kind === 'spline' || sel.kind === 'spline_point') {
+    const sp = hole.splines.find((s) => s.id === sel.id);
+    if (!sp) return false;
+    return !isPipeSplineProfile(sp.profile);
+  }
+  if (sel.kind === 'solid') {
+    return Boolean(hole.solids?.some((s) => s.id === sel.id));
+  }
+  if (sel.kind === 'obstacle' || sel.kind === 'obstacle_point') {
+    const obs = hole.obstacles.find((o) => o.id === sel.id);
+    return Boolean(obs && CONVERTIBLE_OBSTACLE_KINDS.has(obs.kind));
+  }
+  return false;
+}
+
+function r3(v: number): number {
+  return Number(v.toFixed(3));
+}
+
+function buildPolygonFromWorldVertices(
+  id: string,
+  worldVerts: Array<{
+    x: number;
+    y: number;
+    z: number;
+    bumperToNext?: boolean;
+    wallHeightToNext?: number;
+    smooth?: boolean;
+  }>,
+  opts: {
+    surface: SurfaceMaterialId;
+    thickness: number;
+    bumperMaterial?: SurfaceMaterialId;
+    bumperHeight?: number;
+    bumperWidth?: number;
+    recessionDepth?: number;
+    bankStyle?: PolygonSurface['bankStyle'];
+    walkable?: boolean;
+    anchorId?: string;
+    motion?: PolygonSurface['motion'];
+    locked?: boolean;
+    interiorWorldPoints?: Array<{ x: number; y: number; z: number; smooth?: boolean }>;
+  }
+): PolygonSurface | null {
+  // Remove near-duplicate consecutive vertices in XZ
+  const cleaned: typeof worldVerts = [];
+  for (let i = 0; i < worldVerts.length; i++) {
+    const cur = worldVerts[i];
+    const prev = cleaned[cleaned.length - 1];
+    if (prev && Math.hypot(cur.x - prev.x, cur.z - prev.z) < 0.015) {
+      continue;
+    }
+    cleaned.push(cur);
+  }
+  if (
+    cleaned.length > 3 &&
+    Math.hypot(
+      cleaned[0].x - cleaned[cleaned.length - 1].x,
+      cleaned[0].z - cleaned[cleaned.length - 1].z
+    ) < 0.015
+  ) {
+    cleaned.pop();
+  }
+  if (cleaned.length < 3) return null;
+
+  let cx = 0;
+  let cy = 0;
+  let cz = 0;
+  for (const v of cleaned) {
+    cx += v.x;
+    cy += v.y;
+    cz += v.z;
+  }
+  cx /= cleaned.length;
+  cy /= cleaned.length;
+  cz /= cleaned.length;
+
+  const pos: Vec3Tuple = [r3(cx), r3(cy), r3(cz)];
+  const vertices: PolygonVertex[] = cleaned.map((v) => {
+    const dy = r3(v.y - pos[1]);
+    return {
+      x: r3(v.x - pos[0]),
+      z: r3(v.z - pos[2]),
+      ...(Math.abs(dy) > 0.002 ? { y: dy } : {}),
+      ...(v.smooth ? { smooth: true } : {}),
+      ...(v.bumperToNext ? { bumperToNext: true } : {}),
+      ...(v.wallHeightToNext !== undefined
+        ? { wallHeightToNext: r3(v.wallHeightToNext) }
+        : {}),
+    };
+  });
+
+  const interiorPoints: PolygonInteriorPoint[] | undefined =
+    opts.interiorWorldPoints && opts.interiorWorldPoints.length > 0
+      ? opts.interiorWorldPoints.map((pt) => {
+          const dy = r3(pt.y - pos[1]);
+          return {
+            x: r3(pt.x - pos[0]),
+            z: r3(pt.z - pos[2]),
+            ...(Math.abs(dy) > 0.002 ? { y: dy } : {}),
+            ...(pt.smooth ? { smooth: true } : {}),
+          };
+        })
+      : undefined;
+
+  return {
+    id,
+    position: pos,
+    surface: opts.surface,
+    thickness: r3(Math.max(0, opts.thickness)),
+    ...(opts.bumperMaterial ? { bumperMaterial: opts.bumperMaterial } : {}),
+    ...(opts.bumperHeight !== undefined
+      ? { bumperHeight: r3(opts.bumperHeight) }
+      : {}),
+    ...(opts.bumperWidth !== undefined
+      ? { bumperWidth: r3(opts.bumperWidth) }
+      : {}),
+    ...(opts.recessionDepth !== undefined
+      ? { recessionDepth: opts.recessionDepth }
+      : {}),
+    ...(opts.bankStyle ? { bankStyle: opts.bankStyle } : {}),
+    ...(opts.walkable === false ? { walkable: false } : {}),
+    ...(opts.anchorId ? { anchorId: opts.anchorId } : {}),
+    ...(opts.motion ? { motion: JSON.parse(JSON.stringify(opts.motion)) } : {}),
+    ...(opts.locked ? { locked: true } : {}),
+    vertices,
+    ...(interiorPoints ? { interiorPoints } : {}),
+  };
+}
+
+function convertPieceToPolygon(
+  piece: ModularPieceInstance,
+  newId: string
+): PolygonSurface | null {
+  const yawRad = (piece.yawDeg * Math.PI) / 180;
+  const cosY = Math.cos(yawRad);
+  const sinY = Math.sin(yawRad);
+  const [ox, oy, oz] = piece.position;
+  const toW = (lx: number, ly: number, lz: number): { x: number; y: number; z: number } => ({
+    x: ox + lx * cosY + lz * sinY,
+    y: oy + ly,
+    z: oz - lx * sinY + lz * cosY,
+  });
+
+  const surface: SurfaceMaterialId =
+    piece.surface ?? (piece.kind === 'walkway_connector' ? 'wood_bumper' : 'fairway');
+  const bumperMat: SurfaceMaterialId = piece.bumperMaterial ?? 'wood_bumper';
+  const bumperH = piece.bumperHeight ?? 0.12;
+  const bumperW = piece.bumperWidth ?? 0.08;
+  const thickness = piece.thickness ?? 0.35;
+
+  if (piece.kind === 'green_pad') {
+    const w = piece.width ?? 3.0;
+    const l = piece.length ?? w;
+    const shape = piece.shape ?? 'octagon';
+    const openSet = new Set(piece.openEdges ?? []);
+    const worldVerts: Array<{ x: number; y: number; z: number; bumperToNext?: boolean }> = [];
+    if (shape === 'rect') {
+      const hw = w * 0.5;
+      const hl = l * 0.5;
+      const corners: Array<[number, number]> = [
+        [-hw, hl],
+        [hw, hl],
+        [hw, -hl],
+        [-hw, -hl],
+      ];
+      for (let i = 0; i < corners.length; i++) {
+        const p = toW(corners[i][0], 0, corners[i][1]);
+        worldVerts.push({ ...p, bumperToNext: !openSet.has(i) });
+      }
+    } else {
+      const sides = shape === 'circle' ? 14 : 8;
+      const rx = w * 0.5;
+      const rz = l * 0.5;
+      for (let i = 0; i < sides; i++) {
+        const a = (i / sides) * Math.PI * 2 + Math.PI / sides;
+        const p = toW(Math.cos(a) * rx, 0, Math.sin(a) * rz);
+        worldVerts.push({ ...p, bumperToNext: !openSet.has(i) });
+      }
+    }
+    return buildPolygonFromWorldVertices(newId, worldVerts, {
+      surface,
+      thickness,
+      bumperMaterial: bumperMat,
+      bumperHeight: bumperH,
+      bumperWidth: bumperW,
+      walkable: piece.walkable,
+      anchorId: piece.anchorId,
+      motion: piece.motion,
+      locked: piece.locked,
+    });
+  }
+
+  if (piece.kind === 'walkway_connector') {
+    const w = Math.max(0.5, piece.width ?? 1.35);
+    const l = Math.max(0.5, piece.length ?? w);
+    const hw = w * 0.5;
+    const hl = l * 0.5;
+    const worldVerts = [
+      toW(-hw, 0, hl),
+      toW(hw, 0, hl),
+      toW(hw, 0, -hl),
+      toW(-hw, 0, -hl),
+    ].map((p) => ({ ...p, bumperToNext: false }));
+    return buildPolygonFromWorldVertices(newId, worldVerts, {
+      surface,
+      thickness: 0.16,
+      bumperMaterial: bumperMat,
+      bumperHeight: bumperH,
+      bumperWidth: bumperW,
+      walkable: piece.walkable,
+      anchorId: piece.anchorId,
+      motion: piece.motion,
+      locked: piece.locked,
+    });
+  }
+
+  // Straight, tee_pad, ramp, bridge, hill, or curve
+  const width = piece.width ?? 1.8;
+  const hw = width * 0.5;
+  const angleDeg = piece.angleDeg ?? (piece.kind === 'curve' ? 90 : 0);
+  const deltaY = piece.deltaY ?? (piece.kind === 'ramp' ? 0.45 : 0);
+  const peakHeight = piece.peakHeight ?? (piece.kind === 'hill' ? 0.35 : 0);
+  const bankRad = ((piece.bankDeg ?? 0) * Math.PI) / 180;
+  const hasLeft =
+    piece.bumperLeft ?? piece.bumperOuter ?? piece.kind !== 'bridge';
+  const hasRight =
+    piece.bumperRight ?? piece.bumperInner ?? piece.kind !== 'bridge';
+  const hasBack = piece.bumperBack ?? piece.kind === 'tee_pad';
+  const hasFront = piece.bumperFront ?? false;
+
+  const evalProfileY = (t: number): number => {
+    const prof = piece.slopeProfile ?? (piece.kind === 'hill' ? 'hill' : 'smooth');
+    let y = 0;
+    if (prof === 'linear') {
+      y = deltaY * t;
+    } else if (prof === 'launch_quarter') {
+      y = deltaY * (1 - Math.cos(t * Math.PI * 0.5));
+    } else {
+      const s = t * t * (3 - 2 * t);
+      y = deltaY * s;
+    }
+    if (Math.abs(peakHeight) > 1e-4) {
+      y += peakHeight * Math.sin(t * Math.PI);
+    }
+    return y;
+  };
+
+  const leftPts: Array<{ x: number; y: number; z: number; smooth?: boolean }> = [];
+  const rightPts: Array<{ x: number; y: number; z: number; smooth?: boolean }> = [];
+  const bankDy = Math.sin(bankRad) * hw;
+
+  if (Math.abs(angleDeg) >= 1) {
+    const r = Math.max(hw + 0.15, piece.radius ?? 2.4);
+    const totalRad = (angleDeg * Math.PI) / 180;
+    const sign = totalRad >= 0 ? 1 : -1;
+    const absDeg = Math.abs(angleDeg);
+    const steps = Math.max(4, Math.min(12, Math.round(absDeg / 18)));
+    const isSmooth = Math.abs(deltaY) > 0.01 || Math.abs(peakHeight) > 0.01;
+    for (let i = 0; i <= steps; i++) {
+      const t = i / steps;
+      const a = t * totalRad;
+      const cy = evalProfileY(t);
+      // Curve center sits at local x = sign * r, z = 0; entry at (0, 0) moving along -Z
+      const cxLocal = sign * r * (1 - Math.cos(a));
+      const czLocal = -r * Math.sin(Math.abs(a));
+      // Outward radial direction from curve center
+      const rx = -sign * Math.cos(a);
+      const rz = -Math.sin(Math.abs(a));
+      // Left vector (facing along tangent)
+      const lxDir = sign >= 0 ? rx : -rx;
+      const lzDir = sign >= 0 ? rz : -rz;
+      leftPts.push({
+        ...toW(cxLocal + lxDir * hw, cy + bankDy, czLocal + lzDir * hw),
+        smooth: isSmooth,
+      });
+      rightPts.push({
+        ...toW(cxLocal - lxDir * hw, cy - bankDy, czLocal - lzDir * hw),
+        smooth: isSmooth,
+      });
+    }
+  } else {
+    const len = piece.length ?? (piece.kind === 'tee_pad' ? 1.8 : 2.6);
+    const skew = piece.skew ?? 0;
+    const isCurvedY =
+      Math.abs(peakHeight) > 0.01 ||
+      (Math.abs(deltaY) > 0.01 && (piece.slopeProfile ?? 'smooth') !== 'linear');
+    const steps = isCurvedY ? 6 : 1;
+    for (let i = 0; i <= steps; i++) {
+      const t = i / steps;
+      const cy = evalProfileY(t);
+      const cxLocal = skew * t;
+      const czLocal = -len * t;
+      leftPts.push({
+        ...toW(cxLocal - hw, cy + bankDy, czLocal),
+        smooth: isCurvedY,
+      });
+      rightPts.push({
+        ...toW(cxLocal + hw, cy - bankDy, czLocal),
+        smooth: isCurvedY,
+      });
+    }
+  }
+
+  // Loop: left[0..N] -> right[N..0]
+  const worldVerts: Array<{
+    x: number;
+    y: number;
+    z: number;
+    bumperToNext?: boolean;
+    smooth?: boolean;
+  }> = [];
+  for (let i = 0; i < leftPts.length; i++) {
+    const isLastLeft = i === leftPts.length - 1;
+    worldVerts.push({
+      ...leftPts[i],
+      bumperToNext: isLastLeft ? hasFront : hasLeft,
+    });
+  }
+  for (let i = rightPts.length - 1; i >= 0; i--) {
+    const isLastRight = i === 0;
+    worldVerts.push({
+      ...rightPts[i],
+      bumperToNext: isLastRight ? hasBack : hasRight,
+    });
+  }
+
+  return buildPolygonFromWorldVertices(newId, worldVerts, {
+    surface,
+    thickness,
+    bumperMaterial: bumperMat,
+    bumperHeight: bumperH,
+    bumperWidth: bumperW,
+    walkable: piece.walkable,
+    anchorId: piece.anchorId,
+    motion: piece.motion,
+    locked: piece.locked,
+  });
+}
+
+function convertSplineToPolygon(
+  spline: SplineTrack,
+  newId: string
+): PolygonSurface | null {
+  if (spline.points.length < 2 || isPipeSplineProfile(spline.profile)) {
+    return null;
+  }
+  const pts = spline.points;
+  const closed = Boolean(spline.closed) && pts.length >= 3;
+  const segCount = closed ? pts.length : pts.length - 1;
+  const subPerSeg = Math.max(2, Math.min(4, Math.round((spline.samplesPerSegment ?? 10) / 3)));
+
+  // Sample Catmull-Rom spine points
+  interface SpineSample {
+    pos: Vec3Tuple;
+    width: number;
+    bankDeg: number;
+    leftBumper: boolean;
+    rightBumper: boolean;
+  }
+  const samples: SpineSample[] = [];
+  const getPt = (idx: number): SplineControlPoint => {
+    if (closed) return pts[((idx % pts.length) + pts.length) % pts.length];
+    return pts[Math.max(0, Math.min(pts.length - 1, idx))];
+  };
+  const catmull = (p0: number, p1: number, p2: number, p3: number, t: number): number => {
+    const t2 = t * t;
+    const t3 = t2 * t;
+    return (
+      0.5 *
+      (2 * p1 +
+        (-p0 + p2) * t +
+        (2 * p0 - 5 * p1 + 4 * p2 - p3) * t2 +
+        (-p0 + 3 * p1 - 3 * p2 + p3) * t3)
+    );
+  };
+
+  for (let s = 0; s < segCount; s++) {
+    const p0 = getPt(s - 1);
+    const p1 = getPt(s);
+    const p2 = getPt(s + 1);
+    const p3 = getPt(s + 2);
+    const kEnd = s === segCount - 1 && !closed ? subPerSeg : subPerSeg - 1;
+    for (let k = 0; k <= kEnd; k++) {
+      const t = k / subPerSeg;
+      samples.push({
+        pos: [
+          catmull(p0.position[0], p1.position[0], p2.position[0], p3.position[0], t),
+          catmull(p0.position[1], p1.position[1], p2.position[1], p3.position[1], t),
+          catmull(p0.position[2], p1.position[2], p2.position[2], p3.position[2], t),
+        ],
+        width: p1.width + (p2.width - p1.width) * t,
+        bankDeg: (p1.bankDeg ?? 0) + ((p2.bankDeg ?? 0) - (p1.bankDeg ?? 0)) * t,
+        leftBumper: p1.leftBumper ?? true,
+        rightBumper: p1.rightBumper ?? true,
+      });
+    }
+  }
+  if (samples.length < 2) return null;
+
+  const leftPts: Array<{ x: number; y: number; z: number; bumperToNext: boolean }> = [];
+  const rightPts: Array<{ x: number; y: number; z: number; bumperToNext: boolean }> = [];
+  const isRiver = spline.profile === 'river';
+
+  for (let i = 0; i < samples.length; i++) {
+    const cur = samples[i];
+    const prev = samples[closed ? (i - 1 + samples.length) % samples.length : Math.max(0, i - 1)];
+    const next = samples[closed ? (i + 1) % samples.length : Math.min(samples.length - 1, i + 1)];
+    const tx = next.pos[0] - prev.pos[0];
+    const tz = next.pos[2] - prev.pos[2];
+    const len = Math.hypot(tx, tz) || 1;
+    // Left normal in XZ when forward is (tx, tz)
+    const lx = tz / len;
+    const lz = -tx / len;
+    const hw = Math.max(0.2, cur.width * 0.5);
+    const bankDy = Math.sin((cur.bankDeg * Math.PI) / 180) * hw;
+    leftPts.push({
+      x: cur.pos[0] + lx * hw,
+      y: cur.pos[1] + bankDy,
+      z: cur.pos[2] + lz * hw,
+      bumperToNext: !isRiver && cur.leftBumper,
+    });
+    rightPts.push({
+      x: cur.pos[0] - lx * hw,
+      y: cur.pos[1] - bankDy,
+      z: cur.pos[2] - lz * hw,
+      bumperToNext: !isRiver && cur.rightBumper,
+    });
+  }
+
+  const startClosed = !isRiver && resolveSplineMouth(spline, 'start') === 'closed';
+  const endClosed = !isRiver && resolveSplineMouth(spline, 'end') === 'closed';
+
+  const worldVerts: Array<{ x: number; y: number; z: number; bumperToNext?: boolean }> = [];
+  if (closed) {
+    // Closed spline: export the outer perimeter (whichever loop has larger area)
+    const areaOf = (arr: typeof leftPts): number => {
+      let a = 0;
+      for (let i = 0; i < arr.length; i++) {
+        const j = (i + 1) % arr.length;
+        a += arr[i].x * arr[j].z - arr[j].x * arr[i].z;
+      }
+      return Math.abs(a * 0.5);
+    };
+    const outer = areaOf(leftPts) >= areaOf(rightPts) ? leftPts : rightPts;
+    for (const pt of outer) worldVerts.push(pt);
+  } else {
+    for (let i = 0; i < leftPts.length; i++) {
+      worldVerts.push({
+        x: leftPts[i].x,
+        y: leftPts[i].y,
+        z: leftPts[i].z,
+        bumperToNext: i === leftPts.length - 1 ? endClosed : leftPts[i].bumperToNext,
+      });
+    }
+    for (let i = rightPts.length - 1; i >= 0; i--) {
+      worldVerts.push({
+        x: rightPts[i].x,
+        y: rightPts[i].y,
+        z: rightPts[i].z,
+        bumperToNext: i === 0 ? startClosed : rightPts[i - 1].bumperToNext,
+      });
+    }
+  }
+
+  const surface: SurfaceMaterialId =
+    spline.surface ??
+    (isRiver
+      ? 'water'
+      : spline.profile === 'walkway'
+        ? 'wood_bumper'
+        : 'fairway');
+
+  return buildPolygonFromWorldVertices(newId, worldVerts, {
+    surface,
+    thickness: spline.thickness ?? (spline.profile === 'cliff_ledge' ? 3.6 : 0.35),
+    bumperMaterial: spline.bumperMaterial ?? 'wood_bumper',
+    bumperHeight: spline.bumperHeight ?? 0.12,
+    bumperWidth: spline.bumperWidth ?? 0.08,
+    recessionDepth: isRiver ? (spline.recessionDepth ?? 0.45) : undefined,
+    bankStyle: isRiver ? (spline.bankStyle ?? 'terrain') : undefined,
+    walkable: spline.walkable,
+    anchorId: spline.anchorId,
+    motion: spline.motion,
+    locked: spline.locked,
+  });
+}
+
+function convertSolidToPolygon(
+  solid: SolidPrimitive,
+  newId: string
+): PolygonSurface | null {
+  const b = getSolidBasisWorld(solid);
+  const corners = getSolidWorldCorners(solid);
+  const hx = b.scale[0] * 0.5;
+  const sy = b.scale[1];
+  const hz = b.scale[2] * 0.5;
+  const pt = (lx: number, ly: number, lz: number): { x: number; y: number; z: number } => ({
+    x: b.origin[0] + b.right[0] * lx + b.up[0] * ly + b.forward[0] * lz,
+    y: b.origin[1] + b.right[1] * lx + b.up[1] * ly + b.forward[1] * lz,
+    z: b.origin[2] + b.right[2] * lx + b.up[2] * ly + b.forward[2] * lz,
+  });
+
+  const preset = solid.materialPreset;
+  const surface: SurfaceMaterialId =
+    preset && preset !== 'custom'
+      ? preset
+      : solid.playable
+        ? 'fairway'
+        : 'stone';
+
+  const worldVerts: Array<{ x: number; y: number; z: number; bumperToNext?: boolean }> = [];
+  let interiorWorldPoints: Array<{ x: number; y: number; z: number; smooth?: boolean }> | undefined;
+  let thickness = Math.max(0.08, sy);
+
+  if (solid.shape === 'wedge') {
+    // Sloped ramp rising from z=+hz (y=0) to z=-hz (y=sy)
+    const c = [corners[4], corners[5], corners[2], corners[3]];
+    for (const v of c) worldVerts.push({ x: v[0], y: v[1], z: v[2] });
+    thickness = 0.12;
+  } else if (solid.shape === 'pyramid') {
+    const base = [corners[0], corners[1], corners[2], corners[3]];
+    for (const v of base) worldVerts.push({ x: v[0], y: v[1], z: v[2] });
+    interiorWorldPoints = [{ ...pt(0, sy, 0), smooth: false }];
+    thickness = 0.08;
+  } else if (solid.shape === 'cone') {
+    const sides = 12;
+    for (let i = 0; i < sides; i++) {
+      const a = (i / sides) * Math.PI * 2;
+      worldVerts.push(pt(Math.cos(a) * hx, 0, Math.sin(a) * hz));
+    }
+    interiorWorldPoints = [{ ...pt(0, sy, 0), smooth: true }];
+    thickness = 0.08;
+  } else if (solid.shape === 'cylinder' || solid.shape === 'torus') {
+    const sides = 12;
+    for (let i = 0; i < sides; i++) {
+      const a = (i / sides) * Math.PI * 2;
+      worldVerts.push(pt(Math.cos(a) * hx, sy, Math.sin(a) * hz));
+    }
+  } else if (solid.shape === 'sphere') {
+    const sides = 12;
+    for (let i = 0; i < sides; i++) {
+      const a = (i / sides) * Math.PI * 2;
+      worldVerts.push(pt(Math.cos(a) * hx, sy * 0.5, Math.sin(a) * hz));
+    }
+    interiorWorldPoints = [{ ...pt(0, sy, 0), smooth: true }];
+    thickness = Math.max(0.1, sy * 0.5);
+  } else {
+    // box, arch, etc. -> exact 4 rotated top corners
+    const top = [corners[4], corners[5], corners[6], corners[7]];
+    for (const v of top) worldVerts.push({ x: v[0], y: v[1], z: v[2] });
+  }
+
+  return buildPolygonFromWorldVertices(newId, worldVerts, {
+    surface,
+    thickness,
+    walkable: solid.walkable,
+    anchorId: solid.anchorId,
+    motion: solid.motion,
+    locked: solid.locked,
+    interiorWorldPoints,
+  });
+}
+
+function convertObstacleToPolygon(
+  obs: ObstacleInstance,
+  newId: string
+): PolygonSurface | null {
+  if (!CONVERTIBLE_OBSTACLE_KINDS.has(obs.kind)) return null;
+  const yawRad = ((obs.yawDeg ?? 0) * Math.PI) / 180;
+  const cosY = Math.cos(yawRad);
+  const sinY = Math.sin(yawRad);
+  const [ox, oy, oz] = obs.position;
+  const toW = (lx: number, ly: number, lz: number): { x: number; y: number; z: number } => ({
+    x: ox + lx * cosY + lz * sinY,
+    y: oy + ly,
+    z: oz - lx * sinY + lz * cosY,
+  });
+
+  const worldVerts: Array<{ x: number; y: number; z: number }> = [];
+  let interiorWorldPoints: Array<{ x: number; y: number; z: number; smooth?: boolean }> | undefined;
+  let surface: SurfaceMaterialId = obs.material ?? 'fairway';
+  let thickness = 0.12;
+
+  if (obs.kind === 'wedge_ramp' || obs.kind === 'bank_ramp') {
+    const [sx, sy, sz] =
+      obs.size ?? (obs.kind === 'bank_ramp' ? [1.0, 0.22, 0.38] : [0.85, 0.22, 0.95]);
+    const hx = sx * 0.5;
+    const hz = sz * 0.5;
+    worldVerts.push(
+      toW(-hx, sy, -hz),
+      toW(hx, sy, -hz),
+      toW(hx, 0, hz),
+      toW(-hx, 0, hz)
+    );
+    surface = obs.material ?? (obs.kind === 'bank_ramp' ? 'wood_bumper' : 'fairway');
+    thickness = 0.08;
+  } else if (obs.kind === 'boost_pad') {
+    const [sx, , sz] = obs.size ?? [0.7, 0.01, 1.4];
+    const hx = sx * 0.5;
+    const hz = sz * 0.5;
+    worldVerts.push(
+      toW(-hx, 0, -hz),
+      toW(hx, 0, -hz),
+      toW(hx, 0, hz),
+      toW(-hx, 0, hz)
+    );
+    surface = 'boost';
+    thickness = 0;
+  } else if (obs.kind === 'bumper_block') {
+    const [sx, sy, sz] = obs.size ?? [0.8, 0.18, 0.2];
+    const hx = sx * 0.5;
+    const hz = sz * 0.5;
+    worldVerts.push(
+      toW(-hx, sy, -hz),
+      toW(hx, sy, -hz),
+      toW(hx, sy, hz),
+      toW(-hx, sy, hz)
+    );
+    surface = obs.material ?? 'wood_bumper';
+    thickness = sy;
+  } else if (obs.kind === 'dome_bump') {
+    const rad = obs.radius ?? 0.55;
+    const h = obs.height ?? 0.14;
+    const sides = 12;
+    for (let i = 0; i < sides; i++) {
+      const a = (i / sides) * Math.PI * 2;
+      worldVerts.push(toW(Math.cos(a) * rad, 0, Math.sin(a) * rad));
+    }
+    interiorWorldPoints = [{ ...toW(0, h, 0), smooth: true }];
+    surface = obs.material ?? 'fairway';
+    thickness = 0.06;
+  } else {
+    // bumper_cylinder, bumper_pin, bounce_rock
+    const rx =
+      obs.kind === 'bounce_rock'
+        ? (obs.size?.[0] ?? 0.6) * 0.5
+        : obs.radius ?? (obs.kind === 'bumper_pin' ? 0.08 : 0.22);
+    const rz =
+      obs.kind === 'bounce_rock' ? (obs.size?.[2] ?? 0.54) * 0.5 : rx;
+    const h =
+      obs.kind === 'bounce_rock'
+        ? obs.size?.[1] ?? 0.36
+        : obs.height ?? 0.2;
+    const sides = obs.kind === 'bounce_rock' ? 7 : 10;
+    for (let i = 0; i < sides; i++) {
+      const a = (i / sides) * Math.PI * 2;
+      worldVerts.push(toW(Math.cos(a) * rx, h, Math.sin(a) * rz));
+    }
+    surface =
+      obs.material ??
+      (obs.kind === 'bounce_rock' ? 'stone' : 'elastic_bumper');
+    thickness = h;
+  }
+
+  return buildPolygonFromWorldVertices(newId, worldVerts, {
+    surface,
+    thickness,
+    walkable: obs.walkable,
+    anchorId: obs.anchorId,
+    motion: obs.motion,
+    locked: obs.locked,
+    interiorWorldPoints,
+  });
+}
+
+/**
+ * Converts a modular track piece, spline track, solid primitive, or convertible
+ * static obstacle into an editable `PolygonSurface` shape with vertices.
+ */
+export function convertEntityToPolygon(
+  hole: HoleDefinition,
+  sel: DesignerSelection | null,
+  newId: string
+): { poly: PolygonSurface; oldId: string; oldKind: 'piece' | 'spline' | 'solid' | 'obstacle' } | null {
+  if (!sel) return null;
+  if (sel.kind === 'piece') {
+    const p = hole.pieces.find((item) => item.id === sel.id);
+    if (!p) return null;
+    const poly = convertPieceToPolygon(p, newId);
+    return poly ? { poly, oldId: p.id, oldKind: 'piece' } : null;
+  }
+  if (sel.kind === 'spline' || sel.kind === 'spline_point') {
+    const sp = hole.splines.find((item) => item.id === sel.id);
+    if (!sp) return null;
+    const poly = convertSplineToPolygon(sp, newId);
+    return poly ? { poly, oldId: sp.id, oldKind: 'spline' } : null;
+  }
+  if (sel.kind === 'solid') {
+    const s = hole.solids?.find((item) => item.id === sel.id);
+    if (!s) return null;
+    const poly = convertSolidToPolygon(s, newId);
+    return poly ? { poly, oldId: s.id, oldKind: 'solid' } : null;
+  }
+  if (sel.kind === 'obstacle' || sel.kind === 'obstacle_point') {
+    const o = hole.obstacles.find((item) => item.id === sel.id);
+    if (!o) return null;
+    const poly = convertObstacleToPolygon(o, newId);
+    return poly ? { poly, oldId: o.id, oldKind: 'obstacle' } : null;
+  }
+  return null;
+}
+
+export { findParentGroup };

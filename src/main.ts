@@ -38,18 +38,21 @@ import {
 } from './course/storage.ts';
 import {
   CourseDesignerEngine,
+  isSameDesignerSelection,
+  isSubPointSelection,
   type DesignerSelection,
   type GizmoActionKind,
 } from './designer/editor-state.ts';
 import { DesignerGizmos } from './designer/gizmos.ts';
 import {
+  collectGroupDescendantIds,
   findTopLevelGroup,
   getEntitySelectionById,
+  isSelectionLocked,
 } from './designer/grouping.ts';
 import {
   describeHoleSelection,
   listHoleSceneObjects,
-  pickHoleObjectAt,
 } from './designer/shape-tools.ts';
 import {
   SoloMatchSession,
@@ -413,6 +416,23 @@ async function boot(): Promise<void> {
   let designerDragAnchor: Vec3Tuple = [0, 0, 0];
   let designerDragOffset: Vec3Tuple = [0, 0, 0];
   let designerDragAxisDir: Vec3Tuple | null = null;
+  let designerVisualObstacleSec = 0;
+  let designerVisualClockInit = false;
+  const designerMarqueeEl = document.createElement('div');
+  designerMarqueeEl.id = 'des-marquee-box';
+  document.body.appendChild(designerMarqueeEl);
+  let designerMarqueeState: {
+    startClientX: number;
+    startClientY: number;
+    startNdcX: number;
+    startNdcY: number;
+    active: boolean;
+    clickCandidate: DesignerSelection | null;
+  } | null = null;
+  const hideDesignerMarquee = (): void => {
+    designerMarqueeEl.style.display = 'none';
+    designerMarqueeState = null;
+  };
 
   // 4. Cross-Platform Unified Physical Putting Inputs
   const touchSwing = new TouchSwingInput(canvas);
@@ -2872,7 +2892,7 @@ async function boot(): Promise<void> {
       !st.putting.active &&
       !st.designer.flyMode &&
       !designerDragActive &&
-      !ctrlHeld &&
+      !designerMarqueeState?.active &&
       !altHeld &&
       (dSnap.tool === 'select' || dSnap.tool === 'pick_anchor') &&
       lastDesignerPointerNdc !== null;
@@ -2882,27 +2902,77 @@ async function boot(): Promise<void> {
     }
     const [ndcX, ndcY] = lastDesignerPointerNdc;
     const hole = designerEngine.getActiveHole();
+
+    if (ctrlHeld) {
+      if (dSnap.tool !== 'select' || designerCtrlHoverActive) {
+        setDesignerHoverState(null, null, null);
+        return;
+      }
+      // Ctrl+Hover: preview group member drill-in (if a group is selected) or locked objects
+      if (dSnap.selection?.kind === 'group') {
+        const desc = collectGroupDescendantIds(hole, dSnap.selection.id);
+        const memberHit = designerGizmos.pickCourseObject(
+          ndcX,
+          ndcY,
+          sceneRenderer.camera,
+          activeHole.renderGroup,
+          hole,
+          (s) => desc.entityIds.has(s.id) && !isSelectionLocked(hole, s)
+        );
+        if (memberHit) {
+          const name = describeHoleSelection(hole, memberHit.selection);
+          setDesignerHoverState(
+            hole,
+            memberHit.selection,
+            `${name} — Ctrl+Click to select inside group`
+          );
+          return;
+        }
+      }
+      const lockedHit = designerGizmos.pickCourseObject(
+        ndcX,
+        ndcY,
+        sceneRenderer.camera,
+        activeHole.renderGroup,
+        hole,
+        (s) => isSelectionLocked(hole, s)
+      );
+      if (lockedHit) {
+        const name = describeHoleSelection(hole, lockedHit.selection);
+        setDesignerHoverState(
+          hole,
+          lockedHit.selection,
+          `🔒 ${name} (Locked) — Ctrl+Click to select`
+        );
+        return;
+      }
+      setDesignerHoverState(null, null, null);
+      return;
+    }
+
     const pickedHandle = designerGizmos.pickHandle(
       ndcX,
       ndcY,
       sceneRenderer.camera
     );
     if (pickedHandle) {
-      const label = `${describeHoleSelection(hole, pickedHandle.selection)} — Drag to move • Alt: no snap`;
+      const locked = isSelectionLocked(hole, pickedHandle.selection);
+      const label = locked
+        ? `🔒 ${describeHoleSelection(hole, pickedHandle.selection)} (Locked)`
+        : `${describeHoleSelection(hole, pickedHandle.selection)} — Drag to move • Alt: no snap`;
       setDesignerHoverState(null, null, label);
       return;
     }
-    const surfHit = designerGizmos.pickSurfaceOrPlane(
+    const objHit = designerGizmos.pickCourseObject(
       ndcX,
       ndcY,
       sceneRenderer.camera,
       activeHole.renderGroup,
-      0
+      hole,
+      dSnap.tool === 'pick_anchor'
+        ? undefined
+        : (s) => !isSelectionLocked(hole, s)
     );
-    const objHit =
-      surfHit && surfHit.hitSurface
-        ? pickHoleObjectAt(hole, surfHit.position)
-        : null;
     if (!objHit) {
       setDesignerHoverState(null, null, null);
       return;
@@ -2918,7 +2988,9 @@ async function boot(): Promise<void> {
     const isAlreadySelected =
       (dSnap.selection?.id === resolvedSel.id &&
         (resolvedSel.kind !== 'tee' || dSnap.selection?.kind === 'tee')) ||
-      dSnap.multiSelection.some((m) => m.id === resolvedSel.id);
+      dSnap.multiSelection.some(
+        (m) => !isSubPointSelection(m) && m.id === resolvedSel.id
+      );
     const name = describeHoleSelection(hole, resolvedSel);
     if (dSnap.tool === 'pick_anchor') {
       setDesignerHoverState(hole, resolvedSel, `${name} — Click to anchor`);
@@ -3128,35 +3200,35 @@ async function boot(): Promise<void> {
           designerEngine.completePickAnchorAt(pickedHandle.selection);
           return;
         }
-        const surfHit = designerGizmos.pickSurfaceOrPlane(
+        const objHit = designerGizmos.pickCourseObject(
           ndcX,
           ndcY,
           sceneRenderer.camera,
           activeHole.renderGroup,
-          0
+          designerEngine.getActiveHole()
         );
-        const objHit =
-          surfHit && surfHit.hitSurface
-            ? pickHoleObjectAt(designerEngine.getActiveHole(), surfHit.position)
-            : null;
         designerEngine.completePickAnchorAt(objHit?.selection ?? null);
         return;
       }
 
       if (dSnap.tool === 'select') {
         if (e.ctrlKey) {
+          const holeNow = designerEngine.getActiveHole();
           const aspect =
             canvas.clientWidth > 0 && canvas.clientHeight > 0
               ? canvas.clientWidth / canvas.clientHeight
               : 1.6;
-          const candidate = designerGizmos.pickCtrlInsertCandidate(
-            ndcX,
-            ndcY,
-            sceneRenderer.camera,
-            designerEngine.getActiveHole(),
-            dSnap.selection,
-            aspect
-          );
+          const candidate =
+            !isSelectionLocked(holeNow, dSnap.selection)
+              ? designerGizmos.pickCtrlInsertCandidate(
+                  ndcX,
+                  ndcY,
+                  sceneRenderer.camera,
+                  holeNow,
+                  dSnap.selection,
+                  aspect
+                )
+              : null;
           if (candidate) {
             e.preventDefault();
             designerGizmos.setCtrlInsertPreview(null, null);
@@ -3173,9 +3245,6 @@ async function boot(): Promise<void> {
               designerDragAnchor = [...created.anchorPos];
               designerDragAction = e.shiftKey ? 'move_y' : 'move_xz';
               designerDragOffset = [0, 0, 0];
-              // For spline_extend, keep a tiny 4px click deadzone so clicking & releasing
-              // without moving preserves the extended offset, while dragging moves the new
-              // point directly to the exact cursor position (offset = 0)!
               designerDragDeadzoneStart =
                 candidate.kind === 'spline_extend'
                   ? { x: e.clientX, y: e.clientY }
@@ -3192,8 +3261,42 @@ async function boot(): Promise<void> {
                 }
               }
             }
+            return;
           }
-          // While holding Ctrl in Select mode, strictly ignore all other objects!
+          // Ctrl+Click when a group is selected -> select an individual unlocked member inside it!
+          if (dSnap.selection?.kind === 'group') {
+            const desc = collectGroupDescendantIds(holeNow, dSnap.selection.id);
+            const memberHit = designerGizmos.pickCourseObject(
+              ndcX,
+              ndcY,
+              sceneRenderer.camera,
+              activeHole.renderGroup,
+              holeNow,
+              (s) => desc.entityIds.has(s.id) && !isSelectionLocked(holeNow, s)
+            );
+            if (memberHit) {
+              e.preventDefault();
+              designerEngine.setSelection(memberHit.selection, false);
+              setDesignerHoverState(null, null, null);
+              return;
+            }
+          }
+          // Ctrl+Click on a locked object -> select it so the user can inspect or unlock it!
+          const lockedHit = designerGizmos.pickCourseObject(
+            ndcX,
+            ndcY,
+            sceneRenderer.camera,
+            activeHole.renderGroup,
+            holeNow,
+            (s) => isSelectionLocked(holeNow, s)
+          );
+          if (lockedHit) {
+            e.preventDefault();
+            designerEngine.setSelection(lockedHit.selection, true);
+            setDesignerHoverState(null, null, null);
+            return;
+          }
+          // While holding Ctrl in Select mode, strictly ignore all other unlocked objects!
           return;
         }
 
@@ -3234,17 +3337,14 @@ async function boot(): Promise<void> {
             // Clicked another handle on the same shape (e.g. centroid) — ignore so we don't drag it while drawing lines
             return;
           }
-          const surfHit = designerGizmos.pickSurfaceOrPlane(
+          const objHit = designerGizmos.pickCourseObject(
             ndcX,
             ndcY,
             sceneRenderer.camera,
             activeHole.renderGroup,
-            0
+            designerEngine.getActiveHole(),
+            (s) => !isSelectionLocked(designerEngine.getActiveHole(), s)
           );
-          const objHit =
-            surfHit && surfHit.hitSurface
-              ? pickHoleObjectAt(designerEngine.getActiveHole(), surfHit.position)
-              : null;
           if (objHit && objHit.selection.id === activePolyId) {
             // Missed a vertex slightly while clicking inside the same polygon — stay in Connect Line mode
             return;
@@ -3252,6 +3352,35 @@ async function boot(): Promise<void> {
           // Clicking empty space or another object exits Connect Line mode cleanly
           designerEngine.setPolygonLineMode(false);
           if (!objHit) return;
+        }
+
+        // Shift+Click / Shift+Drag: either toggle multi-select on release (< 6px) OR draw marquee selection box (>= 6px)!
+        if (e.shiftKey && !e.altKey) {
+          const holeNow = designerEngine.getActiveHole();
+          let clickCandidate: DesignerSelection | null = null;
+          if (picked && !isSelectionLocked(holeNow, picked.selection)) {
+            clickCandidate = picked.selection;
+          } else {
+            const hit = designerGizmos.pickCourseObject(
+              ndcX,
+              ndcY,
+              sceneRenderer.camera,
+              activeHole.renderGroup,
+              holeNow,
+              (s) => !isSelectionLocked(holeNow, s)
+            );
+            if (hit) clickCandidate = hit.selection;
+          }
+          designerMarqueeState = {
+            startClientX: e.clientX,
+            startClientY: e.clientY,
+            startNdcX: ndcX,
+            startNdcY: ndcY,
+            active: false,
+            clickCandidate,
+          };
+          setDesignerHoverState(null, null, null);
+          return;
         }
 
         const isVerticalAction = (act: GizmoActionKind): boolean =>
@@ -3262,20 +3391,13 @@ async function boot(): Promise<void> {
           act === 'poly_tilt_z';
 
         if (picked) {
+          const holeNow = designerEngine.getActiveHole();
           const curSnap = designerEngine.getSnapshot();
-          const isSameSoleSelection =
-            curSnap.multiSelection.length <= 1 &&
-            curSnap.selection?.kind === picked.selection.kind &&
-            curSnap.selection?.id === picked.selection.id &&
-            curSnap.selection?.subIndex === picked.selection.subIndex;
-          if (e.shiftKey && !isSameSoleSelection) {
-            designerEngine.toggleMultiSelect(picked.selection);
-            return;
-          }
-          if (e.shiftKey && curSnap.multiSelection.length > 1) {
-            designerEngine.toggleMultiSelect(picked.selection);
-            return;
-          }
+          const isInCurMulti = curSnap.multiSelection.some((m) =>
+            isSubPointSelection(m)
+              ? isSameDesignerSelection(m, picked.selection)
+              : m.id === picked.selection.id
+          );
           // Clicking an unselected standalone pin (like a hole elevation sculpt node) selects first
           // without accidentally dragging; handles/vertices/controls on an already-selected object drag immediately!
           const isHandleOnSelectedObject =
@@ -3285,7 +3407,7 @@ async function boot(): Promise<void> {
               (picked.selection.kind !== 'hole_elevation' ||
                 (curSnap.selection.kind === 'hole_elevation' &&
                   curSnap.selection.subIndex === picked.selection.subIndex))) ||
-            curSnap.multiSelection.some((m) => m.id === picked.selection.id);
+            isInCurMulti;
 
           // While holding Alt, never select an unselected object's handle (fall through to Alt+Orbit)
           if (e.altKey && !isHandleOnSelectedObject) {
@@ -3296,16 +3418,21 @@ async function boot(): Promise<void> {
           }
 
           const overridesBefore = designerEngine.getMotionPreviewOverrides();
-          if (
-            curSnap.multiSelection.length <= 1 ||
-            !curSnap.multiSelection.some((m) => m.id === picked.selection.id)
-          ) {
+          const keepMultiSub =
+            curSnap.multiSelection.length > 1 &&
+            (isInCurMulti ||
+              (picked.action === 'move_y' &&
+                curSnap.multiSelection.every((m) => isSubPointSelection(m))));
+          if (!keepMultiSub) {
             designerEngine.setSelection(picked.selection, true);
-          } else {
+          } else if (isInCurMulti) {
             designerEngine.setPrimaryInMultiSelection(picked.selection);
           }
           setDesignerHoverState(null, null, null);
-          if (!isHandleOnSelectedObject) {
+          if (
+            !isHandleOnSelectedObject ||
+            isSelectionLocked(holeNow, picked.selection)
+          ) {
             return;
           }
           const overridesAfter = designerEngine.getMotionPreviewOverrides();
@@ -3329,10 +3456,7 @@ async function boot(): Promise<void> {
           designerDragDeadzoneStart = null;
           designerDragPlaneY = picked.anchorY;
           designerDragAnchor = [...picked.anchorPos];
-          designerDragAction =
-            picked.action === 'move_xz' && e.shiftKey
-              ? 'move_y'
-              : picked.action;
+          designerDragAction = picked.action;
           designerDragAxisDir = picked.axisDir ? [...picked.axisDir] : null;
           designerDragOffset = [0, 0, 0];
           if (
@@ -3365,21 +3489,18 @@ async function boot(): Promise<void> {
             }
           }
         } else {
-          // Click-anywhere direct object selection on the 3D hole:
+          // Pixel-exact click-anywhere object selection on the 3D hole (skips locked objects):
           // First click selects the object (revealing its vertices & controls);
           // clicking and dragging an ALREADY-SELECTED object moves it!
           const holeNow = designerEngine.getActiveHole();
-          const surfHit = designerGizmos.pickSurfaceOrPlane(
+          const objHit = designerGizmos.pickCourseObject(
             ndcX,
             ndcY,
             sceneRenderer.camera,
             activeHole.renderGroup,
-            0
+            holeNow,
+            (s) => !isSelectionLocked(holeNow, s)
           );
-          const objHit =
-            surfHit && surfHit.hitSurface
-              ? pickHoleObjectAt(holeNow, surfHit.position)
-              : null;
           if (objHit) {
             const curSnap = designerEngine.getSnapshot();
             let resolvedSel = objHit.selection;
@@ -3396,10 +3517,13 @@ async function boot(): Promise<void> {
             }
             const isAlreadySelected =
               (curSnap.selection !== null &&
+                !isSubPointSelection(curSnap.selection) &&
                 curSnap.selection.id === resolvedSel.id &&
                 (resolvedSel.kind !== 'tee' ||
                   curSnap.selection.kind === 'tee')) ||
-              curSnap.multiSelection.some((m) => m.id === resolvedSel.id);
+              curSnap.multiSelection.some(
+                (m) => !isSubPointSelection(m) && m.id === resolvedSel.id
+              );
 
             // Alt+Click on an UNSELECTED object falls through to Alt+Orbit camera nav
             if (e.altKey && !isAlreadySelected) {
@@ -3408,13 +3532,12 @@ async function boot(): Promise<void> {
             if (e.altKey) {
               cameraRig.cancelPointerOrbit();
             }
-            if (e.shiftKey) {
-              designerEngine.toggleMultiSelect(objHit.selection);
-              return;
-            }
             if (!isAlreadySelected) {
               designerEngine.setSelection(objHit.selection, true);
               setDesignerHoverState(null, null, null);
+              return;
+            }
+            if (isSelectionLocked(holeNow, resolvedSel)) {
               return;
             }
             if (curSnap.multiSelection.length > 1) {
@@ -3426,29 +3549,17 @@ async function boot(): Promise<void> {
             designerDragDeadzoneStart = null;
             designerDragPlaneY = objHit.anchorPos[1];
             designerDragAnchor = [...objHit.anchorPos];
-            designerDragAction = e.shiftKey ? 'move_y' : 'move_xz';
+            designerDragAction = 'move_xz';
             designerDragOffset = [0, 0, 0];
-            if (designerDragAction === 'move_y') {
-              const vHit = designerGizmos.pickVerticalAxis(
-                ndcX,
-                ndcY,
-                sceneRenderer.camera,
-                designerDragAnchor
-              );
-              if (vHit) {
-                designerDragOffset[1] = vHit[1] - designerDragAnchor[1];
-              }
-            } else {
-              const hHit = designerGizmos.pickHorizontalPlane(
-                ndcX,
-                ndcY,
-                sceneRenderer.camera,
-                designerDragPlaneY
-              );
-              if (hHit) {
-                designerDragOffset[0] = hHit[0] - designerDragAnchor[0];
-                designerDragOffset[2] = hHit[2] - designerDragAnchor[2];
-              }
+            const hHit = designerGizmos.pickHorizontalPlane(
+              ndcX,
+              ndcY,
+              sceneRenderer.camera,
+              designerDragPlaneY
+            );
+            if (hHit) {
+              designerDragOffset[0] = hHit[0] - designerDragAnchor[0];
+              designerDragOffset[2] = hHit[2] - designerDragAnchor[2];
             }
           } else if (!e.altKey) {
             designerEngine.setSelection(null);
@@ -3516,6 +3627,29 @@ async function boot(): Promise<void> {
   });
 
   window.addEventListener('pointermove', (e) => {
+    if (designerMarqueeState) {
+      if (store.getState().mode !== 'designer') {
+        hideDesignerMarquee();
+        return;
+      }
+      const dx = e.clientX - designerMarqueeState.startClientX;
+      const dy = e.clientY - designerMarqueeState.startClientY;
+      if (!designerMarqueeState.active && Math.hypot(dx, dy) >= 6) {
+        designerMarqueeState.active = true;
+      }
+      if (designerMarqueeState.active) {
+        const left = Math.min(designerMarqueeState.startClientX, e.clientX);
+        const top = Math.min(designerMarqueeState.startClientY, e.clientY);
+        const width = Math.abs(dx);
+        const height = Math.abs(dy);
+        designerMarqueeEl.style.display = 'block';
+        designerMarqueeEl.style.left = `${left}px`;
+        designerMarqueeEl.style.top = `${top}px`;
+        designerMarqueeEl.style.width = `${width}px`;
+        designerMarqueeEl.style.height = `${height}px`;
+      }
+      return;
+    }
     if (!designerDragActive) {
       const st = store.getState();
       if (st.mode === 'designer' && !st.putting.active) {
@@ -3657,6 +3791,30 @@ async function boot(): Promise<void> {
   });
 
   window.addEventListener('pointerup', (e) => {
+    if (designerMarqueeState) {
+      const mState = designerMarqueeState;
+      hideDesignerMarquee();
+      if (store.getState().mode === 'designer') {
+        if (mState.active) {
+          const [endNdcX, endNdcY] = getCanvasNdc(e);
+          const dSnap = designerEngine.getSnapshot();
+          const matched = designerGizmos.pickInScreenRect(
+            mState.startNdcX,
+            mState.startNdcY,
+            endNdcX,
+            endNdcY,
+            sceneRenderer.camera,
+            designerEngine.getActiveHole(),
+            dSnap.selection,
+            dSnap.activeEditGroupId
+          );
+          designerEngine.setMultiSelection(matched);
+        } else if (mState.clickCandidate) {
+          designerEngine.toggleMultiSelect(mState.clickCandidate);
+        }
+      }
+      return;
+    }
     if (designerDragActive) {
       designerDragActive = false;
       designerDragDeadzoneStart = null;
@@ -6139,6 +6297,31 @@ async function boot(): Promise<void> {
       designerEngine.exitEditGroup();
     },
 
+    designerToggleLock() {
+      if (designerEngine.toggleSelectedLocked()) {
+        const snap = designerEngine.getSnapshot();
+        const locked = isSelectionLocked(
+          designerEngine.getActiveHole(),
+          snap.selection
+        );
+        store.setStatusBanner({
+          kind: 'info',
+          text: locked
+            ? 'Object locked — normal clicks will ignore it (Ctrl+Click or Objects list to select).'
+            : 'Object unlocked.',
+        });
+      }
+    },
+
+    designerConvertToShape() {
+      if (designerEngine.convertSelectedToShape()) {
+        store.setStatusBanner({
+          kind: 'success',
+          text: 'Converted to editable shape — drag vertices, Ctrl+Click to add points, or Alt+Click to remove.',
+        });
+      }
+    },
+
     designerCopySelection() {
       const copied = designerEngine.copySelectionToClipboard();
       if (!copied) {
@@ -6234,6 +6417,15 @@ async function boot(): Promise<void> {
     designerToggleMotionPreview() {
       const cur = designerEngine.getSnapshot().motionPreviewPlaying;
       designerEngine.setMotionPreviewPlaying(!cur);
+      if (activeHole.movingObstacles.hasObstacles()) {
+        activeHole.movingObstacles.setPreviewOverrides(
+          designerEngine.getMotionPreviewOverrides()
+        );
+        activeHole.movingObstacles.update(designerVisualObstacleSec);
+        if (designerGizmos.group.visible) {
+          designerGizmos.syncAnimatedGizmos(activeHole.movingObstacles);
+        }
+      }
     },
 
     designerSetSplineProfile(profile, entryHole, walkwayHub, lavaRiver) {
@@ -6995,11 +7187,27 @@ async function boot(): Promise<void> {
     // 0. Compute live synchronized match obstacle clock (driven by puttSim for
     //    exact 240 Hz substeps, Turn-Based rollback/catch-up, & Simultaneous sims)
     const liveObstacleSec = getLiveObstacleSec();
+    let visualObstacleSec = liveObstacleSec;
+    if (
+      currentState.mode === 'designer' &&
+      !designerEngine.getSnapshot().playtesting
+    ) {
+      if (!designerVisualClockInit) {
+        designerVisualObstacleSec = liveObstacleSec;
+        designerVisualClockInit = true;
+      } else if (designerEngine.getSnapshot().motionPreviewPlaying) {
+        designerVisualObstacleSec += dt;
+      }
+      visualObstacleSec = designerVisualObstacleSec;
+    } else {
+      designerVisualObstacleSec = liveObstacleSec;
+      designerVisualClockInit = false;
+    }
     if (
       puttSim.getClockMode() === 'live' &&
       activeHole.movingObstacles.hasObstacles()
     ) {
-      activeHole.movingObstacles.update(liveObstacleSec);
+      activeHole.movingObstacles.update(visualObstacleSec);
       physics.syncRidingBalls();
       if (currentState.mode === 'designer' && designerGizmos.group.visible) {
         designerGizmos.syncAnimatedGizmos(activeHole.movingObstacles);

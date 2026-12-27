@@ -58,6 +58,21 @@ export interface DynamicSurfaceMotion {
   yawRad?: number;
 }
 
+/** Reference back to the authoring entity that produced a compiled triangle or mesh */
+export interface EntityOwnerRef {
+  kind:
+    | 'piece'
+    | 'spline'
+    | 'polygon'
+    | 'obstacle'
+    | 'prop'
+    | 'solid'
+    | 'bumper'
+    | 'tee'
+    | 'cup';
+  id: string;
+}
+
 export interface PhysicsTriangle {
   a: Vec3Tuple;
   b: Vec3Tuple;
@@ -86,4 +101,6 @@ export interface PhysicsTriangle {
   customFriction?: number;
   /** Optional explicit per-vertex UVs `[uvA, uvB, uvC]` (e.g., flow-aligned lava rivers) */
   uvs?: [Vec2Tuple, Vec2Tuple, Vec2Tuple];
+  /** Optional owning authoring entity for pixel-exact Designer raycast hit-testing */
+  ownerRef?: EntityOwnerRef;
 }

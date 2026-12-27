@@ -49,6 +49,9 @@ function syncElementAttributes(cur: Element, next: Element): void {
       }
       continue;
     }
+    if (name === 'value' && cur.tagName === 'INPUT' && isFocused(cur)) {
+      continue;
+    }
     if (cur.getAttribute(name) !== value) {
       cur.setAttribute(name, value);
     }

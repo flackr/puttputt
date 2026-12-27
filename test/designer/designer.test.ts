@@ -54,7 +54,10 @@ import {
 } from '../../src/designer/shape-tools.ts';
 import { isSelectionLocked } from '../../src/designer/grouping.ts';
 import { AppStore } from '../../src/ui/store.ts';
-import { renderDesignerStudioHtml } from '../../src/ui/designer-ui.ts';
+import {
+  attachDesignerEvents,
+  renderDesignerStudioHtml,
+} from '../../src/ui/designer-ui.ts';
 
 function createMemoryStorage(): StorageLike {
   const map = new Map<string, string>();
@@ -3894,5 +3897,230 @@ describe('Hybrid 3D Course Designer engine, snapping, craft checks & storage', (
     expect(engine.updateSelected({ bumperToNext: true })).toBe(true);
     expect(resolvePolygonEdgeWallHeight(poly, poly.vertices[2])).toBeCloseTo(0.18, 3);
     expect(poly.vertices[2].wallHeightToNext).toBeUndefined();
+  });
+
+  it('applies color picker and range slider changes live on input events and coalesces repeated adjustments to the same value into one undo checkpoint', () => {
+    const engine = new CourseDesignerEngine(undefined, createMemoryStorage());
+    const store = new AppStore(
+      { platform: 'desktop', mode: 'designer' },
+      createMemoryStorage()
+    );
+    store.bindHandlers({
+      designerUpdateSelected(patch) {
+        engine.updateSelected(patch);
+      },
+      designerSetSolidOptions(opts) {
+        engine.setSolidOptions(opts);
+      },
+    });
+
+    // 1. Live `input` events on color pickers & range sliders update immediately (not waiting for `change`)
+    const listeners = new Map<string, Set<(e: Event) => void>>();
+    const fakeRoot = {
+      addEventListener(type: string, fn: (e: Event) => void) {
+        if (!listeners.has(type)) listeners.set(type, new Set());
+        listeners.get(type)!.add(fn);
+      },
+      removeEventListener(type: string, fn: (e: Event) => void) {
+        listeners.get(type)?.delete(fn);
+      },
+      querySelector() {
+        return null;
+      },
+    } as unknown as HTMLElement;
+    const unbind = attachDesignerEvents(fakeRoot, store);
+    const dispatch = (type: string, target: unknown) => {
+      for (const fn of listeners.get(type) ?? []) {
+        fn({ target } as unknown as Event);
+      }
+    };
+
+    const pieceId = engine.getActiveHole().pieces[0].id;
+    engine.setSelection({ kind: 'piece', id: pieceId });
+    expect(engine.getActiveHole().pieces[0].color).toBeUndefined();
+
+    // Drag color picker across multiple colors (`input` events) followed by `change`
+    const colorTarget = {
+      tagName: 'INPUT',
+      type: 'color',
+      value: '#ef4444',
+      dataset: { selStr: 'color' },
+    };
+    dispatch('input', colorTarget);
+    expect(engine.getActiveHole().pieces[0].color).toBe('#ef4444');
+    colorTarget.value = '#f59e0b';
+    dispatch('input', colorTarget);
+    expect(engine.getActiveHole().pieces[0].color).toBe('#f59e0b');
+    colorTarget.value = '#3b82f6';
+    dispatch('input', colorTarget);
+    dispatch('change', colorTarget);
+    expect(engine.getActiveHole().pieces[0].color).toBe('#3b82f6');
+
+    // A SINGLE undo reverts ALL intermediate color adjustments back to undefined!
+    expect(engine.undo()).toBe(true);
+    expect(engine.getActiveHole().pieces[0].color).toBeUndefined();
+    expect(engine.getSnapshot().canUndo).toBe(false);
+
+    // Single redo restores the final color (#3b82f6)
+    expect(engine.redo()).toBe(true);
+    expect(engine.getActiveHole().pieces[0].color).toBe('#3b82f6');
+
+    // 2. Repeated adjustments to width coalesce into one undo, while changing a different property (length) creates a separate undo
+    engine.setSelection({ kind: 'piece', id: pieceId });
+    const origWidth = engine.getActiveHole().pieces[0].width ?? 2.0;
+    const origLength = engine.getActiveHole().pieces[0].length ?? 3.0;
+    engine.updateSelected({ width: origWidth + 0.2 });
+    engine.updateSelected({ width: origWidth + 0.4 });
+    engine.updateSelected({ width: origWidth + 0.6 });
+    engine.updateSelected({ length: origLength + 0.5 });
+    engine.updateSelected({ length: origLength + 1.0 });
+
+    // Undo #1 reverts ALL length adjustments in one step
+    expect(engine.undo()).toBe(true);
+    expect(engine.getActiveHole().pieces[0].length).toBeCloseTo(origLength, 3);
+    expect(engine.getActiveHole().pieces[0].width).toBeCloseTo(origWidth + 0.6, 3);
+
+    // Undo #2 reverts ALL width adjustments in one step
+    expect(engine.undo()).toBe(true);
+    expect(engine.getActiveHole().pieces[0].width).toBeCloseTo(origWidth, 3);
+
+    // 3. Repeated Q/E rotations and hole meta steps also coalesce cleanly
+    engine.setSelection({ kind: 'piece', id: pieceId });
+    const origYaw = engine.getActiveHole().pieces[0].yawDeg;
+    engine.rotateSelectedBy(15);
+    engine.rotateSelectedBy(15);
+    engine.rotateSelectedBy(15);
+    expect(engine.getActiveHole().pieces[0].yawDeg).toBeCloseTo(origYaw + 45, 1);
+    expect(engine.undo()).toBe(true);
+    expect(engine.getActiveHole().pieces[0].yawDeg).toBeCloseTo(origYaw, 1);
+
+    const origPar = engine.getActiveHole().par;
+    engine.setHoleMeta({ par: origPar + 1 });
+    engine.setHoleMeta({ par: origPar + 2 });
+    expect(engine.getActiveHole().par).toBe(origPar + 2);
+    expect(engine.undo()).toBe(true);
+    expect(engine.getActiveHole().par).toBe(origPar);
+
+    // 4. Solid tool color picker also updates live on `input`
+    dispatch('input', {
+      tagName: 'INPUT',
+      type: 'color',
+      id: 'des-solid-color',
+      value: '#a855f7',
+      dataset: {},
+    });
+    expect(engine.getSnapshot().solidColor).toBe('#a855f7');
+
+    unbind();
+  });
+
+  it('snaps track length handle drags (piece_exit) to track ends and shape edges in that direction', () => {
+    const engine = new CourseDesignerEngine(undefined, createMemoryStorage());
+    engine.setSnapOptions(0.25, true);
+
+    const hole = engine.getActiveHole();
+    hole.pieces = [
+      {
+        id: 'track-a',
+        kind: 'straight',
+        position: [0, 0, 0],
+        yawDeg: 0,
+        length: 3.0,
+        width: 1.8,
+        surface: 'fairway',
+      },
+      {
+        id: 'track-b',
+        kind: 'straight',
+        position: [0, 0, -4.37],
+        yawDeg: 0,
+        length: 3.0,
+        width: 1.8,
+        surface: 'fairway',
+      },
+      {
+        id: 'curve-a',
+        kind: 'curve',
+        position: [8, 0, 0],
+        yawDeg: 0,
+        angleDeg: 90,
+        length: 4.0,
+        width: 1.8,
+        surface: 'fairway',
+      },
+    ];
+    hole.polygons = [
+      {
+        id: 'target-shape',
+        position: [0, 0, -10.5],
+        surface: 'fairway',
+        thickness: 0.35,
+        vertices: [
+          { x: -3, z: 0.87, bumperToNext: true }, // south edge at z = -9.63
+          { x: 3, z: 0.87, bumperToNext: true },
+          { x: 3, z: -2, bumperToNext: true },
+          { x: -3, z: -2, bumperToNext: true },
+        ],
+      },
+      {
+        id: 'curve-target-shape',
+        position: [13, 0, -3],
+        surface: 'fairway',
+        thickness: 0.35,
+        vertices: [
+          { x: -2, z: 2, bumperToNext: true }, // west edge at x = 11.0
+          { x: 2, z: 2, bumperToNext: true },
+          { x: 2, z: -2, bumperToNext: true },
+          { x: -2, z: -2, bumperToNext: true },
+        ],
+      },
+    ];
+
+    // 1. Straight track length drag near track-b's entry (-4.37) snaps exactly to 4.37 m
+    engine.setSelection({ kind: 'piece', id: 'track-a' });
+    engine.beginDragUndo();
+    expect(engine.applyGizmoDrag('piece_exit', [0, 0, -4.15], false, false)).toBe(
+      true
+    );
+    expect(
+      engine.getActiveHole().pieces.find((p) => p.id === 'track-a')!.length
+    ).toBeCloseTo(4.37, 2);
+    expect(engine.getActiveDragSnapPreview()).not.toBeNull();
+
+    // 2. Holding Alt (suppressSnap=true) disables track-end snapping
+    expect(engine.applyGizmoDrag('piece_exit', [0, 0, -4.15], false, true)).toBe(
+      true
+    );
+    expect(
+      engine.getActiveHole().pieces.find((p) => p.id === 'track-a')!.length
+    ).toBeCloseTo(4.15, 2);
+    expect(engine.getActiveDragSnapPreview()).toBeNull();
+
+    // 3. Straight track length drag near target-shape's south edge (z = -9.63) snaps to exact 9.63 m!
+    expect(engine.applyGizmoDrag('piece_exit', [0, 0, -9.35], false, false)).toBe(
+      true
+    );
+    expect(
+      engine.getActiveHole().pieces.find((p) => p.id === 'track-a')!.length
+    ).toBeCloseTo(9.63, 2);
+    expect(engine.getActiveDragSnapPreview()?.kind).toBe('wall');
+    engine.endDragUndo();
+
+    // 4. Curved track exit drag near curve-target-shape's west edge (x = 11) snaps exit flush onto x = 11, z = -2.95!
+    engine.setSelection({ kind: 'piece', id: 'curve-a' });
+    engine.beginDragUndo();
+    expect(
+      engine.applyGizmoDrag('piece_exit', [10.75, 0, -2.95], false, false)
+    ).toBe(true);
+    const snappedCurve = engine
+      .getActiveHole()
+      .pieces.find((p) => p.id === 'curve-a')!;
+    const curveExit = collectHoleSockets(engine.getActiveHole()).find(
+      (s) => s.pieceId === 'curve-a' && s.socket.name === 'exit'
+    )!.socket.position;
+    expect(curveExit[0]).toBeCloseTo(11.0, 2);
+    expect(curveExit[2]).toBeCloseTo(-2.95, 2);
+    expect(snappedCurve.angleDeg).toBeCloseTo(90.96, 1);
+    engine.endDragUndo();
   });
 });

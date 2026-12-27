@@ -20,7 +20,11 @@ import {
   type WeatherEffectKind,
 } from '../course/schema.ts';
 import {
+  isSmoothSolidShape,
+  resolveSolidSegments,
   SOLID_MATERIAL_PRESETS,
+  SOLID_SEGMENTS_MAX,
+  SOLID_SEGMENTS_MIN,
   SOLID_SHAPE_CATALOG,
 } from '../course/solid-geometry.ts';
 import { COURSE_THEMES } from '../course/storage.ts';
@@ -636,10 +640,10 @@ function surfaceColorField(
     <div class="des-inline-field">
       <span>${esc(label)}</span>
       <div style="display:flex;align-items:center;gap:4px;">
-        <input type="color" value="${esc(hex)}" data-sel-str="color" style="height:24px;width:44px;border:none;background:transparent;cursor:pointer;" title="Custom surface color (fairways keep checkerboard pattern)" />
+        <input data-key="sel-color-input" type="color" value="${esc(hex)}" data-sel-str="color" style="height:24px;width:44px;border:none;background:transparent;cursor:pointer;" title="Custom surface color (fairways keep checkerboard pattern)" />
         ${
           currentColor
-            ? '<button class="chip-btn" data-sel-quick-str="color:" title="Reset to default surface color">↺</button>'
+            ? '<button data-key="sel-color-reset" class="chip-btn" data-sel-quick-str="color:" title="Reset to default surface color">↺</button>'
             : ''
         }
       </div>
@@ -1967,13 +1971,23 @@ function renderSelectionInspectorCard(
           <span>Shape</span>
           <select class="select-input compact" data-sel-str="shape">${shapeOpts}</select>
         </label>
+        ${
+          isSmoothSolidShape(solid.shape)
+            ? `
+        <label class="des-inline-field">
+          <span>Points</span>
+          <input type="number" class="text-input compact" min="${SOLID_SEGMENTS_MIN}" max="${SOLID_SEGMENTS_MAX}" step="1" value="${resolveSolidSegments(solid)}" data-sel-num="segments" style="width:76px;" />
+        </label>
+        `
+            : ''
+        }
         <label class="des-inline-field">
           <span>Material</span>
           <select class="select-input compact" data-sel-str="materialPreset">${presetOpts}</select>
         </label>
         <label class="des-inline-field">
           <span>Color</span>
-          <input type="color" value="${esc(solid.color)}" data-sel-str="color" style="height:26px;width:54px;border:none;background:transparent;cursor:pointer;" />
+          <input data-key="sel-solid-color-input" type="color" value="${esc(solid.color)}" data-sel-str="color" style="height:26px;width:54px;border:none;background:transparent;cursor:pointer;" />
         </label>
         <div class="des-num-grid">
           ${numField('Bounce', 'restitution', solid.restitution ?? presetDefault.restitution, 0.05)}
@@ -3050,13 +3064,59 @@ export function attachDesignerEvents(
     }
   };
 
+  const onInput = (e: Event): void => {
+    const el = e.target as HTMLElement | null;
+    if (!el || el.tagName !== 'INPUT') return;
+    const input = el as HTMLInputElement;
+    const type = input.type;
+    const handlers = store.getHandlers();
+
+    if (type === 'color') {
+      if (el.dataset.selStr) {
+        handlers.designerUpdateSelected?.({ [el.dataset.selStr]: input.value });
+        return;
+      }
+      if (el.id === 'des-solid-color') {
+        handlers.designerSetSolidOptions?.({ color: input.value });
+        return;
+      }
+    }
+
+    if (type === 'range') {
+      if (el.dataset.selNum) {
+        const val = Number(input.value);
+        if (Number.isFinite(val)) {
+          handlers.designerUpdateSelected?.({ [el.dataset.selNum]: val });
+        }
+        return;
+      }
+      if (el.id === 'des-sculpt-dy' || el.id === 'des-sculpt-rad') {
+        const sculptDy = root.querySelector<HTMLInputElement>('#des-sculpt-dy');
+        const sculptRad = root.querySelector<HTMLInputElement>('#des-sculpt-rad');
+        const sculptGreen =
+          root.querySelector<HTMLInputElement>('#des-sculpt-green');
+        const sculptIsland =
+          root.querySelector<HTMLInputElement>('#des-sculpt-island');
+        const cur = store.getState().designer.snapshot;
+        handlers.designerSetSculptBrush?.(
+          Number(sculptDy?.value ?? cur?.sculptDeltaY ?? 0.24),
+          Number(sculptRad?.value ?? cur?.sculptRadius ?? 1.15),
+          sculptGreen?.checked ?? cur?.sculptAffectGreen ?? true,
+          sculptIsland?.checked ?? cur?.sculptAffectIsland ?? false
+        );
+      }
+    }
+  };
+
   root.addEventListener('click', onClick);
+  root.addEventListener('input', onInput);
   root.addEventListener('change', onChange);
   root.addEventListener('mouseover', onMouseOver);
   root.addEventListener('mouseout', onMouseOut);
 
   return () => {
     root.removeEventListener('click', onClick);
+    root.removeEventListener('input', onInput);
     root.removeEventListener('change', onChange);
     root.removeEventListener('mouseover', onMouseOver);
     root.removeEventListener('mouseout', onMouseOut);

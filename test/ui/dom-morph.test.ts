@@ -227,4 +227,52 @@ describe('Incremental DOM morpher (morphChildren)', () => {
     expect(stack.childNodes[0]).toBe(originalAliceRow);
     expect((stack.childNodes[1] as FakeElement).textContent).toBe('Bob');
   });
+
+  it('preserves a focused color input in-place without clobbering its value attribute when a reset sibling appears', () => {
+    const doc = new FakeDoc();
+    const el = (
+      tag: string,
+      attrs: Record<string, string> = {},
+      children: Array<FakeElement | string> = []
+    ) => new FakeElement(tag, doc, attrs, children);
+
+    const root = el('div', {}, [
+      el('input', {
+        'data-key': 'sel-color-input',
+        type: 'color',
+        value: '#22c55e',
+      }),
+    ]);
+    const colorInput = root.childNodes[0] as FakeElement;
+    doc.activeElement = colorInput;
+    colorInput.value = '#ff0000';
+
+    const nextTree = el('div', {}, [
+      el('input', {
+        'data-key': 'sel-color-input',
+        type: 'color',
+        value: '#ef4444',
+      }),
+      el('button', { 'data-key': 'sel-color-reset' }, ['↺']),
+    ]);
+
+    morphChildren(
+      root as unknown as ParentNode,
+      nextTree as unknown as ParentNode
+    );
+
+    expect(root.childNodes.length).toBe(2);
+    expect(root.childNodes[0]).toBe(colorInput);
+    expect(colorInput.value).toBe('#ff0000');
+    expect(colorInput.getAttribute('value')).toBe('#22c55e');
+
+    // Once blurred, the color input syncs cleanly to the updated value
+    doc.activeElement = null;
+    morphChildren(
+      root as unknown as ParentNode,
+      nextTree as unknown as ParentNode
+    );
+    expect(colorInput.value).toBe('#ef4444');
+    expect(colorInput.getAttribute('value')).toBe('#ef4444');
+  });
 });

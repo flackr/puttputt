@@ -17,6 +17,45 @@ export interface SolidShapeSpec {
   defaultScale: Vec3Tuple;
 }
 
+export const SOLID_SEGMENTS_MIN = 3;
+export const SOLID_SEGMENTS_MAX = 64;
+
+export function isSmoothSolidShape(shape: SolidShapeKind): boolean {
+  return (
+    shape === 'cylinder' ||
+    shape === 'cone' ||
+    shape === 'sphere' ||
+    shape === 'arch' ||
+    shape === 'torus'
+  );
+}
+
+export function defaultSolidSegments(shape: SolidShapeKind): number {
+  switch (shape) {
+    case 'arch':
+      return 8;
+    case 'torus':
+      return 14;
+    case 'cylinder':
+    case 'cone':
+    case 'sphere':
+      return 12;
+    default:
+      return 0;
+  }
+}
+
+export function resolveSolidSegments(
+  solid: Pick<SolidPrimitive, 'shape' | 'segments'>
+): number {
+  if (!isSmoothSolidShape(solid.shape)) return 0;
+  const raw =
+    typeof solid.segments === 'number' && Number.isFinite(solid.segments)
+      ? Math.round(solid.segments)
+      : defaultSolidSegments(solid.shape);
+  return Math.max(SOLID_SEGMENTS_MIN, Math.min(SOLID_SEGMENTS_MAX, raw));
+}
+
 export const SOLID_SHAPE_CATALOG: readonly SolidShapeSpec[] = [
   { id: 'box', label: 'Box', icon: '🧊', defaultScale: [1.0, 0.5, 1.0] },
   { id: 'cylinder', label: 'Cylinder', icon: '🛢', defaultScale: [0.8, 0.9, 0.8] },
@@ -327,7 +366,7 @@ export function buildSolidTriangles(solid: SolidPrimitive): PhysicsTriangle[] {
     }
 
     case 'cylinder': {
-      const segs = 12;
+      const segs = resolveSolidSegments(solid);
       const botCenter = xf([0, 0, 0]);
       const topCenter = xf([0, 1, 0]);
       const botRing: Vec3Tuple[] = [];
@@ -356,7 +395,7 @@ export function buildSolidTriangles(solid: SolidPrimitive): PhysicsTriangle[] {
     }
 
     case 'cone': {
-      const segs = 12;
+      const segs = resolveSolidSegments(solid);
       const botCenter = xf([0, 0, 0]);
       const apex = xf([0, 1, 0]);
       const botRing: Vec3Tuple[] = [];
@@ -378,8 +417,8 @@ export function buildSolidTriangles(solid: SolidPrimitive): PhysicsTriangle[] {
     }
 
     case 'sphere': {
-      const rings = 7;
-      const segs = 12;
+      const segs = resolveSolidSegments(solid);
+      const rings = Math.max(3, Math.min(32, Math.round((segs * 7) / 12)));
       const south = xf([0, 0, 0]);
       const north = xf([0, 1, 0]);
       const rows: Vec3Tuple[][] = [];
@@ -432,7 +471,7 @@ export function buildSolidTriangles(solid: SolidPrimitive): PhysicsTriangle[] {
       const innerR = 0.3;
       const outerR = 0.5;
       const springY = 0.5;
-      const arcSegs = 8;
+      const arcSegs = resolveSolidSegments(solid);
 
       // Cross-section path from bottom-left pillar up around arch to bottom-right pillar
       const innerPts: Array<[number, number]> = [[-innerR, 0]];
@@ -500,8 +539,11 @@ export function buildSolidTriangles(solid: SolidPrimitive): PhysicsTriangle[] {
 
     case 'torus': {
       // Standing upright ring in XY plane resting at y = 0 (center at y = 0.5)
-      const majorSegs = 14;
-      const minorSegs = 8;
+      const majorSegs = resolveSolidSegments(solid);
+      const minorSegs = Math.max(
+        4,
+        Math.min(32, Math.round((majorSegs * 8) / 14))
+      );
       const R = 0.36;
       const r = 0.14;
       const rings: Vec3Tuple[][] = [];

@@ -28,8 +28,12 @@ import {
   type WeatherEffectKind,
 } from '../course/schema.ts';
 import {
+  defaultSolidSegments,
   getSolidBasisWorld,
+  isSmoothSolidShape,
   SOLID_MATERIAL_PRESETS,
+  SOLID_SEGMENTS_MAX,
+  SOLID_SEGMENTS_MIN,
   SOLID_SHAPE_CATALOG,
 } from '../course/solid-geometry.ts';
 import {
@@ -59,6 +63,7 @@ import {
   findBestDragSnapForPiece,
   findNearestShapeEdgeTarget,
   findNearestSocket,
+  findTrackLengthSnap,
   findNearestWallTarget,
   snapPieceToSocket,
   snapPieceToWall,
@@ -429,6 +434,7 @@ export interface UndoActionResult {
 interface ScopedUndoEntry {
   before: CourseDefinition;
   after: CourseDefinition;
+  coalesceKey?: string;
 }
 
 const ENTITY_ARRAY_KEYS = [
@@ -913,13 +919,24 @@ export class CourseDesignerEngine {
     }
   }
 
-  private pushUndo(): void {
+  private pushUndo(coalesceKey?: string): void {
     const snap = cloneCourse(this.course);
-    this.undoStack.push({ before: snap, after: cloneCourse(snap) });
+    this.undoStack.push({
+      before: snap,
+      after: cloneCourse(snap),
+      ...(coalesceKey ? { coalesceKey } : {}),
+    });
     if (this.undoStack.length > MAX_HISTORY) {
       this.undoStack.shift();
     }
     this.redoStack.length = 0;
+  }
+
+  private breakUndoCoalesce(): void {
+    const top = this.undoStack[this.undoStack.length - 1];
+    if (top) {
+      delete top.coalesceKey;
+    }
   }
 
   private finalizeTopUndoAfter(): void {
@@ -1799,6 +1816,13 @@ export class CourseDesignerEngine {
     patch: { enabled?: boolean; alternate?: boolean; phaseSec?: number }
   ): boolean {
     let changed = false;
+    const motionKeys = Object.keys(patch)
+      .filter((k) => patch[k as keyof typeof patch] !== undefined)
+      .sort()
+      .join(',');
+    const motionCoalesceKey = motionKeys
+      ? `motionSettings:${this.activeHoleIndex}:${ownerId}:${motionKeys}`
+      : undefined;
     this.mutateCourse(
       (_, hole) => {
         const owner = findMotionOwnerInHole(hole, ownerId);
@@ -1820,7 +1844,8 @@ export class CourseDesignerEngine {
         }
       },
       true,
-      'motion:settings'
+      'motion:settings',
+      motionCoalesceKey
     );
     return changed;
   }
@@ -2294,6 +2319,7 @@ export class CourseDesignerEngine {
     this.revision = Math.max(this.revision, revision);
     this.collaborativeActive = true;
     this.lastEditorAlias = editorAlias;
+    this.breakUndoCoalesce();
     this.recordChange('remote_sync', this.selection, true);
     this.emit(true, true);
   }
@@ -2301,11 +2327,23 @@ export class CourseDesignerEngine {
   mutateCourse(
     mutator: (course: CourseDefinition, hole: HoleDefinition) => void,
     recordUndo = true,
-    changeLabel?: string
+    changeLabel?: string,
+    coalesceKey?: string
   ): void {
+    let coalesced = false;
     if (recordUndo) {
-      this.pushUndo();
-      this.dragUndoPending = false;
+      const top = this.undoStack[this.undoStack.length - 1];
+      if (
+        coalesceKey &&
+        !this.dragUndoPending &&
+        top?.coalesceKey === coalesceKey
+      ) {
+        coalesced = true;
+        this.redoStack.length = 0;
+      } else {
+        this.pushUndo(coalesceKey);
+        this.dragUndoPending = false;
+      }
     }
     const selBefore = this.selection ? { ...this.selection } : null;
     mutator(this.course, this.course.holes[this.activeHoleIndex]);
@@ -2319,7 +2357,9 @@ export class CourseDesignerEngine {
       (recordUndo
         ? `${this.tool}:${selBefore?.kind ?? this.selection?.kind ?? 'course'}`
         : `drag:${selBefore?.kind ?? this.selection?.kind ?? this.tool}`);
-    this.recordChange(inferredLabel, selBefore, false);
+    if (!coalesced) {
+      this.recordChange(inferredLabel, selBefore, false);
+    }
     this.emit(true);
   }
 
@@ -2681,6 +2721,7 @@ export class CourseDesignerEngine {
     const entry = this.undoStack.pop();
     if (!entry) return { ok: false };
     this.dragUndoPending = false;
+    this.breakUndoCoalesce();
     const selBefore = this.selection ? { ...this.selection } : null;
 
     if (this.collaborativeActive) {
@@ -2781,32 +2822,45 @@ export class CourseDesignerEngine {
     waterLevel?: number;
     weather?: WeatherEffectKind;
   }): void {
-    this.mutateCourse((course) => {
-      if (typeof partial.name === 'string' && partial.name.trim()) {
-        course.name = partial.name.trim();
-      }
-      if (typeof partial.author === 'string') {
-        course.author = partial.author.trim();
-      }
-      if (typeof partial.description === 'string') {
-        const trimmed = partial.description.trim();
-        if (trimmed) {
-          course.description = trimmed;
-        } else {
-          delete course.description;
+    const metaKeys = Object.keys(partial)
+      .filter((k) => partial[k as keyof typeof partial] !== undefined)
+      .sort()
+      .join(',');
+    const coalesceKey = metaKeys ? `courseMeta:${metaKeys}` : undefined;
+    this.mutateCourse(
+      (course) => {
+        if (typeof partial.name === 'string' && partial.name.trim()) {
+          course.name = partial.name.trim();
         }
-      }
-      if (partial.theme && COURSE_THEMES[partial.theme]) {
-        course.theme = partial.theme;
-        course.environment = { ...COURSE_THEMES[partial.theme].env };
-      }
-      if (typeof partial.waterLevel === 'number' && Number.isFinite(partial.waterLevel)) {
-        course.environment.waterLevel = partial.waterLevel;
-      }
-      if (partial.weather === 'none' || partial.weather === 'snow') {
-        course.environment.weather = partial.weather;
-      }
-    });
+        if (typeof partial.author === 'string') {
+          course.author = partial.author.trim();
+        }
+        if (typeof partial.description === 'string') {
+          const trimmed = partial.description.trim();
+          if (trimmed) {
+            course.description = trimmed;
+          } else {
+            delete course.description;
+          }
+        }
+        if (partial.theme && COURSE_THEMES[partial.theme]) {
+          course.theme = partial.theme;
+          course.environment = { ...COURSE_THEMES[partial.theme].env };
+        }
+        if (
+          typeof partial.waterLevel === 'number' &&
+          Number.isFinite(partial.waterLevel)
+        ) {
+          course.environment.waterLevel = partial.waterLevel;
+        }
+        if (partial.weather === 'none' || partial.weather === 'snow') {
+          course.environment.weather = partial.weather;
+        }
+      },
+      true,
+      undefined,
+      coalesceKey
+    );
   }
 
   setActiveHoleIndex(index: number): void {
@@ -2824,32 +2878,47 @@ export class CourseDesignerEngine {
     oobMinY?: number;
     gravity?: number | null;
   }): void {
-    this.mutateCourse((_, hole) => {
-      if (typeof partial.name === 'string' && partial.name.trim()) {
-        hole.name = partial.name.trim();
-      }
-      if (typeof partial.par === 'number' && Number.isFinite(partial.par)) {
-        hole.par = Math.max(1, Math.min(7, Math.round(partial.par)));
-      }
-      if (typeof partial.oobMinY === 'number' && Number.isFinite(partial.oobMinY)) {
-        hole.oobMinY = partial.oobMinY;
-      }
-      if (partial.gravity === null) {
-        delete hole.gravity;
-      } else if (
-        typeof partial.gravity === 'number' &&
-        Number.isFinite(partial.gravity)
-      ) {
-        const clamped = Number(
-          Math.max(0.5, Math.min(40, partial.gravity)).toFixed(2)
-        );
-        if (Math.abs(clamped - 9.81) < 0.01) {
-          delete hole.gravity;
-        } else {
-          hole.gravity = clamped;
+    const holeMetaKeys = Object.keys(partial)
+      .filter((k) => partial[k as keyof typeof partial] !== undefined)
+      .sort()
+      .join(',');
+    const coalesceKey = holeMetaKeys
+      ? `holeMeta:${this.activeHoleIndex}:${holeMetaKeys}`
+      : undefined;
+    this.mutateCourse(
+      (_, hole) => {
+        if (typeof partial.name === 'string' && partial.name.trim()) {
+          hole.name = partial.name.trim();
         }
-      }
-    });
+        if (typeof partial.par === 'number' && Number.isFinite(partial.par)) {
+          hole.par = Math.max(1, Math.min(7, Math.round(partial.par)));
+        }
+        if (
+          typeof partial.oobMinY === 'number' &&
+          Number.isFinite(partial.oobMinY)
+        ) {
+          hole.oobMinY = partial.oobMinY;
+        }
+        if (partial.gravity === null) {
+          delete hole.gravity;
+        } else if (
+          typeof partial.gravity === 'number' &&
+          Number.isFinite(partial.gravity)
+        ) {
+          const clamped = Number(
+            Math.max(0.5, Math.min(40, partial.gravity)).toFixed(2)
+          );
+          if (Math.abs(clamped - 9.81) < 0.01) {
+            delete hole.gravity;
+          } else {
+            hole.gravity = clamped;
+          }
+        }
+      },
+      true,
+      undefined,
+      coalesceKey
+    );
   }
 
   setFeaturedHole(index = this.activeHoleIndex): void {
@@ -2860,23 +2929,28 @@ export class CourseDesignerEngine {
   }
 
   setHoleFeaturedView(view: HoleViewpoint | null): void {
-    this.mutateCourse((_, hole) => {
-      if (!view) {
-        delete hole.featuredView;
-      } else {
-        hole.featuredView = {
-          position: [
-            Number(view.position[0].toFixed(2)),
-            Number(view.position[1].toFixed(2)),
-            Number(view.position[2].toFixed(2)),
-          ],
-          yawDeg: Number(view.yawDeg.toFixed(1)),
-          pitchDeg: Number(
-            Math.max(-89, Math.min(89, view.pitchDeg)).toFixed(1)
-          ),
-        };
-      }
-    });
+    this.mutateCourse(
+      (_, hole) => {
+        if (!view) {
+          delete hole.featuredView;
+        } else {
+          hole.featuredView = {
+            position: [
+              Number(view.position[0].toFixed(2)),
+              Number(view.position[1].toFixed(2)),
+              Number(view.position[2].toFixed(2)),
+            ],
+            yawDeg: Number(view.yawDeg.toFixed(1)),
+            pitchDeg: Number(
+              Math.max(-89, Math.min(89, view.pitchDeg)).toFixed(1)
+            ),
+          };
+        }
+      },
+      true,
+      undefined,
+      `featuredView:${this.activeHoleIndex}`
+    );
   }
 
   addHole(): void {
@@ -4587,46 +4661,140 @@ export class CourseDesignerEngine {
         if (action === 'piece_exit') {
           const rawAngle = p.angleDeg ?? (p.kind === 'curve' ? 90 : 0);
           if (Math.abs(rawAngle) <= 0.5) {
-            // Straight track: stretch length along -localZ (and allow gentle bend if dragged far sideways!)
+            // Straight track: stretch length along -localZ and snap to track ends or shapes ahead!
             const fwdDist = Math.max(0.8, -localZ);
-            p.length = Number(
-              (this.gridSnap > 0
-                ? Math.round(fwdDist / 0.2) * 0.2
-                : fwdDist
-              ).toFixed(2)
-            );
+            const lenSnap =
+              this.socketSnap && !suppressSnap
+                ? findTrackLengthSnap(hole, p, fwdDist)
+                : null;
+            if (lenSnap) {
+              p.length = lenSnap.length;
+              this.activeVertexDragSnap = {
+                kind:
+                  lenSnap.targetKind === 'socket'
+                    ? 'track_corner'
+                    : lenSnap.targetKind === 'wall'
+                      ? 'track_edge'
+                      : 'shape_edge',
+                position: [...lenSnap.position],
+                ownerId: lenSnap.ownerId,
+                dist: lenSnap.distance,
+              };
+            } else {
+              this.activeVertexDragSnap = null;
+              p.length = Number(
+                (this.gridSnap > 0 && !suppressSnap
+                  ? Math.round(fwdDist / 0.2) * 0.2
+                  : fwdDist
+                ).toFixed(2)
+              );
+            }
             changed = true;
           } else {
-            // Curved track: drag exit point to adjust Arc° and arc Length visually!
+            // Curved track: drag exit point to adjust Arc° and arc Length visually,
+            // snapping cleanly onto nearby track ends or shape edges!
             const sign = rawAngle >= 0 ? 1 : -1;
             const hw = (p.width ?? 1.8) * 0.5;
             const minR = hw + 0.35;
-            const curAbsRad = (Math.abs(rawAngle) * Math.PI) / 180;
-            const rCur = Math.max(
-              minR,
-              p.length !== undefined
-                ? p.length / Math.max(1e-4, curAbsRad)
-                : (p.radius ?? 2.4)
-            );
-            const cx = sign * rCur;
-            const rx = localX - cx;
-            const rz = localZ;
-            const newRad = Math.max(
-              minR,
-              Math.min(16.0, Math.hypot(rx, rz))
-            );
-            // theta from entry radial vector (-sign, 0) to (rx, rz)
-            let theta = Math.atan2(-rz, -sign * rx);
-            if (theta < 0) theta += Math.PI * 2;
-            const deg = Math.max(15, Math.min(360, (theta * 180) / Math.PI));
-            const snappedDeg =
-              this.gridSnap > 0 ? Math.round(deg / 5) * 5 : deg;
-            const snappedRad = (snappedDeg * Math.PI) / 180;
-            p.angleDeg = Number((sign * snappedDeg).toFixed(1));
-            p.length = Number(
-              (Math.round(newRad * snappedRad * 10) / 10).toFixed(2)
-            );
-            delete p.radius;
+            const exitY =
+              p.position[1] + (p.deltaY ?? (p.kind === 'ramp' ? 0.45 : 0));
+            let snappedCurve = false;
+            if (this.socketSnap && !suppressSnap) {
+              const sockSnap = findNearestSocket(
+                hole,
+                [worldPos[0], worldPos[2]],
+                0.75,
+                p.id,
+                exitY,
+                0.85,
+                'track'
+              );
+              const shapeSnap = findNearestShapeEdgeTarget(
+                hole,
+                [worldPos[0], worldPos[2]],
+                0.65,
+                undefined,
+                exitY,
+                0.85
+              );
+              const chosenSnap =
+                sockSnap &&
+                (!shapeSnap || sockSnap.distance <= shapeSnap.distance + 0.05)
+                  ? {
+                      kind: 'track_corner' as const,
+                      pos: sockSnap.socket.position,
+                      ownerId: sockSnap.pieceId,
+                      dist: sockSnap.distance,
+                    }
+                  : shapeSnap
+                    ? {
+                        kind: 'shape_edge' as const,
+                        pos: shapeSnap.position,
+                        ownerId: shapeSnap.ownerId,
+                        dist: shapeSnap.distance,
+                      }
+                    : null;
+              if (chosenSnap) {
+                const sdx = chosenSnap.pos[0] - p.position[0];
+                const sdz = chosenSnap.pos[2] - p.position[2];
+                const slx = sdx * cosY - sdz * sinY;
+                const slz = sdx * sinY + sdz * cosY;
+                if (sign * slx > 0.15) {
+                  const exactR = (slx * slx + slz * slz) / (2 * sign * slx);
+                  if (exactR >= minR && exactR <= 16.0) {
+                    let exactTheta = Math.atan2(-slz, exactR - sign * slx);
+                    if (exactTheta < 0) exactTheta += Math.PI * 2;
+                    const exactDeg = (exactTheta * 180) / Math.PI;
+                    if (exactDeg >= 10 && exactDeg <= 360) {
+                      p.angleDeg = Number((sign * exactDeg).toFixed(2));
+                      p.length = Number((exactR * exactTheta).toFixed(3));
+                      delete p.radius;
+                      this.activeVertexDragSnap = {
+                        kind: chosenSnap.kind,
+                        position: [...chosenSnap.pos],
+                        ownerId: chosenSnap.ownerId,
+                        dist: chosenSnap.dist,
+                      };
+                      snappedCurve = true;
+                    }
+                  }
+                }
+              }
+            }
+            if (!snappedCurve) {
+              this.activeVertexDragSnap = null;
+              const curAbsRad = (Math.abs(rawAngle) * Math.PI) / 180;
+              const rCur = Math.max(
+                minR,
+                p.length !== undefined
+                  ? p.length / Math.max(1e-4, curAbsRad)
+                  : (p.radius ?? 2.4)
+              );
+              const cx = sign * rCur;
+              const rx = localX - cx;
+              const rz = localZ;
+              const newRad = Math.max(
+                minR,
+                Math.min(16.0, Math.hypot(rx, rz))
+              );
+              // theta from entry radial vector (-sign, 0) to (rx, rz)
+              let theta = Math.atan2(-rz, -sign * rx);
+              if (theta < 0) theta += Math.PI * 2;
+              const deg = Math.max(15, Math.min(360, (theta * 180) / Math.PI));
+              const snappedDeg =
+                this.gridSnap > 0 && !suppressSnap
+                  ? Math.round(deg / 5) * 5
+                  : deg;
+              const snappedRad = (snappedDeg * Math.PI) / 180;
+              p.angleDeg = Number((sign * snappedDeg).toFixed(1));
+              p.length = Number(
+                (this.gridSnap > 0 && !suppressSnap
+                  ? Math.round(newRad * snappedRad * 10) / 10
+                  : newRad * snappedRad
+                ).toFixed(2)
+              );
+              delete p.radius;
+            }
             changed = true;
           }
         } else if (action === 'piece_rise') {
@@ -4830,6 +4998,15 @@ export class CourseDesignerEngine {
       ];
     };
 
+    const rotTargetKey =
+      this.multiSelection.length > 1
+        ? this.multiSelection
+            .map((ms) => `${ms.kind}:${ms.id}:${ms.subIndex ?? ''}`)
+            .sort()
+            .join('|')
+        : `${sel.kind}:${sel.id}:${sel.subIndex ?? ''}`;
+    const rotCoalesceKey = `rotate:${this.activeHoleIndex}:${rotTargetKey}`;
+
     this.mutateCourse(
       (_, hole) => {
         if (this.multiSelection.length > 1) {
@@ -5026,7 +5203,8 @@ export class CourseDesignerEngine {
         }
       },
       true,
-      'rotate_selected'
+      'rotate_selected',
+      rotCoalesceKey
     );
     return rotated;
   }
@@ -5064,11 +5242,28 @@ export class CourseDesignerEngine {
       }
     };
 
-    this.mutateCourse((_, hole) => {
-      if (
-        this.multiSelection.length > 1 &&
-        this.multiSelection.every((ms) => isSubPointSelection(ms))
-      ) {
+    const patchKeys = Object.keys(patch)
+      .filter((k) => patch[k] !== undefined)
+      .sort()
+      .join(',');
+    const selTargetKey =
+      this.multiSelection.length > 1 &&
+      this.multiSelection.every((ms) => isSubPointSelection(ms))
+        ? this.multiSelection
+            .map((ms) => `${ms.kind}:${ms.id}:${ms.subIndex ?? ''}`)
+            .sort()
+            .join('|')
+        : `${sel.kind}:${sel.id}:${sel.subIndex ?? ''}`;
+    const selCoalesceKey = patchKeys
+      ? `sel:${this.activeHoleIndex}:${selTargetKey}:${patchKeys}`
+      : undefined;
+
+    this.mutateCourse(
+      (_, hole) => {
+        if (
+          this.multiSelection.length > 1 &&
+          this.multiSelection.every((ms) => isSubPointSelection(ms))
+        ) {
         const smooth = bool('smooth');
         const y = num('y');
         const width = num('width');
@@ -6128,8 +6323,12 @@ export class CourseDesignerEngine {
           const scaleZ = num('scaleZ');
           const restitution = num('restitution');
           const friction = num('friction');
+          const segments = num('segments');
           if (typeof patch.shape === 'string') {
             solid.shape = patch.shape as SolidShapeKind;
+            if (!isSmoothSolidShape(solid.shape)) {
+              delete solid.segments;
+            }
           }
           if (typeof patch.materialPreset === 'string') {
             const preset = patch.materialPreset as SolidMaterialPreset;
@@ -6174,6 +6373,17 @@ export class CourseDesignerEngine {
           }
           if (friction !== undefined) {
             solid.friction = Math.max(0.005, Math.min(3, friction));
+          }
+          if (segments !== undefined && isSmoothSolidShape(solid.shape)) {
+            const clampedSegs = Math.max(
+              SOLID_SEGMENTS_MIN,
+              Math.min(SOLID_SEGMENTS_MAX, Math.round(segments))
+            );
+            if (clampedSegs === defaultSolidSegments(solid.shape)) {
+              delete solid.segments;
+            } else {
+              solid.segments = clampedSegs;
+            }
           }
           updated = true;
         }
@@ -6333,7 +6543,7 @@ export class CourseDesignerEngine {
           autoAnchorMovedObject(hole, anchorOwnerId);
         }
       }
-    });
+    }, true, undefined, selCoalesceKey);
 
     return updated;
   }

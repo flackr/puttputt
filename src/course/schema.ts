@@ -674,6 +674,8 @@ export interface SolidPrimitive {
   rollDeg?: number;
   /** Non-uniform dimensions/scale [sx, sy, sz] in meters */
   scale: Vec3Tuple;
+  /** Optional radial/curve point count (3..64) for smooth solids (`cylinder`, `cone`, `sphere`, `arch`, `torus`) */
+  segments?: number;
   /** Arbitrary CSS hex color (e.g. '#d97706') */
   color: string;
   /** Optional course-material physics/color preset */
@@ -1147,6 +1149,17 @@ export function validateCourseDefinition(course: unknown): ValidationResult {
           ) {
             errors.push(
               `${prefix} solid[${sIdx}].friction must be between 0 and 3`
+            );
+          }
+          if (
+            solid.segments !== undefined &&
+            (typeof solid.segments !== 'number' ||
+              !Number.isFinite(solid.segments) ||
+              solid.segments < 3 ||
+              solid.segments > 64)
+          ) {
+            errors.push(
+              `${prefix} solid[${sIdx}].segments must be between 3 and 64`
             );
           }
         });

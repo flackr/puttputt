@@ -4,10 +4,13 @@ import { validateCourseDefinition } from '../../src/course/schema.ts';
 import {
   SOLID_SHAPE_CATALOG,
   buildSolidTriangles,
+  resolveSolidSegments,
 } from '../../src/course/solid-geometry.ts';
 import { createNewCustomCourse } from '../../src/course/storage.ts';
 import { CourseDesignerEngine } from '../../src/designer/editor-state.ts';
 import { PhysicsWorld } from '../../src/physics/world.ts';
+import { renderDesignerStudioHtml } from '../../src/ui/designer-ui.ts';
+import { AppStore } from '../../src/ui/store.ts';
 
 function createMemoryStorage(): StorageLike {
   const map = new Map<string, string>();
@@ -311,5 +314,102 @@ describe('Solids, Nested Grouping & Cross-Course Copy/Paste', () => {
     // Undo cleanly removes the pasted hole!
     expect(engineB.undo()).toBe(true);
     expect(engineB.getCourse().holes).toHaveLength(1);
+  });
+
+  it('supports configurable point counts (segments) on smooth solids, Inspector UI, Convert to Shape, validation, and undo coalescing', () => {
+    const smoothShapes = ['cylinder', 'cone', 'sphere', 'arch', 'torus'] as const;
+    for (const shape of smoothShapes) {
+      const baseTris = buildSolidTriangles({
+        id: `base-${shape}`,
+        shape,
+        position: [0, 0, 0],
+        scale: [1, 1, 1],
+        color: '#38bdf8',
+      });
+      const hiResTris = buildSolidTriangles({
+        id: `hi-${shape}`,
+        shape,
+        position: [0, 0, 0],
+        scale: [1, 1, 1],
+        segments: 28,
+        color: '#38bdf8',
+      });
+      const lowResTris = buildSolidTriangles({
+        id: `lo-${shape}`,
+        shape,
+        position: [0, 0, 0],
+        scale: [1, 1, 1],
+        segments: 4,
+        color: '#38bdf8',
+      });
+      expect(hiResTris.length).toBeGreaterThan(baseTris.length);
+      expect(lowResTris.length).toBeLessThan(baseTris.length);
+    }
+
+    const engine = new CourseDesignerEngine(undefined, createMemoryStorage());
+    const store = new AppStore(
+      { platform: 'desktop', mode: 'designer' },
+      createMemoryStorage()
+    );
+
+    // Non-smooth box hides the Points field
+    engine.setSolidOptions({ shape: 'box', color: '#38bdf8' });
+    const boxId = engine.placeSolidAt([0, 0, -1], 0, true);
+    engine.setSelection({ kind: 'solid', id: boxId });
+    store.updateDesigner({ snapshot: engine.getSnapshot() });
+    expect(renderDesignerStudioHtml(store.getState(), '', '')).not.toContain(
+      'data-sel-num="segments"'
+    );
+
+    // Smooth cylinder exposes Points field, clamps to [3, 64], coalesces steps in undo, and preserves points in Convert to Shape
+    engine.setSolidOptions({ shape: 'cylinder', color: '#f59e0b' });
+    const cylId = engine.placeSolidAt([2, 0, -1], 0, true);
+    engine.setSelection({ kind: 'solid', id: cylId });
+    store.updateDesigner({ snapshot: engine.getSnapshot() });
+    const cylHtml = renderDesignerStudioHtml(store.getState(), '', '');
+    expect(cylHtml).toContain('Points');
+    expect(cylHtml).toContain('data-sel-num="segments"');
+
+    // Step segments multiple times -> coalesces into one undo checkpoint
+    engine.updateSelected({ segments: 18 });
+    engine.updateSelected({ segments: 24 });
+    engine.updateSelected({ segments: 32 });
+    let cyl = engine.getActiveHole().solids!.find((s) => s.id === cylId)!;
+    expect(cyl.segments).toBe(32);
+    expect(resolveSolidSegments(cyl)).toBe(32);
+    expect(validateCourseDefinition(engine.getCourse()).valid).toBe(true);
+
+    // Clamping bounds (1 -> 3, 200 -> 64)
+    engine.updateSelected({ segments: 200 });
+    expect(engine.getActiveHole().solids!.find((s) => s.id === cylId)!.segments).toBe(64);
+    engine.updateSelected({ segments: 24 });
+
+    // Single undo reverts all coalesced segments steps back to default (undefined / 12)
+    expect(engine.undo()).toBe(true);
+    cyl = engine.getActiveHole().solids!.find((s) => s.id === cylId)!;
+    expect(cyl.segments).toBeUndefined();
+    expect(resolveSolidSegments(cyl)).toBe(12);
+
+    // Single redo restores 24 points, and Convert to Shape produces a 24-vertex polygon
+    expect(engine.redo()).toBe(true);
+    engine.setSelection({ kind: 'solid', id: cylId });
+    expect(engine.convertSelectedToShape()).toBe(true);
+    const convertedId = engine.getSnapshot().selection!.id;
+    const convertedPoly = engine
+      .getActiveHole()
+      .polygons.find((p) => p.id === convertedId)!;
+    expect(convertedPoly.vertices).toHaveLength(24);
+
+    // Schema rejects out-of-range segments
+    const badCourse = JSON.parse(JSON.stringify(engine.getCourse()));
+    badCourse.holes[0].solids.push({
+      id: 'bad-seg',
+      shape: 'sphere',
+      position: [0, 0, 0],
+      scale: [1, 1, 1],
+      segments: 120,
+      color: '#ffffff',
+    });
+    expect(validateCourseDefinition(badCourse).valid).toBe(false);
   });
 });

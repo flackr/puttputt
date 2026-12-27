@@ -39,6 +39,7 @@ import {
   distanceToSolidObb,
   getSolidBasisWorld,
   getSolidWorldCorners,
+  resolveSolidSegments,
 } from '../course/solid-geometry.ts';
 import type { DesignerSelection } from './editor-state.ts';
 import { findParentGroup, isSelectionLocked } from './grouping.ts';
@@ -3585,7 +3586,7 @@ function convertSolidToPolygon(
     interiorWorldPoints = [{ ...pt(0, sy, 0), smooth: false }];
     thickness = 0.08;
   } else if (solid.shape === 'cone') {
-    const sides = 12;
+    const sides = resolveSolidSegments(solid);
     for (let i = 0; i < sides; i++) {
       const a = (i / sides) * Math.PI * 2;
       worldVerts.push(pt(Math.cos(a) * hx, 0, Math.sin(a) * hz));
@@ -3593,13 +3594,13 @@ function convertSolidToPolygon(
     interiorWorldPoints = [{ ...pt(0, sy, 0), smooth: true }];
     thickness = 0.08;
   } else if (solid.shape === 'cylinder' || solid.shape === 'torus') {
-    const sides = 12;
+    const sides = resolveSolidSegments(solid);
     for (let i = 0; i < sides; i++) {
       const a = (i / sides) * Math.PI * 2;
       worldVerts.push(pt(Math.cos(a) * hx, sy, Math.sin(a) * hz));
     }
   } else if (solid.shape === 'sphere') {
-    const sides = 12;
+    const sides = resolveSolidSegments(solid);
     for (let i = 0; i < sides; i++) {
       const a = (i / sides) * Math.PI * 2;
       worldVerts.push(pt(Math.cos(a) * hx, sy * 0.5, Math.sin(a) * hz));

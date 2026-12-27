@@ -864,6 +864,195 @@ export function findNearestShapeEdgeTarget(
   return best;
 }
 
+export interface TrackLengthSnapMatch {
+  length: number;
+  position: Vec3Tuple;
+  targetKind: 'socket' | 'shape_edge' | 'wall';
+  ownerId: string;
+  distance: number;
+}
+
+/**
+ * Casts a ray along a straight modular track's forward direction (`-localZ` from its entry)
+ * and snaps `desiredLength` to any track/spline end socket, polygon shape perimeter edge,
+ * or other piece/spline wall lying in that direction within `snapThreshold` meters.
+ */
+export function findTrackLengthSnap(
+  hole: HoleDefinition,
+  piece: ModularPieceInstance,
+  desiredLength: number,
+  snapThreshold = 0.7
+): TrackLengthSnapMatch | null {
+  const yawRad = (piece.yawDeg * Math.PI) / 180;
+  const cosY = Math.cos(yawRad);
+  const sinY = Math.sin(yawRad);
+  const skew = piece.skew ?? 0;
+  const rayOriginX = piece.position[0] + skew * cosY;
+  const rayOriginZ = piece.position[2] - skew * sinY;
+  const rayDirX = -sinY;
+  const rayDirZ = -cosY;
+  const exitY =
+    piece.position[1] + (piece.deltaY ?? (piece.kind === 'ramp' ? 0.45 : 0));
+  const halfWidth = (piece.width ?? 1.8) * 0.5;
+  const maxDeltaY = 0.85;
+  const minLength = 0.5;
+
+  let best: TrackLengthSnapMatch | null = null;
+  let bestScore = Infinity;
+
+  const consider = (
+    length: number,
+    hitY: number,
+    targetKind: TrackLengthSnapMatch['targetKind'],
+    ownerId: string,
+    scorePenalty = 0
+  ): void => {
+    if (!Number.isFinite(length) || length < minLength) return;
+    const dist = Math.abs(length - desiredLength);
+    if (dist > snapThreshold) return;
+    const dy = Math.abs(hitY - exitY);
+    if (dy > maxDeltaY) return;
+    const score = dist + scorePenalty;
+    if (score < bestScore) {
+      bestScore = score;
+      best = {
+        length: Number(length.toFixed(3)),
+        position: [
+          Number((rayOriginX + length * rayDirX).toFixed(4)),
+          Number(hitY.toFixed(4)),
+          Number((rayOriginZ + length * rayDirZ).toFixed(4)),
+        ],
+        targetKind,
+        ownerId,
+        distance: dist,
+      };
+    }
+  };
+
+  const intersectRaySegmentXZ = (
+    ax: number,
+    ay: number,
+    az: number,
+    bx: number,
+    by: number,
+    bz: number,
+    uMargin = 1e-4
+  ): { t: number; hitY: number } | null => {
+    const ex = bx - ax;
+    const ez = bz - az;
+    const denom = rayDirX * ez - rayDirZ * ex;
+    if (Math.abs(denom) < 1e-6) return null;
+    const qx = ax - rayOriginX;
+    const qz = az - rayOriginZ;
+    const t = (qx * ez - qz * ex) / denom;
+    const u = (qx * rayDirZ - qz * rayDirX) / denom;
+    if (t < minLength || u < -uMargin || u > 1 + uMargin) return null;
+    const uClamped = Math.max(0, Math.min(1, u));
+    return { t, hitY: ay + uClamped * (by - ay) };
+  };
+
+  // 1. Track & spline end sockets (both exact end-edge intersection and coaxial projection)
+  const sockets = collectHoleSockets(hole);
+  for (const item of sockets) {
+    if (item.pieceId === piece.id) continue;
+    if (item.socket.walkway) continue;
+    if (item.socket.name === 'center') continue;
+    const sock = item.socket;
+    const sYawRad = (sock.yawDeg * Math.PI) / 180;
+    const sRightX = Math.cos(sYawRad);
+    const sRightZ = -Math.sin(sYawRad);
+    const sHalfW = Math.max(0.4, (sock.width || 1.8) * 0.5);
+    const hit = intersectRaySegmentXZ(
+      sock.position[0] - sRightX * sHalfW,
+      sock.position[1],
+      sock.position[2] - sRightZ * sHalfW,
+      sock.position[0] + sRightX * sHalfW,
+      sock.position[1],
+      sock.position[2] + sRightZ * sHalfW,
+      0.05
+    );
+    if (hit) {
+      consider(hit.t, hit.hitY, 'socket', item.pieceId, -0.04);
+    }
+
+    const sdx = sock.position[0] - rayOriginX;
+    const sdz = sock.position[2] - rayOriginZ;
+    const along = sdx * rayDirX + sdz * rayDirZ;
+    const lateral = Math.abs(sdx * cosY - sdz * sinY);
+    if (lateral <= Math.max(0.55, halfWidth * 0.9)) {
+      consider(
+        along,
+        sock.position[1],
+        'socket',
+        item.pieceId,
+        -0.03 + lateral * 0.1
+      );
+    }
+  }
+
+  // 2. Polygon shape perimeters (including curved edges & borderless shapes)
+  for (const poly of hole.polygons) {
+    if (isPondPolygon(poly)) continue;
+    const sampled = samplePolygonPerimeter(poly);
+    const n = sampled.length;
+    if (n < 3) continue;
+    const [ox, oy, oz] = poly.position;
+    for (let i = 0; i < n; i++) {
+      const a = sampled[i];
+      const b = sampled[(i + 1) % n];
+      const hit = intersectRaySegmentXZ(
+        ox + a.x,
+        oy + a.y,
+        oz + a.z,
+        ox + b.x,
+        oy + b.y,
+        oz + b.z
+      );
+      if (hit) {
+        consider(hit.t, hit.hitY, 'shape_edge', poly.id, 0);
+      }
+    }
+  }
+
+  // 3. Side walls & perimeter edges of other modular pieces (e.g. green pads, T-junctions) & splines
+  for (const other of hole.pieces) {
+    if (other.id === piece.id) continue;
+    const built = buildModularPiece(other, { deferCurbs: true });
+    for (const seg of built.curbSegments) {
+      const hit = intersectRaySegmentXZ(
+        seg.p0[0],
+        seg.p0[1],
+        seg.p0[2],
+        seg.p1[0],
+        seg.p1[1],
+        seg.p1[2]
+      );
+      if (hit) {
+        consider(hit.t, hit.hitY, 'wall', other.id, 0.02);
+      }
+    }
+  }
+  for (const sp of hole.splines) {
+    if (sp.profile === 'river') continue;
+    const built = buildSplineTrack(sp, { deferCurbs: true });
+    for (const seg of built.curbSegments) {
+      const hit = intersectRaySegmentXZ(
+        seg.p0[0],
+        seg.p0[1],
+        seg.p0[2],
+        seg.p1[0],
+        seg.p1[1],
+        seg.p1[2]
+      );
+      if (hit) {
+        consider(hit.t, hit.hitY, 'wall', sp.id, 0.02);
+      }
+    }
+  }
+
+  return best;
+}
+
 /**
  * Snaps a modular piece flush onto a point along another segment's wall, heading
  * outward from the wall with an open entry so `resolveHoleJunctions` cuts the exact

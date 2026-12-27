@@ -233,6 +233,7 @@ export interface SolidPrimitive {
   pitchDeg?: number;
   rollDeg?: number;
   scale: [number, number, number];    // Non-uniform dimensions in meters (base rests at y = 0)
+  segments?: number;                  // Optional radial/curve point count (3..64) for smooth shapes (cylinder, cone, sphere, arch, torus)
   color: string;                      // Arbitrary CSS hex color
   materialPreset?: SolidMaterialPreset;
   restitution?: number;               // Bounce (0.0..1.8), overrides preset

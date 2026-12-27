@@ -2105,20 +2105,54 @@ export class DesignerGizmos {
     action: GizmoActionKind;
     axisDir?: Vec3Tuple;
   } | null {
-    if (!this.group.visible || this.pickables.length === 0) return null;
+    const all = this.pickAllHandles(ndcX, ndcY, camera);
+    return all.length > 0 ? all[0] : null;
+  }
+
+  /**
+   * Returns ALL visible gizmo handles intersecting the ray at `(ndcX, ndcY)`
+   * front-to-back (deduplicated by selection + action), used for click-cycling
+   * when a vertex/interior point overlaps an object's center handle.
+   */
+  pickAllHandles(
+    ndcX: number,
+    ndcY: number,
+    camera: THREE.Camera
+  ): Array<{
+    selection: DesignerSelection;
+    anchorPos: Vec3Tuple;
+    anchorY: number;
+    action: GizmoActionKind;
+    axisDir?: Vec3Tuple;
+  }> {
+    if (!this.group.visible || this.pickables.length === 0) return [];
     this.scratchNdc.set(ndcX, ndcY);
     this.raycaster.setFromCamera(this.scratchNdc, camera);
     const hits = this.raycaster.intersectObjects(this.pickables, false);
-    if (hits.length === 0) return null;
-    const data = hits[0].object.userData as HandleUserData | undefined;
-    if (!data?.selection) return null;
-    return {
-      selection: data.selection,
-      anchorPos: [...data.anchorPos],
-      anchorY: data.anchorPos[1],
-      action: data.action,
-      ...(data.axisDir ? { axisDir: [...data.axisDir] } : {}),
-    };
+    if (hits.length === 0) return [];
+    const results: Array<{
+      selection: DesignerSelection;
+      anchorPos: Vec3Tuple;
+      anchorY: number;
+      action: GizmoActionKind;
+      axisDir?: Vec3Tuple;
+    }> = [];
+    const seen = new Set<string>();
+    for (let i = 0; i < hits.length; i++) {
+      const data = hits[i].object.userData as HandleUserData | undefined;
+      if (!data?.selection) continue;
+      const key = `${data.selection.kind}:${data.selection.id}:${data.selection.subIndex ?? ''}:${data.action}`;
+      if (seen.has(key)) continue;
+      seen.add(key);
+      results.push({
+        selection: data.selection,
+        anchorPos: [...data.anchorPos],
+        anchorY: data.anchorPos[1],
+        action: data.action,
+        ...(data.axisDir ? { axisDir: [...data.axisDir] } : {}),
+      });
+    }
+    return results;
   }
 
   /**
@@ -2249,11 +2283,39 @@ export class DesignerGizmos {
     hitPos: Vec3Tuple;
     anchorPos: Vec3Tuple;
   } | null {
-    if (!courseRoot) return null;
+    const all = this.pickAllCourseObjects(
+      ndcX,
+      ndcY,
+      camera,
+      courseRoot,
+      hole,
+      accept
+    );
+    return all.length > 0 ? all[0] : null;
+  }
+
+  /**
+   * Returns ALL distinct visible course objects intersected by the pointer ray
+   * strictly front-to-back (deduplicated by `kind:id`), enabling click-cycling
+   * through overlapping/stacked objects at the same cursor position.
+   */
+  pickAllCourseObjects(
+    ndcX: number,
+    ndcY: number,
+    camera: THREE.Camera,
+    courseRoot: THREE.Object3D | null,
+    hole: HoleDefinition,
+    accept?: (selection: DesignerSelection) => boolean
+  ): Array<{
+    selection: DesignerSelection;
+    hitPos: Vec3Tuple;
+    anchorPos: Vec3Tuple;
+  }> {
+    if (!courseRoot) return [];
     this.scratchNdc.set(ndcX, ndcY);
     this.raycaster.setFromCamera(this.scratchNdc, camera);
     const hits = this.raycaster.intersectObject(courseRoot, true);
-    if (hits.length === 0) return null;
+    if (hits.length === 0) return [];
 
     const resolveOwnerFromHit = (
       hit: THREE.Intersection
@@ -2284,10 +2346,16 @@ export class DesignerGizmos {
       return fallback?.selection ?? null;
     };
 
+    const results: Array<{
+      selection: DesignerSelection;
+      hitPos: Vec3Tuple;
+      anchorPos: Vec3Tuple;
+    }> = [];
+    const seen = new Set<string>();
+
     for (let i = 0; i < hits.length; i++) {
       const hit = hits[i];
       if (!hit.object.visible) continue;
-      // Check full ancestor visibility
       let vis = true;
       let cur: THREE.Object3D | null = hit.object.parent;
       while (cur && cur !== courseRoot) {
@@ -2301,7 +2369,10 @@ export class DesignerGizmos {
 
       const owner = resolveOwnerFromHit(hit);
       if (!owner) continue;
+      const key = `${owner.kind}:${owner.id}`;
+      if (seen.has(key)) continue;
       if (accept && !accept(owner)) continue;
+      seen.add(key);
 
       const hitPos: Vec3Tuple = [hit.point.x, hit.point.y, hit.point.z];
       const anchorPos =
@@ -2312,9 +2383,102 @@ export class DesignerGizmos {
                 ...(hole.cups.find((c) => c.id === owner.id)?.position ?? hitPos),
               ] as Vec3Tuple)
             : (getEntityWorldAnchor(hole, owner.id) ?? hitPos);
-      return { selection: owner, hitPos, anchorPos };
+      results.push({ selection: owner, hitPos, anchorPos });
     }
-    return null;
+    return results;
+  }
+
+  /**
+   * Builds the ordered click-cycle candidate list at `(ndcX, ndcY)`:
+   *  1. Frontmost hit object (resolved to top-level group if grouped)
+   *  2. Any sub-point / vertex handles overlapping the cursor (e.g. a vertex or
+   *     interior point sitting right at an object's center of gravity!)
+   *  3. Remaining objects behind the frontmost object along the ray (front-to-back).
+   */
+  pickClickCycleCandidates(
+    ndcX: number,
+    ndcY: number,
+    camera: THREE.Camera,
+    courseRoot: THREE.Object3D | null,
+    hole: HoleDefinition,
+    activeEditGroupId: string | null = null,
+    accept?: (selection: DesignerSelection) => boolean
+  ): Array<{
+    selection: DesignerSelection;
+    anchorPos: Vec3Tuple;
+    isHandle: boolean;
+  }> {
+    const objHits = this.pickAllCourseObjects(
+      ndcX,
+      ndcY,
+      camera,
+      courseRoot,
+      hole,
+      accept
+    );
+    const handleHits = this.pickAllHandles(ndcX, ndcY, camera).filter(
+      (h) => h.action === 'move_xz' && (!accept || accept(h.selection))
+    );
+
+    const resolveObj = (sel: DesignerSelection): DesignerSelection => {
+      if (sel.kind === 'tee' || sel.kind === 'cup') return sel;
+      const top = findTopLevelGroup(hole, sel.id, activeEditGroupId);
+      return top ? { kind: 'group', id: top.id } : sel;
+    };
+
+    const candidates: Array<{
+      selection: DesignerSelection;
+      anchorPos: Vec3Tuple;
+      isHandle: boolean;
+    }> = [];
+    const seen = new Set<string>();
+    const pushUnique = (
+      sel: DesignerSelection,
+      anchorPos: Vec3Tuple,
+      isHandle: boolean
+    ): void => {
+      const key = `${sel.kind}:${sel.id}:${sel.subIndex ?? ''}`;
+      if (seen.has(key)) return;
+      seen.add(key);
+      candidates.push({ selection: sel, anchorPos, isHandle });
+    };
+
+    // 1. Frontmost object (or first whole-object handle if hovering over an object handle in open space)
+    if (objHits.length > 0) {
+      const first = objHits[0];
+      const resolved = resolveObj(first.selection);
+      const anchor =
+        resolved.kind === 'group'
+          ? (getEntityWorldAnchor(hole, resolved.id) ?? first.anchorPos)
+          : first.anchorPos;
+      pushUnique(resolved, anchor, false);
+    }
+
+    // 2. Sub-point / vertex handles under cursor (and any whole-object handles not yet added)
+    for (const h of handleHits) {
+      if (h.selection.subIndex !== undefined) {
+        pushUnique(h.selection, h.anchorPos, true);
+      }
+    }
+    for (const h of handleHits) {
+      if (h.selection.subIndex === undefined) {
+        const resolved = resolveObj(h.selection);
+        pushUnique(resolved, h.anchorPos, true);
+      }
+    }
+
+    // 3. Remaining overlapping objects behind the frontmost object
+    for (let i = 1; i < objHits.length; i++) {
+      const item = objHits[i];
+      const resolved = resolveObj(item.selection);
+      const anchor =
+        resolved.kind === 'group'
+          ? (getEntityWorldAnchor(hole, resolved.id) ?? item.anchorPos)
+          : item.anchorPos;
+      pushUnique(resolved, anchor, false);
+    }
+
+    return candidates;
   }
 
   /**

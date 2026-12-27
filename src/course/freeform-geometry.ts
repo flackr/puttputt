@@ -5996,6 +5996,7 @@ export function buildAutoJoinedBumpers(
     height: number;
     material: SurfaceMaterialId;
     nonWalkable: boolean;
+    color?: string;
   }
 
   const groups = new Map<string, Chain[]>();
@@ -6006,7 +6007,8 @@ export function buildAutoJoinedBumpers(
     const width = Math.max(0.06, b.width ?? 0.11);
     const height = Math.max(0.06, b.height ?? 0.13);
     const nonWalkable = b.walkable === false;
-    const key = `${material}|${width.toFixed(3)}|${height.toFixed(3)}|${nonWalkable ? 1 : 0}`;
+    const color = b.color ?? '';
+    const key = `${material}|${width.toFixed(3)}|${height.toFixed(3)}|${nonWalkable ? 1 : 0}|${color}`;
     let list = groups.get(key);
     if (!list) {
       list = [];
@@ -6020,6 +6022,7 @@ export function buildAutoJoinedBumpers(
       height,
       material,
       nonWalkable,
+      ...(b.color ? { color: b.color } : {}),
     });
   }
 
@@ -6104,6 +6107,9 @@ export function buildAutoJoinedBumpers(
       );
       for (let k = startTri; k < surfaceTriangles.length; k++) {
         surfaceTriangles[k].ownerRef = { kind: 'bumper', id: ch.ownerId };
+        if (ch.color) {
+          surfaceTriangles[k].customColor = ch.color;
+        }
         if (ch.nonWalkable) {
           surfaceTriangles[k].nonWalkable = true;
           surfaceTriangles[k].walkableBase = false;

@@ -1,3 +1,5 @@
+import type { SurfaceMaterialId } from '../core/types.ts';
+import { SURFACE_PALETTE } from '../scene/materials.ts';
 import { resolvePieceRailHeights } from '../course/modular-pieces.ts';
 import {
   isPipeSplineProfile,
@@ -617,6 +619,34 @@ function checkField(label: string, key: string, checked: boolean): string {
   `;
 }
 
+function defaultHexForSurface(surface: SurfaceMaterialId | undefined): string {
+  const num =
+    SURFACE_PALETTE[surface ?? 'fairway']?.color ??
+    SURFACE_PALETTE.fairway.color;
+  return `#${num.toString(16).padStart(6, '0')}`;
+}
+
+function surfaceColorField(
+  currentColor: string | undefined,
+  surface: SurfaceMaterialId | undefined,
+  label = 'Color'
+): string {
+  const hex = currentColor ?? defaultHexForSurface(surface);
+  return `
+    <div class="des-inline-field">
+      <span>${esc(label)}</span>
+      <div style="display:flex;align-items:center;gap:4px;">
+        <input type="color" value="${esc(hex)}" data-sel-str="color" style="height:24px;width:44px;border:none;background:transparent;cursor:pointer;" title="Custom surface color (fairways keep checkerboard pattern)" />
+        ${
+          currentColor
+            ? '<button class="chip-btn" data-sel-quick-str="color:" title="Reset to default surface color">↺</button>'
+            : ''
+        }
+      </div>
+    </div>
+  `;
+}
+
 function renderAnchorCard(
   hole: HoleDefinition,
   sel: DesignerSelection,
@@ -1001,6 +1031,7 @@ function renderSelectionInspectorCard(
               <option value="sand" ${p.surface === 'sand' ? 'selected' : ''}>Sand</option>
             </select>
           </label>
+          ${surfaceColorField(p.color, p.surface ?? 'wood_bumper')}
           <label class="des-inline-field">
             <span>Railings</span>
             <select class="select-input compact" data-sel-str="bumperMaterial">
@@ -1158,6 +1189,7 @@ function renderSelectionInspectorCard(
             ${pieceSurfaceOptions}
           </select>
         </label>
+        ${surfaceColorField(p.color, p.surface ?? 'fairway')}
         <div class="des-check-grid">${railChecks}</div>
         ${checkField('Walkable (Player Can Stand)', 'walkable', p.walkable !== false)}
         ${advancedHeights}
@@ -1244,6 +1276,7 @@ function renderSelectionInspectorCard(
             <option value="boost" ${sp.surface === 'boost' ? 'selected' : ''}>Boost</option>
           </select>
         </label>
+        ${surfaceColorField(sp.color, sp.surface ?? 'fairway')}
         ${
           sp.profile === 'river'
             ? `
@@ -1521,7 +1554,7 @@ function renderSelectionInspectorCard(
           <label class="des-inline-field">
             <span>Surface</span>
             <select class="select-input compact" data-sel-str="surface">
-              ${(['fairway', 'dirt', 'wood_bumper', 'water', 'lava', 'sand', 'ice', 'boost', 'rough'] as const)
+              ${(['fairway', 'stone', 'dirt', 'wood_bumper', 'elastic_bumper', 'water', 'lava', 'sand', 'ice', 'boost', 'rough'] as const)
                 .map(
                   (m) =>
                     `<option value="${m}" ${poly.surface === m ? 'selected' : ''}>${
@@ -1533,14 +1566,19 @@ function renderSelectionInspectorCard(
                             ? 'Dirt Path (OOB)'
                             : m === 'wood_bumper'
                               ? 'Wood (Fast / OOB)'
-                              : m === 'ice' && (poly.recessionDepth ?? 0) > 0.01
-                                ? 'Ice (Frozen Pond)'
-                                : m
+                              : m === 'elastic_bumper'
+                                ? 'Bouncy Rubber'
+                                : m === 'stone'
+                                  ? 'Stone'
+                                  : m === 'ice' && (poly.recessionDepth ?? 0) > 0.01
+                                    ? 'Ice (Frozen Pond)'
+                                    : m
                     }</option>`
                 )
                 .join('')}
             </select>
           </label>
+          ${surfaceColorField(poly.color, poly.surface)}
           ${
             isPondPolygon(poly)
               ? `
@@ -1679,6 +1717,7 @@ function renderSelectionInspectorCard(
           ${numField('Width', 'width', bm.width ?? 0.11, 0.02)}
           ${numField('Height', 'height', bm.height ?? 0.13, 0.02)}
         </div>
+        ${surfaceColorField(bm.color, bm.material ?? 'wood_bumper')}
         ${checkField('Closed Loop', 'closed', Boolean(bm.closed))}
         <div class="des-hole-ops">
           <button class="secondary-btn compact-btn" data-action="des-insert-sub">+ Insert Pt</button>
@@ -1851,6 +1890,10 @@ function renderSelectionInspectorCard(
         `
             : ''
         }
+        ${surfaceColorField(
+          obs.color,
+          obs.material ?? (obs.kind === 'boost_pad' ? 'boost' : 'wood_bumper')
+        )}
         ${checkField(
           'Walkable (Player Can Stand)',
           'walkable',

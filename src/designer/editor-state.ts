@@ -5042,6 +5042,16 @@ export class CourseDesignerEngine {
       const v = patch[key];
       return typeof v === 'string' ? v : undefined;
     };
+    const applyOptionalColor = (target: { color?: string }): void => {
+      if (patch.color === null || patch.color === '') {
+        delete target.color;
+      } else if (
+        typeof patch.color === 'string' &&
+        /^#[0-9a-fA-F]{6}$/.test(patch.color)
+      ) {
+        target.color = patch.color;
+      }
+    };
 
     this.mutateCourse((_, hole) => {
       if (
@@ -5389,11 +5399,13 @@ export class CourseDesignerEngine {
           } else if (openMode === 'all_open') {
             p.bumperOuter = false;
           }
+          applyOptionalColor(p);
           updated = true;
         }
       } else if (sel.kind === 'spline' || sel.kind === 'spline_point') {
         const sp = hole.splines.find((item) => item.id === sel.id);
         if (sp) {
+          applyOptionalColor(sp);
           const surface = str('surface');
           const startCap = bool('startCapBumper');
           const endCap = bool('endCapBumper');
@@ -5596,6 +5608,7 @@ export class CourseDesignerEngine {
       ) {
         const poly = hole.polygons.find((item) => item.id === sel.id);
         if (poly) {
+          applyOptionalColor(poly);
           const allRails = bool('allRails');
           if (allRails !== undefined) {
             const defaultWallH = poly.bumperHeight ?? 0.12;
@@ -5844,6 +5857,7 @@ export class CourseDesignerEngine {
       } else if (sel.kind === 'bumper' || sel.kind === 'bumper_point') {
         const bm = hole.bumpers?.find((item) => item.id === sel.id);
         if (bm) {
+          applyOptionalColor(bm);
           const kind = str('kind');
           const material = str('material');
           const width = num('width');
@@ -6025,6 +6039,7 @@ export class CourseDesignerEngine {
           if (obsWalkable !== undefined) {
             obs.walkable = obsWalkable;
           }
+          applyOptionalColor(obs);
           updated = true;
         }
       } else if (sel.kind === 'prop') {

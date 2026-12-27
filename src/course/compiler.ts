@@ -24,7 +24,11 @@ import {
   type AnimatedMotionAssemblyVisual,
 } from '../physics/moving-obstacles.ts';
 import { applyCameraOcclusionFade } from '../scene/camera-occlusion.ts';
-import { createMaterialLibrary, type MaterialLibrary } from '../scene/materials.ts';
+import {
+  createMaterialLibrary,
+  SURFACE_PALETTE,
+  type MaterialLibrary,
+} from '../scene/materials.ts';
 import { buildPropObject } from '../scene/props.ts';
 import {
   applyHoleElevationSculpt,
@@ -806,7 +810,8 @@ function buildBufferGeometryFromTriangles(
   triangles: PhysicsTriangle[],
   smoothSlopeShading = false,
   uvScale = 0,
-  triplanarUvs = false
+  triplanarUvs = false,
+  defaultVertexColorHex?: number
 ): THREE.BufferGeometry {
   const positions = new Float32Array(triangles.length * 9);
   const normals = new Float32Array(triangles.length * 9);
@@ -859,9 +864,11 @@ function buildBufferGeometryFromTriangles(
     }
   }
 
-  const colors = smoothSlopeShading
-    ? new Float32Array(triangles.length * 9)
-    : null;
+  const colors =
+    smoothSlopeShading || defaultVertexColorHex !== undefined
+      ? new Float32Array(triangles.length * 9)
+      : null;
+  const scratchColor = colors ? new THREE.Color() : null;
 
   // Light direction reference for strong directional hill shading (lower sun = stronger relief!)
   const sunX = 0.68;
@@ -871,6 +878,13 @@ function buildBufferGeometryFromTriangles(
     const t = triangles[i];
     const base = i * 9;
     const verts: [Vec3Tuple, Vec3Tuple, Vec3Tuple] = [t.a, t.b, t.c];
+    if (scratchColor) {
+      if (t.customColor) {
+        scratchColor.set(t.customColor);
+      } else if (defaultVertexColorHex !== undefined) {
+        scratchColor.setHex(defaultVertexColorHex);
+      }
+    }
 
     for (let vIdx = 0; vIdx < 3; vIdx++) {
       const v = verts[vIdx];
@@ -904,28 +918,47 @@ function buildBufferGeometryFromTriangles(
       normals[off + 2] = n[2];
 
       if (colors) {
-        // Base lush emerald golf green in Three.js LINEAR color space
-        let r = 0.055;
-        let g = 0.44;
-        let b = 0.105;
+        if (smoothSlopeShading && t.customColor && scratchColor) {
+          // Preserve fairway checkerboard texture & 3D hill shading with any custom color!
+          const slopeSun = n[0] * sunX + n[2] * sunZ;
+          const elevLift = Math.max(-0.08, Math.min(0.24, v[1] * 0.46));
+          const slopeTint = slopeSun * 0.48;
+          const slopeShade = slopeSun < 0 ? Math.abs(slopeSun) * 0.28 : 0;
+          const shade = Math.max(
+            0.48,
+            Math.min(1.32, 0.92 + elevLift * 0.55 + slopeTint - slopeShade)
+          );
+          colors[off] = Math.max(0.01, Math.min(0.98, scratchColor.r * shade));
+          colors[off + 1] = Math.max(0.01, Math.min(0.98, scratchColor.g * shade));
+          colors[off + 2] = Math.max(0.01, Math.min(0.98, scratchColor.b * shade));
+        } else if (smoothSlopeShading) {
+          // Base lush emerald golf green in Three.js LINEAR color space
+          let r = 0.055;
+          let g = 0.44;
+          let b = 0.105;
 
-        // Bold directional hill-shading so sunlit slopes glow warm bright green
-        // and shaded downhill faces deepen clearly into cool forest emerald
-        // without high-frequency per-vertex contour aliasing ripples on deep mounds/bowls!
-        const slopeSun = n[0] * sunX + n[2] * sunZ;
+          // Bold directional hill-shading so sunlit slopes glow warm bright green
+          // and shaded downhill faces deepen clearly into cool forest emerald
+          // without high-frequency per-vertex contour aliasing ripples on deep mounds/bowls!
+          const slopeSun = n[0] * sunX + n[2] * sunZ;
 
-        // Crest brightening + valley darkening + strong directional sun/shadow relief
-        const elevLift = Math.max(-0.08, Math.min(0.24, v[1] * 0.46));
-        const slopeTint = slopeSun * 1.15;
-        const slopeShade = slopeSun < 0 ? Math.abs(slopeSun) * 0.48 : 0;
+          // Crest brightening + valley darkening + strong directional sun/shadow relief
+          const elevLift = Math.max(-0.08, Math.min(0.24, v[1] * 0.46));
+          const slopeTint = slopeSun * 1.15;
+          const slopeShade = slopeSun < 0 ? Math.abs(slopeSun) * 0.48 : 0;
 
-        r += elevLift * 0.72 + slopeTint * 0.65 - slopeShade * 0.14;
-        g += elevLift * 0.58 + slopeTint * 0.55 - slopeShade * 0.34;
-        b += -elevLift * 0.08 - slopeTint * 0.1 + slopeShade * 0.18;
+          r += elevLift * 0.72 + slopeTint * 0.65 - slopeShade * 0.14;
+          g += elevLift * 0.58 + slopeTint * 0.55 - slopeShade * 0.34;
+          b += -elevLift * 0.08 - slopeTint * 0.1 + slopeShade * 0.18;
 
-        colors[off] = Math.max(0.012, Math.min(0.95, r));
-        colors[off + 1] = Math.max(0.06, Math.min(0.96, g));
-        colors[off + 2] = Math.max(0.018, Math.min(0.92, b));
+          colors[off] = Math.max(0.012, Math.min(0.95, r));
+          colors[off + 1] = Math.max(0.06, Math.min(0.96, g));
+          colors[off + 2] = Math.max(0.018, Math.min(0.92, b));
+        } else if (scratchColor) {
+          colors[off] = scratchColor.r;
+          colors[off + 1] = scratchColor.g;
+          colors[off + 2] = scratchColor.b;
+        }
       }
     }
   }
@@ -1579,6 +1612,17 @@ function tagTrianglesOwner(
   }
 }
 
+function tagTrianglesColor(
+  tris: PhysicsTriangle[],
+  color: string | undefined,
+  startIdx = 0
+): void {
+  if (!color) return;
+  for (let i = startIdx; i < tris.length; i++) {
+    tris[i].customColor = color;
+  }
+}
+
 function attachFaceOwners(
   geo: THREE.BufferGeometry,
   tris: readonly PhysicsTriangle[]
@@ -1598,11 +1642,13 @@ function emitClipPolyTriangles(
   smoothSeam: boolean | undefined,
   boostDirection: Vec3Tuple | undefined,
   src?: PhysicsTriangle,
-  overrideOwner?: EntityOwnerRef
+  overrideOwner?: EntityOwnerRef,
+  overrideColor?: string
 ): number {
   if (poly.length < 3) return 0;
   let added = 0;
   const ownerRef = overrideOwner ?? src?.ownerRef;
+  const customColor = overrideColor !== undefined ? overrideColor : src?.customColor;
   const v0 = poly[0];
   for (let k = 1; k < poly.length - 1; k++) {
     const v1 = poly[k];
@@ -1621,7 +1667,7 @@ function emitClipPolyTriangles(
         ...(src?.nonWalkable ? { nonWalkable: true } : {}),
         ...(src?.walkableBase ? { walkableBase: true } : {}),
         ...(src?.offCourse ? { offCourse: true } : {}),
-        ...(src?.customColor ? { customColor: src.customColor } : {}),
+        ...(customColor ? { customColor } : {}),
         ...(src?.customRestitution !== undefined
           ? { customRestitution: src.customRestitution }
           : {}),
@@ -1681,7 +1727,8 @@ export function imprintConvexRegionsIntoTriangles(
   baseY: number,
   elevationNodes: readonly ElevationNode[] = [],
   boostDirection?: Vec3Tuple,
-  imprintOwner?: EntityOwnerRef
+  imprintOwner?: EntityOwnerRef,
+  imprintColor?: string
 ): { triangles: PhysicsTriangle[]; imprintedCount: number } {
   if (regions.length === 0) {
     return { triangles, imprintedCount: 0 };
@@ -1819,7 +1866,8 @@ export function imprintConvexRegionsIntoTriangles(
             true,
             boostDirection,
             cand,
-            imprintOwner
+            imprintOwner,
+            imprintColor ?? ''
           );
           if (added > 0) {
             nextExterior.push(...splitExterior);
@@ -2756,6 +2804,12 @@ function buildMotionAssemblies(
       worldSkirtTris.push(...built.skirtTriangles);
       tagTrianglesOwner(worldSurfTris, { kind: 'piece', id: p.id }, sStart);
       tagTrianglesOwner(worldSkirtTris, { kind: 'piece', id: p.id }, kStart);
+      if (p.color) {
+        tagTrianglesColor(worldSurfTris, p.color, sStart);
+        if ((p.surface ?? 'fairway') !== 'fairway') {
+          tagTrianglesColor(worldSkirtTris, p.color, kStart);
+        }
+      }
     }
     for (const sp of rawHole.splines) {
       if (!root.memberIds.has(sp.id)) continue;
@@ -2766,6 +2820,12 @@ function buildMotionAssemblies(
       worldSkirtTris.push(...built.skirtTriangles);
       tagTrianglesOwner(worldSurfTris, { kind: 'spline', id: sp.id }, sStart);
       tagTrianglesOwner(worldSkirtTris, { kind: 'spline', id: sp.id }, kStart);
+      if (sp.color) {
+        tagTrianglesColor(worldSurfTris, sp.color, sStart);
+        if ((sp.surface ?? 'fairway') !== 'fairway') {
+          tagTrianglesColor(worldSkirtTris, sp.color, kStart);
+        }
+      }
     }
     for (const poly of rawHole.polygons) {
       if (!root.memberIds.has(poly.id)) continue;
@@ -2776,6 +2836,12 @@ function buildMotionAssemblies(
       worldSkirtTris.push(...built.skirtTriangles);
       tagTrianglesOwner(worldSurfTris, { kind: 'polygon', id: poly.id }, sStart);
       tagTrianglesOwner(worldSkirtTris, { kind: 'polygon', id: poly.id }, kStart);
+      if (poly.color) {
+        tagTrianglesColor(worldSurfTris, poly.color, sStart);
+        if (poly.surface !== 'fairway') {
+          tagTrianglesColor(worldSkirtTris, poly.color, kStart);
+        }
+      }
     }
     const memberBumpers = (rawHole.bumpers ?? []).filter((bm) =>
       root.memberIds.has(bm.id)
@@ -2788,6 +2854,7 @@ function buildMotionAssemblies(
       const sStart = worldSurfTris.length;
       appendObstacleTriangles(obs, worldSurfTris);
       tagTrianglesOwner(worldSurfTris, { kind: 'obstacle', id: obs.id }, sStart);
+      tagTrianglesColor(worldSurfTris, obs.color, sStart);
     }
     for (const prop of rawHole.props) {
       if (!root.memberIds.has(prop.id)) continue;
@@ -2825,8 +2892,9 @@ function buildMotionAssemblies(
     // Batch local-space surface triangles cleanly into minimum draw calls
     const buckets = new Map<SurfaceMaterialId, PhysicsTriangle[]>();
     const coloredSolidTris: PhysicsTriangle[] = [];
+    const plainLocalSkirtTris: PhysicsTriangle[] = [];
     for (const t of localSurfTris) {
-      if (t.customColor) {
+      if (t.customColor && t.material !== 'fairway' && t.material !== 'water') {
         coloredSolidTris.push(t);
         continue;
       }
@@ -2837,12 +2905,21 @@ function buildMotionAssemblies(
       }
       list.push(t);
     }
+    for (const t of localSkirtTris) {
+      if (t.customColor) {
+        coloredSolidTris.push(t);
+      } else {
+        plainLocalSkirtTris.push(t);
+      }
+    }
     for (const [matId, tris] of buckets.entries()) {
       const uvScale = matId === 'fairway' ? 1 : matId === 'boost' ? 2 : 0;
       const geo = buildBufferGeometryFromTriangles(
         tris,
         matId === 'fairway',
-        uvScale
+        uvScale,
+        false,
+        matId === 'water' ? SURFACE_PALETTE.water.color : undefined
       );
       attachFaceOwners(geo, tris);
       disposables.push(geo);
@@ -2860,9 +2937,9 @@ function buildMotionAssemblies(
       mesh.receiveShadow = true;
       visualPivot.add(mesh);
     }
-    if (localSkirtTris.length > 0) {
-      const geo = buildBufferGeometryFromTriangles(localSkirtTris);
-      attachFaceOwners(geo, localSkirtTris);
+    if (plainLocalSkirtTris.length > 0) {
+      const geo = buildBufferGeometryFromTriangles(plainLocalSkirtTris);
+      attachFaceOwners(geo, plainLocalSkirtTris);
       disposables.push(geo);
       const mesh = new THREE.Mesh(geo, materials.skirt);
       mesh.castShadow = true;
@@ -4161,6 +4238,9 @@ export function compileHole(
         );
         tagTrianglesOwner(surfTris, { kind: 'polygon', id: pond.id });
         tagTrianglesOwner(skTris, { kind: 'polygon', id: pond.id });
+        if (pond.color) {
+          tagTrianglesColor(surfTris, pond.color);
+        }
         waterSurfaceTriangles.push(...surfTris);
         waterSkirtTriangles.push(...skTris);
       }
@@ -4190,6 +4270,9 @@ export function compileHole(
         );
         tagTrianglesOwner(surfTris, { kind: 'spline', id: riv.id });
         tagTrianglesOwner(skTris, { kind: 'spline', id: riv.id });
+        if (riv.color) {
+          tagTrianglesColor(surfTris, riv.color);
+        }
         waterSurfaceTriangles.push(...surfTris);
         waterSkirtTriangles.push(...skTris);
       }
@@ -4246,16 +4329,44 @@ export function compileHole(
   }
 
   const ownerRefById = new Map<string, EntityOwnerRef>();
-  for (const p of hole.pieces) ownerRefById.set(p.id, { kind: 'piece', id: p.id });
-  for (const s of hole.splines) ownerRefById.set(s.id, { kind: 'spline', id: s.id });
-  for (const poly of hole.polygons) ownerRefById.set(poly.id, { kind: 'polygon', id: poly.id });
+  const ownerColorById = new Map<string, string>();
+  const ownerSkirtColorById = new Map<string, string>();
+  for (const p of hole.pieces) {
+    ownerRefById.set(p.id, { kind: 'piece', id: p.id });
+    if (p.color) {
+      ownerColorById.set(p.id, p.color);
+      if ((p.surface ?? 'fairway') !== 'fairway') {
+        ownerSkirtColorById.set(p.id, p.color);
+      }
+    }
+  }
+  for (const s of hole.splines) {
+    ownerRefById.set(s.id, { kind: 'spline', id: s.id });
+    if (s.color) {
+      ownerColorById.set(s.id, s.color);
+      if ((s.surface ?? 'fairway') !== 'fairway') {
+        ownerSkirtColorById.set(s.id, s.color);
+      }
+    }
+  }
+  for (const poly of hole.polygons) {
+    ownerRefById.set(poly.id, { kind: 'polygon', id: poly.id });
+    if (poly.color) {
+      ownerColorById.set(poly.id, poly.color);
+      if (poly.surface !== 'fairway') {
+        ownerSkirtColorById.set(poly.id, poly.color);
+      }
+    }
+  }
 
   for (const [ownerId, tris] of ownerTriangles.entries()) {
     tagTrianglesOwner(tris, ownerRefById.get(ownerId));
+    tagTrianglesColor(tris, ownerColorById.get(ownerId));
     staticTriangles.push(...tris);
   }
   for (const [ownerId, skirts] of ownerSkirts.entries()) {
     tagTrianglesOwner(skirts, ownerRefById.get(ownerId));
+    tagTrianglesColor(skirts, ownerSkirtColorById.get(ownerId));
     skirtTriangles.push(...skirts);
   }
 
@@ -4576,7 +4687,8 @@ export function compileHole(
       oy,
       holeElevNodes,
       undefined,
-      { kind: 'polygon', id: overlay.id }
+      { kind: 'polygon', id: overlay.id },
+      overlay.color
     );
     if (imprinted.imprintedCount === 0 && regions.length > 0) {
       // If a track/green was raised or lowered after placing a flush overlay on it,
@@ -4632,7 +4744,8 @@ export function compileHole(
           bestSurfY,
           holeElevNodes,
           undefined,
-          { kind: 'polygon', id: overlay.id }
+          { kind: 'polygon', id: overlay.id },
+          overlay.color
         );
       }
     }
@@ -4645,6 +4758,7 @@ export function compileHole(
         kind: 'polygon',
         id: overlay.id,
       });
+      tagTrianglesColor(fallback.surfaceTriangles, overlay.color);
       if (holeElevNodes.length > 0) {
         const tmpMap = new Map<string, PhysicsTriangle[]>([
           [overlay.id, fallback.surfaceTriangles],
@@ -4787,6 +4901,7 @@ export function compileHole(
         if (mj.end === 'end' && !entry.end) entry.end = mj;
       }
       tagTrianglesOwner(built.surfaceTriangles, { kind: 'piece', id: wc.id });
+      tagTrianglesColor(built.surfaceTriangles, wc.color);
       workTriangles.push(...built.surfaceTriangles);
     }
     for (const p of connectorPortals) {
@@ -4805,6 +4920,7 @@ export function compileHole(
       });
       tagTrianglesOwner(built.surfaceTriangles, { kind: 'spline', id: wsp.id });
       tagTrianglesOwner(built.skirtTriangles, { kind: 'spline', id: wsp.id });
+      tagTrianglesColor(built.surfaceTriangles, wsp.color);
       workTriangles.push(...built.surfaceTriangles);
       skirtTriangles.push(...built.skirtTriangles);
     }
@@ -4861,7 +4977,8 @@ export function compileHole(
             oy,
             holeElevNodes,
             boostDir,
-            { kind: 'obstacle', id: obs.id }
+            { kind: 'obstacle', id: obs.id },
+            obs.color
           )
         : { triangles: workTriangles, imprintedCount: 0 };
       workTriangles = imprinted.triangles;
@@ -4884,6 +5001,7 @@ export function compileHole(
         for (let i = startIdx; i < workTriangles.length; i++) {
           workTriangles[i].boostDirection = boostDir;
           workTriangles[i].ownerRef = { kind: 'obstacle', id: obs.id };
+          if (obs.color) workTriangles[i].customColor = obs.color;
         }
       }
       continue;
@@ -4891,6 +5009,7 @@ export function compileHole(
     const obsStart = workTriangles.length;
     appendObstacleTriangles(obs, workTriangles);
     tagTrianglesOwner(workTriangles, { kind: 'obstacle', id: obs.id }, obsStart);
+    tagTrianglesColor(workTriangles, obs.color, obsStart);
   }
 
   // Compile composable 3D SolidPrimitives (arbitrary colors & custom physics)
@@ -5052,8 +5171,13 @@ export function compileHole(
     const buckets = new Map<SurfaceMaterialId, PhysicsTriangle[]>();
     const lavaFlowTris: PhysicsTriangle[] = [];
     const customColoredSolidTris: PhysicsTriangle[] = [];
+    const plainSkirtTris: PhysicsTriangle[] = [];
     for (const tri of cutTriangles) {
-      if (tri.customColor) {
+      if (
+        tri.customColor &&
+        tri.material !== 'fairway' &&
+        tri.material !== 'water'
+      ) {
         customColoredSolidTris.push(tri);
         continue;
       }
@@ -5068,6 +5192,13 @@ export function compileHole(
       }
       list.push(tri);
     }
+    for (const tri of cutSkirtTriangles) {
+      if (tri.customColor) {
+        customColoredSolidTris.push(tri);
+      } else {
+        plainSkirtTris.push(tri);
+      }
+    }
 
     const activeGeoSlots = new Set<string>();
     surfaceGeos = [];
@@ -5081,22 +5212,32 @@ export function compileHole(
               ? 0.55
               : 0;
       const triplanar = matId === 'lava';
+      const defaultVertColor =
+        matId === 'water' ? SURFACE_PALETTE.water.color : undefined;
       const slot = `surface:${matId}`;
       activeGeoSlots.add(slot);
+      const hasCustomColor =
+        (matId === 'fairway' || matId === 'water') &&
+        tris.some((t) => Boolean(t.customColor));
+      const geoSig = hasCustomColor
+        ? `${hashTriArrayExact(tris)}:${tris.map((t) => t.customColor ?? '').join(',')}`
+        : hashTriArrayExact(tris);
       const geo = cache
-        ? cache.getOrBuildGeo(slot, hashTriArrayExact(tris), () =>
+        ? cache.getOrBuildGeo(slot, geoSig, () =>
             buildBufferGeometryFromTriangles(
               tris,
               matId === 'fairway',
               uvScale,
-              triplanar
+              triplanar,
+              defaultVertColor
             )
           )
         : buildBufferGeometryFromTriangles(
             tris,
             matId === 'fairway',
             uvScale,
-            triplanar
+            triplanar,
+            defaultVertColor
           );
       attachFaceOwners(geo, tris);
       trackOwnedGeo(geo);
@@ -5132,16 +5273,16 @@ export function compileHole(
       solidsGeo = null;
     }
 
-    if (cutSkirtTriangles.length > 0) {
+    if (plainSkirtTris.length > 0) {
       activeGeoSlots.add('surface:skirt');
       skirtGeo = cache
         ? cache.getOrBuildGeo(
             'surface:skirt',
-            hashTriArrayExact(cutSkirtTriangles),
-            () => buildBufferGeometryFromTriangles(cutSkirtTriangles)
+            hashTriArrayExact(plainSkirtTris),
+            () => buildBufferGeometryFromTriangles(plainSkirtTris)
           )
-        : buildBufferGeometryFromTriangles(cutSkirtTriangles);
-      attachFaceOwners(skirtGeo, cutSkirtTriangles);
+        : buildBufferGeometryFromTriangles(plainSkirtTris);
+      attachFaceOwners(skirtGeo, plainSkirtTris);
       trackOwnedGeo(skirtGeo);
     } else {
       skirtGeo = null;

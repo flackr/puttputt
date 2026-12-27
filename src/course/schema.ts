@@ -160,6 +160,8 @@ export interface ModularPieceInstance {
   motion?: MotionPath;
   /** Whether players can walk/stand on this piece (default: true; set false to prevent walking on it) */
   walkable?: boolean;
+  /** Optional custom CSS hex color override for this piece's surface (preserves fairway checkerboard) */
+  color?: string;
   /** When true, ignored by normal selection in the Course Designer unless holding Ctrl */
   locked?: boolean;
 }
@@ -234,6 +236,8 @@ export interface SplineTrack {
   motion?: MotionPath;
   /** Whether players can walk/stand on this spline (default: true; set false to prevent walking on it) */
   walkable?: boolean;
+  /** Optional custom CSS hex color override for this spline's surface (preserves fairway checkerboard) */
+  color?: string;
   /** When true, ignored by normal selection in the Course Designer unless holding Ctrl */
   locked?: boolean;
 }
@@ -446,6 +450,8 @@ export interface PolygonSurface {
   motion?: MotionPath;
   /** Whether players can walk/stand on this polygon (default: true; set false to prevent walking on it) */
   walkable?: boolean;
+  /** Optional custom CSS hex color override for this shape's surface (preserves fairway checkerboard) */
+  color?: string;
   /** When true, ignored by normal selection in the Course Designer unless holding Ctrl */
   locked?: boolean;
 }
@@ -491,6 +497,8 @@ export interface ObstacleInstance {
   motion?: MotionPath;
   /** Whether players can walk/stand on this obstacle (moving pieces of built-in obstacles default to false) */
   walkable?: boolean;
+  /** Optional custom CSS hex color override for this obstacle's surface */
+  color?: string;
   /** When true, ignored by normal selection in the Course Designer unless holding Ctrl */
   locked?: boolean;
 }
@@ -608,6 +616,8 @@ export interface BumperPath {
   motion?: MotionPath;
   /** Whether players can walk/stand on this bumper (default: false on top/sides; set false to also disable base support) */
   walkable?: boolean;
+  /** Optional custom CSS hex color override for this bumper wall */
+  color?: string;
   /** When true, ignored by normal selection in the Course Designer unless holding Ctrl */
   locked?: boolean;
 }

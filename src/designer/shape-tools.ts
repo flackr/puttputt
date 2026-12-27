@@ -3091,6 +3091,7 @@ function buildPolygonFromWorldVertices(
     recessionDepth?: number;
     bankStyle?: PolygonSurface['bankStyle'];
     walkable?: boolean;
+    color?: string;
     anchorId?: string;
     motion?: PolygonSurface['motion'];
     locked?: boolean;
@@ -3175,6 +3176,7 @@ function buildPolygonFromWorldVertices(
       : {}),
     ...(opts.bankStyle ? { bankStyle: opts.bankStyle } : {}),
     ...(opts.walkable === false ? { walkable: false } : {}),
+    ...(opts.color ? { color: opts.color } : {}),
     ...(opts.anchorId ? { anchorId: opts.anchorId } : {}),
     ...(opts.motion ? { motion: JSON.parse(JSON.stringify(opts.motion)) } : {}),
     ...(opts.locked ? { locked: true } : {}),
@@ -3240,6 +3242,7 @@ function convertPieceToPolygon(
       bumperHeight: bumperH,
       bumperWidth: bumperW,
       walkable: piece.walkable,
+      color: piece.color,
       anchorId: piece.anchorId,
       motion: piece.motion,
       locked: piece.locked,
@@ -3264,6 +3267,7 @@ function convertPieceToPolygon(
       bumperHeight: bumperH,
       bumperWidth: bumperW,
       walkable: piece.walkable,
+      color: piece.color,
       anchorId: piece.anchorId,
       motion: piece.motion,
       locked: piece.locked,
@@ -3387,6 +3391,7 @@ function convertPieceToPolygon(
     bumperHeight: bumperH,
     bumperWidth: bumperW,
     walkable: piece.walkable,
+    color: piece.color,
     anchorId: piece.anchorId,
     motion: piece.motion,
     locked: piece.locked,
@@ -3535,6 +3540,7 @@ function convertSplineToPolygon(
     recessionDepth: isRiver ? (spline.recessionDepth ?? 0.45) : undefined,
     bankStyle: isRiver ? (spline.bankStyle ?? 'terrain') : undefined,
     walkable: spline.walkable,
+    color: spline.color,
     anchorId: spline.anchorId,
     motion: spline.motion,
     locked: spline.locked,
@@ -3610,6 +3616,7 @@ function convertSolidToPolygon(
     surface,
     thickness,
     walkable: solid.walkable,
+    color: solid.color,
     anchorId: solid.anchorId,
     motion: solid.motion,
     locked: solid.locked,
@@ -3712,6 +3719,7 @@ function convertObstacleToPolygon(
     surface,
     thickness,
     walkable: obs.walkable,
+    color: obs.color,
     anchorId: obs.anchorId,
     motion: obs.motion,
     locked: obs.locked,

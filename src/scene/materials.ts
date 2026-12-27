@@ -232,7 +232,7 @@ export function createMaterialLibrary(
     const baseColor =
       matId === 'rough' && groundColorHex
         ? new THREE.Color(groundColorHex)
-        : isFairway || isBoost || isLava
+        : isFairway || isBoost || isLava || isWater
           ? 0xffffff
           : entry.color;
     surfaces[matId] = new THREE.MeshLambertMaterial({
@@ -253,7 +253,7 @@ export function createMaterialLibrary(
         : {}),
       ...(isWater ? { transparent: true, opacity: 0.78, side: THREE.DoubleSide } : {}),
       flatShading: !isFairway && !isLava,
-      vertexColors: isFairway,
+      vertexColors: isFairway || isWater,
     });
     if (
       matId === 'wood_bumper' ||

@@ -3668,4 +3668,122 @@ describe('Hybrid 3D Course Designer engine, snapping, craft checks & storage', (
     gizmos.dispose();
     compiled.dispose();
   });
+
+  it('cycles overlapping objects and center-of-gravity vertices on repeated clicks, and supports custom colors on all surfaces including checkerboard fairways', () => {
+    const engine = new CourseDesignerEngine(undefined, createMemoryStorage());
+    const hole = engine.getActiveHole();
+
+    // 1. Overlapping objects + interior vertex right at center of gravity for click-cycling
+    const lowerSolidId = engine.placeSolidAt([4, 0, 0], 0, true);
+    const lowerSolid = hole.solids!.find((s) => s.id === lowerSolidId)!;
+    lowerSolid.scale = [2.4, 0.4, 2.4];
+    lowerSolid.color = '#e11d48';
+
+    engine.setPolygonDrawOptions({ mode: 'preset' });
+    engine.setPolygonPreset('fairway_green');
+    const upperGreenId = engine.placePolygonAt([4, 1.2, 0], true);
+    const upperGreen = hole.polygons.find((p) => p.id === upperGreenId)!;
+    upperGreen.interiorPoints = [{ x: 0, z: 0, y: 0.05 }];
+
+    const compiled = compileHole(hole);
+    compiled.renderGroup.updateMatrixWorld(true);
+    const gizmos = new DesignerGizmos();
+
+    const topCam = new THREE.PerspectiveCamera(50, 1.5, 0.1, 100);
+    topCam.position.set(4, 10, 0.01);
+    topCam.lookAt(4, 0, 0);
+    topCam.updateMatrixWorld(true);
+    topCam.updateProjectionMatrix();
+
+    // Nothing selected -> candidates are [upperGreen, lowerSolid, island]
+    const islandId = hole.polygons.find((p) => p.id !== upperGreenId)!.id;
+    gizmos.rebuild(hole, null, 'select', true);
+    gizmos.group.updateMatrixWorld(true);
+    const initialCands = gizmos.pickClickCycleCandidates(
+      0,
+      0,
+      topCam,
+      compiled.renderGroup,
+      hole
+    );
+    expect(initialCands.map((c) => c.selection)).toEqual([
+      { kind: 'polygon', id: upperGreenId },
+      { kind: 'solid', id: lowerSolidId },
+      { kind: 'polygon', id: islandId },
+    ]);
+
+    // With upperGreen selected, its center-of-gravity interior vertex handle is revealed ->
+    // clicking at the same spot cycles: upperGreen -> interior vertex -> lowerSolid -> island!
+    gizmos.rebuild(hole, { kind: 'polygon', id: upperGreenId }, 'select', true);
+    gizmos.group.updateMatrixWorld(true);
+    const selectedCands = gizmos.pickClickCycleCandidates(
+      0,
+      0,
+      topCam,
+      compiled.renderGroup,
+      hole
+    );
+    expect(selectedCands.map((c) => c.selection)).toEqual([
+      { kind: 'polygon', id: upperGreenId },
+      { kind: 'polygon_interior', id: upperGreenId, subIndex: 0 },
+      { kind: 'solid', id: lowerSolidId },
+      { kind: 'polygon', id: islandId },
+    ]);
+
+    gizmos.dispose();
+    compiled.dispose();
+
+    // 2. Converting a colored solid to a shape preserves its custom color and renders Inspector color picker
+    engine.setSelection({ kind: 'solid', id: lowerSolidId });
+    expect(engine.convertSelectedToShape()).toBe(true);
+    const convertedId = engine.getSnapshot().selection!.id;
+    const convertedPoly = engine.getActiveHole().polygons.find((p) => p.id === convertedId)!;
+    expect(convertedPoly.color).toBe('#e11d48');
+
+    const store = new AppStore({ platform: 'desktop', mode: 'designer' }, createMemoryStorage());
+    store.updateDesigner({ snapshot: engine.getSnapshot() });
+    const htmlConverted = renderDesignerStudioHtml(store.getState(), '', '');
+    expect(htmlConverted).toContain('data-sel-str="color"');
+    expect(htmlConverted).toContain('#e11d48');
+    expect(htmlConverted).toContain('data-sel-quick-str="color:"');
+
+    // 3. Custom-colored fairway keeps the checkerboard fairway mesh & vertex colors in the custom hue!
+    engine.setSelection({ kind: 'polygon', id: upperGreenId });
+    expect(engine.updateSelected({ color: '#2563eb' })).toBe(true);
+    expect(engine.getActiveHole().polygons.find((p) => p.id === upperGreenId)?.color).toBe(
+      '#2563eb'
+    );
+
+    const coloredCompiled = compileHole(engine.getActiveHole());
+    const fairwayMesh = coloredCompiled.renderGroup.children.find(
+      (c) => c.name === 'surface:fairway'
+    ) as THREE.Mesh | undefined;
+    expect(fairwayMesh).toBeDefined();
+    const mat = fairwayMesh!.material as THREE.MeshLambertMaterial;
+    expect(mat.map).toBeTruthy(); // mowed checkerboard DataTexture still attached!
+    expect(mat.vertexColors).toBe(true);
+
+    const owners = fairwayMesh!.geometry.userData.faceOwners as Array<{ kind: string; id: string } | null>;
+    const colorAttr = fairwayMesh!.geometry.attributes.color as THREE.BufferAttribute;
+    const blueFaceIdx = owners.findIndex((o) => o?.id === upperGreenId);
+    expect(blueFaceIdx).toBeGreaterThanOrEqual(0);
+    const vIdx = blueFaceIdx * 3;
+    // Blue channel strictly dominates red & green on the custom-colored blue fairway
+    expect(colorAttr.getZ(vIdx)).toBeGreaterThan(colorAttr.getX(vIdx) * 2);
+    expect(colorAttr.getZ(vIdx)).toBeGreaterThan(colorAttr.getY(vIdx) * 1.5);
+
+    // Custom-colored converted stone shape tints both top & vertical skirt on surface:solids
+    const solidsMesh = coloredCompiled.renderGroup.children.find(
+      (c) => c.name === 'surface:solids'
+    ) as THREE.Mesh | undefined;
+    expect(solidsMesh).toBeDefined();
+    const solidOwners = solidsMesh!.geometry.userData.faceOwners as Array<{ kind: string; id: string } | null>;
+    expect(solidOwners.some((o) => o?.id === convertedId)).toBe(true);
+
+    // Resetting color back to default removes `color` cleanly
+    expect(engine.updateSelected({ color: '' })).toBe(true);
+    expect(engine.getActiveHole().polygons.find((p) => p.id === upperGreenId)?.color).toBeUndefined();
+
+    coloredCompiled.dispose();
+  });
 });

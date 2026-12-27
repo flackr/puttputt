@@ -1457,4 +1457,89 @@ describe('Course geometry polish: sloped spline side-joins & regular sculpted me
     expect(actualAngleDeg).toBeCloseTo(65, 1);
     expect(actualWidth).toBeCloseTo(1.2, 3);
   });
+
+  it('opens parent polygon walls cleanly to the exact curved side-rail crossing of an oblique widening spline (zero wall stub)', () => {
+    // Regression for Pirate Cove Hole 6: curved & widening spline `sp-8nw5` meets
+    // polygon `pc-h6-west`'s east edge at an oblique angle where the actual curved
+    // right curb crosses ~22 cm south of the initial straight tangent ray (right at corner v1).
+    const hole: HoleDefinition = {
+      id: 'pc-h6-join-regression',
+      name: 'Curved Oblique Spline Polygon Join',
+      par: 4,
+      oobMinY: -3.6,
+      tee: { position: [-4, 0, 0.75], yawDeg: -90 },
+      cups: [{ id: 'cup', position: [4.2, 0, -1.8] }],
+      pieces: [],
+      splines: [
+        {
+          id: 'sp-8nw5',
+          profile: 'flat',
+          surface: 'fairway',
+          bumperMaterial: 'stone',
+          samplesPerSegment: 14,
+          thickness: 0.35,
+          startCapBumper: false,
+          endCapBumper: false,
+          startMouth: 'shaped',
+          endMouth: 'shaped',
+          points: [
+            { position: [-2.383, 0, 1.974], width: 1.65, bankDeg: 0, leftBumper: true, rightBumper: true },
+            { position: [-0.233, 0.3, 3.452], width: 1.85, bankDeg: 0, leftBumper: true, rightBumper: true },
+            { position: [2.617, 0, 2.073], width: 1.7, bankDeg: 0, leftBumper: true, rightBumper: true },
+          ],
+        },
+      ],
+      polygons: [
+        {
+          id: 'pc-h6-west',
+          position: [0, 0, 0],
+          surface: 'fairway',
+          thickness: 0.65,
+          bumperHeight: 0.12,
+          bumperMaterial: 'stone',
+          vertices: [
+            { x: -5.2, z: 3, wallHeightToNext: 0.12, skirtHeightToNext: 0.65 },
+            { x: -2.278, z: 3.251, wallHeightToNext: 0.12, skirtHeightToNext: 0.65, y: 0.131 },
+            { x: -2.769, z: -1.251, wallHeightToNext: 0.12, skirtHeightToNext: 0.65 },
+            { x: -5.2, z: -1.6, wallHeightToNext: 0.12, skirtHeightToNext: 0.65 },
+          ],
+        },
+        {
+          id: 'pc-h6-east',
+          position: [0, 0, 0],
+          surface: 'fairway',
+          thickness: 0.65,
+          bumperHeight: 0.12,
+          bumperMaterial: 'stone',
+          vertices: [
+            { x: 2.987, z: 2.838, wallHeightToNext: 0.12, skirtHeightToNext: 0.65 },
+            { x: 5.2, z: 3, wallHeightToNext: 0.12, skirtHeightToNext: 0.65 },
+            { x: 5.2, z: -3, wallHeightToNext: 0.12, skirtHeightToNext: 0.65 },
+            { x: 2.6, z: -3, wallHeightToNext: 0.12, skirtHeightToNext: 0.65 },
+          ],
+        },
+      ],
+      obstacles: [],
+      props: [],
+    };
+
+    const compiled = compileHole(hole);
+    // Assert NO stone bumper wall triangle protrudes along the east edge doorway
+    // between z = 1.0 and z = 3.20 (previously a 22 cm stub sat from z = 3.03 to 3.25!)
+    const stubTris = compiled.staticTriangles.filter((t) => {
+      if (t.material !== 'stone') return false;
+      const mx = (t.a[0] + t.b[0] + t.c[0]) / 3;
+      const my = (t.a[1] + t.b[1] + t.c[1]) / 3;
+      const mz = (t.a[2] + t.b[2] + t.c[2]) / 3;
+      return (
+        mx >= -2.55 &&
+        mx <= -2.15 &&
+        mz >= 1.1 &&
+        mz <= 3.18 &&
+        my > 0.02
+      );
+    });
+    expect(stubTris).toHaveLength(0);
+    compiled.dispose();
+  });
 });

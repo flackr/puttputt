@@ -447,6 +447,198 @@ function intersectRayWithWallChain(
   };
 }
 
+/**
+ * Traces the actual contiguous side-rail polyline of `ownerId` starting at `cornerPt`
+ * (aligned with outward normal `sideOut`) up to `maxLen`, and intersects each curved/tapered
+ * rail segment against `wallChain`.
+ *
+ * When a curved or widening spline enters a parent polygon/track at an oblique angle,
+ * its acute side rail bows away from the initial straight tangent ray; intersecting the
+ * actual side-rail polyline ensures the parent doorway cutout opens all the way to the
+ * exact rail exit point with zero protruding wall stub!
+ */
+function intersectBranchSideWithWallChain(
+  cornerPt: Vec3Tuple,
+  vB: [number, number],
+  sideOut: [number, number],
+  ownerId: string,
+  curbs: readonly CurbSegment[],
+  wallChain: readonly CurbSegment[],
+  fallbackSeg: CurbSegment,
+  chainEval: {
+    sampleY: (x: number, z: number) => number;
+    signedDist: (x: number, z: number) => number;
+  },
+  maxExtend: number
+): {
+  point: Vec3Tuple;
+  tA: number;
+  chainPos: number;
+  railTrimSegments?: Array<{ a: Vec3Tuple; b: Vec3Tuple }>;
+} | null {
+  const dCorner = chainEval.signedDist(cornerPt[0], cornerPt[2]);
+  if (dCorner < -0.005) {
+    // Trace the branch's actual side-rail polyline forward from `cornerPt`
+    const ownerCurbs: CurbSegment[] = [];
+    for (const seg of curbs) {
+      if (seg.ownerId !== ownerId || seg.virtualOpen) continue;
+      ownerCurbs.push(seg);
+    }
+
+    const ptNear = (a: Vec3Tuple, b: Vec3Tuple, tol = 0.06): boolean => {
+      const dx = a[0] - b[0];
+      const dz = a[2] - b[2];
+      return dx * dx + dz * dz <= tol * tol && Math.abs(a[1] - b[1]) <= 0.35;
+    };
+
+    const traced: Array<{ a: Vec3Tuple; b: Vec3Tuple; out: [number, number] }> = [];
+    const used = new Set<CurbSegment>();
+    let curPt: Vec3Tuple = [...cornerPt];
+    let curOut: [number, number] = sideOut;
+    let totalLen = 0;
+
+    while (traced.length < 24 && totalLen < maxExtend) {
+      let bestSeg: CurbSegment | null = null;
+      let bestFlip = false;
+      let bestScore = Infinity;
+
+      for (const seg of ownerCurbs) {
+        if (used.has(seg)) continue;
+        const outDot = seg.out[0] * curOut[0] + seg.out[1] * curOut[1];
+        if (outDot < 0.25) continue;
+
+        let flip = false;
+        let dSq = Infinity;
+        if (ptNear(curPt, seg.p0)) {
+          const dx = seg.p0[0] - curPt[0];
+          const dz = seg.p0[2] - curPt[2];
+          dSq = dx * dx + dz * dz;
+          flip = false;
+        } else if (ptNear(curPt, seg.p1)) {
+          const dx = seg.p1[0] - curPt[0];
+          const dz = seg.p1[2] - curPt[2];
+          dSq = dx * dx + dz * dz;
+          flip = true;
+        } else {
+          continue;
+        }
+
+        const nextP = flip ? seg.p0 : seg.p1;
+        const sdx = nextP[0] - curPt[0];
+        const sdz = nextP[2] - curPt[2];
+        const sLen = detHypot(sdx, sdz);
+        if (sLen < 1e-4) continue;
+        // First segment must advance forward along `vB` (away from the open start face)
+        if (traced.length === 0 && (sdx * vB[0] + sdz * vB[1]) / sLen < 0.15) {
+          continue;
+        }
+        if (dSq < bestScore) {
+          bestScore = dSq;
+          bestSeg = seg;
+          bestFlip = flip;
+        }
+      }
+
+      if (!bestSeg) break;
+      used.add(bestSeg);
+      const a: Vec3Tuple = bestFlip ? [...bestSeg.p1] : [...bestSeg.p0];
+      const b: Vec3Tuple = bestFlip ? [...bestSeg.p0] : [...bestSeg.p1];
+      traced.push({ a, b, out: bestSeg.out });
+      totalLen += detHypot(b[0] - a[0], b[2] - a[2]);
+      curPt = b;
+      curOut = bestSeg.out;
+    }
+
+    if (traced.length > 0) {
+      let cumDist = 0;
+      const trimSegs: Array<{ a: Vec3Tuple; b: Vec3Tuple }> = [];
+      let bestCross: {
+        point: Vec3Tuple;
+        tA: number;
+        chainPos: number;
+        railTrimSegments: Array<{ a: Vec3Tuple; b: Vec3Tuple }>;
+      } | null = null;
+
+      for (const rSeg of traced) {
+        const rdx = rSeg.b[0] - rSeg.a[0];
+        const rdz = rSeg.b[2] - rSeg.a[2];
+        const rLen = detHypot(rdx, rdz);
+        if (rLen < 1e-5) continue;
+        const rDir: [number, number] = [rdx / rLen, rdz / rLen];
+
+        let segHit: {
+          point: Vec3Tuple;
+          tLocal: number;
+          chainPos: number;
+        } | null = null;
+
+        for (let i = 0; i < wallChain.length; i++) {
+          const wSeg = wallChain[i];
+          const wdx = wSeg.p1[0] - wSeg.p0[0];
+          const wdz = wSeg.p1[2] - wSeg.p0[2];
+          const wLen = detHypot(wdx, wdz);
+          if (wLen < 1e-5) continue;
+          const hit = intersectLinesXZ(rSeg.a, rDir, wSeg.p0, [
+            wdx / wLen,
+            wdz / wLen,
+          ]);
+          if (!hit) continue;
+          const tRail = hit.tA / rLen;
+          if (tRail < -0.02 || tRail > 1.02) continue;
+          const endTol = Math.min(0.12, wLen * 0.05) / wLen;
+          const tWall = hit.tB / wLen;
+          if (tWall < -endTol || tWall > 1 + endTol) continue;
+          const tWallClamped = Math.max(0, Math.min(1, tWall));
+          const y = wSeg.p0[1] + tWallClamped * (wSeg.p1[1] - wSeg.p0[1]);
+          const pt: Vec3Tuple = [
+            wSeg.p0[0] + tWallClamped * wdx,
+            y,
+            wSeg.p0[2] + tWallClamped * wdz,
+          ];
+          const tLocal = Math.max(0, Math.min(rLen, hit.tA));
+          if (!segHit || tLocal < segHit.tLocal) {
+            segHit = {
+              point: pt,
+              tLocal,
+              chainPos: i + tWallClamped,
+            };
+          }
+        }
+
+        if (segHit) {
+          const hitTrim = [
+            ...trimSegs,
+            { a: rSeg.a, b: segHit.point },
+          ];
+          bestCross = {
+            point: segHit.point,
+            tA: cumDist + segHit.tLocal,
+            chainPos: segHit.chainPos,
+            railTrimSegments: hitTrim,
+          };
+          break;
+        }
+
+        trimSegs.push({ a: rSeg.a, b: rSeg.b });
+        cumDist += rLen;
+      }
+
+      if (bestCross) {
+        return bestCross;
+      }
+    }
+  }
+
+  return intersectRayWithWallChain(
+    cornerPt,
+    vB,
+    wallChain,
+    fallbackSeg,
+    chainEval.sampleY,
+    maxExtend
+  );
+}
+
 function extractChainPolylineBetween(
   chain: readonly CurbSegment[],
   hitA: { point: Vec3Tuple; chainPos: number },
@@ -1073,20 +1265,26 @@ export function resolveHoleJunctions(
     const rightOutB: [number, number] = [-endB.outDir[1], endB.outDir[0]];
     const maxExtend = endB.width * 1.95;
 
-    const hitLeft = intersectRayWithWallChain(
+    const hitLeft = intersectBranchSideWithWallChain(
       endB.leftPt,
       vB,
+      leftOutB,
+      endB.ownerId,
+      curbs,
       wallChain,
       bestWall,
-      chainEval.sampleY,
+      chainEval,
       maxExtend
     );
-    const hitRight = intersectRayWithWallChain(
+    const hitRight = intersectBranchSideWithWallChain(
       endB.rightPt,
       vB,
+      rightOutB,
+      endB.ownerId,
+      curbs,
       wallChain,
       bestWall,
-      chainEval.sampleY,
+      chainEval,
       maxExtend
     );
     if (!hitLeft || !hitRight) continue;
@@ -1417,7 +1615,11 @@ export function resolveHoleJunctions(
     }
 
     const handleBranchWall = (
-      hit: { point: Vec3Tuple; tA: number },
+      hit: {
+        point: Vec3Tuple;
+        tA: number;
+        railTrimSegments?: Array<{ a: Vec3Tuple; b: Vec3Tuple }>;
+      },
       cornerPt: Vec3Tuple,
       sideOut: [number, number],
       hasWall: boolean
@@ -1450,12 +1652,23 @@ export function resolveHoleJunctions(
         }
       } else if (hit.tA > 0.008 && !(isLedgeMode && endB.isPipe)) {
         // Trim protruding wall & stone skirt back cleanly to `hit.point` on the wall line!
-        cutouts.push({
-          ownerId: endB.ownerId,
-          a: cornerPt,
-          b: hit.point,
-          y: (cornerPt[1] + hit.point[1]) * 0.5,
-        });
+        if (hit.railTrimSegments && hit.railTrimSegments.length > 0) {
+          for (const seg of hit.railTrimSegments) {
+            cutouts.push({
+              ownerId: endB.ownerId,
+              a: seg.a,
+              b: seg.b,
+              y: (seg.a[1] + seg.b[1]) * 0.5,
+            });
+          }
+        } else {
+          cutouts.push({
+            ownerId: endB.ownerId,
+            a: cornerPt,
+            b: hit.point,
+            y: (cornerPt[1] + hit.point[1]) * 0.5,
+          });
+        }
       }
     };
 
@@ -1487,9 +1700,20 @@ export function resolveHoleJunctions(
       const maxProtrude = Math.max(maxProtrudeBehind, maxBulgeOut);
       const halfSpanAlong = 0.5 * Math.abs(hitRight.tA - hitLeft.tA);
       const alongReach = Math.max(maxProtrude, halfSpanAlong);
+      const latOf = (pt: Vec3Tuple): number =>
+        Math.abs(
+          -(pt[0] - wallCenter[0]) * vB[1] + (pt[2] - wallCenter[2]) * vB[0]
+        );
+      const maxCornerLat = Math.max(
+        latOf(endB.leftPt),
+        latOf(endB.rightPt),
+        latOf(hitLeft.point),
+        latOf(hitRight.point)
+      );
+      const clipHalfW = Math.max(endB.width * 0.5 + 0.18, maxCornerLat + 0.18);
       const clipRadius = Math.max(
         1.0,
-        endB.width * 0.75 + alongReach + 0.45
+        clipHalfW + alongReach + 0.45
       );
       // If parent wall bows convexly outward toward endB, subtract the exact convex
       // parent region (UNION of outward half-planes) so branch floor, curbs, and skirts
@@ -1534,7 +1758,7 @@ export function resolveHoleJunctions(
         radius: clipRadius,
         maxDeltaY: clipMaxDeltaY,
         inwardDir: vB,
-        halfWidth: endB.width * 0.5 + 0.18,
+        halfWidth: clipHalfW,
         maxBehind: alongReach + 0.3,
         maxAhead: alongReach + 0.6,
         ...(isConvexCurve && convexPlanes.length >= 2 ? { convexPlanes } : {}),

@@ -1839,6 +1839,14 @@ select optgroup {
   font-size: 12px;
 }
 
+.des-textarea {
+  width: 100%;
+  min-height: 54px;
+  resize: vertical;
+  line-height: 1.35;
+  font-family: inherit;
+}
+
 .des-load-select {
   max-width: 124px;
   background: rgba(15, 23, 42, 0.72);

@@ -2371,6 +2371,16 @@ export function renderDesignerStudioHtml(
           <button class="chip-btn" data-action="des-move-right" ${snap.activeHoleIndex >= course.holes.length - 1 ? 'disabled' : ''}>▶</button>
           <button class="chip-btn" data-action="des-del-hole" ${course.holes.length <= 1 ? 'disabled' : ''}>✕ Hole</button>
         </div>
+        <div class="divider"></div>
+        <div class="des-sub-title">Course Details</div>
+        <label class="des-inline-field">
+          <span>Author</span>
+          <input id="des-course-author" class="text-input compact" value="${esc(course.author ?? '')}" maxlength="40" placeholder="Author name" />
+        </label>
+        <label class="stack-xs" style="gap:3px;">
+          <span class="muted small">Description</span>
+          <textarea id="des-course-description" class="text-input compact des-textarea" rows="3" maxlength="280" placeholder="Short description of this course...">${esc(course.description ?? '')}</textarea>
+        </label>
       </div>
           `
           : `
@@ -2810,6 +2820,18 @@ export function attachDesignerEvents(
       if (input.value.trim()) {
         handlers.designerUpdateCourseMeta?.({ name: input.value.trim() });
       }
+      return;
+    }
+
+    if (el.id === 'des-course-author') {
+      const input = el as HTMLInputElement;
+      handlers.designerUpdateCourseMeta?.({ author: input.value });
+      return;
+    }
+
+    if (el.id === 'des-course-description') {
+      const area = el as HTMLTextAreaElement;
+      handlers.designerUpdateCourseMeta?.({ description: area.value });
       return;
     }
 

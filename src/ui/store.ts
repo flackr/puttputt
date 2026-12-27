@@ -339,6 +339,7 @@ export interface UiActionHandlers {
   designerMoveHole(delta: -1 | 1): void;
   designerUpdateCourseMeta(partial: {
     name?: string;
+    author?: string;
     description?: string;
     theme?: CourseThemeId;
     waterLevel?: number;

@@ -477,6 +477,7 @@ export function applyScopedCoursePatch(
   // 1. Course-level metadata
   const courseMetaKeys = [
     'name',
+    'author',
     'description',
     'theme',
     'featuredHoleIndex',
@@ -2773,6 +2774,7 @@ export class CourseDesignerEngine {
 
   setCourseMeta(partial: {
     name?: string;
+    author?: string;
     description?: string;
     theme?: CourseThemeId;
     waterLevel?: number;
@@ -2782,8 +2784,16 @@ export class CourseDesignerEngine {
       if (typeof partial.name === 'string' && partial.name.trim()) {
         course.name = partial.name.trim();
       }
+      if (typeof partial.author === 'string') {
+        course.author = partial.author.trim();
+      }
       if (typeof partial.description === 'string') {
-        course.description = partial.description;
+        const trimmed = partial.description.trim();
+        if (trimmed) {
+          course.description = trimmed;
+        } else {
+          delete course.description;
+        }
       }
       if (partial.theme && COURSE_THEMES[partial.theme]) {
         course.theme = partial.theme;

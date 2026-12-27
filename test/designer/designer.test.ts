@@ -3425,11 +3425,24 @@ describe('Hybrid 3D Course Designer engine, snapping, craft checks & storage', (
     expect(htmlIdle).not.toContain('id="des-hole-par"');
     expect(htmlIdle).toContain('des-objects-list');
 
-    // Selecting the hole shows Hole Settings
-    store.updateDesigner({ holeSelected: true });
+    // Selecting the hole shows Hole Settings & Course Details (author + description)
+    engine.setCourseMeta({
+      author: 'Captain Hook',
+      description: 'Swashbuckling island links.',
+    });
+    store.updateDesigner({
+      snapshot: engine.getSnapshot(),
+      holeSelected: true,
+    });
     const htmlHole = renderDesignerStudioHtml(store.getState(), '', '');
     expect(htmlHole).toContain('id="des-hole-par"');
     expect(htmlHole).toContain('Hole 1 Settings');
+    expect(htmlHole).toContain('id="des-course-author"');
+    expect(htmlHole).toContain('Captain Hook');
+    expect(htmlHole).toContain('id="des-course-description"');
+    expect(htmlHole).toContain('Swashbuckling island links.');
+    expect(engine.undo()).toBe(true);
+    expect(engine.getSnapshot().course.author).not.toBe('Captain Hook');
 
     // Selecting a track piece hides Hole Settings and uses full "Length" & "Width" labels (not "Len"/"Wid")
     engine.setSelection({ kind: 'piece', id: pieceId });

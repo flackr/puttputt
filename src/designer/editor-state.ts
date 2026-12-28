@@ -3713,6 +3713,33 @@ export class CourseDesignerEngine {
     return sculpted;
   }
 
+  /**
+   * Snaps X/Z to the placement grid and projects Y back onto the clicked
+   * surface's tangent plane so objects placed on sloped fairways sit flush
+   * instead of floating above or sinking below the slope.
+   */
+  private snapXZOnSurface(
+    worldPos: Vec3Tuple,
+    suppressSnap: boolean,
+    surfaceNormal?: Vec3Tuple
+  ): Vec3Tuple {
+    const px = suppressSnap
+      ? Number(worldPos[0].toFixed(3))
+      : this.snapScalar(worldPos[0]);
+    const pz = suppressSnap
+      ? Number(worldPos[2].toFixed(3))
+      : this.snapScalar(worldPos[2]);
+    let py = worldPos[1];
+    if (!suppressSnap && surfaceNormal && surfaceNormal[1] > 0.35) {
+      const dx = px - worldPos[0];
+      const dz = pz - worldPos[2];
+      py =
+        worldPos[1] -
+        (dx * surfaceNormal[0] + dz * surfaceNormal[2]) / surfaceNormal[1];
+    }
+    return [px, Number(py.toFixed(3)), pz];
+  }
+
   placeObstacleAt(
     worldPos: Vec3Tuple,
     yawDeg = 0,
@@ -3723,15 +3750,7 @@ export class CourseDesignerEngine {
     this.mutateCourse((_, hole) => {
       const obs = createObstacleAt(
         this.obstacleKind,
-        [
-          suppressSnap
-            ? Number(worldPos[0].toFixed(3))
-            : this.snapScalar(worldPos[0]),
-          Number(worldPos[1].toFixed(3)),
-          suppressSnap
-            ? Number(worldPos[2].toFixed(3))
-            : this.snapScalar(worldPos[2]),
-        ],
+        this.snapXZOnSurface(worldPos, suppressSnap, surfaceNormal),
         yawDeg
       );
       if (surfaceNormal && !suppressSnap) {
@@ -3760,23 +3779,14 @@ export class CourseDesignerEngine {
   ): string {
     let propId = '';
     this.mutateCourse((_, hole) => {
-      const propY =
-        worldPos[1] > -0.03
-          ? Number(worldPos[1].toFixed(3))
-          : Number(Math.min(worldPos[1], -0.06).toFixed(3));
-      const prop = createPropAt(
-        this.propKind,
-        [
-          suppressSnap
-            ? Number(worldPos[0].toFixed(3))
-            : this.snapScalar(worldPos[0]),
-          propY,
-          suppressSnap
-            ? Number(worldPos[2].toFixed(3))
-            : this.snapScalar(worldPos[2]),
-        ],
-        yawDeg
+      const [px, snappedY, pz] = this.snapXZOnSurface(
+        worldPos,
+        suppressSnap,
+        surfaceNormal
       );
+      const propY =
+        snappedY > -0.03 ? snappedY : Number(Math.min(snappedY, -0.06).toFixed(3));
+      const prop = createPropAt(this.propKind, [px, propY, pz], yawDeg);
       const conformPropToGround =
         this.propKind === 'boulder' ||
         this.propKind === 'wooden_fence' ||
@@ -3818,12 +3828,7 @@ export class CourseDesignerEngine {
         const presetSpec =
           SOLID_MATERIAL_PRESETS[this.solidPreset] ??
           SOLID_MATERIAL_PRESETS.wood_bumper;
-        const px = suppressSnap
-          ? Number(worldPos[0].toFixed(3))
-          : this.snapScalar(worldPos[0]);
-        const pz = suppressSnap
-          ? Number(worldPos[2].toFixed(3))
-          : this.snapScalar(worldPos[2]);
+        const pos = this.snapXZOnSurface(worldPos, suppressSnap, surfaceNormal);
         const tilt =
           surfaceNormal && !suppressSnap
             ? surfaceNormalToPitchRollDeg(surfaceNormal, yawDeg)
@@ -3831,7 +3836,7 @@ export class CourseDesignerEngine {
         const solid: SolidPrimitive = {
           id: this.makeUniqueDesignerId(`sol-${this.solidShape}`),
           shape: this.solidShape,
-          position: [px, Number(worldPos[1].toFixed(3)), pz],
+          position: pos,
           yawDeg: Number(yawDeg.toFixed(1)),
           pitchDeg: tilt.pitchDeg,
           rollDeg: tilt.rollDeg,

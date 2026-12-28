@@ -4219,4 +4219,115 @@ describe('Hybrid 3D Course Designer engine, snapping, craft checks & storage', (
     expect(tree.pitchDeg).toBe(15);
     expect(tree.rollDeg).toBe(-10);
   });
+
+  it('keeps speed mounds (dome_bump) and ramps grounded on sloped/curved surfaces and projects grid-snapped Y onto slope planes', () => {
+    // 1. Grid-snapped placement on a sloped surface adjusts Y onto the tangent plane
+    const engine = new CourseDesignerEngine(
+      createNewCustomCourse('Sloped Dome Grounding'),
+      createMemoryStorage()
+    );
+    const slopeRad = (22 * Math.PI) / 180;
+    // Slope descending toward -Z: y(z) = 2.0 + (z - (-1.0)) * tan(22°)
+    // Surface normal points upward and toward -Z: [0, cos(22°), -sin(22°)]
+    const slopeNormal: [number, number, number] = [
+      0,
+      Math.cos(slopeRad),
+      -Math.sin(slopeRad),
+    ];
+    // Click at z = -1.09 -> grid-snaps to z = -1.0 (dz = +0.09 uphill -> y should rise by 0.09 * tan(22°))
+    const clickZ = -1.09;
+    const clickY = 2.0 + (clickZ + 1.0) * Math.tan(slopeRad);
+    engine.setObstacleKind('dome_bump');
+    const domeId = engine.placeObstacleAt(
+      [0.04, clickY, clickZ],
+      0,
+      false,
+      slopeNormal
+    );
+    const placedDome = engine
+      .getActiveHole()
+      .obstacles.find((o) => o.id === domeId)!;
+    expect(placedDome.position[0]).toBe(0);
+    expect(placedDome.position[2]).toBe(-1);
+    expect(placedDome.position[1]).toBeCloseTo(2.0, 2);
+
+    // Same tangent-plane Y projection for solids and props
+    const solidId = engine.placeSolidAt(
+      [0.04, clickY, clickZ],
+      0,
+      false,
+      slopeNormal
+    );
+    const placedSolid = engine.getActiveHole().solids!.find((s) => s.id === solidId)!;
+    expect(placedSolid.position[2]).toBe(-1);
+    expect(placedSolid.position[1]).toBeCloseTo(2.0, 2);
+
+    engine.setPropKind('boulder');
+    const propId = engine.placePropAt(
+      [0.04, clickY, clickZ],
+      0,
+      false,
+      slopeNormal
+    );
+    const placedProp = engine.getActiveHole().props.find((p) => p.id === propId)!;
+    expect(placedProp.position[2]).toBe(-1);
+    expect(placedProp.position[1]).toBeCloseTo(2.0, 2);
+
+    // 2. Even if an existing saved dome_bump or wedge_ramp sits ~5 cm above a
+    // convexly curving/angled spline, its flared grounded skirt ensures a rolling
+    // ball rides up and over it instead of slipping underneath into the hollow interior.
+    const hole = engine.getActiveHole();
+    hole.obstacles = [
+      {
+        id: 'obs-floating-dome',
+        kind: 'dome_bump',
+        position: [0, 0.045, -1.5], // 4.5 cm above flat fairway (simulating convex crest / offset rim)
+        yawDeg: 0,
+        size: [0.85, 0.14, 0.85],
+        material: 'fairway',
+      },
+      {
+        id: 'obs-floating-ramp',
+        kind: 'wedge_ramp',
+        position: [0, 0.045, 0.8],
+        yawDeg: 0,
+        size: [0.85, 0.22, 0.95],
+        material: 'fairway',
+      },
+    ];
+    const compiled = compileHole(
+      hole,
+      engine.getCourse().environment.terrainColor
+    );
+    const physics = new PhysicsWorld({
+      triangles: compiled.staticTriangles,
+      cups: [],
+      oobMinY: -4,
+      waterLevel: -2.2,
+    });
+
+    // Ball approaching the elevated dome_bump climbs over the dome (y > 0.14)
+    const domeBall = physics.spawnBall('b-dome', [0, 0.02135, -0.5]);
+    physics.applyBallImpulse('b-dome', [0, 0, -2.5]);
+    let domeMaxY = 0;
+    for (let i = 0; i < 120; i++) {
+      physics.step(1 / 120);
+      const b = physics.getBall('b-dome')!;
+      if (b.position[1] > domeMaxY) domeMaxY = b.position[1];
+    }
+    expect(domeMaxY).toBeGreaterThan(0.14);
+    expect(domeBall.id).toBe('b-dome');
+
+    // Ball approaching the elevated wedge_ramp climbs up the ramp instead of rolling underneath
+    physics.spawnBall('b-ramp', [0, 0.02135, 1.9]);
+    physics.applyBallImpulse('b-ramp', [0, 0, -2.8]);
+    let rampMaxY = 0;
+    for (let i = 0; i < 120; i++) {
+      physics.step(1 / 120);
+      const b = physics.getBall('b-ramp')!;
+      if (b.position[1] > rampMaxY) rampMaxY = b.position[1];
+    }
+    expect(rampMaxY).toBeGreaterThan(0.18);
+    compiled.dispose();
+  });
 });

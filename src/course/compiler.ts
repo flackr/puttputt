@@ -1266,13 +1266,20 @@ function appendObstacleTriangles(
     const [sx, sy, sz] = obs.size ?? [0.85, 0.22, 0.95];
     const hx = sx * 0.5;
     const hz = sz * 0.5;
-    const fl = W(-hx, 0, hz);
-    const fr = W(hx, 0, hz);
+    // Extend the ramp plane smoothly below local y = 0 (coplanar, zero seam)
+    // so ramps placed on sloped or convexly curved splines stay grounded instead
+    // of leaving an open toe gap that balls can slip underneath.
+    const maxSkirtDepth = 0.08;
+    const rampSlope = sy / Math.max(0.05, sz);
+    const toeExtend = Math.min(sz * 0.45, maxSkirtDepth / Math.max(0.05, rampSlope));
+    const skirtDepth = toeExtend * rampSlope;
+    const fl = W(-hx, -skirtDepth, hz + toeExtend);
+    const fr = W(hx, -skirtDepth, hz + toeExtend);
     const bl = W(-hx, sy, -hz);
     const br = W(hx, sy, -hz);
-    const bbl = W(-hx, 0, -hz);
-    const bbr = W(hx, 0, -hz);
-    // Sloped ramp deck (+Y/+Z), vertical back (-Z), and triangular cheeks (+X/-X)
+    const bbl = W(-hx, -skirtDepth, -hz);
+    const bbr = W(hx, -skirtDepth, -hz);
+    // Coplanar sloped ramp deck (+Y/+Z), vertical back (-Z), and triangular cheeks (+X/-X)
     pushQuad(triangles, fl, fr, br, bl, rampMat, true);
     pushQuad(triangles, bbr, bbl, bl, br, sideMat, false);
     pushTri(triangles, fr, bbr, br, sideMat, false);
@@ -1283,12 +1290,16 @@ function appendObstacleTriangles(
     const [sx, sy, sz] = obs.size ?? [1.0, 0.22, 0.38];
     const hx = sx * 0.5;
     const hz = sz * 0.5;
+    // Extend front toe coplanarly below local y = 0 so banked ramps stay grounded on slopes
+    const lowerSlope = (sy * 0.36) / Math.max(0.05, hz * 0.85);
+    const toeExtend = Math.min(hz * 0.8, 0.08 / Math.max(0.05, lowerSlope));
+    const skirtDepth = toeExtend * lowerSlope;
     const prof: Array<[number, number]> = [
-      [hz, 0], // front toe
+      [hz + toeExtend, -skirtDepth], // coplanar grounded front toe
       [hz * 0.15, sy * 0.36], // lower ramp knee
       [-hz * 0.55, sy], // upper bank crest
       [-hz, sy], // back top
-      [-hz, 0], // back bottom
+      [-hz, -skirtDepth], // back bottom
     ];
     for (let i = 0; i < prof.length - 1; i++) {
       const [z0, y0] = prof[i];
@@ -1327,6 +1338,8 @@ function appendObstacleTriangles(
     const rx = sx * 0.5;
     const rz = sz * 0.5;
     const sides = 7;
+    const skirtDepth = 0.08;
+    const skirtRing: Vec3Tuple[] = [];
     const baseRing: Vec3Tuple[] = [];
     const midRing: Vec3Tuple[] = [];
     for (let i = 0; i < sides; i++) {
@@ -1334,6 +1347,13 @@ function appendObstacleTriangles(
       const jitter = 0.86 + ((i * 37) % 10) * 0.028;
       const midJitter = 0.64 + ((i * 53) % 10) * 0.024;
       const midY = sy * (0.56 + ((i * 19) % 5) * 0.04);
+      skirtRing.push(
+        W(
+          detCos(ang) * rx * jitter * 1.06,
+          -skirtDepth,
+          detSin(ang) * rz * jitter * 1.06
+        )
+      );
       baseRing.push(W(detCos(ang) * rx * jitter, 0, detSin(ang) * rz * jitter));
       midRing.push(
         W(
@@ -1348,6 +1368,15 @@ function appendObstacleTriangles(
       const j = (i + 1) % sides;
       pushQuad(
         triangles,
+        skirtRing[j],
+        skirtRing[i],
+        baseRing[i],
+        baseRing[j],
+        rockMat,
+        false
+      );
+      pushQuad(
+        triangles,
         baseRing[j],
         baseRing[i],
         midRing[i],
@@ -1358,20 +1387,27 @@ function appendObstacleTriangles(
       pushTri(triangles, midRing[j], midRing[i], crown, rockMat, false);
     }
   } else if (obs.kind === 'dome_bump') {
-    // Compact smooth low-poly speed mound / turtle-back bump
+    // Compact smooth low-poly speed mound / turtle-back bump.
+    // Extend the outer frustum coplanarly below local y = 0 so mounds placed
+    // on sloped or convexly curved fairways embed cleanly with zero extra
+    // triangles, zero seam at y = 0, and no open rim gap for balls to slip under.
     const domeMat: SurfaceMaterialId = obs.material ?? 'fairway';
     const [sx, sy, sz] = obs.size ?? [0.85, 0.14, 0.85];
     const rx = sx * 0.5;
     const rz = sz * 0.5;
     const sides = 12;
+    const bandRise = Math.max(0.04, sy * 0.72);
+    const flareFrac = Math.min(0.38, (0.08 / bandRise) * 0.48);
+    const skirtDepth = (flareFrac / 0.48) * bandRise;
+    const skirtScale = 1 + flareFrac;
     const outerRing: Vec3Tuple[] = [];
     const innerRing: Vec3Tuple[] = [];
     for (let i = 0; i < sides; i++) {
       const ang = (i / sides) * Math.PI * 2;
-      outerRing.push(W(detCos(ang) * rx, 0, detSin(ang) * rz));
-      innerRing.push(
-        W(detCos(ang) * rx * 0.52, sy * 0.72, detSin(ang) * rz * 0.52)
-      );
+      const ca = detCos(ang);
+      const sa = detSin(ang);
+      outerRing.push(W(ca * rx * skirtScale, -skirtDepth, sa * rz * skirtScale));
+      innerRing.push(W(ca * rx * 0.52, sy * 0.72, sa * rz * 0.52));
     }
     const crown = W(0, sy, 0);
     for (let i = 0; i < sides; i++) {

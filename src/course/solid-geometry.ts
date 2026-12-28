@@ -1,4 +1,4 @@
-import { detCos, detHypot, detSin } from '../core/det-math.ts';
+import { detAsin, detAtan2, detCos, detHypot, detSin } from '../core/det-math.ts';
 import type {
   PhysicsTriangle,
   SurfaceMaterialId,
@@ -192,17 +192,29 @@ export function resolveSolidPhysics(solid: SolidPrimitive): {
   return { material, restitution, friction, playable, color };
 }
 
-function makeTransform(solid: SolidPrimitive): (local: Vec3Tuple) => Vec3Tuple {
-  const [px, py, pz] = solid.position;
-  const sx = Math.max(0.04, solid.scale[0]);
-  const sy = Math.max(0.04, solid.scale[1]);
-  const sz = Math.max(0.04, solid.scale[2]);
-  const yaw = ((solid.yawDeg ?? 0) * Math.PI) / 180;
-  const pitch = ((solid.pitchDeg ?? 0) * Math.PI) / 180;
-  const roll = ((solid.rollDeg ?? 0) * Math.PI) / 180;
+/**
+ * Computes the deterministic 3x3 rotation matrix rows for Euler YXZ
+ * (`Ry(yaw) * Rx(pitch) * Rz(roll)`), matching Three.js `'YXZ'` order.
+ */
+export function eulerYXZMatrix3(
+  yawDeg: number,
+  pitchDeg: number,
+  rollDeg: number
+): [
+  number,
+  number,
+  number,
+  number,
+  number,
+  number,
+  number,
+  number,
+  number,
+] {
+  const yaw = (yawDeg * Math.PI) / 180;
+  const pitch = (pitchDeg * Math.PI) / 180;
+  const roll = (rollDeg * Math.PI) / 180;
 
-  // Euler YXZ matching Three.js camera/object convention:
-  // v' = Ry(yaw) * Rx(pitch) * Rz(roll) * (v * scale) + pos
   const cy = detCos(yaw);
   const syr = detSin(yaw);
   const cx = detCos(pitch);
@@ -210,16 +222,65 @@ function makeTransform(solid: SolidPrimitive): (local: Vec3Tuple) => Vec3Tuple {
   const cz = detCos(roll);
   const szr = detSin(roll);
 
-  // Combined 3x3 rotation matrix rows
-  const m00 = cy * cz + syr * sxr * szr;
-  const m01 = -cy * szr + syr * sxr * cz;
-  const m02 = syr * cx;
-  const m10 = cx * szr;
-  const m11 = cx * cz;
-  const m12 = -sxr;
-  const m20 = -syr * cz + cy * sxr * szr;
-  const m21 = syr * szr + cy * sxr * cz;
-  const m22 = cy * cx;
+  return [
+    cy * cz + syr * sxr * szr,
+    -cy * szr + syr * sxr * cz,
+    syr * cx,
+    cx * szr,
+    cx * cz,
+    -sxr,
+    -syr * cz + cy * sxr * szr,
+    syr * szr + cy * sxr * cz,
+    cy * cx,
+  ];
+}
+
+/**
+ * Converts a world-space upward surface normal `normal` and desired `yawDeg`
+ * into exact Euler YXZ `{ pitchDeg, rollDeg }` so local `+Y` aligns with `normal`.
+ */
+export function surfaceNormalToPitchRollDeg(
+  normal: Vec3Tuple,
+  yawDeg = 0
+): { pitchDeg: number; rollDeg: number } {
+  const len = detHypot(normal[0], normal[1], normal[2]);
+  if (len < 1e-6) return { pitchDeg: 0, rollDeg: 0 };
+  const nx = normal[0] / len;
+  const ny = normal[1] / len;
+  const nz = normal[2] / len;
+  if (ny < 0.25) return { pitchDeg: 0, rollDeg: 0 };
+
+  const yaw = (yawDeg * Math.PI) / 180;
+  const cy = detCos(yaw);
+  const syr = detSin(yaw);
+  // Rotate normal into yaw-unrotated space: Ry(-yaw) * N
+  const lx = nx * cy - nz * syr;
+  const ly = ny;
+  const lz = nx * syr + nz * cy;
+
+  const rollRad = -detAsin(Math.max(-1, Math.min(1, lx)));
+  const pitchRad = detAtan2(lz, ly);
+  const pitchDeg = Number(((pitchRad * 180) / Math.PI).toFixed(1));
+  const rollDeg = Number(((rollRad * 180) / Math.PI).toFixed(1));
+  if (Math.abs(pitchDeg) < 0.2 && Math.abs(rollDeg) < 0.2) {
+    return { pitchDeg: 0, rollDeg: 0 };
+  }
+  return {
+    pitchDeg: Math.abs(pitchDeg) < 0.2 ? 0 : pitchDeg,
+    rollDeg: Math.abs(rollDeg) < 0.2 ? 0 : rollDeg,
+  };
+}
+
+function makeTransform(solid: SolidPrimitive): (local: Vec3Tuple) => Vec3Tuple {
+  const [px, py, pz] = solid.position;
+  const sx = Math.max(0.04, solid.scale[0]);
+  const sy = Math.max(0.04, solid.scale[1]);
+  const sz = Math.max(0.04, solid.scale[2]);
+  const [m00, m01, m02, m10, m11, m12, m20, m21, m22] = eulerYXZMatrix3(
+    solid.yawDeg ?? 0,
+    solid.pitchDeg ?? 0,
+    solid.rollDeg ?? 0
+  );
 
   return (local: Vec3Tuple): Vec3Tuple => {
     const x = local[0] * sx;

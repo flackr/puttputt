@@ -35,6 +35,7 @@ import {
   SOLID_SEGMENTS_MAX,
   SOLID_SEGMENTS_MIN,
   SOLID_SHAPE_CATALOG,
+  surfaceNormalToPitchRollDeg,
 } from '../course/solid-geometry.ts';
 import {
   COURSE_THEMES,
@@ -1648,6 +1649,14 @@ export class CourseDesignerEngine {
         Math.abs(dRoll) > 1e-4
       ) {
         rotateGroupAroundPivot(hole, grp, dYaw, dPitch, dRoll);
+        // Preserve unwrapped base rotation angles when editing Node #1 of a motion path
+        if (savedMotion) {
+          if (targetYaw !== undefined) grp.yawDeg = Number(targetYaw.toFixed(1));
+          if (targetPitch !== undefined)
+            grp.pitchDeg = Number(targetPitch.toFixed(1));
+          if (targetRoll !== undefined)
+            grp.rollDeg = Number(targetRoll.toFixed(1));
+        }
         changed = true;
       }
     } else if (solid) {
@@ -1666,12 +1675,40 @@ export class CourseDesignerEngine {
     } else if (piece && targetYaw !== undefined) {
       piece.yawDeg = Number(targetYaw.toFixed(1));
       changed = true;
-    } else if (obs && targetYaw !== undefined) {
-      obs.yawDeg = Number(targetYaw.toFixed(1));
-      changed = true;
-    } else if (prop && targetYaw !== undefined) {
-      prop.yawDeg = Number(targetYaw.toFixed(1));
-      changed = true;
+    } else if (obs) {
+      if (targetYaw !== undefined) {
+        obs.yawDeg = Number(targetYaw.toFixed(1));
+        changed = true;
+      }
+      if (targetPitch !== undefined) {
+        const p = Number(targetPitch.toFixed(1));
+        if (Math.abs(p) < 0.05) delete obs.pitchDeg;
+        else obs.pitchDeg = p;
+        changed = true;
+      }
+      if (targetRoll !== undefined) {
+        const r = Number(targetRoll.toFixed(1));
+        if (Math.abs(r) < 0.05) delete obs.rollDeg;
+        else obs.rollDeg = r;
+        changed = true;
+      }
+    } else if (prop) {
+      if (targetYaw !== undefined) {
+        prop.yawDeg = Number(targetYaw.toFixed(1));
+        changed = true;
+      }
+      if (targetPitch !== undefined) {
+        const p = Number(targetPitch.toFixed(1));
+        if (Math.abs(p) < 0.05) delete prop.pitchDeg;
+        else prop.pitchDeg = p;
+        changed = true;
+      }
+      if (targetRoll !== undefined) {
+        const r = Number(targetRoll.toFixed(1));
+        if (Math.abs(r) < 0.05) delete prop.rollDeg;
+        else prop.rollDeg = r;
+        changed = true;
+      }
     }
 
     owner.setMotion(savedMotion);
@@ -3679,19 +3716,29 @@ export class CourseDesignerEngine {
   placeObstacleAt(
     worldPos: Vec3Tuple,
     yawDeg = 0,
-    suppressSnap = false
+    suppressSnap = false,
+    surfaceNormal?: Vec3Tuple
   ): string {
     let obsId = '';
     this.mutateCourse((_, hole) => {
       const obs = createObstacleAt(
         this.obstacleKind,
         [
-          this.snapScalar(worldPos[0]),
+          suppressSnap
+            ? Number(worldPos[0].toFixed(3))
+            : this.snapScalar(worldPos[0]),
           Number(worldPos[1].toFixed(3)),
-          this.snapScalar(worldPos[2]),
+          suppressSnap
+            ? Number(worldPos[2].toFixed(3))
+            : this.snapScalar(worldPos[2]),
         ],
         yawDeg
       );
+      if (surfaceNormal && !suppressSnap) {
+        const tilt = surfaceNormalToPitchRollDeg(surfaceNormal, obs.yawDeg);
+        if (Math.abs(tilt.pitchDeg) >= 0.2) obs.pitchDeg = tilt.pitchDeg;
+        if (Math.abs(tilt.rollDeg) >= 0.2) obs.rollDeg = tilt.rollDeg;
+      }
       if (!suppressSnap) {
         const autoParent = findBestAutoAnchor(hole, 'obstacle', obs.position, {
           excludeId: obs.id,
@@ -3708,7 +3755,8 @@ export class CourseDesignerEngine {
   placePropAt(
     worldPos: Vec3Tuple,
     yawDeg = 0,
-    suppressSnap = false
+    suppressSnap = false,
+    surfaceNormal?: Vec3Tuple
   ): string {
     let propId = '';
     this.mutateCourse((_, hole) => {
@@ -3718,9 +3766,29 @@ export class CourseDesignerEngine {
           : Number(Math.min(worldPos[1], -0.06).toFixed(3));
       const prop = createPropAt(
         this.propKind,
-        [this.snapScalar(worldPos[0]), propY, this.snapScalar(worldPos[2])],
+        [
+          suppressSnap
+            ? Number(worldPos[0].toFixed(3))
+            : this.snapScalar(worldPos[0]),
+          propY,
+          suppressSnap
+            ? Number(worldPos[2].toFixed(3))
+            : this.snapScalar(worldPos[2]),
+        ],
         yawDeg
       );
+      const conformPropToGround =
+        this.propKind === 'boulder' ||
+        this.propKind === 'wooden_fence' ||
+        this.propKind === 'bench' ||
+        this.propKind === 'flower_cluster' ||
+        this.propKind === 'mesa_pillar' ||
+        this.propKind === 'island_cliff';
+      if (surfaceNormal && !suppressSnap && conformPropToGround) {
+        const tilt = surfaceNormalToPitchRollDeg(surfaceNormal, prop.yawDeg ?? 0);
+        if (Math.abs(tilt.pitchDeg) >= 0.2) prop.pitchDeg = tilt.pitchDeg;
+        if (Math.abs(tilt.rollDeg) >= 0.2) prop.rollDeg = tilt.rollDeg;
+      }
       if (!suppressSnap) {
         const autoParent = findBestAutoAnchor(hole, 'prop', prop.position, {
           excludeId: prop.id,
@@ -3738,7 +3806,8 @@ export class CourseDesignerEngine {
   placeSolidAt(
     worldPos: Vec3Tuple,
     yawDeg = 0,
-    suppressSnap = false
+    suppressSnap = false,
+    surfaceNormal?: Vec3Tuple
   ): string {
     let solidId = '';
     this.mutateCourse(
@@ -3755,13 +3824,17 @@ export class CourseDesignerEngine {
         const pz = suppressSnap
           ? Number(worldPos[2].toFixed(3))
           : this.snapScalar(worldPos[2]);
+        const tilt =
+          surfaceNormal && !suppressSnap
+            ? surfaceNormalToPitchRollDeg(surfaceNormal, yawDeg)
+            : { pitchDeg: 0, rollDeg: 0 };
         const solid: SolidPrimitive = {
           id: this.makeUniqueDesignerId(`sol-${this.solidShape}`),
           shape: this.solidShape,
           position: [px, Number(worldPos[1].toFixed(3)), pz],
           yawDeg: Number(yawDeg.toFixed(1)),
-          pitchDeg: 0,
-          rollDeg: 0,
+          pitchDeg: tilt.pitchDeg,
+          rollDeg: tilt.rollDeg,
           scale: [...shapeSpec.defaultScale],
           color: this.solidColor || presetSpec.color,
           materialPreset: this.solidPreset,
@@ -4620,16 +4693,24 @@ export class CourseDesignerEngine {
         } else if (sel.kind === 'motion_node' && sel.subIndex !== undefined) {
           const owner = findMotionOwnerInHole(hole, sel.id);
           if (owner) {
+            const unwrapDeg = (rawDeg: number, refDeg: number): number => {
+              let delta = (rawDeg - refDeg) % 360;
+              if (delta > 180) delta -= 360;
+              if (delta < -180) delta += 360;
+              return Number((refDeg + delta).toFixed(1));
+            };
             if (sel.subIndex === 0) {
-              const yaw = computeYaw(
+              const rawYaw = computeYaw(
                 owner.basePose.position[0],
                 owner.basePose.position[2]
               );
+              const yaw = unwrapDeg(rawYaw, owner.basePose.rotation[0]);
               changed = this.rotateMotionOwnerBasePose(hole, owner.id, yaw);
             } else {
               const kf = owner.getMotion()?.keyframes[sel.subIndex - 1];
               if (kf) {
-                kf.rotation[0] = computeYaw(kf.position[0], kf.position[2]);
+                const rawYaw = computeYaw(kf.position[0], kf.position[2]);
+                kf.rotation[0] = unwrapDeg(rawYaw, kf.rotation[0]);
                 changed = true;
               }
             }
@@ -5167,31 +5248,16 @@ export class CourseDesignerEngine {
           const owner = findMotionOwnerInHole(hole, sel.id);
           if (owner) {
             if (sel.subIndex === 0) {
-              const p = hole.pieces.find((x) => x.id === owner.id);
-              const o = hole.obstacles.find((x) => x.id === owner.id);
-              const pr = hole.props.find((x) => x.id === owner.id);
-              const s = hole.solids?.find((x) => x.id === owner.id);
-              const g = hole.groups?.find((x) => x.id === owner.id);
-              if (p) {
-                p.yawDeg = normYaw(p.yawDeg + deltaYawDeg);
-                rotated = true;
-              } else if (o) {
-                o.yawDeg = normYaw((o.yawDeg ?? 0) + deltaYawDeg);
-                rotated = true;
-              } else if (pr) {
-                pr.yawDeg = normYaw((pr.yawDeg ?? 0) + deltaYawDeg);
-                rotated = true;
-              } else if (s) {
-                s.yawDeg = normYaw((s.yawDeg ?? 0) + deltaYawDeg);
-                rotated = true;
-              } else if (g) {
-                rotateGroupAroundPivot(hole, g, deltaYawDeg);
-                rotated = true;
-              }
+              const nextYaw = Number(
+                (owner.basePose.rotation[0] + deltaYawDeg).toFixed(1)
+              );
+              rotated = this.rotateMotionOwnerBasePose(hole, owner.id, nextYaw);
             } else {
               const kf = owner.getMotion()?.keyframes[sel.subIndex - 1];
               if (kf) {
-                kf.rotation[0] = normYaw(kf.rotation[0] + deltaYawDeg);
+                kf.rotation[0] = Number(
+                  (kf.rotation[0] + deltaYawDeg).toFixed(1)
+                );
                 rotated = true;
               }
             }
@@ -6201,6 +6267,8 @@ export class CourseDesignerEngine {
           const y = num('y');
           const z = num('z');
           const yawDeg = num('yawDeg');
+          const pitchDeg = num('pitchDeg');
+          const rollDeg = num('rollDeg');
           const speed = num('speed');
           const phaseOffset = num('phaseOffset');
           const amplitude = num('amplitude');
@@ -6258,6 +6326,14 @@ export class CourseDesignerEngine {
               }
             }
             if (yawDeg !== undefined) obs.yawDeg = yawDeg;
+            if (pitchDeg !== undefined) {
+              if (Math.abs(pitchDeg) < 0.05) delete obs.pitchDeg;
+              else obs.pitchDeg = Number(pitchDeg.toFixed(1));
+            }
+            if (rollDeg !== undefined) {
+              if (Math.abs(rollDeg) < 0.05) delete obs.rollDeg;
+              else obs.rollDeg = Number(rollDeg.toFixed(1));
+            }
           }
 
           if (speed !== undefined) obs.speed = speed;
@@ -6296,11 +6372,21 @@ export class CourseDesignerEngine {
           const y = num('y');
           const z = num('z');
           const yawDeg = num('yawDeg');
+          const pitchDeg = num('pitchDeg');
+          const rollDeg = num('rollDeg');
           const scale = num('scale');
           if (x !== undefined) prop.position[0] = x;
           if (y !== undefined) prop.position[1] = y;
           if (z !== undefined) prop.position[2] = z;
           if (yawDeg !== undefined) prop.yawDeg = yawDeg;
+          if (pitchDeg !== undefined) {
+            if (Math.abs(pitchDeg) < 0.05) delete prop.pitchDeg;
+            else prop.pitchDeg = Number(pitchDeg.toFixed(1));
+          }
+          if (rollDeg !== undefined) {
+            if (Math.abs(rollDeg) < 0.05) delete prop.rollDeg;
+            else prop.rollDeg = Number(rollDeg.toFixed(1));
+          }
           if (scale !== undefined) prop.scale = Math.max(0.25, Math.min(3.5, scale));
           const propWalkable = bool('walkable');
           if (propWalkable !== undefined) {
@@ -6434,6 +6520,7 @@ export class CourseDesignerEngine {
               const scaleY = num('scaleY');
               const scaleZ = num('scaleZ');
               const durationSec = num('durationSec');
+              const speedMps = num('speedMps');
               const easing = str('easing');
               if (x !== undefined) kf.position[0] = Number(x.toFixed(3));
               if (y !== undefined) kf.position[1] = Number(y.toFixed(3));
@@ -6453,6 +6540,22 @@ export class CourseDesignerEngine {
                 kf.durationSec = Number(
                   Math.max(0, Math.min(120, durationSec)).toFixed(2)
                 );
+              if (speedMps !== undefined && speedMps > 1e-4) {
+                const prevPos =
+                  sel.subIndex === 1
+                    ? owner.basePose.position
+                    : motion.keyframes[sel.subIndex - 2].position;
+                const segDist = Math.hypot(
+                  kf.position[0] - prevPos[0],
+                  kf.position[1] - prevPos[1],
+                  kf.position[2] - prevPos[2]
+                );
+                if (segDist > 1e-3) {
+                  kf.durationSec = Number(
+                    Math.max(0.05, Math.min(120, segDist / speedMps)).toFixed(2)
+                  );
+                }
+              }
               if (delaySec !== undefined)
                 kf.delaySec = Number(
                   Math.max(0, Math.min(60, delaySec)).toFixed(2)

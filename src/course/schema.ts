@@ -475,6 +475,8 @@ export interface ObstacleInstance {
   kind: ObstacleKind;
   position: Vec3Tuple;
   yawDeg: number;
+  pitchDeg?: number;
+  rollDeg?: number;
   size?: Vec3Tuple;
   radius?: number;
   height?: number;
@@ -587,6 +589,8 @@ export interface PropInstance {
   kind: PropKind;
   position: Vec3Tuple;
   yawDeg?: number;
+  pitchDeg?: number;
+  rollDeg?: number;
   scale?: number | Vec3Tuple;
   color?: string;
   label?: string;

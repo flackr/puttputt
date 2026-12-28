@@ -2234,18 +2234,27 @@ export class DesignerGizmos {
     camera: THREE.Camera,
     courseRoot: THREE.Object3D | null,
     fallbackY = 0
-  ): { position: Vec3Tuple; hitSurface: boolean } | null {
+  ): { position: Vec3Tuple; normal: Vec3Tuple; hitSurface: boolean } | null {
     this.scratchNdc.set(ndcX, ndcY);
     this.raycaster.setFromCamera(this.scratchNdc, camera);
 
     if (courseRoot) {
       const hits = this.raycaster.intersectObject(courseRoot, true);
+      const normalMat = new THREE.Matrix3();
+      const worldNorm = new THREE.Vector3();
       for (const hit of hits) {
         if (!hit.object.visible) continue;
         // Prefer upward-facing surfaces (avoid hitting undersides/vertical walls when dropping)
-        if (hit.face && hit.face.normal.y < 0.25) continue;
+        if (hit.face) {
+          normalMat.getNormalMatrix(hit.object.matrixWorld);
+          worldNorm.copy(hit.face.normal).applyMatrix3(normalMat).normalize();
+          if (worldNorm.y < 0.25) continue;
+        } else {
+          worldNorm.set(0, 1, 0);
+        }
         return {
           position: [hit.point.x, hit.point.y, hit.point.z],
+          normal: [worldNorm.x, worldNorm.y, worldNorm.z],
           hitSurface: true,
         };
       }
@@ -2260,6 +2269,7 @@ export class DesignerGizmos {
     if (!hit) return null;
     return {
       position: [hit.x, fallbackY, hit.z],
+      normal: [0, 1, 0],
       hitSurface: false,
     };
   }

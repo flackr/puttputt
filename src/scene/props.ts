@@ -496,7 +496,12 @@ export function buildPropObject(prop: PropInstance): THREE.Object3D {
   }
 
   obj.position.set(prop.position[0], prop.position[1], prop.position[2]);
-  obj.rotation.y = ((prop.yawDeg ?? 0) * Math.PI) / 180;
+  obj.rotation.order = 'YXZ';
+  obj.rotation.set(
+    ((prop.pitchDeg ?? 0) * Math.PI) / 180,
+    ((prop.yawDeg ?? 0) * Math.PI) / 180,
+    ((prop.rollDeg ?? 0) * Math.PI) / 180
+  );
   const [sx, sy, sz] = normalizeScale(prop.scale);
   obj.scale.set(sx, sy, sz);
   obj.name = `prop:${prop.id}`;

@@ -258,6 +258,7 @@ export interface SolidPrimitive {
 
 ### 2.7 Obstacles (`ObstacleInstance`), Bumpers & Props
 
+- **Full 3D Rotation:** Both `ObstacleInstance` and `PropInstance` support optional `yawDeg`, `pitchDeg`, and `rollDeg` (Euler YXZ), matching `SolidPrimitive` and `DesignerGroup`. Placing obstacles, solids, or ground-conforming props onto a sloped surface in the Designer automatically aligns `pitchDeg`/`rollDeg` with the surface normal (hold `Alt` to keep upright).
 - **Static Obstacles:**
   - `bumper_block`, `bumper_cylinder`, `bumper_pin` (high-restitution elastic rubber pin), `wedge_ramp`, `bank_ramp`, `bounce_rock`, `dome_bump`, `boost_pad`
 - **Built-In Deterministic Animated Obstacles** (pure function of `matchTime` so all peers stay bit-exact without streaming transforms; moving pieces default to `walkable: false` so players never walk on them):

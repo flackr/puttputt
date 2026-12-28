@@ -755,17 +755,38 @@ export function translateMotionPath(
   }
 }
 
+function unwrapAngleDeg(targetDeg: number, referenceDeg: number): number {
+  let delta = (targetDeg - referenceDeg) % 360;
+  if (delta > 180) delta -= 360;
+  if (delta < -180) delta += 360;
+  return Number((referenceDeg + delta).toFixed(1));
+}
+
 function rotateMotionPathAroundPivot(
   motion: MotionPath | undefined,
   pivot: Vec3Tuple,
-  rDelta: [number, number, number, number, number, number, number, number, number]
+  rDelta: [number, number, number, number, number, number, number, number, number],
+  baseYawDeltaDeg?: number,
+  isPureYaw = false
 ): void {
   if (!motion) return;
   for (const kf of motion.keyframes) {
     kf.position = rotatePointAroundPivot(kf.position, pivot, rDelta);
-    const rCur = eulerYXZToMatrix(kf.rotation[0], kf.rotation[1], kf.rotation[2]);
-    const next = matrixToEulerYXZ(mulMat3(rDelta, rCur));
-    kf.rotation = [next.yawDeg, next.pitchDeg, next.rollDeg];
+    if (isPureYaw && baseYawDeltaDeg !== undefined) {
+      kf.rotation = [
+        Number((kf.rotation[0] + baseYawDeltaDeg).toFixed(1)),
+        kf.rotation[1],
+        kf.rotation[2],
+      ];
+    } else {
+      const rCur = eulerYXZToMatrix(kf.rotation[0], kf.rotation[1], kf.rotation[2]);
+      const next = matrixToEulerYXZ(mulMat3(rDelta, rCur));
+      kf.rotation = [
+        unwrapAngleDeg(next.yawDeg, kf.rotation[0]),
+        unwrapAngleDeg(next.pitchDeg, kf.rotation[1]),
+        unwrapAngleDeg(next.rollDeg, kf.rotation[2]),
+      ];
+    }
   }
 }
 
@@ -1010,7 +1031,17 @@ export function rotateGroupAroundPivot(
   for (const obs of hole.obstacles) {
     if (!entityIds.has(obs.id)) continue;
     obs.position = rotatePointAroundPivot(obs.position, pivot, rDelta);
-    obs.yawDeg = normDeg((obs.yawDeg ?? 0) + dYawDeg);
+    const rCur = eulerYXZToMatrix(
+      obs.yawDeg ?? 0,
+      obs.pitchDeg ?? 0,
+      obs.rollDeg ?? 0
+    );
+    const next = matrixToEulerYXZ(mulMat3(rDelta, rCur));
+    obs.yawDeg = next.yawDeg;
+    if (Math.abs(next.pitchDeg) > 0.05) obs.pitchDeg = next.pitchDeg;
+    else delete obs.pitchDeg;
+    if (Math.abs(next.rollDeg) > 0.05) obs.rollDeg = next.rollDeg;
+    else delete obs.rollDeg;
     if (obs.pointA) {
       obs.pointA = rotatePointAroundPivot(obs.pointA, pivot, rDelta);
     }
@@ -1022,7 +1053,17 @@ export function rotateGroupAroundPivot(
   for (const prop of hole.props) {
     if (!entityIds.has(prop.id)) continue;
     prop.position = rotatePointAroundPivot(prop.position, pivot, rDelta);
-    prop.yawDeg = normDeg((prop.yawDeg ?? 0) + dYawDeg);
+    const rCur = eulerYXZToMatrix(
+      prop.yawDeg ?? 0,
+      prop.pitchDeg ?? 0,
+      prop.rollDeg ?? 0
+    );
+    const next = matrixToEulerYXZ(mulMat3(rDelta, rCur));
+    prop.yawDeg = next.yawDeg;
+    if (Math.abs(next.pitchDeg) > 0.05) prop.pitchDeg = next.pitchDeg;
+    else delete prop.pitchDeg;
+    if (Math.abs(next.rollDeg) > 0.05) prop.rollDeg = next.rollDeg;
+    else delete prop.rollDeg;
   }
 
   for (const bm of hole.bumpers ?? []) {
@@ -1038,10 +1079,18 @@ export function rotateGroupAroundPivot(
     wo.pointB = rotatePointAroundPivot(wo.pointB, pivot, rDelta);
   }
 
+  const prevGroupYaw = group.yawDeg;
   group.yawDeg = normDeg(group.yawDeg + dYawDeg);
   group.pitchDeg = normDeg((group.pitchDeg ?? 0) + dPitchDeg);
   group.rollDeg = normDeg((group.rollDeg ?? 0) + dRollDeg);
-  rotateMotionPathAroundPivot(group.motion, pivot, rDelta);
+  const isPureYaw = Math.abs(dPitchDeg) < 1e-4 && Math.abs(dRollDeg) < 1e-4;
+  rotateMotionPathAroundPivot(
+    group.motion,
+    pivot,
+    rDelta,
+    group.yawDeg - prevGroupYaw,
+    isPureYaw
+  );
 }
 
 /**

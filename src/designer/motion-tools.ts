@@ -135,11 +135,11 @@ export function findMotionOwnerInHole(
       label: `🚧 ${obs.kind}`,
       basePose: {
         position: [...obs.position],
-        rotation: [obs.yawDeg ?? 0, 0, 0],
+        rotation: [obs.yawDeg ?? 0, obs.pitchDeg ?? 0, obs.rollDeg ?? 0],
         scale: [1, 1, 1],
       },
       supportsYaw: true,
-      supportsFullRotation: false,
+      supportsFullRotation: true,
       getMotion: () => obs.motion,
       setMotion: (m) => {
         obs.motion = m;
@@ -153,11 +153,11 @@ export function findMotionOwnerInHole(
       label: `🌴 ${prop.kind}`,
       basePose: {
         position: [...prop.position],
-        rotation: [prop.yawDeg ?? 0, 0, 0],
+        rotation: [prop.yawDeg ?? 0, prop.pitchDeg ?? 0, prop.rollDeg ?? 0],
         scale: [1, 1, 1],
       },
       supportsYaw: true,
-      supportsFullRotation: false,
+      supportsFullRotation: true,
       getMotion: () => prop.motion,
       setMotion: (m) => {
         prop.motion = m;

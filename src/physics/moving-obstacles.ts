@@ -11,6 +11,7 @@ import {
   type MotionPath,
   type ObstacleInstance,
 } from '../course/schema.ts';
+import { eulerYXZMatrix3 } from '../course/solid-geometry.ts';
 import { computeSmoothVertexNormals } from '../course/smooth-normals.ts';
 import { applyCameraOcclusionFade } from '../scene/camera-occlusion.ts';
 import {
@@ -381,21 +382,25 @@ export class MovingObstaclePhysics {
       const rootPos: Vec3Tuple = gateSpec
         ? [gateSpec.center[0], gateSpec.center[1], gateSpec.center[2]]
         : [obs.position[0], obs.position[1], obs.position[2]];
-      const rootYawRad = ((gateSpec ? gateSpec.yawDeg : obs.yawDeg) * Math.PI) / 180;
-      const rootCos = detCos(rootYawRad);
-      const rootSin = detSin(rootYawRad);
+      const rootYawDeg = gateSpec ? gateSpec.yawDeg : obs.yawDeg;
+      const rootYawRad = (rootYawDeg * Math.PI) / 180;
+      const [r00, r01, r02, r10, r11, r12, r20, r21, r22] = eulerYXZMatrix3(
+        rootYawDeg,
+        obs.pitchDeg ?? 0,
+        obs.rollDeg ?? 0
+      );
       const rootMat = new THREE.Matrix4().set(
-        rootCos,
-        0,
-        rootSin,
+        r00,
+        r01,
+        r02,
         rootPos[0],
-        0,
-        1,
-        0,
+        r10,
+        r11,
+        r12,
         rootPos[1],
-        -rootSin,
-        0,
-        rootCos,
+        r20,
+        r21,
+        r22,
         rootPos[2],
         0,
         0,
@@ -579,8 +584,6 @@ export class MovingObstaclePhysics {
       const entry = this.entries[eIdx];
       const phase = elapsedSec * entry.speed + entry.phaseOffset;
 
-      const cosYaw = detCos(entry.rootYawRad);
-      const sinYaw = detSin(entry.rootYawRad);
       this.scratchPivot
         .set(
           entry.pivotBasePos[0],
@@ -598,6 +601,7 @@ export class MovingObstaclePhysics {
       entry.motion.angularVel[1] = 0;
       entry.motion.angularVel[2] = 0;
 
+      const rootEl = entry.rootMat.elements;
       if (entry.kind === 'rotating_windmill') {
         const cp = detCos(phase);
         const sp = detSin(phase);
@@ -619,13 +623,17 @@ export class MovingObstaclePhysics {
           0,
           1
         );
-        entry.motion.angularVel[0] = sinYaw * entry.speed;
-        entry.motion.angularVel[2] = cosYaw * entry.speed;
+        // Local +Z axis in world space = column 2 of rootMat
+        entry.motion.angularVel[0] = rootEl[8] * entry.speed;
+        entry.motion.angularVel[1] = rootEl[9] * entry.speed;
+        entry.motion.angularVel[2] = rootEl[10] * entry.speed;
       } else if (entry.kind === 'sliding_gate') {
         entry.pivotMat.makeTranslation(detSin(phase) * entry.amplitude, 0, 0);
         const vLocal = detCos(phase) * entry.amplitude * entry.speed;
-        entry.motion.linearVel[0] = cosYaw * vLocal;
-        entry.motion.linearVel[2] = -sinYaw * vLocal;
+        // Local +X axis in world space = column 0 of rootMat
+        entry.motion.linearVel[0] = rootEl[0] * vLocal;
+        entry.motion.linearVel[1] = rootEl[1] * vLocal;
+        entry.motion.linearVel[2] = rootEl[2] * vLocal;
       } else if (entry.kind === 'pendulum_blocker') {
         const swingAngle = detSin(phase) * entry.amplitude;
         const cs = detCos(swingAngle);
@@ -649,8 +657,9 @@ export class MovingObstaclePhysics {
           1
         );
         const omega = detCos(phase) * entry.amplitude * entry.speed;
-        entry.motion.angularVel[0] = sinYaw * omega;
-        entry.motion.angularVel[2] = cosYaw * omega;
+        entry.motion.angularVel[0] = rootEl[8] * omega;
+        entry.motion.angularVel[1] = rootEl[9] * omega;
+        entry.motion.angularVel[2] = rootEl[10] * omega;
       } else if (entry.kind === 'rotating_sweeper') {
         const cp = detCos(phase);
         const sp = detSin(phase);
@@ -672,7 +681,10 @@ export class MovingObstaclePhysics {
           0,
           1
         );
-        entry.motion.angularVel[1] = entry.speed;
+        // Local +Y axis in world space = column 1 of rootMat
+        entry.motion.angularVel[0] = rootEl[4] * entry.speed;
+        entry.motion.angularVel[1] = rootEl[5] * entry.speed;
+        entry.motion.angularVel[2] = rootEl[6] * entry.speed;
       }
 
       entry.worldMat.multiplyMatrices(entry.rootMat, entry.pivotMat);
@@ -972,16 +984,23 @@ export class MovingObstacleController {
       root.name = `moving:${obs.id}`;
       const gateSpec =
         obs.kind === 'sliding_gate' ? resolveSlidingGateSpec(obs) : null;
+      root.rotation.order = 'YXZ';
+      const obsPitchRad = ((obs.pitchDeg ?? 0) * Math.PI) / 180;
+      const obsRollRad = ((obs.rollDeg ?? 0) * Math.PI) / 180;
       if (gateSpec) {
         root.position.set(
           gateSpec.center[0],
           gateSpec.center[1],
           gateSpec.center[2]
         );
-        root.rotation.y = (gateSpec.yawDeg * Math.PI) / 180;
+        root.rotation.set(
+          obsPitchRad,
+          (gateSpec.yawDeg * Math.PI) / 180,
+          obsRollRad
+        );
       } else {
         root.position.set(obs.position[0], obs.position[1], obs.position[2]);
-        root.rotation.y = (obs.yawDeg * Math.PI) / 180;
+        root.rotation.set(obsPitchRad, (obs.yawDeg * Math.PI) / 180, obsRollRad);
       }
 
       const movingPivot = new THREE.Group();

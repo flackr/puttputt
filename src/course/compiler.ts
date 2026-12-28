@@ -85,7 +85,7 @@ import {
   type PolygonSurface,
   type PropKind,
 } from './schema.ts';
-import { buildSolidTriangles } from './solid-geometry.ts';
+import { buildSolidTriangles, eulerYXZMatrix3 } from './solid-geometry.ts';
 import {
   buildPondGeometry,
   buildRiverSplineGeometry,
@@ -1024,14 +1024,17 @@ function appendObstacleTriangles(
 ): void {
   const obsStartIdx = triangles.length;
   const mat: SurfaceMaterialId = obs.material ?? 'wood_bumper';
-  const yawRad = ((obs.yawDeg ?? 0) * Math.PI) / 180;
-  const cosY = detCos(yawRad);
-  const sinY = detSin(yawRad);
+  const [m00, m01, m02, m10, m11, m12, m20, m21, m22] = eulerYXZMatrix3(
+    obs.yawDeg ?? 0,
+    obs.pitchDeg ?? 0,
+    obs.rollDeg ?? 0
+  );
+  const upNormal: Vec3Tuple = [m01, m11, m21];
   const [ox, oy, oz] = obs.position;
   const W = (x: number, y: number, z: number): Vec3Tuple => [
-    ox + x * cosY + z * sinY,
-    oy + y,
-    oz - x * sinY + z * cosY,
+    ox + m00 * x + m01 * y + m02 * z,
+    oy + m10 * x + m11 * y + m12 * z,
+    oz + m20 * x + m21 * y + m22 * z,
   ];
 
   if (obs.kind === 'bumper_block') {
@@ -1084,14 +1087,16 @@ function appendObstacleTriangles(
     // Static wooden anchor pillars flanking the sliding gate span (compiled & rendered
     // here so balls bounce cleanly off the pillars with zero visual/collider drift!)
     const gateSpec = resolveSlidingGateSpec(obs);
-    const gYawRad = (gateSpec.yawDeg * Math.PI) / 180;
-    const gCos = detCos(gYawRad);
-    const gSin = detSin(gYawRad);
+    const [g00, g01, g02, g10, g11, g12, g20, g21, g22] = eulerYXZMatrix3(
+      gateSpec.yawDeg,
+      obs.pitchDeg ?? 0,
+      obs.rollDeg ?? 0
+    );
     const [gx, gy, gz] = gateSpec.center;
     const GW = (x: number, y: number, z: number): Vec3Tuple => [
-      gx + x * gCos + z * gSin,
-      gy + y,
-      gz - x * gSin + z * gCos,
+      gx + g00 * x + g01 * y + g02 * z,
+      gy + g10 * x + g11 * y + g12 * z,
+      gz + g20 * x + g21 * y + g22 * z,
     ];
     const postH = 0.24;
     const hx = 0.05;
@@ -1166,7 +1171,7 @@ function appendObstacleTriangles(
         a: topCenter,
         b: t1,
         c: t0,
-        normal: [0, 1, 0],
+        normal: [...upNormal],
         material: mat,
       });
     }
@@ -1224,7 +1229,7 @@ function appendObstacleTriangles(
         a: topCenter,
         b: cap1,
         c: cap0,
-        normal: [0, 1, 0],
+        normal: [...upNormal],
         material: 'stone',
         nonWalkable: true,
       });
@@ -1249,7 +1254,7 @@ function appendObstacleTriangles(
         a: topCenter,
         b: t1,
         c: t0,
-        normal: [0, 1, 0],
+        normal: [...upNormal],
         material: 'stone',
         nonWalkable: true,
       });
@@ -2619,7 +2624,7 @@ function collectHoleMotionRoots(hole: HoleDefinition): {
         motion: obs.motion,
         basePose: {
           position: [...obs.position],
-          rotation: [obs.yawDeg ?? 0, 0, 0],
+          rotation: [obs.yawDeg ?? 0, obs.pitchDeg ?? 0, obs.rollDeg ?? 0],
           scale: [1, 1, 1],
         },
       });
@@ -2632,7 +2637,7 @@ function collectHoleMotionRoots(hole: HoleDefinition): {
         motion: pr.motion,
         basePose: {
           position: [...pr.position],
-          rotation: [pr.yawDeg ?? 0, 0, 0],
+          rotation: [pr.yawDeg ?? 0, pr.pitchDeg ?? 0, pr.rollDeg ?? 0],
           scale: [1, 1, 1],
         },
       });
@@ -5523,9 +5528,10 @@ export function compileHole(
 
     if (prop.kind === 'signboard' && !boardMountTransform) {
       const yawRad = ((prop.yawDeg ?? 0) * Math.PI) / 180;
-      const quat = new THREE.Quaternion().setFromAxisAngle(
-        new THREE.Vector3(0, 1, 0),
-        yawRad
+      const pitchRad = ((prop.pitchDeg ?? 0) * Math.PI) / 180;
+      const rollRad = ((prop.rollDeg ?? 0) * Math.PI) / 180;
+      const quat = new THREE.Quaternion().setFromEuler(
+        new THREE.Euler(pitchRad, yawRad, rollRad, 'YXZ')
       );
       const offset = new THREE.Vector3(0, 1.55, 0.075).applyQuaternion(quat);
       boardMountTransform = {

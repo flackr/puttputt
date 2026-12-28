@@ -726,4 +726,116 @@ describe('CourseDesignerEngine Motion Path Workflow', () => {
     engine.exitEditGroup();
     expect(engine.getMotionPreviewOverrides()).toBeNull();
   });
+
+  test('unwraps motion node rotations across ±180° for Q/E, yaw gizmo drag, and group rotation without breaking 360° spins', () => {
+    const course = createNewCustomCourse('Unwrapped Rotation Test', 'Tester');
+    const engine = new CourseDesignerEngine(course);
+    engine.setSnapOptions(0, false);
+
+    // 1. Q/E on a motion keyframe starting at 165° rotates +30° -> 195° (NOT wrapped to -165°!)
+    engine.setSolidOptions({ shape: 'box', color: '#38bdf8' });
+    const solId = engine.placeSolidAt([0, 0, -2], 165, true);
+    engine.setSelection({ kind: 'solid', id: solId });
+    expect(engine.addMotionPathToSelected()).toBe(true);
+    engine.setSelection({ kind: 'motion_node', id: solId, subIndex: 1 });
+    expect(engine.rotateSelectedBy(15)).toBe(true);
+    expect(engine.rotateSelectedBy(15)).toBe(true);
+
+    const sol = engine.getActiveHole().solids!.find((s) => s.id === solId)!;
+    expect(sol.yawDeg).toBeCloseTo(165, 1);
+    expect(sol.motion!.keyframes[0].rotation[0]).toBeCloseTo(195, 1);
+
+    // Midpoint of linear motion goes through 180° (+15°), NOT 0° (the long way!)
+    sol.motion!.keyframes[0].easing = 'linear';
+    sol.motion!.keyframes[0].durationSec = 2;
+    const pose: EvaluatedMotionPose = {
+      position: [0, 0, 0],
+      rotation: [0, 0, 0],
+      scale: [1, 1, 1],
+    };
+    evaluateMotionPoseAt(sol.motion!, 1.0, pose, {
+      position: [...sol.position],
+      rotation: [sol.yawDeg ?? 0, 0, 0],
+      scale: [1, 1, 1],
+    });
+    expect(pose.rotation[0]).toBeCloseTo(180, 1);
+
+    // 2. Dragging the yaw gizmo across ±180° unwraps smoothly from 195° -> 210° (raw -150°)
+    const kfPos = sol.motion!.keyframes[0].position;
+    const radNeg150 = (-150 * Math.PI) / 180;
+    const dragTarget: [number, number, number] = [
+      kfPos[0] - Math.sin(radNeg150),
+      kfPos[1],
+      kfPos[2] - Math.cos(radNeg150),
+    ];
+    expect(engine.applyGizmoDrag('rotate_yaw', dragTarget, false, true)).toBe(
+      true
+    );
+    expect(sol.motion!.keyframes[0].rotation[0]).toBeCloseTo(210, 1);
+
+    // 3. Rotating a group with a 0° -> 360° spinner preserves exact +360° relative spin!
+    const hole = engine.getActiveHole();
+    const spinSolA = engine.placeSolidAt([4, 0, -2], 0, true);
+    const spinSolB = engine.placeSolidAt([5, 0, -2], 0, true);
+    engine.setSelection({ kind: 'solid', id: spinSolA });
+    engine.toggleMultiSelect({ kind: 'solid', id: spinSolB });
+    const grpId = engine.groupSelection('Spinner Group')!;
+    expect(grpId).toBeTruthy();
+    engine.setSelection({ kind: 'group', id: grpId });
+    expect(engine.addMotionPathToSelected()).toBe(true);
+    engine.setSelection({ kind: 'motion_node', id: grpId, subIndex: 1 });
+    engine.updateSelected({ yawDeg: 360 });
+
+    engine.setSelection({ kind: 'group', id: grpId });
+    expect(engine.rotateSelectedBy(90)).toBe(true);
+    const grp = hole.groups!.find((g) => g.id === grpId)!;
+    const relSpin = grp.motion!.keyframes[0].rotation[0] - grp.yawDeg;
+    expect(relSpin).toBeCloseTo(360, 1);
+  });
+
+  test('provides a derived Speed (m/s) field on motion keyframes that calculates durationSec without storing speed and disables when distance is 0', async () => {
+    const { renderDesignerStudioHtml } = await import(
+      '../../src/ui/designer-ui.ts'
+    );
+    const { AppStore } = await import('../../src/ui/store.ts');
+    const course = createNewCustomCourse('Speed Convenience Test', 'Tester');
+    const engine = new CourseDesignerEngine(course);
+    engine.setSnapOptions(0, false);
+
+    engine.setSolidOptions({ shape: 'box', color: '#38bdf8' });
+    const solId = engine.placeSolidAt([0, 0, 0], 0, true);
+    engine.setSelection({ kind: 'solid', id: solId });
+    expect(engine.addMotionPathToSelected()).toBe(true);
+
+    // Move Node #2 to [6, 0, 0] (distance = 6 m, default durationSec = 2 s -> speed = 3 m/s)
+    engine.setSelection({ kind: 'motion_node', id: solId, subIndex: 1 });
+    engine.updateSelected({ x: 6, y: 0, z: 0, durationSec: 2 });
+
+    const store = new AppStore({ platform: 'desktop', mode: 'designer' });
+    store.updateDesigner({ snapshot: engine.getSnapshot() });
+    const movingHtml = renderDesignerStudioHtml(store.getState(), '', '');
+    expect(movingHtml).toContain('Speed (m/s)');
+    expect(movingHtml).toContain('data-sel-num="speedMps"');
+    expect(movingHtml).toContain('value="3"');
+
+    // Setting speed to 1.5 m/s computes durationSec = 6 / 1.5 = 4 s and does NOT store speed on keyframe
+    expect(engine.updateSelected({ speedMps: 1.5 })).toBe(true);
+    const kf = engine
+      .getActiveHole()
+      .solids!.find((s) => s.id === solId)!
+      .motion!.keyframes[0];
+    expect(kf.durationSec).toBeCloseTo(4.0, 2);
+    expect('speed' in kf).toBe(false);
+    expect('speedMps' in kf).toBe(false);
+
+    // Zero distance moved (pure in-place rotation): Speed field renders disabled and setting speedMps does not alter durationSec
+    engine.updateSelected({ x: 0, y: 0, z: 0, yawDeg: 360 });
+    store.updateDesigner({ snapshot: engine.getSnapshot() });
+    const stationaryHtml = renderDesignerStudioHtml(store.getState(), '', '');
+    expect(stationaryHtml).toContain('Speed (m/s)');
+    expect(stationaryHtml).not.toContain('data-sel-num="speedMps"');
+    expect(stationaryHtml).toContain('disabled');
+    expect(engine.updateSelected({ speedMps: 2.0 })).toBe(true);
+    expect(kf.durationSec).toBeCloseTo(4.0, 2);
+  });
 });

@@ -3606,13 +3606,13 @@ async function boot(): Promise<void> {
         designerEngine.sculptElevationAt(hit.position, false);
         returnToSelect = !e.shiftKey;
       } else if (dSnap.tool === 'place_solid') {
-        designerEngine.placeSolidAt(hit.position, 0, false);
+        designerEngine.placeSolidAt(hit.position, 0, e.altKey, hit.normal);
         returnToSelect = !e.shiftKey;
       } else if (dSnap.tool === 'place_obstacle') {
-        designerEngine.placeObstacleAt(hit.position, 0, false);
+        designerEngine.placeObstacleAt(hit.position, 0, e.altKey, hit.normal);
         returnToSelect = !e.shiftKey;
       } else if (dSnap.tool === 'place_prop') {
-        designerEngine.placePropAt(hit.position, 0, false);
+        designerEngine.placePropAt(hit.position, 0, e.altKey, hit.normal);
         returnToSelect = !e.shiftKey;
       } else if (dSnap.tool === 'move_tee') {
         designerEngine.moveTeeTo(hit.position);

@@ -1852,6 +1852,8 @@ function renderSelectionInspectorCard(
             ${numField('X', 'x', pt[0])}
             ${numField('Y', 'y', pt[1])}
             ${numField('Z', 'z', pt[2])}
+            ${!isPt ? numField('Pitch°', 'pitchDeg', obs.pitchDeg ?? 0, 5) : ''}
+            ${!isPt ? numField('Roll°', 'rollDeg', obs.rollDeg ?? 0, 5) : ''}
             ${numField('Speed', 'speed', obs.speed ?? 1.5, 0.15)}
           </div>
           <label class="des-slider-field">
@@ -1881,6 +1883,8 @@ function renderSelectionInspectorCard(
           ${numField('Y', 'y', obs.position[1])}
           ${numField('Z', 'z', obs.position[2])}
           ${numField('Yaw°', 'yawDeg', obs.yawDeg ?? 0, 15)}
+          ${numField('Pitch°', 'pitchDeg', obs.pitchDeg ?? 0, 5)}
+          ${numField('Roll°', 'rollDeg', obs.rollDeg ?? 0, 5)}
           ${obs.radius !== undefined ? numField('Rad', 'radius', obs.radius, 0.05) : ''}
           ${obs.height !== undefined ? numField('Ht', 'height', obs.height, 0.02) : ''}
           ${obs.speed !== undefined ? numField('Speed', 'speed', obs.speed, 0.15) : ''}
@@ -1938,6 +1942,8 @@ function renderSelectionInspectorCard(
           ${numField('Y', 'y', pr.position[1])}
           ${numField('Z', 'z', pr.position[2])}
           ${numField('Yaw°', 'yawDeg', pr.yawDeg ?? 0, 15)}
+          ${numField('Pitch°', 'pitchDeg', pr.pitchDeg ?? 0, 5)}
+          ${numField('Roll°', 'rollDeg', pr.rollDeg ?? 0, 5)}
           ${numField('Scale', 'scale', sc, 0.1)}
         </div>
         ${checkField('Walkable (Player Can Stand)', 'walkable', pr.walkable !== false)}
@@ -2071,6 +2077,20 @@ function renderSelectionInspectorCard(
     }
     const kf = motion.keyframes[sel.subIndex - 1];
     if (!kf) return '';
+    const prevPos =
+      sel.subIndex === 1
+        ? owner.basePose.position
+        : motion.keyframes[sel.subIndex - 2].position;
+    const segDist = Math.hypot(
+      kf.position[0] - prevPos[0],
+      kf.position[1] - prevPos[1],
+      kf.position[2] - prevPos[2]
+    );
+    const hasMoveDist = segDist > 1e-3;
+    const derivedSpeed =
+      hasMoveDist && kf.durationSec > 1e-4
+        ? Number((segDist / kf.durationSec).toFixed(2))
+        : 0;
     const easingOpts = MOTION_EASING_OPTIONS.map(
       (opt) =>
         `<option value="${opt.id}" ${(kf.easing ?? 'ease-in-out') === opt.id ? 'selected' : ''}>${esc(opt.label)}</option>`
@@ -2083,6 +2103,14 @@ function renderSelectionInspectorCard(
         </div>
         <div class="des-num-grid">
           ${numField('Duration (s)', 'durationSec', kf.durationSec, 0.25)}
+          <label class="des-num-field">
+            <span>Speed (m/s)</span>
+            ${
+              hasMoveDist
+                ? `<input type="number" min="0.05" step="0.1" value="${derivedSpeed}" data-sel-num="speedMps" title="Convenience helper: sets Duration = distance (${segDist.toFixed(2)}m) ÷ speed" />`
+                : `<input type="number" value="" placeholder="—" disabled title="No distance moved from previous node" />`
+            }
+          </label>
           ${numField('Delay (s)', 'delaySec', kf.delaySec ?? 0, 0.25)}
         </div>
         <label class="des-inline-field" style="margin-top:4px;">

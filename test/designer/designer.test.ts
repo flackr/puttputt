@@ -21,7 +21,9 @@ import {
   viewpointFromPositionAndTarget,
 } from '../../src/course/schema.ts';
 import {
+  eulerYXZMatrix3,
   getSolidWorldCorners,
+  surfaceNormalToPitchRollDeg,
 } from '../../src/course/solid-geometry.ts';
 import { PhysicsWorld } from '../../src/physics/world.ts';
 import {
@@ -4122,5 +4124,99 @@ describe('Hybrid 3D Course Designer engine, snapping, craft checks & storage', (
     expect(curveExit[2]).toBeCloseTo(-2.95, 2);
     expect(snappedCurve.angleDeg).toBeCloseTo(90.96, 1);
     engine.endDragUndo();
+  });
+
+  it('supports yaw/pitch/roll on obstacles and props and auto-matches ground slope on placement', () => {
+    // 1. Exact Euler YXZ alignment for arbitrary upward normals & yaw
+    const slopeRad = (25 * Math.PI) / 180;
+    const rampNormal: [number, number, number] = [
+      0,
+      Math.cos(slopeRad),
+      Math.sin(slopeRad),
+    ];
+    const bankNormal: [number, number, number] = [
+      Math.sin(slopeRad),
+      Math.cos(slopeRad),
+      0,
+    ];
+    for (const n of [rampNormal, bankNormal]) {
+      for (const yawDeg of [0, 35, -70, 140]) {
+        const { pitchDeg, rollDeg } = surfaceNormalToPitchRollDeg(n, yawDeg);
+        const m = eulerYXZMatrix3(yawDeg, pitchDeg, rollDeg);
+        // Column 1 (local +Y) must match the target surface normal!
+        expect(m[1]).toBeCloseTo(n[0], 2);
+        expect(m[4]).toBeCloseTo(n[1], 2);
+        expect(m[7]).toBeCloseTo(n[2], 2);
+      }
+    }
+
+    const engine = new CourseDesignerEngine(undefined, createMemoryStorage());
+    const store = new AppStore(
+      { platform: 'desktop', mode: 'designer' },
+      createMemoryStorage()
+    );
+
+    // 2. Placing a bumper_pin on a 25° sloped ramp auto-matches ground angle
+    engine.setObstacleKind('bumper_pin');
+    const pinId = engine.placeObstacleAt([0, 0.5, -2], 0, false, rampNormal);
+    const pin = engine.getActiveHole().obstacles.find((o) => o.id === pinId)!;
+    expect(pin.pitchDeg).toBeCloseTo(25, 0);
+    expect(pin.rollDeg ?? 0).toBeCloseTo(0, 1);
+
+    // Inspector exposes Yaw°, Pitch°, Roll° on bumper_pin
+    engine.setSelection({ kind: 'obstacle', id: pinId });
+    store.updateDesigner({ snapshot: engine.getSnapshot() });
+    const pinHtml = renderDesignerStudioHtml(store.getState(), '', '');
+    expect(pinHtml).toContain('data-sel-num="yawDeg"');
+    expect(pinHtml).toContain('data-sel-num="pitchDeg"');
+    expect(pinHtml).toContain('data-sel-num="rollDeg"');
+
+    // Manual pitch/roll edit on bumper_cylinder compiles with rotated top-cap normal (not hardcoded [0,1,0])
+    engine.setObstacleKind('bumper_cylinder');
+    const cylId = engine.placeObstacleAt([2, 0, -2], 0, true, rampNormal); // suppressSnap keeps upright
+    const cyl = engine.getActiveHole().obstacles.find((o) => o.id === cylId)!;
+    expect(cyl.pitchDeg).toBeUndefined();
+    expect(cyl.rollDeg).toBeUndefined();
+    engine.setSelection({ kind: 'obstacle', id: cylId });
+    expect(engine.updateSelected({ yawDeg: 0, pitchDeg: 30, rollDeg: 0 })).toBe(
+      true
+    );
+    expect(cyl.pitchDeg).toBeCloseTo(30, 1);
+
+    const compiled = compileHole(engine.getActiveHole());
+    const tiltedPinTop = compiled.staticTriangles.find(
+      (t) =>
+        t.material === 'stone' &&
+        Math.abs(t.normal[1] - Math.cos(slopeRad)) < 0.03 &&
+        Math.abs(t.normal[2] - Math.sin(slopeRad)) < 0.03
+    );
+    expect(tiltedPinTop).toBeDefined();
+    compiled.dispose();
+
+    // 3. Solids and ground-conforming props (boulder) match slope; tall trees stay upright by default but support manual pitch/roll
+    engine.setSolidOptions({ shape: 'cylinder' });
+    const solId = engine.placeSolidAt([-2, 0.4, -2], 0, false, bankNormal);
+    const sol = engine.getActiveHole().solids!.find((s) => s.id === solId)!;
+    expect(sol.rollDeg).toBeCloseTo(-25, 0);
+
+    engine.setPropKind('boulder');
+    const boulderId = engine.placePropAt([-3, 0, -3], 0, false, bankNormal);
+    const boulder = engine.getActiveHole().props.find((p) => p.id === boulderId)!;
+    expect(boulder.rollDeg).toBeCloseTo(-25, 0);
+
+    engine.setPropKind('pine_tree');
+    const treeId = engine.placePropAt([3, 0, -3], 0, false, bankNormal);
+    const tree = engine.getActiveHole().props.find((p) => p.id === treeId)!;
+    expect(tree.pitchDeg).toBeUndefined();
+    expect(tree.rollDeg).toBeUndefined();
+
+    engine.setSelection({ kind: 'prop', id: treeId });
+    store.updateDesigner({ snapshot: engine.getSnapshot() });
+    const propHtml = renderDesignerStudioHtml(store.getState(), '', '');
+    expect(propHtml).toContain('data-sel-num="pitchDeg"');
+    expect(propHtml).toContain('data-sel-num="rollDeg"');
+    expect(engine.updateSelected({ pitchDeg: 15, rollDeg: -10 })).toBe(true);
+    expect(tree.pitchDeg).toBe(15);
+    expect(tree.rollDeg).toBe(-10);
   });
 });

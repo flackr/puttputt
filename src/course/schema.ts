@@ -680,6 +680,12 @@ export interface SolidPrimitive {
   scale: Vec3Tuple;
   /** Optional radial/curve point count (3..64) for smooth solids (`cylinder`, `cone`, `sphere`, `arch`, `torus`) */
   segments?: number;
+  /** Optional outer radius in meters for `arch` (semicircular arch radius) and `torus` (outer ring radius) */
+  radius?: number;
+  /** Optional uniform wall/tube thickness in meters for `arch` (pillar & crown) and `torus` (tube diameter) */
+  thickness?: number;
+  /** Optional straight pillar height in meters below the semicircular curve of an `arch` (0 = pure half-circle) */
+  archHeight?: number;
   /** Arbitrary CSS hex color (e.g. '#d97706') */
   color: string;
   /** Optional course-material physics/color preset */
@@ -1164,6 +1170,39 @@ export function validateCourseDefinition(course: unknown): ValidationResult {
           ) {
             errors.push(
               `${prefix} solid[${sIdx}].segments must be between 3 and 64`
+            );
+          }
+          if (
+            solid.radius !== undefined &&
+            (typeof solid.radius !== 'number' ||
+              !Number.isFinite(solid.radius) ||
+              solid.radius < 0.05 ||
+              solid.radius > 10)
+          ) {
+            errors.push(
+              `${prefix} solid[${sIdx}].radius must be between 0.05 and 10`
+            );
+          }
+          if (
+            solid.thickness !== undefined &&
+            (typeof solid.thickness !== 'number' ||
+              !Number.isFinite(solid.thickness) ||
+              solid.thickness < 0.02 ||
+              solid.thickness > 10)
+          ) {
+            errors.push(
+              `${prefix} solid[${sIdx}].thickness must be between 0.02 and 10`
+            );
+          }
+          if (
+            solid.archHeight !== undefined &&
+            (typeof solid.archHeight !== 'number' ||
+              !Number.isFinite(solid.archHeight) ||
+              solid.archHeight < 0 ||
+              solid.archHeight > 15)
+          ) {
+            errors.push(
+              `${prefix} solid[${sIdx}].archHeight must be between 0 and 15`
             );
           }
         });

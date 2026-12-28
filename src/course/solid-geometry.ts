@@ -19,6 +19,119 @@ export interface SolidShapeSpec {
 
 export const SOLID_SEGMENTS_MIN = 3;
 export const SOLID_SEGMENTS_MAX = 64;
+export const SOLID_RADIUS_MIN = 0.08;
+export const SOLID_RADIUS_MAX = 10;
+export const SOLID_THICKNESS_MIN = 0.02;
+export const SOLID_ARCH_HEIGHT_MIN = 0;
+export const SOLID_ARCH_HEIGHT_MAX = 15;
+
+export function hasSolidRadiusParam(shape: SolidShapeKind): boolean {
+  return shape === 'arch' || shape === 'torus';
+}
+
+export function hasSolidThicknessParam(shape: SolidShapeKind): boolean {
+  return shape === 'arch' || shape === 'torus';
+}
+
+export function hasSolidArchHeightParam(shape: SolidShapeKind): boolean {
+  return shape === 'arch';
+}
+
+export interface ResolvedArchParams {
+  isParametric: boolean;
+  outerR: number;
+  thickness: number;
+  innerR: number;
+  legHeight: number;
+}
+
+export function resolveArchParams(
+  solid: Pick<
+    SolidPrimitive,
+    'scale' | 'radius' | 'thickness' | 'archHeight'
+  >
+): ResolvedArchParams {
+  const sx = Math.max(0.04, solid.scale[0]);
+  const sy = Math.max(0.04, solid.scale[1]);
+  const isParametric =
+    solid.radius !== undefined ||
+    solid.thickness !== undefined ||
+    solid.archHeight !== undefined;
+  const rawOuterR =
+    typeof solid.radius === 'number' && Number.isFinite(solid.radius)
+      ? solid.radius
+      : sx * 0.5;
+  const outerR = Math.max(
+    SOLID_RADIUS_MIN,
+    Math.min(SOLID_RADIUS_MAX, rawOuterR)
+  );
+  const maxThick = Math.max(SOLID_THICKNESS_MIN, outerR - 0.02);
+  const rawThick =
+    typeof solid.thickness === 'number' && Number.isFinite(solid.thickness)
+      ? solid.thickness
+      : isParametric
+        ? Math.min(0.3, outerR * 0.4)
+        : sx * 0.2;
+  const thickness = Math.max(SOLID_THICKNESS_MIN, Math.min(maxThick, rawThick));
+  const innerR = Math.max(0.01, outerR - thickness);
+  const rawLegH =
+    typeof solid.archHeight === 'number' && Number.isFinite(solid.archHeight)
+      ? solid.archHeight
+      : Math.max(0, sy - outerR);
+  const legHeight = Math.max(
+    SOLID_ARCH_HEIGHT_MIN,
+    Math.min(SOLID_ARCH_HEIGHT_MAX, rawLegH)
+  );
+  return {
+    isParametric,
+    outerR: Number(outerR.toFixed(3)),
+    thickness: Number(thickness.toFixed(3)),
+    innerR: Number(innerR.toFixed(3)),
+    legHeight: Number(legHeight.toFixed(3)),
+  };
+}
+
+export interface ResolvedTorusParams {
+  isParametric: boolean;
+  outerR: number;
+  thickness: number;
+  majorR: number;
+  tubeR: number;
+}
+
+export function resolveTorusParams(
+  solid: Pick<SolidPrimitive, 'scale' | 'radius' | 'thickness'>
+): ResolvedTorusParams {
+  const sx = Math.max(0.04, solid.scale[0]);
+  const sy = Math.max(0.04, solid.scale[1]);
+  const isParametric =
+    solid.radius !== undefined || solid.thickness !== undefined;
+  const rawOuterR =
+    typeof solid.radius === 'number' && Number.isFinite(solid.radius)
+      ? solid.radius
+      : Math.max(sx, sy) * 0.5;
+  const outerR = Math.max(
+    SOLID_RADIUS_MIN,
+    Math.min(SOLID_RADIUS_MAX, rawOuterR)
+  );
+  const maxThick = Math.max(SOLID_THICKNESS_MIN, outerR - 0.02);
+  const rawThick =
+    typeof solid.thickness === 'number' && Number.isFinite(solid.thickness)
+      ? solid.thickness
+      : isParametric
+        ? Math.min(0.32, outerR * 0.45)
+        : Math.min(sx, sy) * 0.28;
+  const thickness = Math.max(SOLID_THICKNESS_MIN, Math.min(maxThick, rawThick));
+  const tubeR = thickness * 0.5;
+  const majorR = Math.max(0.01, outerR - tubeR);
+  return {
+    isParametric,
+    outerR: Number(outerR.toFixed(3)),
+    thickness: Number(thickness.toFixed(3)),
+    majorR,
+    tubeR,
+  };
+}
 
 export function isSmoothSolidShape(shape: SolidShapeKind): boolean {
   return (
@@ -64,7 +177,7 @@ export const SOLID_SHAPE_CATALOG: readonly SolidShapeSpec[] = [
   { id: 'wedge', label: 'Wedge', icon: '📐', defaultScale: [1.2, 0.5, 1.4] },
   { id: 'pyramid', label: 'Pyramid', icon: '🔻', defaultScale: [1.0, 0.9, 1.0] },
   { id: 'arch', label: 'Arch', icon: '🌉', defaultScale: [1.8, 1.4, 0.55] },
-  { id: 'torus', label: 'Ring', icon: '⭕', defaultScale: [1.4, 1.4, 0.4] },
+  { id: 'torus', label: 'Ring', icon: '⭕', defaultScale: [1.4, 1.4, 0.32] },
 ];
 
 export interface SolidMaterialPresetSpec {
@@ -527,23 +640,44 @@ export function buildSolidTriangles(solid: SolidPrimitive): PhysicsTriangle[] {
     }
 
     case 'arch': {
-      // Hollow navigable archway: outer x in [-0.5, 0.5], y in [0, 1], z in [-0.5, 0.5],
-      // with open semicircular tunnel underneath (inner half-width 0.30, pillar top y = 0.52)
-      const innerR = 0.3;
-      const outerR = 0.5;
-      const springY = 0.5;
+      // Hollow navigable archway: outer x in [-0.5, 0.5], y in [0, 1], z in [-0.5, 0.5].
+      // Legacy arches (no radius/thickness/archHeight) preserve exact normalized proportions;
+      // parametric arches build a true circular semicircular arc with uniform wall thickness
+      // and straight vertical pillars of height `archHeight` normalized into `solid.scale`.
+      const archParams = resolveArchParams(solid);
       const arcSegs = resolveSolidSegments(solid);
 
+      let outerRx = 0.5;
+      let innerRx = 0.3;
+      let outerRy = 0.5;
+      let innerRy = 0.3;
+      let springY = 0.5;
+      if (archParams.isParametric) {
+        const natW = Math.max(0.04, archParams.outerR * 2);
+        const natH = Math.max(0.04, archParams.legHeight + archParams.outerR);
+        outerRx = 0.5;
+        innerRx = archParams.innerR / natW;
+        outerRy = archParams.outerR / natH;
+        innerRy = archParams.innerR / natH;
+        springY = archParams.legHeight / natH;
+      }
+
       // Cross-section path from bottom-left pillar up around arch to bottom-right pillar
-      const innerPts: Array<[number, number]> = [[-innerR, 0]];
-      const outerPts: Array<[number, number]> = [[-outerR, 0]];
+      const innerPts: Array<[number, number]> = [];
+      const outerPts: Array<[number, number]> = [];
+      if (springY > 1e-6) {
+        innerPts.push([-innerRx, 0]);
+        outerPts.push([-outerRx, 0]);
+      }
       for (let i = 0; i <= arcSegs; i++) {
         const ang = Math.PI - (i / arcSegs) * Math.PI; // PI (left) -> 0 (right)
-        innerPts.push([detCos(ang) * innerR, springY + detSin(ang) * innerR]);
-        outerPts.push([detCos(ang) * outerR, springY + detSin(ang) * outerR]);
+        innerPts.push([detCos(ang) * innerRx, springY + detSin(ang) * innerRy]);
+        outerPts.push([detCos(ang) * outerRx, springY + detSin(ang) * outerRy]);
       }
-      innerPts.push([innerR, 0]);
-      outerPts.push([outerR, 0]);
+      if (springY > 1e-6) {
+        innerPts.push([innerRx, 0]);
+        outerPts.push([outerRx, 0]);
+      }
 
       const count = innerPts.length;
       for (let i = 0; i < count - 1; i++) {
@@ -581,18 +715,18 @@ export function buildSolidTriangles(solid: SolidPrimitive): PhysicsTriangle[] {
       // Bottom caps of left & right pillar feet
       pushSolidQuad(
         out,
-        xf([-outerR, 0, -0.5]),
-        xf([-innerR, 0, -0.5]),
-        xf([-innerR, 0, 0.5]),
-        xf([-outerR, 0, 0.5]),
+        xf([-outerRx, 0, -0.5]),
+        xf([-innerRx, 0, -0.5]),
+        xf([-innerRx, 0, 0.5]),
+        xf([-outerRx, 0, 0.5]),
         meta
       );
       pushSolidQuad(
         out,
-        xf([innerR, 0, -0.5]),
-        xf([outerR, 0, -0.5]),
-        xf([outerR, 0, 0.5]),
-        xf([innerR, 0, 0.5]),
+        xf([innerRx, 0, -0.5]),
+        xf([outerRx, 0, -0.5]),
+        xf([outerRx, 0, 0.5]),
+        xf([innerRx, 0, 0.5]),
         meta
       );
       break;
@@ -600,13 +734,19 @@ export function buildSolidTriangles(solid: SolidPrimitive): PhysicsTriangle[] {
 
     case 'torus': {
       // Standing upright ring in XY plane resting at y = 0 (center at y = 0.5)
+      const torusParams = resolveTorusParams(solid);
       const majorSegs = resolveSolidSegments(solid);
       const minorSegs = Math.max(
         4,
         Math.min(32, Math.round((majorSegs * 8) / 14))
       );
-      const R = 0.36;
-      const r = 0.14;
+      const normR = torusParams.isParametric
+        ? torusParams.majorR / (torusParams.outerR * 2)
+        : 0.36;
+      const normr = torusParams.isParametric
+        ? torusParams.tubeR / (torusParams.outerR * 2)
+        : 0.14;
+      const zHalf = torusParams.isParametric ? 0.5 : normr * 2.5;
       const rings: Vec3Tuple[][] = [];
       for (let i = 0; i < majorSegs; i++) {
         const u = (i / majorSegs) * Math.PI * 2;
@@ -617,10 +757,10 @@ export function buildSolidTriangles(solid: SolidPrimitive): PhysicsTriangle[] {
           const v = (j / minorSegs) * Math.PI * 2;
           const cv = detCos(v);
           const sv = detSin(v);
-          const radial = R + r * cv;
+          const radial = normR + normr * cv;
           const x = radial * cu;
           const y = 0.5 + radial * su;
-          const z = r * sv * 2.5; // Scale Z relative to solid.scale[2]
+          const z = zHalf * sv;
           ring.push(xf([x, y, z]));
         }
         rings.push(ring);

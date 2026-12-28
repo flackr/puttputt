@@ -30,11 +30,21 @@ import {
 import {
   defaultSolidSegments,
   getSolidBasisWorld,
+  hasSolidArchHeightParam,
+  hasSolidRadiusParam,
+  hasSolidThicknessParam,
   isSmoothSolidShape,
+  resolveArchParams,
+  resolveTorusParams,
+  SOLID_ARCH_HEIGHT_MAX,
+  SOLID_ARCH_HEIGHT_MIN,
   SOLID_MATERIAL_PRESETS,
+  SOLID_RADIUS_MAX,
+  SOLID_RADIUS_MIN,
   SOLID_SEGMENTS_MAX,
   SOLID_SEGMENTS_MIN,
   SOLID_SHAPE_CATALOG,
+  SOLID_THICKNESS_MIN,
   surfaceNormalToPitchRollDeg,
 } from '../course/solid-geometry.ts';
 import {
@@ -3841,6 +3851,11 @@ export class CourseDesignerEngine {
           pitchDeg: tilt.pitchDeg,
           rollDeg: tilt.rollDeg,
           scale: [...shapeSpec.defaultScale],
+          ...(this.solidShape === 'arch'
+            ? { radius: 0.9, thickness: 0.3, archHeight: 0.5 }
+            : this.solidShape === 'torus'
+              ? { radius: 0.7, thickness: 0.32 }
+              : {}),
           color: this.solidColor || presetSpec.color,
           materialPreset: this.solidPreset,
           restitution: presetSpec.restitution,
@@ -6415,10 +6430,22 @@ export class CourseDesignerEngine {
           const restitution = num('restitution');
           const friction = num('friction');
           const segments = num('segments');
+          const radius = num('radius');
+          const thickness = num('thickness');
+          const archHeight = num('archHeight');
           if (typeof patch.shape === 'string') {
             solid.shape = patch.shape as SolidShapeKind;
             if (!isSmoothSolidShape(solid.shape)) {
               delete solid.segments;
+            }
+            if (!hasSolidRadiusParam(solid.shape)) {
+              delete solid.radius;
+            }
+            if (!hasSolidThicknessParam(solid.shape)) {
+              delete solid.thickness;
+            }
+            if (!hasSolidArchHeightParam(solid.shape)) {
+              delete solid.archHeight;
             }
           }
           if (typeof patch.materialPreset === 'string') {
@@ -6474,6 +6501,72 @@ export class CourseDesignerEngine {
               delete solid.segments;
             } else {
               solid.segments = clampedSegs;
+            }
+          }
+          if (
+            solid.shape === 'arch' &&
+            (radius !== undefined ||
+              thickness !== undefined ||
+              archHeight !== undefined)
+          ) {
+            const prev = resolveArchParams(solid);
+            const nextR = Number(
+              Math.max(
+                SOLID_RADIUS_MIN,
+                Math.min(SOLID_RADIUS_MAX, radius ?? prev.outerR)
+              ).toFixed(3)
+            );
+            const maxThick = Math.max(SOLID_THICKNESS_MIN, nextR - 0.02);
+            const nextThick = Number(
+              Math.max(
+                SOLID_THICKNESS_MIN,
+                Math.min(maxThick, thickness ?? prev.thickness)
+              ).toFixed(3)
+            );
+            const nextLegH = Number(
+              Math.max(
+                SOLID_ARCH_HEIGHT_MIN,
+                Math.min(SOLID_ARCH_HEIGHT_MAX, archHeight ?? prev.legHeight)
+              ).toFixed(3)
+            );
+            solid.radius = nextR;
+            solid.thickness = nextThick;
+            solid.archHeight = nextLegH;
+            solid.scale[0] = Number(
+              Math.max(0.05, Math.min(20, nextR * 2)).toFixed(3)
+            );
+            solid.scale[1] = Number(
+              Math.max(0.05, Math.min(20, nextLegH + nextR)).toFixed(3)
+            );
+          } else if (
+            solid.shape === 'torus' &&
+            (radius !== undefined || thickness !== undefined)
+          ) {
+            const prev = resolveTorusParams(solid);
+            const nextR = Number(
+              Math.max(
+                SOLID_RADIUS_MIN,
+                Math.min(SOLID_RADIUS_MAX, radius ?? prev.outerR)
+              ).toFixed(3)
+            );
+            const maxThick = Math.max(SOLID_THICKNESS_MIN, nextR - 0.02);
+            const nextThick = Number(
+              Math.max(
+                SOLID_THICKNESS_MIN,
+                Math.min(maxThick, thickness ?? prev.thickness)
+              ).toFixed(3)
+            );
+            solid.radius = nextR;
+            solid.thickness = nextThick;
+            const diam = Number(
+              Math.max(0.05, Math.min(20, nextR * 2)).toFixed(3)
+            );
+            solid.scale[0] = diam;
+            solid.scale[1] = diam;
+            if (thickness !== undefined || !prev.isParametric) {
+              solid.scale[2] = Number(
+                Math.max(0.05, Math.min(20, nextThick)).toFixed(3)
+              );
             }
           }
           updated = true;

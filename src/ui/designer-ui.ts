@@ -21,11 +21,18 @@ import {
 } from '../course/schema.ts';
 import {
   isSmoothSolidShape,
+  resolveArchParams,
   resolveSolidSegments,
+  resolveTorusParams,
+  SOLID_ARCH_HEIGHT_MAX,
+  SOLID_ARCH_HEIGHT_MIN,
   SOLID_MATERIAL_PRESETS,
+  SOLID_RADIUS_MAX,
+  SOLID_RADIUS_MIN,
   SOLID_SEGMENTS_MAX,
   SOLID_SEGMENTS_MIN,
   SOLID_SHAPE_CATALOG,
+  SOLID_THICKNESS_MIN,
 } from '../course/solid-geometry.ts';
 import { COURSE_THEMES } from '../course/storage.ts';
 import { isPondPolygon } from '../course/water-builder.ts';
@@ -1986,6 +1993,51 @@ function renderSelectionInspectorCard(
         </label>
         `
             : ''
+        }
+        ${
+          solid.shape === 'arch'
+            ? (() => {
+                const ap = resolveArchParams(solid);
+                const maxT = Number(
+                  Math.max(SOLID_THICKNESS_MIN, ap.outerR - 0.02).toFixed(3)
+                );
+                return `
+        <div class="des-num-grid">
+          <label class="des-num-field">
+            <span>Radius</span>
+            <input type="number" min="${SOLID_RADIUS_MIN}" max="${SOLID_RADIUS_MAX}" step="0.05" value="${ap.outerR}" data-sel-num="radius" title="Uniform semicircular outer arch radius (m)" />
+          </label>
+          <label class="des-num-field">
+            <span>Thickness</span>
+            <input type="number" min="${SOLID_THICKNESS_MIN}" max="${maxT}" step="0.05" value="${ap.thickness}" data-sel-num="thickness" title="Uniform pillar and arch crown wall thickness (m)" />
+          </label>
+          <label class="des-num-field">
+            <span>Pillar Height</span>
+            <input type="number" min="${SOLID_ARCH_HEIGHT_MIN}" max="${SOLID_ARCH_HEIGHT_MAX}" step="0.05" value="${ap.legHeight}" data-sel-num="archHeight" title="Straight vertical pillar height below the arch curve (m); 0 = pure half-circle" />
+          </label>
+        </div>
+        `;
+              })()
+            : solid.shape === 'torus'
+              ? (() => {
+                  const tp = resolveTorusParams(solid);
+                  const maxT = Number(
+                    Math.max(SOLID_THICKNESS_MIN, tp.outerR - 0.02).toFixed(3)
+                  );
+                  return `
+        <div class="des-num-grid">
+          <label class="des-num-field">
+            <span>Radius</span>
+            <input type="number" min="${SOLID_RADIUS_MIN}" max="${SOLID_RADIUS_MAX}" step="0.05" value="${tp.outerR}" data-sel-num="radius" title="Uniform outer ring radius (m)" />
+          </label>
+          <label class="des-num-field">
+            <span>Thickness</span>
+            <input type="number" min="${SOLID_THICKNESS_MIN}" max="${maxT}" step="0.05" value="${tp.thickness}" data-sel-num="thickness" title="Uniform circular tube thickness (m)" />
+          </label>
+        </div>
+        `;
+                })()
+              : ''
         }
         <label class="des-inline-field">
           <span>Material</span>

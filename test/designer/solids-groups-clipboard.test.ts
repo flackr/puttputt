@@ -412,4 +412,127 @@ describe('Solids, Nested Grouping & Cross-Course Copy/Paste', () => {
     });
     expect(validateCourseDefinition(badCourse).valid).toBe(false);
   });
+
+  it('supports uniform radius, thickness, and pillar height on arches and rings without non-uniform distortion', () => {
+    const engine = new CourseDesignerEngine(undefined, createMemoryStorage());
+    const store = new AppStore(
+      { platform: 'desktop', mode: 'designer' },
+      createMemoryStorage()
+    );
+
+    // 1. Place an Arch -> defaults to parametric uniform arch
+    engine.setSolidOptions({ shape: 'arch', color: '#d97706' });
+    const archId = engine.placeSolidAt([0, 0, -2], 0, true);
+    engine.setSelection({ kind: 'solid', id: archId });
+    store.updateDesigner({ snapshot: engine.getSnapshot() });
+    const archHtml = renderDesignerStudioHtml(store.getState(), '', '');
+    expect(archHtml).toContain('data-sel-num="radius"');
+    expect(archHtml).toContain('data-sel-num="thickness"');
+    expect(archHtml).toContain('data-sel-num="archHeight"');
+
+    // Adjust thickness, radius, and pillar height independently
+    expect(
+      engine.updateSelected({ radius: 1.2, thickness: 0.15, archHeight: 1.5 })
+    ).toBe(true);
+    const arch = engine.getActiveHole().solids!.find((s) => s.id === archId)!;
+    expect(arch.radius).toBe(1.2);
+    expect(arch.thickness).toBe(0.15);
+    expect(arch.archHeight).toBe(1.5);
+    expect(arch.scale[0]).toBeCloseTo(2.4, 3);
+    expect(arch.scale[1]).toBeCloseTo(2.7, 3); // 1.5 pillar + 1.2 circular curve
+    expect(validateCourseDefinition(engine.getCourse()).valid).toBe(true);
+
+    // Verify compiled arch geometry has uniform 0.15m wall thickness on BOTH pillars and crown
+    const archTris = buildSolidTriangles({
+      ...arch,
+      position: [0, 0, 0],
+      segments: 16,
+    });
+    const verts = archTris.flatMap((t) => [t.a, t.b, t.c]);
+    const maxOuterX = Math.max(...verts.map((v) => v[0]));
+    const minInnerRightX = Math.min(
+      ...verts.filter((v) => v[0] > 0.05 && Math.abs(v[1]) < 1e-4).map((v) => v[0])
+    );
+    const maxCrownY = Math.max(...verts.map((v) => v[1]));
+    const innerCrownY = Math.max(
+      ...verts
+        .filter((v) => Math.abs(v[0]) < 1e-3 && v[1] < maxCrownY - 0.01)
+        .map((v) => v[1])
+    );
+    expect(maxOuterX).toBeCloseTo(1.2, 3);
+    expect(maxOuterX - minInnerRightX).toBeCloseTo(0.15, 3); // pillar thickness
+    expect(maxCrownY).toBeCloseTo(2.7, 3);
+    expect(maxCrownY - innerCrownY).toBeCloseTo(0.15, 3); // crown thickness matches pillar!
+
+    // Setting archHeight = 0 produces a clean pure semicircle (total height == radius)
+    expect(engine.updateSelected({ archHeight: 0 })).toBe(true);
+    expect(arch.scale[1]).toBeCloseTo(1.2, 3);
+    const halfArchTris = buildSolidTriangles({
+      ...arch,
+      position: [0, 0, 0],
+      segments: 12,
+    });
+    const halfVerts = halfArchTris.flatMap((t) => [t.a, t.b, t.c]);
+    expect(Math.max(...halfVerts.map((v) => v[1]))).toBeCloseTo(1.2, 3);
+    expect(Math.min(...halfVerts.map((v) => v[1]))).toBeCloseTo(0, 3);
+
+    // 2. Place a Ring (torus) -> exposes Radius & Thickness (NOT Pillar Height)
+    engine.setSolidOptions({ shape: 'torus', color: '#06b6d4' });
+    const ringId = engine.placeSolidAt([3, 0, -2], 0, true);
+    engine.setSelection({ kind: 'solid', id: ringId });
+    store.updateDesigner({ snapshot: engine.getSnapshot() });
+    const ringHtml = renderDesignerStudioHtml(store.getState(), '', '');
+    expect(ringHtml).toContain('data-sel-num="radius"');
+    expect(ringHtml).toContain('data-sel-num="thickness"');
+    expect(ringHtml).not.toContain('data-sel-num="archHeight"');
+
+    // Adjust ring radius & thickness -> uniform circular outer ring & uniform circular tube
+    expect(engine.updateSelected({ radius: 1.5, thickness: 0.2 })).toBe(true);
+    const ring = engine.getActiveHole().solids!.find((s) => s.id === ringId)!;
+    expect(ring.radius).toBe(1.5);
+    expect(ring.thickness).toBe(0.2);
+    expect(ring.scale).toEqual([3, 3, 0.2]);
+    expect(validateCourseDefinition(engine.getCourse()).valid).toBe(true);
+
+    const ringTris = buildSolidTriangles({
+      ...ring,
+      position: [0, 0, 0],
+      segments: 24,
+    });
+    const rVerts = ringTris.flatMap((t) => [t.a, t.b, t.c]);
+    expect(Math.max(...rVerts.map((v) => v[0]))).toBeCloseTo(1.5, 2);
+    expect(Math.max(...rVerts.map((v) => v[1]))).toBeCloseTo(3.0, 2);
+    expect(Math.min(...rVerts.map((v) => v[1]))).toBeCloseTo(0, 2);
+    expect(Math.max(...rVerts.map((v) => v[2]))).toBeCloseTo(0.1, 2);
+    expect(Math.min(...rVerts.map((v) => v[2]))).toBeCloseTo(-0.1, 2);
+
+    // Inner hole diameter = 2 * (1.5 - 0.2) = 2.6m -> minimum radial distance from center (0, 1.5) is 1.3m
+    const minRadialFromCenter = Math.min(
+      ...rVerts.map((v) => Math.hypot(v[0], v[1] - 1.5))
+    );
+    expect(minRadialFromCenter).toBeCloseTo(1.3, 2);
+
+    // Switching ring shape to box cleans up radius/thickness
+    expect(engine.updateSelected({ shape: 'box' })).toBe(true);
+    expect(ring.radius).toBeUndefined();
+    expect(ring.thickness).toBeUndefined();
+
+    // Schema rejects invalid radius / thickness / archHeight
+    const badSolidCourse = JSON.parse(JSON.stringify(engine.getCourse()));
+    badSolidCourse.holes[0].solids.push({
+      id: 'bad-arch',
+      shape: 'arch',
+      position: [0, 0, 0],
+      scale: [1, 1, 1],
+      radius: 0.01,
+      thickness: -0.5,
+      archHeight: -1,
+      color: '#ffffff',
+    });
+    const badRes = validateCourseDefinition(badSolidCourse);
+    expect(badRes.valid).toBe(false);
+    expect(badRes.errors.some((e) => e.includes('.radius'))).toBe(true);
+    expect(badRes.errors.some((e) => e.includes('.thickness'))).toBe(true);
+    expect(badRes.errors.some((e) => e.includes('.archHeight'))).toBe(true);
+  });
 });

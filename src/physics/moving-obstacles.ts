@@ -46,6 +46,10 @@ interface MotionPhysicsEntry {
   localTriangles: PhysicsTriangle[];
   worldTriangles: PhysicsTriangle[];
   surfaceMotion: DynamicSurfaceMotion;
+  localCenter: Vec3Tuple;
+  localHalfExtents: Vec3Tuple;
+  periodSec: number;
+  trisDirty: boolean;
 }
 
 interface BoxPart {
@@ -71,6 +75,7 @@ interface PhysicsObstacleEntry {
   speed: number;
   phaseOffset: number;
   amplitude: number;
+  periodSec: number;
   rootYawRad: number;
   pivotBasePos: Vec3Tuple;
   rootMat: THREE.Matrix4;
@@ -478,11 +483,22 @@ export class MovingObstaclePhysics {
         }
       }
 
+      const absSpd = Math.abs(speed);
+      const periodSec =
+        absSpd > 1e-4
+          ? obs.kind === 'rotating_windmill'
+            ? (Math.PI * 0.5) / absSpd
+            : obs.kind === 'rotating_sweeper'
+              ? Math.PI / absSpd
+              : (Math.PI * 2) / absSpd
+          : 0;
+
       this.entries.push({
         kind: obs.kind,
         speed,
         phaseOffset,
         amplitude,
+        periodSec,
         rootYawRad,
         pivotBasePos,
         rootMat,
@@ -505,8 +521,33 @@ export class MovingObstaclePhysics {
         yawRad: 0,
         worldAabb: new Float64Array(6),
       };
+      let lMinX = Infinity,
+        lMinY = Infinity,
+        lMinZ = Infinity;
+      let lMaxX = -Infinity,
+        lMaxY = -Infinity,
+        lMaxZ = -Infinity;
       const worldTriangles: PhysicsTriangle[] = [];
       for (const lt of spec.localTriangles) {
+        if (lt.a[0] < lMinX) lMinX = lt.a[0];
+        if (lt.b[0] < lMinX) lMinX = lt.b[0];
+        if (lt.c[0] < lMinX) lMinX = lt.c[0];
+        if (lt.a[1] < lMinY) lMinY = lt.a[1];
+        if (lt.b[1] < lMinY) lMinY = lt.b[1];
+        if (lt.c[1] < lMinY) lMinY = lt.c[1];
+        if (lt.a[2] < lMinZ) lMinZ = lt.a[2];
+        if (lt.b[2] < lMinZ) lMinZ = lt.b[2];
+        if (lt.c[2] < lMinZ) lMinZ = lt.c[2];
+        if (lt.a[0] > lMaxX) lMaxX = lt.a[0];
+        if (lt.b[0] > lMaxX) lMaxX = lt.b[0];
+        if (lt.c[0] > lMaxX) lMaxX = lt.c[0];
+        if (lt.a[1] > lMaxY) lMaxY = lt.a[1];
+        if (lt.b[1] > lMaxY) lMaxY = lt.b[1];
+        if (lt.c[1] > lMaxY) lMaxY = lt.c[1];
+        if (lt.a[2] > lMaxZ) lMaxZ = lt.a[2];
+        if (lt.b[2] > lMaxZ) lMaxZ = lt.b[2];
+        if (lt.c[2] > lMaxZ) lMaxZ = lt.c[2];
+
         const wt: PhysicsTriangle = {
           a: [lt.a[0], lt.a[1], lt.a[2]],
           b: [lt.b[0], lt.b[1], lt.b[2]],
@@ -538,6 +579,28 @@ export class MovingObstaclePhysics {
         worldTriangles.push(wt);
         this.dynamicTriangles.push(wt);
       }
+      const hasLocalTris = spec.localTriangles.length > 0;
+      const localCenter: Vec3Tuple = hasLocalTris
+        ? [(lMinX + lMaxX) * 0.5, (lMinY + lMaxY) * 0.5, (lMinZ + lMaxZ) * 0.5]
+        : [0, 0, 0];
+      const localHalfExtents: Vec3Tuple = hasLocalTris
+        ? [
+            (lMaxX - lMinX) * 0.5,
+            (lMaxY - lMinY) * 0.5,
+            (lMaxZ - lMinZ) * 0.5,
+          ]
+        : [0, 0, 0];
+      let motionPeriodSec = 0;
+      if (spec.motion.enabled !== false && spec.motion.keyframes?.length) {
+        let cycle = 0;
+        for (const kf of spec.motion.keyframes) {
+          cycle += Math.max(0, kf.durationSec ?? 0) + Math.max(0, kf.delaySec ?? 0);
+        }
+        if (spec.motion.alternate) cycle *= 2;
+        if (Number.isFinite(cycle) && cycle > 0.1) {
+          motionPeriodSec = cycle;
+        }
+      }
       this.motionEntries.push({
         ownerId: spec.ownerId,
         motion: spec.motion,
@@ -545,6 +608,10 @@ export class MovingObstaclePhysics {
         localTriangles: spec.localTriangles,
         worldTriangles,
         surfaceMotion,
+        localCenter,
+        localHalfExtents,
+        periodSec: motionPeriodSec,
+        trisDirty: true,
       });
     }
 
@@ -579,7 +646,73 @@ export class MovingObstaclePhysics {
     return null;
   }
 
-  update(elapsedSec: number): void {
+  /**
+   * Returns the cycle period (seconds) of a specific moving obstacle or
+   * keyframe-animated assembly, or `0` if not found / non-periodic.
+   */
+  getOwnerPeriodSec(ownerId: string): number {
+    for (let i = 0; i < this.motionEntries.length; i++) {
+      if (this.motionEntries[i].ownerId === ownerId) {
+        return this.motionEntries[i].periodSec;
+      }
+    }
+    for (let i = 0; i < this.entries.length; i++) {
+      if (this.entries[i].motion.ownerId === ownerId) {
+        return this.entries[i].periodSec;
+      }
+    }
+    return 0;
+  }
+
+  /**
+   * Appends any dynamic obstacle/assembly `ownerId` whose current world AABB
+   * lies within `pad` meters of `pos`. Zero allocations per call.
+   */
+  collectOwnersNearPoint(
+    pos: Vec3Tuple,
+    pad: number,
+    outSet: Set<string>
+  ): void {
+    const px = pos[0];
+    const py = pos[1];
+    const pz = pos[2];
+    for (let i = 0; i < this.entries.length; i++) {
+      const box = this.entries[i].motion.worldAabb;
+      if (
+        box &&
+        px >= box[0] - pad &&
+        px <= box[3] + pad &&
+        py >= box[1] - pad &&
+        py <= box[4] + pad &&
+        pz >= box[2] - pad &&
+        pz <= box[5] + pad
+      ) {
+        const oid = this.entries[i].motion.ownerId;
+        if (oid) outSet.add(oid);
+      }
+    }
+    for (let i = 0; i < this.motionEntries.length; i++) {
+      const box = this.motionEntries[i].surfaceMotion.worldAabb;
+      if (
+        box &&
+        px >= box[0] - pad &&
+        px <= box[3] + pad &&
+        py >= box[1] - pad &&
+        py <= box[4] + pad &&
+        pz >= box[2] - pad &&
+        pz <= box[5] + pad
+      ) {
+        outSet.add(this.motionEntries[i].ownerId);
+      }
+    }
+  }
+
+  update(
+    elapsedSec: number,
+    cullPos?: Vec3Tuple | null,
+    cullRadius = 0,
+    forceOwnerId?: string | null
+  ): void {
     if (this.entries.length === 0 && this.motionEntries.length === 0) return;
 
     for (let eIdx = 0; eIdx < this.entries.length; eIdx++) {
@@ -860,6 +993,45 @@ export class MovingObstaclePhysics {
           me.surfaceMotion.worldMatrix
         );
       }
+
+      // Compute exact enclosing world AABB from local bounding box in O(1) (Arvo's method)
+      const lc = me.localCenter;
+      const lh = me.localHalfExtents;
+      const wcx = m[0] * lc[0] + m[4] * lc[1] + m[8] * lc[2] + m[12];
+      const wcy = m[1] * lc[0] + m[5] * lc[1] + m[9] * lc[2] + m[13];
+      const wcz = m[2] * lc[0] + m[6] * lc[1] + m[10] * lc[2] + m[14];
+      const whx =
+        Math.abs(m[0]) * lh[0] + Math.abs(m[4]) * lh[1] + Math.abs(m[8]) * lh[2];
+      const why =
+        Math.abs(m[1]) * lh[0] + Math.abs(m[5]) * lh[1] + Math.abs(m[9]) * lh[2];
+      const whz =
+        Math.abs(m[2]) * lh[0] + Math.abs(m[6]) * lh[1] + Math.abs(m[10]) * lh[2];
+      if (me.surfaceMotion.worldAabb) {
+        me.surfaceMotion.worldAabb[0] = wcx - whx;
+        me.surfaceMotion.worldAabb[1] = wcy - why;
+        me.surfaceMotion.worldAabb[2] = wcz - whz;
+        me.surfaceMotion.worldAabb[3] = wcx + whx;
+        me.surfaceMotion.worldAabb[4] = wcy + why;
+        me.surfaceMotion.worldAabb[5] = wcz + whz;
+      }
+
+      // When headless single-ball simulation provides a proximity sphere, skip transforming
+      // hundreds of triangles for far-away assemblies (their worldAabb is already up-to-date!)
+      if (cullPos && me.ownerId !== forceOwnerId) {
+        if (
+          cullPos[0] < wcx - whx - cullRadius ||
+          cullPos[0] > wcx + whx + cullRadius ||
+          cullPos[1] < wcy - why - cullRadius ||
+          cullPos[1] > wcy + why + cullRadius ||
+          cullPos[2] < wcz - whz - cullRadius ||
+          cullPos[2] > wcz + whz + cullRadius
+        ) {
+          me.trisDirty = true;
+          continue;
+        }
+      }
+      me.trisDirty = false;
+
       const localTris = me.localTriangles;
       const worldTris = me.worldTriangles;
       let aMinX = Infinity, aMinY = Infinity, aMinZ = Infinity;

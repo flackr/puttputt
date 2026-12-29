@@ -9,7 +9,7 @@ import {
 } from './simulator.ts';
 import {
   createSeededRng,
-  discoverHoleSolutions,
+  discoverHoleSolutionsStepwise,
   solveRecoveryShot,
   type DiscoveredSolution,
 } from './solver.ts';
@@ -38,45 +38,76 @@ function sampleStandardNormal(rng: () => number): number {
   return Math.sqrt(-2 * Math.log(u1)) * Math.cos(2 * Math.PI * u2);
 }
 
+interface CachedHolePlan {
+  holeKey: string;
+  sim: HoleSimulator;
+  routes: DiscoveredSolution[];
+  routeBySkill: Record<BotSkillTier, DiscoveredSolution | null>;
+  routesSolved: boolean;
+  solverGen: Generator<void, DiscoveredSolution[], void> | null;
+}
+
+const MAX_CACHED_HOLES = 2; // Active hole + pre-warmed next hole
+
 /**
- * Headless per-hole AI bot planner that caches ONE `HoleSimulator` and ONE
- * shared set of discovered routes per hole, then answers fast per-bot shot
- * queries (`~15-40 ms`) with skill-appropriate route selection and human-like
- * aim/speed/timing noise. Runs inside `ai-worker.min.js` (or directly in Node/Jest).
+ * Headless per-hole AI bot planner that caches up to TWO `HoleSimulator`s
+ * (current hole + pre-warmed next hole) and shared discovered routes per hole,
+ * supporting non-blocking time-sliced route discovery (`initHoleFast` +
+ * `stepPendingSolve`) and fast per-bot shot queries with skill-appropriate
+ * route selection and human-like aim/speed/timing noise.
  */
 export class BotHolePlanner {
-  private holeKey = '';
-  private sim: HoleSimulator | null = null;
-  private routes: DiscoveredSolution[] = [];
-  private routeBySkill: Record<BotSkillTier, DiscoveredSolution | null> = {
-    pro: null,
-    average: null,
-    beginner: null,
-  };
+  private activeHoleKey = '';
+  private readonly cache = new Map<string, CachedHolePlan>();
 
   getPreparedHoleKey(): string {
-    return this.holeKey;
+    return this.activeHoleKey;
   }
 
-  prepareHole(
-    holeKey: string,
-    course: CourseDefinition,
-    holeIndex: number
-  ): BotPreparedHoleInfo {
-    if (this.sim && this.holeKey === holeKey) {
-      return {
-        holeKey,
-        routeCount: this.routes.length,
-        hasMovingObstacles: this.sim.hasMovingObstacles,
-        obstaclePeriodSec: this.sim.obstaclePeriodSec,
-      };
+  hasCachedHole(holeKey: string): boolean {
+    return this.cache.has(holeKey);
+  }
+
+  isHoleSolved(holeKey: string): boolean {
+    return this.cache.get(holeKey)?.routesSolved ?? false;
+  }
+
+  private evictIfNeeded(keepKey: string): void {
+    while (this.cache.size > MAX_CACHED_HOLES) {
+      let evictKey: string | null = null;
+      for (const k of this.cache.keys()) {
+        if (k !== keepKey && k !== this.activeHoleKey) {
+          evictKey = k;
+          break;
+        }
+      }
+      if (!evictKey) {
+        for (const k of this.cache.keys()) {
+          if (k !== keepKey) {
+            evictKey = k;
+            break;
+          }
+        }
+      }
+      if (!evictKey) break;
+      const victim = this.cache.get(evictKey);
+      if (victim) {
+        victim.sim.compiled.dispose();
+        this.cache.delete(evictKey);
+      }
     }
+  }
 
-    this.dispose();
-
-    const sim = new HoleSimulator(course, holeIndex);
-    const raw = discoverHoleSolutions(sim, 'fast');
-    const clustered = clusterDiscoveredSolutions(raw, 4, sim.geodesic, sim);
+  private finalizeRoutes(
+    entry: CachedHolePlan,
+    raw: DiscoveredSolution[]
+  ): void {
+    const clustered = clusterDiscoveredSolutions(
+      raw,
+      4,
+      entry.sim.geodesic,
+      entry.sim
+    );
 
     // Pick skill-appropriate preferred routes from the shared hole solutions:
     //  - Pro: lowest strokes (optimal/shortcut line)
@@ -93,34 +124,119 @@ export class BotHolePlanner {
         .sort((a, b) => a.bounces - b.bounces || a.strokes - b.strokes)[0] ??
       avgRoute;
 
-    this.holeKey = holeKey;
-    this.sim = sim;
-    this.routes = clustered;
-    this.routeBySkill = {
+    entry.routes = clustered;
+    entry.routeBySkill = {
       pro: proRoute,
       average: avgRoute,
       beginner: begRoute,
     };
+    entry.routesSolved = true;
+    entry.solverGen = null;
+  }
+
+  /**
+   * Stage 1 (fast, non-blocking): compiles the hole's `HoleSimulator` (BVH +
+   * geodesic field) and prepares a resumable route-discovery generator so bots
+   * can begin playing immediately without stalling while route discovery runs
+   * in background time slices.
+   */
+  initHoleFast(
+    holeKey: string,
+    course: CourseDefinition,
+    holeIndex: number,
+    isPrewarm = false
+  ): BotPreparedHoleInfo {
+    if (!isPrewarm) {
+      this.activeHoleKey = holeKey;
+    }
+    const existing = this.cache.get(holeKey);
+    if (existing) {
+      // Refresh LRU insertion order
+      this.cache.delete(holeKey);
+      this.cache.set(holeKey, existing);
+      return {
+        holeKey,
+        routeCount: existing.routes.length,
+        hasMovingObstacles: existing.sim.hasMovingObstacles,
+        obstaclePeriodSec: existing.sim.obstaclePeriodSec,
+      };
+    }
+
+    const sim = new HoleSimulator(course, holeIndex);
+    const entry: CachedHolePlan = {
+      holeKey,
+      sim,
+      routes: [],
+      routeBySkill: { pro: null, average: null, beginner: null },
+      routesSolved: false,
+      solverGen: discoverHoleSolutionsStepwise(sim, 'fast', undefined, 25),
+    };
+    this.cache.set(holeKey, entry);
+    this.evictIfNeeded(holeKey);
 
     return {
       holeKey,
-      routeCount: clustered.length,
+      routeCount: 0,
       hasMovingObstacles: sim.hasMovingObstacles,
       obstaclePeriodSec: sim.obstaclePeriodSec,
     };
   }
 
+  /**
+   * Advances background route discovery for `holeKey` by a single ~25 ms slice.
+   * Returns `true` once route discovery is complete (or if `holeKey` is missing).
+   */
+  stepPendingSolve(holeKey: string): boolean {
+    const entry = this.cache.get(holeKey);
+    if (!entry || entry.routesSolved || !entry.solverGen) {
+      return true;
+    }
+    const step = entry.solverGen.next();
+    if (step.done) {
+      this.finalizeRoutes(entry, step.value);
+      return true;
+    }
+    return false;
+  }
+
+  /**
+   * Synchronous full preparation (Stage 1 + full route discovery to completion).
+   * Reuses any already-cached / pre-warmed hole instantaneously.
+   */
+  prepareHole(
+    holeKey: string,
+    course: CourseDefinition,
+    holeIndex: number
+  ): BotPreparedHoleInfo {
+    this.initHoleFast(holeKey, course, holeIndex, false);
+    const entry = this.cache.get(holeKey)!;
+    while (!entry.routesSolved && entry.solverGen) {
+      const step = entry.solverGen.next();
+      if (step.done) {
+        this.finalizeRoutes(entry, step.value);
+      }
+    }
+    return {
+      holeKey,
+      routeCount: entry.routes.length,
+      hasMovingObstacles: entry.sim.hasMovingObstacles,
+      obstaclePeriodSec: entry.sim.obstaclePeriodSec,
+    };
+  }
+
   planShot(params: BotPlanShotParams): AiShotSpec {
-    const sim = this.sim;
-    if (!sim || this.holeKey !== params.holeKey) {
+    const entry = this.cache.get(params.holeKey);
+    const sim = entry?.sim ?? null;
+    if (!entry || !sim) {
       return {
         aimYawRad: 0,
         clubSpeed: 1.5,
         releaseTimeSec: params.obstacleTimeSec,
+        needsTiming: false,
       };
     }
 
-    const route = this.routeBySkill[params.skill];
+    const route = entry.routeBySkill[params.skill];
     let baseShot: AiShotSpec | null = null;
     let targetHint: Vec3Tuple | undefined;
 
@@ -147,7 +263,8 @@ export class BotHolePlanner {
         params.position,
         params.ridingOwnerId,
         params.obstacleTimeSec,
-        targetHint
+        targetHint,
+        220
       );
     }
 
@@ -165,7 +282,8 @@ export class BotHolePlanner {
           (1 + sampleStandardNormal(rng) * profile.speedSigmaRel)
       )
     );
-    const noisyRelease = sim.hasMovingObstacles
+    const needsTiming = Boolean(baseShot.needsTiming && sim.hasMovingObstacles);
+    const noisyRelease = needsTiming
       ? Math.max(
           0,
           baseShot.releaseTimeSec +
@@ -177,16 +295,18 @@ export class BotHolePlanner {
       aimYawRad: noisyYaw,
       clubSpeed: noisySpeed,
       releaseTimeSec: noisyRelease,
+      needsTiming,
+      ...(needsTiming && baseShot.timingPeriodSec
+        ? { timingPeriodSec: baseShot.timingPeriodSec }
+        : {}),
     };
   }
 
   dispose(): void {
-    if (this.sim) {
-      this.sim.compiled.dispose();
-      this.sim = null;
+    for (const entry of this.cache.values()) {
+      entry.sim.compiled.dispose();
     }
-    this.holeKey = '';
-    this.routes = [];
-    this.routeBySkill = { pro: null, average: null, beginner: null };
+    this.cache.clear();
+    this.activeHoleKey = '';
   }
 }

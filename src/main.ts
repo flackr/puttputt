@@ -9484,11 +9484,18 @@ async function boot(): Promise<void> {
 
       if (holeKey !== activeBotHoleKey) {
         activeBotHoleKey = holeKey;
+        const clonedCourse = structuredClone(activeCourse);
         void botWorkerClient.prepareHole(
           holeKey,
-          structuredClone(activeCourse),
+          clonedCourse,
           activeHoleIndex
         );
+        const nextIdx = activeHoleIndex + 1;
+        if (nextIdx < activeCourse.holes.length) {
+          const nextHoleDef = activeCourse.holes[nextIdx];
+          const nextHoleKey = `${activeCourse.id}:${nextIdx}:${nextHoleDef?.id ?? ''}`;
+          botWorkerClient.prewarmHole(nextHoleKey, clonedCourse, nextIdx);
+        }
       }
       const prepInfo = botWorkerClient.getPreparedInfo(holeKey);
       botController.syncRoster(

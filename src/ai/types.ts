@@ -10,6 +10,14 @@ export interface AiShotSpec {
   clubSpeed: number;
   /** Obstacle clock time (seconds) at which the shot is struck. */
   releaseTimeSec: number;
+  /**
+   * True only when this shot genuinely requires synchronizing its release with
+   * a moving obstacle/assembly along its path. Unset/false for static-path shots
+   * so bots never stall waiting on unrelated animations elsewhere on the hole.
+   */
+  needsTiming?: boolean;
+  /** Cycle period (seconds) of the specific moving obstacle(s) intersected by this shot. */
+  timingPeriodSec?: number;
 }
 
 export type AiOobReason =
@@ -38,6 +46,8 @@ export interface AiShotOutcome {
   traveledDist: number;
   endGeodesicDist: number;
   trail: Vec3Tuple[];
+  /** Owner IDs of dynamic moving obstacles/assemblies the ball passed near or rode during this shot. */
+  nearDynamicOwners: string[];
 }
 
 export type AiSkillTierId = 'pro' | 'average' | 'beginner';

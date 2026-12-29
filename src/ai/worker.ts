@@ -22,6 +22,13 @@ export interface AiWorkerPrepareBotHoleRequest {
   holeIndex: number;
 }
 
+export interface AiWorkerPrewarmBotHoleRequest {
+  type: 'prewarm_bot_hole';
+  holeKey: string;
+  course: CourseDefinition;
+  holeIndex: number;
+}
+
 export interface AiWorkerPlanBotShotRequest {
   type: 'plan_bot_shot';
   jobId: number;
@@ -42,6 +49,7 @@ export interface AiWorkerDisposeBotHoleRequest {
 export type AiWorkerRequest =
   | AiWorkerAnalyzeRequest
   | AiWorkerPrepareBotHoleRequest
+  | AiWorkerPrewarmBotHoleRequest
   | AiWorkerPlanBotShotRequest
   | AiWorkerDisposeBotHoleRequest;
 
@@ -83,33 +91,113 @@ interface DedicatedWorkerScopeLike {
 const workerScope = globalThis as unknown as DedicatedWorkerScopeLike;
 const botPlanner = new BotHolePlanner();
 
+let activeSolveKey: string | null = null;
+let prewarmPending: {
+  holeKey: string;
+  course: CourseDefinition;
+  holeIndex: number;
+} | null = null;
+let solveTimer: ReturnType<typeof setTimeout> | null = null;
+
+function stopBackgroundSolve(): void {
+  if (solveTimer !== null) {
+    clearTimeout(solveTimer);
+    solveTimer = null;
+  }
+  activeSolveKey = null;
+  prewarmPending = null;
+}
+
+function scheduleSolveTick(): void {
+  if (solveTimer !== null) return;
+  if (!activeSolveKey && !prewarmPending) return;
+  solveTimer = setTimeout(() => {
+    solveTimer = null;
+    if (activeSolveKey) {
+      try {
+        const done = botPlanner.stepPendingSolve(activeSolveKey);
+        if (!done) {
+          scheduleSolveTick();
+          return;
+        }
+      } catch {
+        // Ignore transient solver error and fall back to geodesic recovery shots
+      }
+      activeSolveKey = null;
+    }
+    if (prewarmPending) {
+      const job = prewarmPending;
+      if (!botPlanner.hasCachedHole(job.holeKey)) {
+        try {
+          botPlanner.initHoleFast(job.holeKey, job.course, job.holeIndex, true);
+        } catch {
+          prewarmPending = null;
+          return;
+        }
+        // Yield right after compiling so any live plan_bot_shot runs first!
+        scheduleSolveTick();
+        return;
+      }
+      try {
+        const done = botPlanner.stepPendingSolve(job.holeKey);
+        if (!done) {
+          scheduleSolveTick();
+          return;
+        }
+      } catch {
+        // Ignore prewarm failure
+      }
+      prewarmPending = null;
+    }
+  }, 0);
+}
+
 workerScope.onmessage = (ev: MessageEvent<AiWorkerRequest>) => {
   const msg = ev.data;
   if (!msg) return;
 
   if (msg.type === 'dispose_bot_hole') {
+    stopBackgroundSolve();
     botPlanner.dispose();
     return;
   }
 
   if (msg.type === 'prepare_bot_hole') {
     try {
-      const info = botPlanner.prepareHole(
+      stopBackgroundSolve();
+      const info = botPlanner.initHoleFast(
         msg.holeKey,
         msg.course,
-        msg.holeIndex
+        msg.holeIndex,
+        false
       );
       workerScope.postMessage({
         type: 'bot_hole_ready',
         jobId: msg.jobId,
         info,
       });
+      if (!botPlanner.isHoleSolved(msg.holeKey)) {
+        activeSolveKey = msg.holeKey;
+        scheduleSolveTick();
+      }
     } catch (err) {
       workerScope.postMessage({
         type: 'error',
         jobId: msg.jobId,
         error: err instanceof Error ? err.message : String(err),
       });
+    }
+    return;
+  }
+
+  if (msg.type === 'prewarm_bot_hole') {
+    if (!botPlanner.isHoleSolved(msg.holeKey)) {
+      prewarmPending = {
+        holeKey: msg.holeKey,
+        course: msg.course,
+        holeIndex: msg.holeIndex,
+      };
+      scheduleSolveTick();
     }
     return;
   }

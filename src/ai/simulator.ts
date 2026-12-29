@@ -106,6 +106,7 @@ export class HoleSimulator {
 
   private readonly putter: PutterHeadState = createDefaultPutterState();
   private readonly scratchRidingPos: Vec3Tuple = [0, 0, 0];
+  private readonly nearOwnersScratch = new Set<string>();
   private readonly motionByOwner = new Map<string, DynamicSurfaceMotion>();
   private activeEventState: {
     bounces: number;
@@ -308,9 +309,11 @@ export class HoleSimulator {
 
     let elapsedObstacleTime = Math.max(0, shot.releaseTimeSec);
     if (this.hasMovingObstacles) {
-      this.compiled.movingObstacles.update(elapsedObstacleTime);
-      this.world.setDynamicTriangles(
-        this.compiled.movingObstacles.dynamicTriangles
+      this.compiled.movingObstacles.physics.update(
+        elapsedObstacleTime,
+        startPos,
+        2.0,
+        startRidingOwnerId
       );
     }
 
@@ -359,6 +362,17 @@ export class HoleSimulator {
     this.activeEventState.wentOob = false;
     this.activeEventState.oobReason = null;
     this.activeEventState.sunkCupId = null;
+    this.nearOwnersScratch.clear();
+    if (startRidingOwnerId) {
+      this.nearOwnersScratch.add(startRidingOwnerId);
+    }
+    if (this.hasMovingObstacles) {
+      this.compiled.movingObstacles.physics.collectOwnersNearPoint(
+        ball.position,
+        0.65,
+        this.nearOwnersScratch
+      );
+    }
 
     this.world.applyPutterStrike(SIM_BALL_ID, p, false);
 
@@ -382,10 +396,30 @@ export class HoleSimulator {
     let steps = 0;
 
     const obstacleUpdateStride = simHz < 240 ? 4 : 1;
+    const strideDt = dt * obstacleUpdateStride;
     for (steps = 0; steps < maxSteps; steps++) {
       elapsedObstacleTime += dt;
       if (this.hasMovingObstacles && steps % obstacleUpdateStride === 0) {
-        this.compiled.movingObstacles.update(elapsedObstacleTime);
+        const bSpd = Math.hypot(
+          ball.velocity[0],
+          ball.velocity[1],
+          ball.velocity[2]
+        );
+        const cullRadius = Math.max(1.6, bSpd * strideDt * 2.5 + 0.85);
+        this.compiled.movingObstacles.physics.update(
+          elapsedObstacleTime,
+          ball.position,
+          cullRadius,
+          ball.ridingOwnerId
+        );
+        this.compiled.movingObstacles.physics.collectOwnersNearPoint(
+          ball.position,
+          0.65,
+          this.nearOwnersScratch
+        );
+        if (ball.ridingOwnerId) {
+          this.nearOwnersScratch.add(ball.ridingOwnerId);
+        }
       }
       this.world.step(dt);
 
@@ -532,7 +566,27 @@ export class HoleSimulator {
       traveledDist,
       endGeodesicDist: ball.sunk ? 0 : this.geodesic.sampleDistance(endPos),
       trail,
+      nearDynamicOwners:
+        this.nearOwnersScratch.size > 0
+          ? Array.from(this.nearOwnersScratch)
+          : [],
     };
+  }
+
+  /**
+   * Returns the cycle period (seconds) relevant ONLY to the specific moving
+   * obstacle/assembly `ownerIds` encountered by a shot (ignoring unrelated
+   * animations elsewhere on the hole). Returns `0` if none are periodic.
+   */
+  getDynamicOwnersPeriodSec(ownerIds: readonly string[]): number {
+    let best = 0;
+    for (let i = 0; i < ownerIds.length; i++) {
+      const p = this.compiled.movingObstacles.physics.getOwnerPeriodSec(
+        ownerIds[i]
+      );
+      if (p > best) best = p;
+    }
+    return best;
   }
 
   /**

@@ -398,4 +398,175 @@ describe('Phase 3 Playable AI Bots', () => {
     expect(computeAvatarProximityAlpha(2.0)).toBeLessThan(0.35);
     expect(computeAvatarProximityAlpha(4.0)).toBe(1);
   });
+
+  test('BotMatchController does not wait on unrelated moving obstacles when needsTiming is false, and uses per-obstacle timingPeriodSec when true', () => {
+    const bot = createBotPlayerSpec('pro', [], [], 901);
+    const controller = new BotMatchController();
+    const tee: [number, number, number] = [0, 0, 0];
+    controller.syncRoster([bot], 'timing-test:0', 'turn_based', tee);
+
+    const strikes: number[] = [];
+    let planRequested = false;
+
+    // 1. Shot with needsTiming=false on a hole with a 56.93s moving gondola
+    //    must strike promptly (< 5s), NEVER waiting 57 seconds!
+    for (let step = 0; step < 300 && strikes.length === 0; step++) {
+      const tSec = 18.0 + step * 0.05;
+      controller.step({
+        dt: 0.05,
+        nowMs: tSec * 1000,
+        mode: 'turn_based',
+        ballCollisions: false,
+        holeIndex: 0,
+        holeReady: true,
+        hasMovingObstacles: true,
+        obstaclePeriodSec: 56.93,
+        liveObstacleSec: tSec,
+        activeTurnClientId: bot.id,
+        anyBallMovingInTurnBased: false,
+        teeBusyByOther: false,
+        teePosition: tee,
+        getBallInfo: () => ({
+          position: [0, 0.022, 0],
+          atRest: true,
+          sunk: false,
+          strokeCount: 0,
+          ridingOwnerId: null,
+        }),
+        onRequestPlan: () => {
+          planRequested = true;
+          controller.receiveShotPlan(
+            bot.id,
+            {
+              aimYawRad: 0,
+              clubSpeed: 2.0,
+              releaseTimeSec: 12.0, // Already in the past!
+              needsTiming: false,
+            },
+            'turn_based'
+          );
+        },
+        onStrike: (cmd) => {
+          strikes.push(cmd.obstacleTimeSec);
+        },
+      });
+    }
+
+    expect(planRequested).toBe(true);
+    expect(strikes.length).toBe(1);
+    expect(strikes[0] - 18.0).toBeLessThan(5.0);
+
+    // 2. Shot with needsTiming=true and timingPeriodSec=1.4s must align cleanly
+    //    within that specific 1.4s obstacle period (not the hole's 56.93s period).
+    const controller2 = new BotMatchController();
+    controller2.syncRoster([bot], 'timing-test:1', 'turn_based', tee);
+    const timedStrikes: number[] = [];
+    for (let step = 0; step < 300 && timedStrikes.length === 0; step++) {
+      const tSec = 10.0 + step * 0.05;
+      controller2.step({
+        dt: 0.05,
+        nowMs: tSec * 1000,
+        mode: 'turn_based',
+        ballCollisions: false,
+        holeIndex: 0,
+        holeReady: true,
+        hasMovingObstacles: true,
+        obstaclePeriodSec: 56.93,
+        liveObstacleSec: tSec,
+        activeTurnClientId: bot.id,
+        anyBallMovingInTurnBased: false,
+        teeBusyByOther: false,
+        teePosition: tee,
+        getBallInfo: () => ({
+          position: [0, 0.022, 0],
+          atRest: true,
+          sunk: false,
+          strokeCount: 0,
+          ridingOwnerId: null,
+        }),
+        onRequestPlan: () => {
+          controller2.receiveShotPlan(
+            bot.id,
+            {
+              aimYawRad: 0,
+              clubSpeed: 2.5,
+              releaseTimeSec: 0.7, // phase 0.7 mod 1.4
+              needsTiming: true,
+              timingPeriodSec: 1.4,
+            },
+            'turn_based'
+          );
+        },
+        onStrike: (cmd) => {
+          timedStrikes.push(cmd.obstacleTimeSec);
+        },
+      });
+    }
+
+    expect(timedStrikes.length).toBe(1);
+    expect(timedStrikes[0] - 10.0).toBeLessThan(6.5);
+    const phaseAtImpact = ((timedStrikes[0] % 1.4) + 1.4) % 1.4;
+    let phaseErr = Math.abs(phaseAtImpact - 0.7);
+    if (phaseErr > 0.7) phaseErr = 1.4 - phaseErr;
+    expect(phaseErr).toBeLessThan(0.25);
+  });
+
+  test('BotHolePlanner caches prewarmed holes and flags windmill timing only for shots through the windmill', () => {
+    const cb = getBuiltinCourseById('coastal-breeze')!;
+    const planner = new BotHolePlanner();
+
+    // Non-blocking initHoleFast + prewarm caching
+    const info5 = planner.initHoleFast('cb:4', cb, 4, false);
+    expect(info5.hasMovingObstacles).toBe(true);
+    expect(planner.hasCachedHole('cb:4')).toBe(true);
+
+    // Step through background route discovery for Windmill Wharf (H5)
+    let done = false;
+    for (let i = 0; i < 500 && !done; i++) {
+      done = planner.stepPendingSolve('cb:4');
+    }
+    expect(done).toBe(true);
+    expect(planner.isHoleSolved('cb:4')).toBe(true);
+
+    // Tee shot through the windmill must require timing using the windmill's ~1.37s blade period
+    const teeShot = planner.planShot({
+      holeKey: 'cb:4',
+      skill: 'pro',
+      position: [
+        cb.holes[4].tee.position[0],
+        cb.holes[4].tee.position[1] + 0.022,
+        cb.holes[4].tee.position[2],
+      ],
+      ridingOwnerId: null,
+      obstacleTimeSec: 12.0,
+      strokeIndex: 0,
+      seed: 101,
+    });
+    expect(teeShot.needsTiming).toBe(true);
+    expect(teeShot.timingPeriodSec).toBeDefined();
+    expect(teeShot.timingPeriodSec!).toBeLessThan(2.0);
+
+    // Short putt near the cup (already past the windmill) must NOT wait on the windmill!
+    const cup =
+      cb.holes[4].cup?.position ??
+      cb.holes[4].cups?.[0]?.position ??
+      ([0, 0, -3] as const);
+    const greenShot = planner.planShot({
+      holeKey: 'cb:4',
+      skill: 'pro',
+      position: [cup[0], cup[1] + 0.022, cup[2] + 0.8],
+      ridingOwnerId: null,
+      obstacleTimeSec: 12.0,
+      strokeIndex: 2,
+      seed: 102,
+    });
+    expect(greenShot.needsTiming).toBe(false);
+
+    // Pre-warming Hole 6 keeps BOTH Hole 5 and Hole 6 cached simultaneously
+    planner.initHoleFast('cb:5', cb, 5, true);
+    expect(planner.hasCachedHole('cb:4')).toBe(true);
+    expect(planner.hasCachedHole('cb:5')).toBe(true);
+
+    planner.dispose();
+  });
 });

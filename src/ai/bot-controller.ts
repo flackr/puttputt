@@ -461,12 +461,13 @@ export class BotMatchController {
           st.shotOrigin[0] = info.position[0];
           st.shotOrigin[1] = info.position[1];
           st.shotOrigin[2] = info.position[2];
+          const impactLeadSec = ctx.mode === 'turn_based' ? 1.6 : 2.2;
           ctx.onRequestPlan({
             botId,
             skill: st.spec.skill,
             position: [info.position[0], info.position[1], info.position[2]],
             ridingOwnerId: info.ridingOwnerId,
-            obstacleTimeSec: ctx.liveObstacleSec,
+            obstacleTimeSec: ctx.liveObstacleSec + impactLeadSec,
             strokeIndex: info.strokeCount,
             seed:
               Math.floor(ctx.nowMs) ^
@@ -497,25 +498,30 @@ export class BotMatchController {
 
         st.timerSec -= safeDt;
         if (st.timerSec <= 0) {
-          // If moving obstacles exist and this shot has a planned cycle phase, wait
-          // briefly until the matching phase aligns right at impact (+SWING_LEAD_SEC)!
-          if (
-            ctx.hasMovingObstacles &&
-            ctx.obstaclePeriodSec > 0.4 &&
-            st.plannedShot.releaseTimeSec > 0
-          ) {
-            const period = ctx.obstaclePeriodSec;
-            const targetPhase =
-              ((st.plannedShot.releaseTimeSec % period) + period) % period;
-            const impactPhase =
-              (((ctx.liveObstacleSec + SWING_LEAD_SEC) % period) + period) %
-              period;
-            let diff = Math.abs(targetPhase - impactPhase);
-            if (diff > period * 0.5) diff = period - diff;
-            if (diff > 0.16 && st.timerSec > -period) {
-              st.waitingObstacleAlign = true;
-              idx++;
-              continue;
+          // Only wait for moving-obstacle phase alignment when this specific shot
+          // genuinely depends on a moving obstacle along its path (`needsTiming`),
+          // using that specific obstacle's cycle period (never an unrelated slow
+          // animation elsewhere on the hole!).
+          if (ctx.hasMovingObstacles && st.plannedShot.needsTiming) {
+            const period =
+              st.plannedShot.timingPeriodSec &&
+              st.plannedShot.timingPeriodSec > 0.25
+                ? st.plannedShot.timingPeriodSec
+                : ctx.obstaclePeriodSec;
+            if (period > 0.25) {
+              const targetPhase =
+                ((st.plannedShot.releaseTimeSec % period) + period) % period;
+              const impactPhase =
+                (((ctx.liveObstacleSec + SWING_LEAD_SEC) % period) + period) %
+                period;
+              let diff = Math.abs(targetPhase - impactPhase);
+              if (diff > period * 0.5) diff = period - diff;
+              const maxWaitSec = Math.min(period, 15.0);
+              if (diff > 0.16 && st.timerSec > -maxWaitSec) {
+                st.waitingObstacleAlign = true;
+                idx++;
+                continue;
+              }
             }
           }
 

@@ -900,8 +900,16 @@ export class PhysicsWorld {
     let bestClosestX = 0;
     let bestClosestY = 0;
     let bestClosestZ = 0;
-    for (let i = 0; i < this.dynamicTriangles.length; i++) {
-      const tri = this.dynamicTriangles[i];
+    this.queryDynamicAABB(
+      bx - maxDist,
+      by - maxDist,
+      bz - maxDist,
+      bx + maxDist,
+      by + maxDist,
+      bz + maxDist
+    );
+    for (let i = 0; i < this.dynamicCandidateIndices.length; i++) {
+      const tri = this.dynamicTriangles[this.dynamicCandidateIndices[i]];
       if (!tri.motion?.ownerId || !tri.motion.invWorldMatrix) continue;
       if (tri.normal[1] <= 0.45 || tri.material === 'water' || tri.material === 'lava') continue;
       closestPointOnTriangle(
@@ -1267,13 +1275,22 @@ export class PhysicsWorld {
       }
 
       // 3. Wake resting ball if any OTHER moving obstacle sweeps into it!
-      if (this.dynamicTriangles.length > 0) {
+      if (this.dynamicGroups.length > 0) {
         const bx = ball.position[0];
         const by = ball.position[1];
         const bz = ball.position[2];
+        const wakePad = BALL_RADIUS + 0.01;
+        this.queryDynamicAABB(
+          bx - wakePad,
+          by - wakePad,
+          bz - wakePad,
+          bx + wakePad,
+          by + wakePad,
+          bz + wakePad
+        );
         const wakeRadSq = (BALL_RADIUS - 0.0005) * (BALL_RADIUS - 0.0005);
-        for (let d = 0; d < this.dynamicTriangles.length; d++) {
-          const tri = this.dynamicTriangles[d];
+        for (let d = 0; d < this.dynamicCandidateIndices.length; d++) {
+          const tri = this.dynamicTriangles[this.dynamicCandidateIndices[d]];
           if (
             ball.ridingOwnerId &&
             tri.motion?.ownerId === ball.ridingOwnerId
@@ -2642,21 +2659,32 @@ export class PhysicsWorld {
         );
       }
 
-      for (let i = 0; i < this.dynamicTriangles.length; i++) {
-        const tri = this.dynamicTriangles[i];
-        if (tri.material === 'water' || tri.material === 'lava') continue;
-        sweepSphereAgainstTriangle(
-          p0x,
-          p0y,
-          p0z,
-          dx,
-          dy,
-          dz,
-          BALL_RADIUS,
-          tri,
-          staticCount + i,
-          this.scratchHit
+      if (this.dynamicGroups.length > 0) {
+        this.queryDynamicAABB(
+          Math.min(p0x, p1x) - pad,
+          Math.min(p0y, p1y) - pad,
+          Math.min(p0z, p1z) - pad,
+          Math.max(p0x, p1x) + pad,
+          Math.max(p0y, p1y) + pad,
+          Math.max(p0z, p1z) + pad
         );
+        for (let i = 0; i < this.dynamicCandidateIndices.length; i++) {
+          const dIdx = this.dynamicCandidateIndices[i];
+          const tri = this.dynamicTriangles[dIdx];
+          if (tri.material === 'water' || tri.material === 'lava') continue;
+          sweepSphereAgainstTriangle(
+            p0x,
+            p0y,
+            p0z,
+            dx,
+            dy,
+            dz,
+            BALL_RADIUS,
+            tri,
+            staticCount + dIdx,
+            this.scratchHit
+          );
+        }
       }
 
       if (this.scratchHit.triIndex < 0 || this.scratchHit.t > 1) {
@@ -2766,8 +2794,19 @@ export class PhysicsWorld {
     for (let i = 0; i < this.candidateIndices.length; i++) {
       resolveDepenTri(this.bvh.triangles[this.candidateIndices[i]]);
     }
-    for (let i = 0; i < this.dynamicTriangles.length; i++) {
-      resolveDepenTri(this.dynamicTriangles[i]);
+    if (this.dynamicGroups.length > 0) {
+      const dPad = BALL_RADIUS + 0.02;
+      this.queryDynamicAABB(
+        ball.position[0] - dPad,
+        ball.position[1] - dPad,
+        ball.position[2] - dPad,
+        ball.position[0] + dPad,
+        ball.position[1] + dPad,
+        ball.position[2] + dPad
+      );
+      for (let i = 0; i < this.dynamicCandidateIndices.length; i++) {
+        resolveDepenTri(this.dynamicTriangles[this.dynamicCandidateIndices[i]]);
+      }
     }
 
     if (groundedOnBed) {

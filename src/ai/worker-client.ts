@@ -11,6 +11,7 @@ import type {
   AiWorkerAnalyzeRequest,
   AiWorkerPlanBotShotRequest,
   AiWorkerPrepareBotHoleRequest,
+  AiWorkerPrewarmBotHoleRequest,
   AiWorkerResponse,
 } from './worker.ts';
 
@@ -265,6 +266,27 @@ export class AiBotWorkerClient {
       };
       w.postMessage(req);
     });
+  }
+
+  /**
+   * Quietly pre-warms the next hole in the background worker (compile + full
+   * stepwise route discovery) while players finish the current hole, so
+   * entering the next hole is an instant 0 ms cache hit.
+   */
+  prewarmHole(
+    holeKey: string,
+    course: CourseDefinition,
+    holeIndex: number
+  ): void {
+    const w = this.ensureWorker();
+    if (!w) return;
+    const req: AiWorkerPrewarmBotHoleRequest = {
+      type: 'prewarm_bot_hole',
+      holeKey,
+      course,
+      holeIndex,
+    };
+    w.postMessage(req);
   }
 
   planShot(params: BotPlanShotParams & { botId: string }): Promise<AiShotSpec> {

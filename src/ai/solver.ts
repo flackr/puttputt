@@ -689,13 +689,56 @@ export function refineSingleShot(
  * players make realistic follow-up putts instead of under-hitting ridges or aiming
  * into corner walls.
  */
+function isShotTimingSensitive(
+  sim: HoleSimulator,
+  startPos: Vec3Tuple,
+  ridingOwnerId: string | null,
+  shot: AiShotSpec,
+  baseOut: AiShotOutcome,
+  specificPeriod: number | undefined
+): boolean {
+  if (ridingOwnerId || baseOut.endRidingOwnerId) return true;
+  const fracs = [0.17, 0.34, 0.51, 0.68, 0.85];
+  const span = specificPeriod ? Math.min(specificPeriod, 12.0) : 3.0;
+  for (let i = 0; i < fracs.length; i++) {
+    const alt = sim.simulateShot(
+      startPos,
+      {
+        aimYawRad: shot.aimYawRad,
+        clubSpeed: shot.clubSpeed,
+        releaseTimeSec: shot.releaseTimeSec + span * fracs[i],
+      },
+      { simHz: 120, recordTrail: false, maxDurationSec: 9.0 },
+      ridingOwnerId
+    );
+    const endShift = Math.hypot(
+      alt.endPos[0] - baseOut.endPos[0],
+      alt.endPos[1] - baseOut.endPos[1],
+      alt.endPos[2] - baseOut.endPos[2]
+    );
+    if (
+      (baseOut.sunk && !alt.sunk) ||
+      (!baseOut.wentOob && alt.wentOob) ||
+      endShift > 0.35
+    ) {
+      return true;
+    }
+  }
+  return false;
+}
+
 export function solveRecoveryShot(
   sim: HoleSimulator,
   pos: Vec3Tuple,
   ridingOwnerId: string | null,
   timeSec: number,
-  targetHint?: Vec3Tuple
+  targetHint?: Vec3Tuple,
+  maxTimeMs?: number
 ): AiShotSpec {
+  const tStart = maxTimeMs !== undefined ? performance.now() : 0;
+  const isOutOfTime = (): boolean =>
+    maxTimeMs !== undefined && performance.now() - tStart >= maxTimeMs;
+
   const cup = sim.geodesic.getNearestCupPosition(pos);
   const directDist = sim.geodesic.sampleDirectDistance(pos);
   const cupHasLos = !sim.geodesic.isSegmentBlockedByWall(
@@ -783,6 +826,52 @@ export function solveRecoveryShot(
   let bestShot = candidates[0];
   let bestOut: AiShotOutcome | null = null;
   let bestScore = Number.POSITIVE_INFINITY;
+  const encounteredDynamicOwners = new Set<string>();
+
+  const finalizeShot = (
+    shot: AiShotSpec,
+    out: AiShotOutcome | null
+  ): AiShotSpec => {
+    if (
+      !sim.hasMovingObstacles ||
+      !out ||
+      out.nearDynamicOwners.length === 0
+    ) {
+      return {
+        aimYawRad: shot.aimYawRad,
+        clubSpeed: shot.clubSpeed,
+        releaseTimeSec: shot.releaseTimeSec,
+        needsTiming: false,
+      };
+    }
+    const specificPeriod = sim.getDynamicOwnersPeriodSec(out.nearDynamicOwners);
+    const periodVal = specificPeriod > 0.25 ? specificPeriod : undefined;
+    if (shot.needsTiming || ridingOwnerId || out.endRidingOwnerId) {
+      return {
+        aimYawRad: shot.aimYawRad,
+        clubSpeed: shot.clubSpeed,
+        releaseTimeSec: shot.releaseTimeSec,
+        needsTiming: true,
+        timingPeriodSec: periodVal,
+      };
+    }
+    // Verify whether timing actually matters for the specific moving obstacle(s) near this shot
+    const timingSensitive = isShotTimingSensitive(
+      sim,
+      pos,
+      ridingOwnerId,
+      shot,
+      out,
+      periodVal
+    );
+    return {
+      aimYawRad: shot.aimYawRad,
+      clubSpeed: shot.clubSpeed,
+      releaseTimeSec: shot.releaseTimeSec,
+      needsTiming: timingSensitive,
+      ...(timingSensitive && periodVal ? { timingPeriodSec: periodVal } : {}),
+    };
+  };
 
   const evalRecoveryCandidate = (c: AiShotSpec): boolean => {
     const out = sim.simulateShot(
@@ -791,6 +880,9 @@ export function solveRecoveryShot(
       { simHz: 120, recordTrail: false, maxDurationSec: 11.0 },
       ridingOwnerId
     );
+    for (let i = 0; i < out.nearDynamicOwners.length; i++) {
+      encounteredDynamicOwners.add(out.nearDynamicOwners[i]);
+    }
     const moved = Math.hypot(
       out.endPos[0] - pos[0],
       out.endPos[1] - pos[1],
@@ -812,8 +904,12 @@ export function solveRecoveryShot(
     return false;
   };
 
-  for (const c of candidates) {
-    if (evalRecoveryCandidate(c)) return bestShot;
+  const primaryCount = speedMults.length;
+  for (let i = 0; i < candidates.length; i++) {
+    if (i >= primaryCount && isOutOfTime()) break;
+    if (evalRecoveryCandidate(candidates[i])) {
+      return finalizeShot(bestShot, bestOut);
+    }
   }
 
   // Fast 2-step slope-break & distance correction for short/medium clear-LOS putts:
@@ -821,11 +917,13 @@ export function solveRecoveryShot(
   if (
     cupHasLos &&
     directDist < 4.8 &&
+    !isOutOfTime() &&
     bestOut &&
     !(bestOut as AiShotOutcome).sunk &&
     !(bestOut as AiShotOutcome).wentOob
   ) {
     for (let iter = 0; iter < 2; iter++) {
+      if (isOutOfTime()) break;
       const curOut = bestOut as AiShotOutcome | null;
       if (!curOut || curOut.sunk || curOut.wentOob) break;
       const toCupX = cup[0] - pos[0];
@@ -851,15 +949,17 @@ export function solveRecoveryShot(
         releaseTimeSec: timeSec,
       };
       const prevScore = bestScore;
-      if (evalRecoveryCandidate(corrected)) return bestShot;
+      if (evalRecoveryCandidate(corrected)) {
+        return finalizeShot(bestShot, bestOut);
+      }
       if (bestScore >= prevScore - 1e-4) break;
     }
   }
 
   // Wall-escape & around-the-corner bank sweep: whenever blocked by a wall or when the
   // direct/LOS shots made poor geodesic progress (e.g. trapped behind a divider wall on
-  // Alpine Peaks H3!), explore a full 12-direction bank & layup fan so bots NEVER
-  // repeatedly bang straight into a wall toward the hole!
+  // Alpine Peaks H3!), explore moving-obstacle timing phases (if a dynamic obstacle was
+  // encountered) and a 12-direction bank & layup fan so bots NEVER repeatedly bang into walls!
   const curBest = bestOut as AiShotOutcome | null;
   const bestMoved = curBest
     ? Math.hypot(
@@ -868,19 +968,67 @@ export function solveRecoveryShot(
         curBest.endPos[2] - pos[2]
       )
     : 0;
-  const poorProgress =
+  let poorProgress =
     !curBest ||
     curBest.wentOob ||
     (directDist > 0.45 && bestMoved < 0.35) ||
     (!cupHasLos && curBest.endGeodesicDist > startGeo - 0.3) ||
     (curBest.bounces > 0 && curBest.endGeodesicDist > startGeo - 0.2);
 
-  if (poorProgress) {
+  // If the ball encountered a specific moving obstacle along its path and made poor progress,
+  // probe near-future phases of ONLY that obstacle's period before resorting to sideways escapes!
+  if (
+    poorProgress &&
+    sim.hasMovingObstacles &&
+    encounteredDynamicOwners.size > 0 &&
+    !isOutOfTime()
+  ) {
+    const specificPeriod = sim.getDynamicOwnersPeriodSec(
+      Array.from(encounteredDynamicOwners)
+    );
+    if (specificPeriod > 0.25) {
+      const offsets =
+        specificPeriod <= 14
+          ? [
+              specificPeriod * 0.25,
+              specificPeriod * 0.5,
+              specificPeriod * 0.75,
+            ]
+          : [2.0, 4.5, 7.5];
+      const probeBase =
+        candidates[Math.min(1, candidates.length - 1)] ?? candidates[0];
+      for (const off of offsets) {
+        if (isOutOfTime()) break;
+        const phased: AiShotSpec = {
+          aimYawRad: probeBase.aimYawRad,
+          clubSpeed: probeBase.clubSpeed,
+          releaseTimeSec: timeSec + off,
+          needsTiming: true,
+          timingPeriodSec: specificPeriod,
+        };
+        if (evalRecoveryCandidate(phased)) {
+          return finalizeShot(bestShot, bestOut);
+        }
+      }
+      const afterPhase = bestOut as AiShotOutcome | null;
+      if (
+        afterPhase &&
+        !afterPhase.wentOob &&
+        afterPhase.endGeodesicDist < startGeo - 0.4
+      ) {
+        poorProgress = false;
+      }
+    }
+  }
+
+  if (poorProgress && !isOutOfTime()) {
     // Also add bank angles even if zero-width ray falsely said cupHasLos=true (e.g. near a post/curb)
     if (cupHasLos && directDist > 0.5) {
       const extraBanks = sim.geodesic.findBankShotYaws(pos, cup, 3);
       for (const by of extraBanks) {
+        if (isOutOfTime()) break;
         for (const spd of [1.8, 3.2]) {
+          if (isOutOfTime()) break;
           if (
             evalRecoveryCandidate({
               aimYawRad: by,
@@ -888,7 +1036,7 @@ export function solveRecoveryShot(
               releaseTimeSec: timeSec,
             })
           ) {
-            return bestShot;
+            return finalizeShot(bestShot, bestOut);
           }
         }
       }
@@ -897,7 +1045,9 @@ export function solveRecoveryShot(
       -150, -120, -90, -60, -30, 30, 60, 90, 120, 150, 180,
     ];
     for (const deg of radialAnglesDeg) {
+      if (isOutOfTime()) break;
       for (const spd of [1.8, 3.1]) {
+        if (isOutOfTime()) break;
         if (
           evalRecoveryCandidate({
             aimYawRad: normalizeAngle(baseYaw + (deg * Math.PI) / 180),
@@ -905,21 +1055,23 @@ export function solveRecoveryShot(
             releaseTimeSec: timeSec,
           })
         ) {
-          return bestShot;
+          return finalizeShot(bestShot, bestOut);
         }
       }
     }
   }
 
-  return bestShot;
+  return finalizeShot(bestShot, bestOut);
 }
 
-function runBeamSearchPass(
+function* runBeamSearchPassStepwise(
   sim: HoleSimulator,
   budget: SolverBudget,
-  onProgress?: (fraction: number, stage: string) => void
-): DiscoveredSolution[] {
+  onProgress?: (fraction: number, stage: string) => void,
+  sliceMs = 0
+): Generator<void, DiscoveredSolution[], void> {
   const solutions: DiscoveredSolution[] = [];
+  let sliceStart = sliceMs > 0 ? performance.now() : 0;
 
   const teeGeo = sim.geodesic.sampleDistance(sim.teeBallPos);
   const teeDirect = sim.geodesic.sampleDirectDistance(sim.teeBallPos);
@@ -951,13 +1103,43 @@ function runBeamSearchPass(
     if (!verified.sunk) return false;
     const segments = verified.outcomes.map((o) => o.trail);
     const resampledPath = resampleTrajectory(segments, 20);
+    const annotatedShots: AiShotSpec[] = [];
+    let anyStrokeTimed = false;
+    let curRiding: string | null = null;
+    for (let i = 0; i < verified.strokes; i++) {
+      const s = shots[i];
+      const out = verified.outcomes[i];
+      let needsTiming = false;
+      let timingPeriodSec: number | undefined;
+      if (sim.hasMovingObstacles && out && out.nearDynamicOwners.length > 0) {
+        const sp = sim.getDynamicOwnersPeriodSec(out.nearDynamicOwners);
+        if (sp > 0.25) timingPeriodSec = sp;
+        needsTiming = isShotTimingSensitive(
+          sim,
+          out.startPos,
+          curRiding,
+          s,
+          out,
+          timingPeriodSec
+        );
+      }
+      if (needsTiming) anyStrokeTimed = true;
+      annotatedShots.push({
+        aimYawRad: s.aimYawRad,
+        clubSpeed: s.clubSpeed,
+        releaseTimeSec: s.releaseTimeSec,
+        needsTiming,
+        ...(needsTiming && timingPeriodSec ? { timingPeriodSec } : {}),
+      });
+      curRiding = out?.endRidingOwnerId ?? null;
+    }
     solutions.push({
       strokes: verified.strokes,
-      shots: shots.slice(0, verified.strokes),
+      shots: annotatedShots,
       segments,
       bounces: verified.totalBounces,
       usedJump: verified.usedJump,
-      usesMovingTiming,
+      usesMovingTiming: usesMovingTiming || anyStrokeTimed,
       resampledPath,
     });
     return true;
@@ -1062,6 +1244,10 @@ function runBeamSearchPass(
         [];
 
       for (let si = 0; si < shots.length; si++) {
+        if (sliceMs > 0 && performance.now() - sliceStart >= sliceMs) {
+          yield;
+          sliceStart = performance.now();
+        }
         const shot = shots[si];
         const out = sim.simulateShot(
           parent.pos,
@@ -1220,6 +1406,10 @@ function runBeamSearchPass(
     nearMisses.sort((a, b) => a.dist - b.dist);
     const maxRefines = depth === 0 ? 4 : 4;
     for (let ri = 0; ri < Math.min(maxRefines, nearMisses.length); ri++) {
+      if (sliceMs > 0 && performance.now() - sliceStart >= sliceMs) {
+        yield;
+        sliceStart = performance.now();
+      }
       const nm = nearMisses[ri];
       const refined = refineSingleShot(
         sim,
@@ -1325,6 +1515,10 @@ function runBeamSearchPass(
     // depth's Short-Putt Finisher and local refinement aim from true 240 Hz ball positions!
     const exactFrontier: BeamState[] = [];
     for (const st of nextFrontier) {
+      if (sliceMs > 0 && performance.now() - sliceStart >= sliceMs) {
+        yield;
+        sliceStart = performance.now();
+      }
       const seq = sim.simulateSequence(st.shots, 240);
       if (seq.sunk) {
         if (tryRecordVerifiedSolution(st.shots, st.usesMovingTiming)) {
@@ -1354,6 +1548,43 @@ function runBeamSearchPass(
 }
 
 /**
+ * Generator version of `discoverHoleSolutions` that yields cleanly every
+ * `sliceMs` milliseconds so a persistent Web Worker can answer live bot shot
+ * queries (`plan_bot_shot`) immediately without stalling behind a background
+ * hole search or next-hole prewarm!
+ */
+export function* discoverHoleSolutionsStepwise(
+  sim: HoleSimulator,
+  preset: 'fast' | 'standard' | 'deep' = 'standard',
+  onProgress?: (fraction: number, stage: string) => void,
+  sliceMs = 25
+): Generator<void, DiscoveredSolution[], void> {
+  const budget = getSolverBudget(preset, sim.holeDef.par);
+  let solutions = yield* runBeamSearchPassStepwise(
+    sim,
+    budget,
+    onProgress,
+    sliceMs
+  );
+
+  // Automatic per-hole escalation: keep easy holes fast, while giving unsolved
+  // complex holes (steep climbs, narrow arches, multi-turn chutes) a deeper pass!
+  if (solutions.length === 0 && preset !== 'deep') {
+    const escalatedPreset = preset === 'fast' ? 'standard' : 'deep';
+    const escalatedBudget = getSolverBudget(escalatedPreset, sim.holeDef.par);
+    onProgress?.(0.45, `Escalating unsolved hole to ${escalatedPreset} search`);
+    solutions = yield* runBeamSearchPassStepwise(
+      sim,
+      escalatedBudget,
+      onProgress,
+      sliceMs
+    );
+  }
+
+  return solutions;
+}
+
+/**
  * Discovers a diverse set of verified 240 Hz tee-to-cup solutions across
  * multiple strokes, spatial corridors, hills/ridges, bank shots, jumps, and
  * moving-obstacle phases. Automatically escalates search budget if an initial
@@ -1364,17 +1595,10 @@ export function discoverHoleSolutions(
   preset: 'fast' | 'standard' | 'deep' = 'standard',
   onProgress?: (fraction: number, stage: string) => void
 ): DiscoveredSolution[] {
-  const budget = getSolverBudget(preset, sim.holeDef.par);
-  let solutions = runBeamSearchPass(sim, budget, onProgress);
-
-  // Automatic per-hole escalation: keep easy holes fast, while giving unsolved
-  // complex holes (steep climbs, narrow arches, multi-turn chutes) a deeper pass!
-  if (solutions.length === 0 && preset !== 'deep') {
-    const escalatedPreset = preset === 'fast' ? 'standard' : 'deep';
-    const escalatedBudget = getSolverBudget(escalatedPreset, sim.holeDef.par);
-    onProgress?.(0.45, `Escalating unsolved hole to ${escalatedPreset} search`);
-    solutions = runBeamSearchPass(sim, escalatedBudget, onProgress);
+  const gen = discoverHoleSolutionsStepwise(sim, preset, onProgress, 0);
+  let step = gen.next();
+  while (!step.done) {
+    step = gen.next();
   }
-
-  return solutions;
+  return step.value;
 }

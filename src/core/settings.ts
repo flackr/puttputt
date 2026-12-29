@@ -36,6 +36,7 @@ export interface UserSettings {
   comfortVignette: boolean;
   shadowQuality: ShadowQuality;
   occlusionFade: boolean;
+  vrOcclusionXray: boolean;
   followBall: boolean;
   mobileSwingMode: MobileSwingMode;
   mouseSensitivity: number; // 0.4 .. 2.5
@@ -85,6 +86,7 @@ export const DEFAULT_SETTINGS: UserSettings = {
   comfortVignette: true,
   shadowQuality: 'high',
   occlusionFade: true,
+  vrOcclusionXray: true,
   followBall: true,
   mobileSwingMode: 'touch',
   mouseSensitivity: 1.0,
@@ -158,6 +160,10 @@ export function sanitizeSettings(raw: unknown): UserSettings {
       typeof obj.occlusionFade === 'boolean'
         ? obj.occlusionFade
         : DEFAULT_SETTINGS.occlusionFade,
+    vrOcclusionXray:
+      typeof obj.vrOcclusionXray === 'boolean'
+        ? obj.vrOcclusionXray
+        : DEFAULT_SETTINGS.vrOcclusionXray,
     followBall:
       typeof obj.followBall === 'boolean'
         ? obj.followBall

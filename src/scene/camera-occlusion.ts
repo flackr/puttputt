@@ -24,6 +24,15 @@ export const DEFAULT_CAMERA_OCCLUSION_PARAMS: CameraOcclusionParams = {
 /** Duration (seconds) to fade obstructing structures out on aim / back in on shot. */
 export const CAMERA_OCCLUSION_FADE_SEC = 0.5;
 
+/**
+ * Proximity distances (meters from the VR headset) controlling the occluded-only
+ * X-ray wireframe overlay for the player's ball and putter in VR.
+ * Full strength within `VR_OCCLUSION_XRAY_FULL_DIST_M`, fading smoothly to 0 at
+ * `VR_OCCLUSION_XRAY_FADE_END_DIST_M` so distant occluded objects stay uncluttered.
+ */
+export const VR_OCCLUSION_XRAY_FULL_DIST_M = 2.5;
+export const VR_OCCLUSION_XRAY_FADE_END_DIST_M = 4.0;
+
 interface SharedOcclusionUniforms {
   uCutoutStrength: { value: number };
   uCutoutCamPos: { value: THREE.Vector3 };
@@ -111,6 +120,38 @@ export function stepCameraOcclusion(
   }
 
   return strength;
+}
+
+/**
+ * Computes the 0..1 visibility strength of the VR occluded-only X-ray wireframe
+ * overlay based on 3D distance from the VR player's head to the target (ball or putter).
+ *
+ * - Returns `0` whenever disabled (non-VR, sunk/hidden ball, hidden putter).
+ * - Returns `1` within `fullDistM` (default 2.5 m — normal VR putting & leaning reach).
+ * - Smoothly fades to `0` at `fadeEndDistM` (default 4.0 m) so distant occluded
+ *   objects down the fairway never clutter the player's view.
+ */
+export function computeVrOcclusionXrayStrength(
+  viewerPos: Vec3Tuple,
+  targetPos: Vec3Tuple,
+  enabled: boolean,
+  options: {
+    fullDistM?: number;
+    fadeEndDistM?: number;
+  } = {}
+): number {
+  if (!enabled) return 0;
+  const fullDistM = options.fullDistM ?? VR_OCCLUSION_XRAY_FULL_DIST_M;
+  const fadeEndDistM = options.fadeEndDistM ?? VR_OCCLUSION_XRAY_FADE_END_DIST_M;
+
+  const dx = targetPos[0] - viewerPos[0];
+  const dy = targetPos[1] - viewerPos[1];
+  const dz = targetPos[2] - viewerPos[2];
+  const dist = Math.hypot(dx, dy, dz);
+
+  if (dist <= fullDistM) return 1;
+  if (dist >= fadeEndDistM) return 0;
+  return 1 - smoothstep(fullDistM, fadeEndDistM, dist);
 }
 
 /**

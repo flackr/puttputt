@@ -69,6 +69,7 @@ describe('Core loop and user settings', () => {
         mouseLookSensitivity: 0.6,
         motionArmLength: 0.72,
         shadowQuality: 'low',
+        vrOcclusionXray: false,
         followBall: false,
         gripToPutt: true,
         sfxVolume: 0.65,
@@ -94,6 +95,7 @@ describe('Core loop and user settings', () => {
     expect(loaded.mouseLookSensitivity).toBeCloseTo(0.6, 5);
     expect(loaded.motionArmLength).toBeCloseTo(0.72, 5);
     expect(loaded.shadowQuality).toBe('low');
+    expect(loaded.vrOcclusionXray).toBe(false);
     expect(loaded.followBall).toBe(false);
     expect(loaded.gripToPutt).toBe(true);
     expect(loaded.sfxVolume).toBeCloseTo(0.65, 5);
@@ -116,6 +118,7 @@ describe('Core loop and user settings', () => {
       walkSpeed: Number.NaN,
       ballColor: 'not-a-color',
       shadowQuality: 'ultra',
+      vrOcclusionXray: 'maybe',
       followBall: 'nope',
       mouseLookSensitivity: Number.NaN,
       sfxVolume: 9,
@@ -133,6 +136,7 @@ describe('Core loop and user settings', () => {
     expect(cleaned.walkSpeed).toBe(DEFAULT_SETTINGS.walkSpeed);
     expect(cleaned.ballColor).toBe(DEFAULT_SETTINGS.ballColor);
     expect(cleaned.shadowQuality).toBe(DEFAULT_SETTINGS.shadowQuality);
+    expect(cleaned.vrOcclusionXray).toBe(true);
     expect(cleaned.followBall).toBe(DEFAULT_SETTINGS.followBall);
     expect(cleaned.mouseLookSensitivity).toBe(
       DEFAULT_SETTINGS.mouseLookSensitivity

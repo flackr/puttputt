@@ -1575,7 +1575,7 @@ export class VrWristMenu {
         label: `Platform Turn: ${s.rotateWithMovingPlatform ? 'ON' : 'OFF'}`,
         x: 26,
         y: 508,
-        w: 348,
+        w: 228,
         h: 64,
         accent: s.rotateWithMovingPlatform ? '#22c55e' : '#64748b',
         onClick: () =>
@@ -1584,11 +1584,24 @@ export class VrWristMenu {
           }),
       },
       {
-        id: 's-replay-tut',
-        label: '🎓 Replay VR Tutorial',
-        x: 394,
+        id: 's-vr-xray',
+        label: `Ball X-Ray: ${s.vrOcclusionXray ? 'ON' : 'OFF'}`,
+        x: 270,
         y: 508,
-        w: 348,
+        w: 228,
+        h: 64,
+        accent: s.vrOcclusionXray ? '#38bdf8' : '#64748b',
+        onClick: () =>
+          h.updateSettings?.({
+            vrOcclusionXray: !s.vrOcclusionXray,
+          }),
+      },
+      {
+        id: 's-replay-tut',
+        label: '🎓 Tutorial',
+        x: 514,
+        y: 508,
+        w: 228,
         h: 64,
         accent: '#38bdf8',
         onClick: () => {
@@ -1694,6 +1707,7 @@ export class VrWristMenu {
       state.voice.muted ? '1' : '0',
       state.voice.spatialMode,
       state.settings.rotateWithMovingPlatform ? '1' : '0',
+      state.settings.vrOcclusionXray ? '1' : '0',
       state.replay.active ? '1' : '0',
       state.replay.kind,
       state.replay.paused ? '1' : '0',
@@ -1921,13 +1935,13 @@ export class VrWristMenu {
       ctx.textBaseline = 'middle';
       if (b.sublabel) {
         ctx.font = 'bold 23px system-ui, sans-serif';
-        ctx.fillText(b.label, b.x + b.w * 0.5, b.y + b.h * 0.38);
+        ctx.fillText(b.label, b.x + b.w * 0.5, b.y + b.h * 0.38, b.w - 16);
         ctx.fillStyle = '#94a3b8';
         ctx.font = '17px system-ui, sans-serif';
-        ctx.fillText(b.sublabel, b.x + b.w * 0.5, b.y + b.h * 0.72);
+        ctx.fillText(b.sublabel, b.x + b.w * 0.5, b.y + b.h * 0.72, b.w - 16);
       } else {
         ctx.font = 'bold 23px system-ui, sans-serif';
-        ctx.fillText(b.label, b.x + b.w * 0.5, b.y + b.h * 0.5);
+        ctx.fillText(b.label, b.x + b.w * 0.5, b.y + b.h * 0.5, b.w - 16);
       }
     }
 

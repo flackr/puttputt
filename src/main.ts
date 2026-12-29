@@ -135,6 +135,7 @@ import {
 } from './scene/avatars.ts';
 import { BallVisual } from './scene/ball-visuals.ts';
 import {
+  computeVrOcclusionXrayStrength,
   resetCameraOcclusion,
   stepCameraOcclusion,
 } from './scene/camera-occlusion.ts';
@@ -7957,6 +7958,29 @@ async function boot(): Promise<void> {
 
     // 4. Broadcast local head & putter pose + update remote avatars, remote balls & spatial voice
     cameraRig.getListenerPose(listenerPose);
+    // Reveal occluded portions of the local ball & putter in VR via a crisp
+    // GreaterDepth wireframe overlay whenever they are close to the player.
+    const vrXrayAllowed =
+      presenting &&
+      currentState.settings.vrOcclusionXray &&
+      !replayPlayer.isActive();
+    ballVisual.setOccludedXrayStrength(
+      computeVrOcclusionXrayStrength(
+        listenerPose.position,
+        localBall.position,
+        vrXrayAllowed &&
+          showLocalBall &&
+          !localBall.sunk &&
+          !localBall.sinkingLiquid
+      )
+    );
+    putterVisual.setOccludedXrayStrength(
+      computeVrOcclusionXrayStrength(
+        listenerPose.position,
+        putterState.position,
+        vrXrayAllowed && putterState.visible
+      )
+    );
     // Cast a real shadow for the local player's body in VR & first-person Walk
     // without rendering the body itself (invisible colorWrite/depthWrite shadow caster)
     const showLocalShadow = presenting || cameraRig.getMode() === 'free_walk';

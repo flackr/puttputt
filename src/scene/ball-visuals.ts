@@ -2,6 +2,10 @@ import * as THREE from 'three';
 import type { CompiledCup } from '../course/compiler.ts';
 import { BALL_RADIUS } from '../physics/constants.ts';
 import type { BallState } from '../physics/world.ts';
+import {
+  VR_BALL_XRAY_RENDER_ORDER,
+  createBallOcclusionXrayMaterial,
+} from './xray-materials.ts';
 
 const TRAIL_POINTS = 36;
 const AIM_GUIDE_POINTS = 11;
@@ -16,7 +20,9 @@ const AIM_GUIDE_LIFT = 0.022; // Lifted clearly above turf & sloped greens so it
 export class BallVisual {
   readonly group = new THREE.Group();
   readonly ballMesh: THREE.Mesh;
+  readonly xrayMesh: THREE.Mesh;
   private readonly ballMat: THREE.MeshPhongMaterial;
+  private readonly xrayMat: THREE.ShaderMaterial;
   private readonly shadowMesh: THREE.Mesh;
   private readonly trailLine: THREE.Line;
   private readonly trailPositions: Float32Array;
@@ -47,6 +53,20 @@ export class BallVisual {
     this.ballMesh.castShadow = true;
     this.ballMesh.receiveShadow = true;
     this.group.add(this.ballMesh);
+
+    // Occluded-only VR wireframe + silhouette overlay sharing the exact ball
+    // geometry so unobstructed pixels never self-occlude under GreaterDepth.
+    this.xrayMat = createBallOcclusionXrayMaterial();
+    (
+      this.xrayMat.uniforms.uWireColor as THREE.IUniform<THREE.Color>
+    ).value.setHex(0xe0f2fe);
+    this.xrayMesh = new THREE.Mesh(this.ballMesh.geometry, this.xrayMat);
+    this.xrayMesh.name = 'golf-ball-occlusion-xray';
+    this.xrayMesh.renderOrder = VR_BALL_XRAY_RENDER_ORDER;
+    this.xrayMesh.castShadow = false;
+    this.xrayMesh.receiveShadow = false;
+    this.xrayMesh.visible = false;
+    this.ballMesh.add(this.xrayMesh);
 
     // Grounded contact shadow blob for crisp depth perception in VR & flat screens
     const shadowGeo = new THREE.CircleGeometry(BALL_RADIUS * 1.18, 14);
@@ -99,6 +119,16 @@ export class BallVisual {
 
   setColor(colorHex: string): void {
     this.ballMat.color.set(colorHex);
+  }
+
+  /**
+   * Controls visibility & opacity (0..1) of the VR occluded-only wireframe
+   * overlay that renders only behind blocking scene geometry.
+   */
+  setOccludedXrayStrength(strength: number): void {
+    const clamped = strength <= 0 ? 0 : strength >= 1 ? 1 : strength;
+    this.xrayMesh.visible = clamped > 0.005;
+    (this.xrayMat.uniforms.uStrength as THREE.IUniform<number>).value = clamped;
   }
 
   clearTrail(): void {
@@ -212,6 +242,7 @@ export class BallVisual {
   dispose(): void {
     this.ballMesh.geometry.dispose();
     this.ballMat.dispose();
+    this.xrayMat.dispose();
     this.shadowMesh.geometry.dispose();
     (this.shadowMesh.material as THREE.Material).dispose();
     this.trailLine.geometry.dispose();

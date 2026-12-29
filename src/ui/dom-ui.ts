@@ -1766,6 +1766,11 @@ export class DomUiController {
         </label>
 
         <label class="checkbox-row">
+          <input id="setting-vr-occlusion-xray" type="checkbox" ${s.vrOcclusionXray ? 'checked' : ''} />
+          <span>Ball &amp; putter X-ray wireframe through obstacles (VR)</span>
+        </label>
+
+        <label class="checkbox-row">
           <input id="setting-follow-ball" type="checkbox" ${s.followBall ? 'checked' : ''} />
           <span>Follow ball after putting</span>
         </label>
@@ -2561,6 +2566,11 @@ export class DomUiController {
       case 'setting-occlusion-fade':
         handlers.updateSettings?.({
           occlusionFade: (el as HTMLInputElement).checked,
+        });
+        return;
+      case 'setting-vr-occlusion-xray':
+        handlers.updateSettings?.({
+          vrOcclusionXray: (el as HTMLInputElement).checked,
         });
         return;
       case 'setting-follow-ball':

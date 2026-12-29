@@ -1,4 +1,5 @@
 import type { Vec3Tuple } from '../core/types.ts';
+import { isPipeSplineProfile } from '../course/schema.ts';
 import { GRAVITY, PUTTER_MASS_TRANSFER } from '../physics/constants.ts';
 import type { PathElevationProfile } from './geodesic.ts';
 import {
@@ -288,19 +289,41 @@ function generateCandidateShots(
     cup[2]
   );
 
+  // When sitting right near the cup on an unobstructed green with gentle terrain,
+  // focus on clean direct / slope-reading putts instead of wild bank or 360° blast shots!
+  const cupHasCleanDirectPath =
+    cupHasLos &&
+    directDist < 4.4 &&
+    directProfile.maxRise < 0.35 &&
+    Math.abs(cup[1] - state.pos[1]) < 0.4;
+
   // 1. Short/medium clear-LOS putt precision fan
-  if (cupHasLos && directDist < 4.5) {
-    const offsetsDeg = budget.compactFans
-      ? [-8, -3, 0, 3, 8]
-      : [-12, -5, -2, 0, 2, 5, 12];
+  if (cupHasLos && directDist < 5.0) {
+    const offsetsDeg = cupHasCleanDirectPath
+      ? budget.compactFans
+        ? [-12, -5, -2, 0, 2, 5, 12]
+        : [-18, -9, -4, -1.5, 0, 1.5, 4, 9, 18]
+      : budget.compactFans
+        ? [-8, -3, 0, 3, 8]
+        : [-12, -5, -2, 0, 2, 5, 12];
     const mults =
       directProfile.maxRise > 0.15
         ? [0.95, 1.15, 1.38, 1.65]
-        : [0.85, 1.02, 1.22];
+        : [0.85, 1.0, 1.16, 1.35];
     for (const deg of offsetsDeg) {
       for (const m of mults) {
         addShot(directYaw + (deg * Math.PI) / 180, baseSpeedDirect * m);
       }
+    }
+    if (cupHasCleanDirectPath && !isTee) {
+      // Also include modest ±25° side-slope touch putts in case of a severe camber,
+      // then return early so we never explore pointless bank shots or backward blasts!
+      for (const deg of [-28, 28]) {
+        for (const m of [0.95, 1.25]) {
+          addShot(directYaw + (deg * Math.PI) / 180, baseSpeedDirect * m);
+        }
+      }
+      return rawShots;
     }
   }
 
@@ -351,22 +374,29 @@ function generateCandidateShots(
   }
 
   // 3. Bank-shot wall reflection angles toward cup AND toward string-pulled apex
-  const bankYaws = [
-    ...sim.geodesic.findBankShotYaws(state.pos, cup, budget.compactFans ? 3 : 5),
-    ...sim.geodesic.findBankShotYaws(
-      state.pos,
-      losTarget,
-      budget.compactFans ? 2 : 3
-    ),
-  ];
-  const bankBase = Math.max(baseSpeedLos, extendedGeoSpeed);
-  for (const by of bankYaws) {
-    for (const sc of budget.compactFans ? [1.05, 1.45] : [0.95, 1.3, 1.7]) {
-      addShot(by, bankBase * sc);
+  //    Skip bank shots on non-tee lies that already have a clear medium-range LOS to the cup.
+  if (isTee || !cupHasLos || directDist > 5.5) {
+    const bankYaws = [
+      ...sim.geodesic.findBankShotYaws(
+        state.pos,
+        cup,
+        budget.compactFans ? 3 : 5
+      ),
+      ...sim.geodesic.findBankShotYaws(
+        state.pos,
+        losTarget,
+        budget.compactFans ? 2 : 3
+      ),
+    ];
+    const bankBase = Math.max(baseSpeedLos, extendedGeoSpeed);
+    for (const by of bankYaws) {
+      for (const sc of budget.compactFans ? [1.05, 1.45] : [0.95, 1.3, 1.7]) {
+        addShot(by, bankBase * sc);
+      }
     }
   }
 
-  // 3b. Authored tee aim direction & nearby boost pads (key human mini-golf cues!)
+  // 3b. Authored tee aim direction, nearby boost pads, & pipe/chute entrances (key mini-golf cues!)
   if (isTee && Number.isFinite(sim.holeDef.tee.yawDeg)) {
     const teeYaw = (sim.holeDef.tee.yawDeg * Math.PI) / 180;
     for (const deg of [-7, 0, 7]) {
@@ -393,8 +423,75 @@ function generateCandidateShots(
       )
     ) {
       const bYaw = Math.atan2(-bdx, -bdz);
-      for (const spd of [1.6, 2.8, 4.2, 5.5]) {
-        addShot(bYaw, spd);
+      const boostOffsets = isTee && !budget.compactFans ? [-4, 0, 4] : [0];
+      const boostSpeeds = budget.compactFans
+        ? [2.2, 3.8, 4.8, 5.4]
+        : [1.8, 3.2, 4.5, 5.0, 5.5, 6.0];
+      for (const deg of boostOffsets) {
+        for (const spd of boostSpeeds) {
+          addShot(bYaw + (deg * Math.PI) / 180, spd);
+        }
+      }
+    }
+  }
+  // Target pipe/tube/chute entrances AND open fairway spline branch mouths (discovers split lanes like Pirate Cove H6!)
+  for (const sp of sim.holeDef.splines ?? []) {
+    if (sp.points.length < 2) continue;
+    const isPipe = isPipeSplineProfile(sp.profile) || Boolean(sp.entryHole);
+    if (!isPipe && !isTee && budget.compactFans) continue;
+    const candidatesPts: Vec3Tuple[] = [];
+    if (sp.startMouth !== 'closed') {
+      candidatesPts.push(sp.points[0].position);
+    }
+    if (!sp.entryHole && sp.endMouth !== 'closed' && !sp.endCapBumper) {
+      candidatesPts.push(sp.points[sp.points.length - 1].position);
+    }
+    for (const pt of candidatesPts) {
+      const pdx = pt[0] - state.pos[0];
+      const pdy = pt[1] - state.pos[1];
+      const pdz = pt[2] - state.pos[2];
+      const pDist = Math.hypot(pdx, pdz);
+      if (pDist < 0.25 || pDist > 7.5 || Math.abs(pdy) > 0.85) continue;
+      if (
+        !sim.geodesic.isSegmentBlockedByWall(
+          state.pos[0],
+          state.pos[1],
+          state.pos[2],
+          pt[0],
+          pt[1],
+          pt[2]
+        )
+      ) {
+        const pYaw = Math.atan2(-pdx, -pdz);
+        if (isPipe) {
+          const estSpd = estimateClubSpeedForDistance(
+            pDist + 0.35,
+            Math.max(0, pdy),
+            grav,
+            0.068
+          );
+          const pipeSpeeds = budget.compactFans
+            ? sp.entryHole
+              ? [estSpd * 0.8, estSpd * 1.15, estSpd * 1.6]
+              : [estSpd * 0.95, estSpd * 1.45]
+            : sp.entryHole
+              ? [estSpd * 0.72, estSpd * 1.0, estSpd * 1.35, estSpd * 1.85]
+              : [estSpd * 0.9, estSpd * 1.35, Math.min(AI_MAX_CLUB_SPEED, estSpd * 1.9)];
+          const pipeOffsets = budget.compactFans ? [0] : [-4, 0, 4];
+          for (const deg of pipeOffsets) {
+            for (const spd of pipeSpeeds) {
+              addShot(pYaw + (deg * Math.PI) / 180, spd);
+            }
+          }
+        } else {
+          // Open fairway branch spline (e.g. split sea-cave bridge): send firm shots down the lane!
+          const branchSpeeds = budget.compactFans
+            ? [2.6, 3.8, 5.0]
+            : [2.2, 3.4, 4.6, 5.6];
+          for (const spd of branchSpeeds) {
+            addShot(pYaw, spd);
+          }
+        }
       }
     }
   }
@@ -870,9 +967,10 @@ function runBeamSearchPass(
       const parent = frontier[fi];
       expandedCells.add(cellKeyOf(parent.pos));
 
-      // Dedicated Short-Putt Finisher: if already within ~4.8m of the cup, try a
+      // Dedicated Short-Putt Finisher: if already within ~5.0m of the cup, try a
       // focused slope-aware sink + local 240 Hz polish right away!
-      if (parent.geodesicDist < 4.8 || parent.directDist < 4.2) {
+      let directFinisherSunk = false;
+      if (parent.geodesicDist < 5.0 || parent.directDist < 4.5) {
         const seedFinisher = solveRecoveryShot(
           sim,
           parent.pos,
@@ -882,7 +980,7 @@ function runBeamSearchPass(
         const finOut = sim.simulateShot(
           parent.pos,
           seedFinisher,
-          { simHz: 120, recordTrail: false, maxDurationSec: 12.0 },
+          { simHz: 240, recordTrail: false, maxDurationSec: 12.0 },
           parent.ridingOwnerId
         );
         if (finOut.sunk) {
@@ -906,6 +1004,7 @@ function runBeamSearchPass(
             }
           }
           if (recorded) {
+            directFinisherSunk = true;
             bestStrokeFound = Math.min(bestStrokeFound, depth + 1);
           }
         } else if (!finOut.wentOob && sim.geodesic.sampleDirectDistance(finOut.endPos) < 1.2) {
@@ -923,10 +1022,17 @@ function runBeamSearchPass(
                 parent.usesMovingTiming
               )
             ) {
+              directFinisherSunk = true;
               bestStrokeFound = Math.min(bestStrokeFound, depth + 1);
             }
           }
         }
+      }
+
+      // If this non-tee state already sunk cleanly with a direct short putt, don't waste
+      // search budget expanding chaotic multi-bounce / backtracking alternatives from the same spot!
+      if (directFinisherSunk && depth > 0) {
+        continue;
       }
 
       const isTee = depth === 0;
@@ -1003,8 +1109,14 @@ function runBeamSearchPass(
 
         const alreadyExpanded = expandedCells.has(cellKeyOf(out.endPos));
         const progress = parent.geodesicDist - out.endGeodesicDist;
+        const climbedLayer = out.endPos[1] > parent.pos[1] + 0.35;
+        const backtrackPenalty =
+          !climbedLayer && progress < -0.35 ? 2.2 + Math.abs(progress) * 0.6 : 0;
         const stallPenalty =
-          (progress < 0.25 ? 1.0 : 0) + (alreadyExpanded ? 2.5 : 0);
+          (progress < 0.25 && !climbedLayer ? 1.0 : 0) +
+          (alreadyExpanded ? 2.5 : 0) +
+          backtrackPenalty +
+          out.bounces * 0.14;
         const score = out.endGeodesicDist + stallPenalty;
 
         nextCandidates.push({
@@ -1111,17 +1223,29 @@ function runBeamSearchPass(
       }
     }
 
-    // Split beam selection: ~60% best geodesic progress + ~40% novelty & elevation exploration
-    // so stalled dead-end pockets never starve ramps, arches, or alternate branches!
+    // Split beam selection: ~60% best geodesic progress + ~40% corridor/spatial novelty
+    // so split-lane branches landing on the SAME green (e.g. left vs right bridge) BOTH survive!
     nextCandidates.sort((a, b) => a.score - b.score);
     const nextFrontier: BeamState[] = [];
-    const selectedCells = new Set<string>();
+    const selectedKeys = new Set<string>();
     const progressSlots = Math.max(2, Math.ceil(budget.beamWidth * 0.6));
 
+    const corridorMidpointOf = (st: BeamState): Vec3Tuple => {
+      const seg = st.segments[0];
+      if (!seg || seg.length === 0) return st.pos;
+      return seg[Math.floor(seg.length * 0.5)];
+    };
+
+    const frontierKeyOf = (st: BeamState): string => {
+      const mid = corridorMidpointOf(st);
+      const midBucket = `${Math.round(mid[0] / 2.2)},${Math.round(mid[1] / 1.2)},${Math.round(mid[2] / 2.2)}`;
+      return `${cellKeyOf(st.pos)}|${midBucket}`;
+    };
+
     const tryAddFrontier = (st: BeamState): boolean => {
-      const key = cellKeyOf(st.pos);
-      if (selectedCells.has(key)) return false;
-      selectedCells.add(key);
+      const key = frontierKeyOf(st);
+      if (selectedKeys.has(key)) return false;
+      selectedKeys.add(key);
       nextFrontier.push(st);
       return true;
     };
@@ -1131,34 +1255,43 @@ function runBeamSearchPass(
       tryAddFrontier(cand.state);
     }
 
-    // Remaining slots: pick unexpanded, spatially diverse / elevation-advancing states
+    // Remaining slots: pick spatially diverse OR corridor-distinct (different midpoints!) states
     const noveltyScored = nextCandidates
-      .filter((c) => !selectedCells.has(cellKeyOf(c.state.pos)))
+      .filter((c) => !selectedKeys.has(frontierKeyOf(c.state)))
       .map((c) => {
-        const minDistToSelected = nextFrontier.reduce(
-          (minD, f) =>
-            Math.min(
-              minD,
-              Math.hypot(
-                f.pos[0] - c.state.pos[0],
-                f.pos[1] - c.state.pos[1],
-                f.pos[2] - c.state.pos[2]
-              )
-            ),
-          Infinity
-        );
+        const cMid = corridorMidpointOf(c.state);
+        let minEndDist = Infinity;
+        let minMidDist = Infinity;
+        for (const f of nextFrontier) {
+          const ed = Math.hypot(
+            f.pos[0] - c.state.pos[0],
+            f.pos[1] - c.state.pos[1],
+            f.pos[2] - c.state.pos[2]
+          );
+          if (ed < minEndDist) minEndDist = ed;
+          const fMid = corridorMidpointOf(f);
+          const md = Math.hypot(
+            fMid[0] - cMid[0],
+            fMid[1] - cMid[1],
+            fMid[2] - cMid[2]
+          );
+          if (md < minMidDist) minMidDist = md;
+        }
         const elevGainTowardCup =
           cupPos[1] > sim.teeBallPos[1] + 0.5
             ? Math.max(0, c.state.pos[1] - sim.teeBallPos[1]) * 1.4
-            : 0;
+            : Math.max(0, c.state.pos[1] - sim.teeBallPos[1]) * 1.8;
         const unexpandedBonus = expandedCells.has(cellKeyOf(c.state.pos))
           ? -4
           : 2;
+        const corridorBonus = Math.min(5.0, minMidDist) * 1.1;
         const novelty =
-          Math.min(4.5, minDistToSelected) +
+          Math.min(4.0, minEndDist) * 0.65 +
+          corridorBonus +
           elevGainTowardCup +
           unexpandedBonus -
-          c.state.geodesicDist * 0.25;
+          c.state.geodesicDist * 0.35 -
+          c.state.bounces * 0.12;
         return { state: c.state, novelty };
       })
       .sort((a, b) => b.novelty - a.novelty);
@@ -1168,7 +1301,33 @@ function runBeamSearchPass(
       tryAddFrontier(item.state);
     }
 
-    frontier = nextFrontier;
+    // Re-verify the small selected frontier (5-12 states) at exact 240 Hz so the next
+    // depth's Short-Putt Finisher and local refinement aim from true 240 Hz ball positions!
+    const exactFrontier: BeamState[] = [];
+    for (const st of nextFrontier) {
+      const seq = sim.simulateSequence(st.shots, 240);
+      if (seq.sunk) {
+        if (tryRecordVerifiedSolution(st.shots, st.usesMovingTiming)) {
+          bestStrokeFound = Math.min(bestStrokeFound, seq.strokes);
+        }
+        continue;
+      }
+      if (seq.wentOob || seq.outcomes.length === 0) continue;
+      const last = seq.outcomes[seq.outcomes.length - 1];
+      exactFrontier.push({
+        ...st,
+        pos: last.endPos,
+        ridingOwnerId: last.endRidingOwnerId,
+        timeSec: last.endTimeSec + 0.1,
+        geodesicDist: last.endGeodesicDist,
+        directDist: sim.geodesic.sampleDirectDistance(last.endPos),
+        segments: seq.outcomes.map((o) => o.trail),
+        bounces: seq.totalBounces,
+        usedJump: seq.usedJump,
+      });
+    }
+
+    frontier = exactFrontier;
   }
 
   return solutions;

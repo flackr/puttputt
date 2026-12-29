@@ -343,54 +343,86 @@ export class HoleGeodesicField {
     const n = Math.min(pathA.length, pathB.length);
     if (n < 4) return false;
 
-    let maxSep = 0;
-    let sumSep = 0;
-    for (let i = 0; i < n; i++) {
-      const d = Math.hypot(
-        pathA[i][0] - pathB[i][0],
-        pathA[i][1] - pathB[i][1],
-        pathA[i][2] - pathB[i][2]
-      );
-      sumSep += d;
-      if (d > maxSep) maxSep = d;
+    const closestOn = (
+      pt: Vec3Tuple,
+      poly: readonly Vec3Tuple[]
+    ): { point: Vec3Tuple; dist: number } => {
+      let bestPt = poly[0];
+      let bestDist = Number.POSITIVE_INFINITY;
+      for (let j = 0; j < poly.length; j++) {
+        const q = poly[j];
+        const d = Math.hypot(pt[0] - q[0], pt[1] - q[1], pt[2] - q[2]);
+        if (d < bestDist) {
+          bestDist = d;
+          bestPt = q;
+        }
+      }
+      return { point: bestPt, dist: bestDist };
+    };
+
+    // Phase-invariant symmetric separation: immune to arc-length shift when
+    // one path rolls slightly farther past the cup or climbs a loop at a different pace!
+    let maxMinSep = 0;
+    let sumMinSep = 0;
+    for (let i = 0; i < pathA.length; i++) {
+      const c = closestOn(pathA[i], pathB);
+      sumMinSep += c.dist;
+      if (c.dist > maxMinSep) maxMinSep = c.dist;
     }
-    const avgSep = sumSep / n;
+    for (let i = 0; i < pathB.length; i++) {
+      const c = closestOn(pathB[i], pathA);
+      sumMinSep += c.dist;
+      if (c.dist > maxMinSep) maxMinSep = c.dist;
+    }
+    const avgMinSep = sumMinSep / (pathA.length + pathB.length);
     // Physically very close everywhere -> same route
-    if (avgSep < 0.52 && maxSep < 1.1) return false;
+    if (avgMinSep < 0.52 && maxMinSep < 1.15) return false;
 
     // Distinct airborne jump over an open gap/obstacle
-    if (usedJumpA !== usedJumpB && maxSep > 1.2) {
+    if (usedJumpA !== usedJumpB && maxMinSep > 1.2) {
       return true;
     }
 
-    let barrierHits = 0;
-    for (let i = 2; i < n - 2; i++) {
-      const a = pathA[i];
-      const b = pathB[i];
-      const chordDist = Math.hypot(b[0] - a[0], b[1] - a[1], b[2] - a[2]);
-      if (chordDist < 0.35) continue;
+    const countBarriers = (
+      src: readonly Vec3Tuple[],
+      dst: readonly Vec3Tuple[]
+    ): number => {
+      let hits = 0;
+      for (let i = 2; i < src.length - 2; i++) {
+        const a = src[i];
+        const nearest = closestOn(a, dst);
+        if (nearest.dist < 0.42) continue;
+        const b = nearest.point;
 
-      // Distinct vertical deck/bridge vs lower fairway
-      if (Math.abs(a[1] - b[1]) > 0.48) {
-        barrierHits++;
-        continue;
+        // Distinct vertical deck/bridge vs lower fairway
+        if (Math.abs(a[1] - b[1]) > 0.55) {
+          hits++;
+          continue;
+        }
+
+        // Solid obstacle / divider wall between the two paths
+        if (
+          this.isSegmentBlockedByWall(a[0], a[1], a[2], b[0], b[1], b[2], 0.09)
+        ) {
+          hits++;
+          continue;
+        }
+
+        // Midpoint over water / OOB void / off-course gap between split lanes
+        const mx = (a[0] + b[0]) * 0.5;
+        const my = (a[1] + b[1]) * 0.5;
+        const mz = (a[2] + b[2]) * 0.5;
+        if (nearest.dist > 0.9 && !this.hasPlayableSurfaceAt(mx, my, mz)) {
+          hits++;
+        }
       }
+      return hits;
+    };
 
-      // Solid obstacle / divider wall between the two paths
-      if (this.isSegmentBlockedByWall(a[0], a[1], a[2], b[0], b[1], b[2], 0.09)) {
-        barrierHits++;
-        continue;
-      }
-
-      // Midpoint over water / OOB void / off-course gap between split lanes
-      const mx = (a[0] + b[0]) * 0.5;
-      const my = (a[1] + b[1]) * 0.5;
-      const mz = (a[2] + b[2]) * 0.5;
-      if (chordDist > 0.85 && !this.hasPlayableSurfaceAt(mx, my, mz)) {
-        barrierHits++;
-      }
-    }
-
+    const barrierHits = Math.max(
+      countBarriers(pathA, pathB),
+      countBarriers(pathB, pathA)
+    );
     return barrierHits >= 2;
   }
 
@@ -781,12 +813,12 @@ export class HoleGeodesicField {
     targetPos: Vec3Tuple,
     maxCandidates = 8
   ): number[] {
-    const minX = Math.min(pos[0], targetPos[0]) - 3.5;
-    const maxX = Math.max(pos[0], targetPos[0]) + 3.5;
-    const minY = Math.min(pos[1], targetPos[1]) - 0.6;
-    const maxY = Math.max(pos[1], targetPos[1]) + 1.2;
-    const minZ = Math.min(pos[2], targetPos[2]) - 3.5;
-    const maxZ = Math.max(pos[2], targetPos[2]) + 3.5;
+    const minX = Math.min(pos[0], targetPos[0]) - 4.5;
+    const maxX = Math.max(pos[0], targetPos[0]) + 4.5;
+    const minY = Math.min(pos[1], targetPos[1]) - 0.8;
+    const maxY = Math.max(pos[1], targetPos[1]) + 1.5;
+    const minZ = Math.min(pos[2], targetPos[2]) - 4.5;
+    const maxZ = Math.max(pos[2], targetPos[2]) + 4.5;
 
     const candidates: number[] = [];
     this.bvh.queryAABB(minX, minY, minZ, maxX, maxY, maxZ, candidates);
@@ -807,7 +839,8 @@ export class HoleGeodesicField {
       ) {
         continue;
       }
-      if (Math.abs(tri.normal[1]) > 0.35) continue;
+      // Include slightly angled rock faces & cliff ledges in bank-shot reflections
+      if (Math.abs(tri.normal[1]) > 0.52) continue;
 
       const nLen = Math.hypot(tri.normal[0], tri.normal[2]);
       if (nLen < 0.5) continue;

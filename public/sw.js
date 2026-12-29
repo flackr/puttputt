@@ -1,8 +1,9 @@
-const CACHE_NAME = 'puttputt-shell-v83';
+const CACHE_NAME = 'puttputt-shell-v84';
 const APP_SHELL = [
   './',
   './index.html',
   './app.min.js',
+  './ai-worker.min.js',
   './css/style.css',
   './manifest.json',
   './icons/icon.svg',

@@ -21,12 +21,14 @@ import {
   type AiDifficultyLabel,
   type AiHoleAnalysis,
   type AiHoleDiagnostic,
+  type AiOobReason,
   type AiPathRoute,
   type AiRouteArchetype,
   type AiShotSpec,
   type AiSkillEvaluation,
   type AiSkillProfile,
   type AiSkillTierId,
+  type AiSpatialHotspot,
 } from './types.ts';
 
 function sampleStandardNormal(rng: () => number): number {
@@ -55,21 +57,112 @@ function quantile(sorted: readonly number[], q: number): number {
  * obstacle, divider wall, water/OOB gap, or distinct elevation/jump layer stay
  * cleanly separated as distinct routes.
  */
+function hasPointlessCloseBacktrack(
+  sol: DiscoveredSolution,
+  geodesic?: HoleGeodesicField
+): boolean {
+  if (!geodesic || sol.segments.length < 2) return false;
+  for (let i = 0; i < sol.segments.length - 1; i++) {
+    const seg = sol.segments[i];
+    if (seg.length < 2) continue;
+    const start = seg[0];
+    const end = seg[seg.length - 1];
+    const cup = geodesic.getNearestCupPosition(start);
+    const startDirect = Math.hypot(
+      cup[0] - start[0],
+      cup[1] - start[1],
+      cup[2] - start[2]
+    );
+    const endDirect = Math.hypot(
+      cup[0] - end[0],
+      cup[1] - end[1],
+      cup[2] - end[2]
+    );
+    // Reject any stroke that starts right next to the cup with unobstructed flat LOS
+    // and blasts significantly further away from the cup without climbing to a higher deck!
+    if (
+      startDirect < 3.5 &&
+      Math.abs(cup[1] - start[1]) < 0.4 &&
+      end[1] <= start[1] + 0.35 &&
+      endDirect > startDirect + 0.85 &&
+      !geodesic.isSegmentBlockedByWall(
+        start[0],
+        start[1],
+        start[2],
+        cup[0],
+        cup[1],
+        cup[2]
+      )
+    ) {
+      return true;
+    }
+  }
+  return false;
+}
+
+function scoreOpeningStability(
+  sim: HoleSimulator,
+  sol: DiscoveredSolution
+): number {
+  const shot0 = sol.shots[0];
+  if (!shot0) return 1000;
+  const probes: ReadonlyArray<readonly [number, number]> = [
+    [-2.8, 1.0],
+    [2.8, 1.0],
+    [0, 0.88],
+    [0, 1.12],
+    [-2.0, 0.92],
+    [2.0, 1.08],
+  ];
+  let sum = 0;
+  for (let i = 0; i < probes.length; i++) {
+    const [deg, mult] = probes[i];
+    const out = sim.simulateShot(
+      sim.teeBallPos,
+      {
+        aimYawRad: shot0.aimYawRad + (deg * Math.PI) / 180,
+        clubSpeed: clamp(
+          shot0.clubSpeed * mult,
+          AI_MIN_CLUB_SPEED,
+          AI_MAX_CLUB_SPEED
+        ),
+        releaseTimeSec: shot0.releaseTimeSec,
+      },
+      { simHz: 120, recordTrail: false, maxDurationSec: 9.0 }
+    );
+    if (out.sunk) {
+      sum += -2;
+    } else if (out.wentOob) {
+      sum += 22;
+    } else {
+      sum += out.endGeodesicDist;
+    }
+  }
+  return sum / probes.length + sol.bounces * 0.18;
+}
+
 export function clusterDiscoveredSolutions(
   solutions: readonly DiscoveredSolution[],
   maxClusters = 5,
-  geodesic?: HoleGeodesicField
+  geodesic?: HoleGeodesicField,
+  sim?: HoleSimulator
 ): DiscoveredSolution[] {
   if (solutions.length === 0) return [];
 
-  const minStrokes = Math.min(...solutions.map((s) => s.strokes));
-  const minBounces = Math.min(...solutions.map((s) => s.bounces));
-  const filtered = solutions.filter((s) => {
+  const nonDetour = solutions.filter(
+    (s) => !hasPointlessCloseBacktrack(s, geodesic)
+  );
+  const sanePool = nonDetour.length > 0 ? nonDetour : solutions;
+
+  const minStrokes = Math.min(...sanePool.map((s) => s.strokes));
+  const minBounces = Math.min(...sanePool.map((s) => s.bounces));
+  const filtered = sanePool.filter((s) => {
     if (s.strokes > minStrokes + 2) return false;
     if (minBounces <= 2 && s.bounces >= 6 && s.strokes > minStrokes) return false;
+    if (minBounces <= 1 && s.bounces >= 7 && s.strokes >= minStrokes) return false;
     return true;
   });
-  const pool = filtered.length > 0 ? filtered : solutions;
+  const pool = filtered.length > 0 ? filtered : sanePool;
 
   // Prefer lower strokes first, then cleaner (fewer wall bounces) trajectories
   const sorted = [...pool].sort((a, b) => {
@@ -78,11 +171,12 @@ export function clusterDiscoveredSolutions(
     return a.bounces - b.bounces;
   });
 
-  const clusters: DiscoveredSolution[] = [];
+  const buckets: DiscoveredSolution[][] = [];
 
   for (const sol of sorted) {
-    let matchedExisting = false;
-    for (const rep of clusters) {
+    let matchedBucket: DiscoveredSolution[] | null = null;
+    for (const bucket of buckets) {
+      const rep = bucket[0];
       if (geodesic) {
         const distinct = geodesic.arePathsTopologicallyDistinct(
           sol.resampledPath,
@@ -91,29 +185,47 @@ export function clusterDiscoveredSolutions(
           rep.usedJump
         );
         if (!distinct) {
-          matchedExisting = true;
+          matchedBucket = bucket;
           break;
         }
       } else {
         const sep = compareResampledPaths(sol.resampledPath, rep.resampledPath);
         const sameJumpClass = sol.usedJump === rep.usedJump;
         if (sameJumpClass && sep.avgDist < 0.85 && sep.maxDist < 1.65) {
-          matchedExisting = true;
+          matchedBucket = bucket;
           break;
         }
         if (sep.avgDist < 0.4 && sep.maxDist < 0.95) {
-          matchedExisting = true;
+          matchedBucket = bucket;
           break;
         }
       }
     }
-    if (!matchedExisting) {
-      clusters.push(sol);
-      if (clusters.length >= maxClusters) break;
+    if (matchedBucket) {
+      if (
+        sol.strokes === matchedBucket[0].strokes &&
+        matchedBucket.length < 4
+      ) {
+        matchedBucket.push(sol);
+      }
+    } else if (buckets.length < maxClusters) {
+      buckets.push([sol]);
     }
   }
 
-  return clusters;
+  return buckets.map((bucket) => {
+    if (!sim || bucket.length <= 1) return bucket[0];
+    let best = bucket[0];
+    let bestScore = scoreOpeningStability(sim, best);
+    for (let i = 1; i < bucket.length; i++) {
+      const sc = scoreOpeningStability(sim, bucket[i]);
+      if (sc < bestScore) {
+        bestScore = sc;
+        best = bucket[i];
+      }
+    }
+    return best;
+  });
 }
 
 /**
@@ -133,8 +245,8 @@ function measureOpeningAimMarginDeg(
       const out = sim.simulateShot(sim.teeBallPos, {
         ...shot0,
         aimYawRad: shot0.aimYawRad + sign * ((deg * Math.PI) / 180),
-      }, { simHz: 120, recordTrail: false, maxDurationSec: 8.5 });
-      if (!out.wentOob) {
+      }, { simHz: 120, recordTrail: false, maxDurationSec: 13.5 });
+      if (!out.wentOob || out.oobReason === 'timeout') {
         if (sign < 0) safeLeft = deg;
         else safeRight = deg;
       } else {
@@ -144,6 +256,97 @@ function measureOpeningAimMarginDeg(
   }
 
   return Number(((safeLeft + safeRight) * 0.5).toFixed(1));
+}
+
+interface HotspotSample {
+  position: Vec3Tuple;
+  reason?: AiOobReason;
+}
+
+function clusterSpatialHotspots(
+  samples: readonly HotspotSample[],
+  totalDenominator: number,
+  radiusMeters = 0.85,
+  maxHotspots = 6,
+  minCount = 2
+): AiSpatialHotspot[] {
+  if (samples.length === 0 || totalDenominator <= 0) return [];
+  const clusters: Array<{
+    sumX: number;
+    sumY: number;
+    sumZ: number;
+    count: number;
+    reasonCounts: Map<AiOobReason, number>;
+  }> = [];
+
+  for (let i = 0; i < samples.length; i++) {
+    const s = samples[i];
+    let best: (typeof clusters)[number] | null = null;
+    let bestDist = radiusMeters;
+    for (let j = 0; j < clusters.length; j++) {
+      const c = clusters[j];
+      const cx = c.sumX / c.count;
+      const cy = c.sumY / c.count;
+      const cz = c.sumZ / c.count;
+      const d = Math.hypot(
+        s.position[0] - cx,
+        (s.position[1] - cy) * 1.6,
+        s.position[2] - cz
+      );
+      if (d < bestDist) {
+        bestDist = d;
+        best = c;
+      }
+    }
+    if (best) {
+      best.sumX += s.position[0];
+      best.sumY += s.position[1];
+      best.sumZ += s.position[2];
+      best.count++;
+      if (s.reason) {
+        best.reasonCounts.set(
+          s.reason,
+          (best.reasonCounts.get(s.reason) ?? 0) + 1
+        );
+      }
+    } else {
+      const rc = new Map<AiOobReason, number>();
+      if (s.reason) rc.set(s.reason, 1);
+      clusters.push({
+        sumX: s.position[0],
+        sumY: s.position[1],
+        sumZ: s.position[2],
+        count: 1,
+        reasonCounts: rc,
+      });
+    }
+  }
+
+  clusters.sort((a, b) => b.count - a.count);
+  const out: AiSpatialHotspot[] = [];
+  for (const c of clusters) {
+    if (c.count < minCount) continue;
+    let topReason: AiOobReason | undefined;
+    let topReasonCount = 0;
+    for (const [r, cnt] of c.reasonCounts.entries()) {
+      if (cnt > topReasonCount) {
+        topReasonCount = cnt;
+        topReason = r;
+      }
+    }
+    out.push({
+      position: [
+        Number((c.sumX / c.count).toFixed(3)),
+        Number((c.sumY / c.count).toFixed(3)),
+        Number((c.sumZ / c.count).toFixed(3)),
+      ],
+      count: c.count,
+      rate: Number(Math.min(1, c.count / totalDenominator).toFixed(3)),
+      ...(topReason ? { reason: topReason } : {}),
+    });
+    if (out.length >= maxHotspots) break;
+  }
+  return out;
 }
 
 /**
@@ -157,7 +360,9 @@ function evaluateRouteForSkill(
   profile: AiSkillProfile,
   rollouts: number,
   authoredPar: number,
-  rng: () => number
+  rng: () => number,
+  oobSamples?: HotspotSample[],
+  restSamples?: HotspotSample[]
 ): AiSkillEvaluation {
   const strokeCap = Math.max(6, authoredPar + 5);
   const strokesList: number[] = [];
@@ -236,7 +441,7 @@ function evaluateRouteForSkill(
           clubSpeed: noisySpeed,
           releaseTimeSec: noisyTime,
         },
-        { simHz: 120, recordTrail: false, maxDurationSec: 13.5 },
+        { simHz: 120, recordTrail: false, maxDurationSec: 15.5 },
         curRiding
       );
 
@@ -248,9 +453,18 @@ function evaluateRouteForSkill(
 
       if (out.wentOob) {
         oobs++;
+        if (oobSamples && out.oobPos && out.oobReason !== 'timeout') {
+          oobSamples.push({
+            position: out.oobPos,
+            reason: out.oobReason,
+          });
+        }
         // Real mini-golf penalty: ball resets to previous safe lie (+1 stroke already counted)
         curTimeSec = out.endTimeSec + 0.35;
       } else {
+        if (restSamples && out.settled) {
+          restSamples.push({ position: out.endPos });
+        }
         curPos = out.endPos;
         curRiding = out.endRidingOwnerId;
         curTimeSec = out.endTimeSec + 0.25;
@@ -331,14 +545,15 @@ function assignRouteArchetypes(routes: AiPathRoute[]): void {
   }
 
   // Safest route: lowest beginner OOB rate, tie-break by beginner expected strokes
-  let safeIdx = 0;
-  for (let i = 1; i < routes.length; i++) {
+  let safeIdx = optIdx;
+  for (let i = 0; i < routes.length; i++) {
+    if (i === optIdx) continue;
     const a = routes[i].robustness.beginner;
     const b = routes[safeIdx].robustness.beginner;
     if (
-      a.oobRate < b.oobRate - 0.05 ||
-      (Math.abs(a.oobRate - b.oobRate) <= 0.05 &&
-        a.expectedStrokes < b.expectedStrokes)
+      a.oobRate < b.oobRate - 0.06 ||
+      (Math.abs(a.oobRate - b.oobRate) <= 0.06 &&
+        a.expectedStrokes < b.expectedStrokes - 0.15)
     ) {
       safeIdx = i;
     }
@@ -423,11 +638,16 @@ export function analyzeHole(
     const clustered = clusterDiscoveredSolutions(
       rawSolutions,
       maxClusters,
-      sim.geodesic
+      sim.geodesic,
+      sim
     );
 
     const rolloutsPerTier =
       preset === 'fast' ? 10 : preset === 'deep' ? 24 : 16;
+
+    const oobSamples: HotspotSample[] = [];
+    const restSamples: HotspotSample[] = [];
+    let totalMonteCarloAttempts = 0;
 
     const routes: AiPathRoute[] = [];
     for (let i = 0; i < clustered.length; i++) {
@@ -440,6 +660,7 @@ export function analyzeHole(
       // Use Common Random Numbers across tiers on each route so Pro <= Average <= Beginner
       // comparisons stay low-variance even with modest rollout budgets.
       const routeSeed = seed + (i + 1) * 104729;
+      totalMonteCarloAttempts += rolloutsPerTier * 3;
       const robustness: Record<AiSkillTierId, AiSkillEvaluation> = {
         pro: evaluateRouteForSkill(
           sim,
@@ -447,7 +668,9 @@ export function analyzeHole(
           AI_SKILL_PROFILES.pro,
           rolloutsPerTier,
           authoredPar,
-          createSeededRng(routeSeed)
+          createSeededRng(routeSeed),
+          oobSamples,
+          restSamples
         ),
         average: evaluateRouteForSkill(
           sim,
@@ -455,7 +678,9 @@ export function analyzeHole(
           AI_SKILL_PROFILES.average,
           rolloutsPerTier,
           authoredPar,
-          createSeededRng(routeSeed)
+          createSeededRng(routeSeed),
+          oobSamples,
+          restSamples
         ),
         beginner: evaluateRouteForSkill(
           sim,
@@ -463,7 +688,9 @@ export function analyzeHole(
           AI_SKILL_PROFILES.beginner,
           rolloutsPerTier,
           authoredPar,
-          createSeededRng(routeSeed)
+          createSeededRng(routeSeed),
+          oobSamples,
+          restSamples
         ),
       };
       routes.push({
@@ -756,6 +983,21 @@ export function analyzeHole(
       (typeof performance !== 'undefined' ? performance.now() : Date.now()) - t0
     );
 
+    const oobHotspots = clusterSpatialHotspots(
+      oobSamples,
+      Math.max(1, totalMonteCarloAttempts),
+      0.95,
+      6,
+      2
+    );
+    const restHotspots = clusterSpatialHotspots(
+      restSamples,
+      Math.max(1, restSamples.length),
+      0.85,
+      6,
+      3
+    );
+
     return {
       holeIndex,
       holeId: holeDef.id,
@@ -771,6 +1013,8 @@ export function analyzeHole(
       accessibilityScore,
       skillSummaries,
       routes,
+      oobHotspots,
+      restHotspots,
       diagnostics,
       stats: {
         simulationsRun: sim.simulationsRun,

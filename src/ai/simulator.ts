@@ -369,6 +369,13 @@ export class HoleSimulator {
     let prevX = launchX;
     let prevY = launchY;
     let prevZ = launchZ;
+    let lastOnCourseX = launchX;
+    let lastOnCourseY = launchY;
+    let lastOnCourseZ = launchZ;
+    let wasOnCourse = true;
+    let edgeExitPos: Vec3Tuple | null = null;
+    let firstOffCoursePos: Vec3Tuple | null = null;
+    let liquidEntryPos: Vec3Tuple | null = null;
     let traveledDist = 0;
     let maxAirHeight = 0;
     let groundBaseY = launchY;
@@ -382,21 +389,59 @@ export class HoleSimulator {
       }
       this.world.step(dt);
 
+      // Stop immediately on OOB BEFORE reading ball.position, because PhysicsWorld
+      // resets ball.position back to lastSafePosition (the tee/start lie) on OOB!
+      if (this.activeEventState.wentOob) {
+        break;
+      }
+
       const bx = ball.position[0];
       const by = ball.position[1];
       const bz = ball.position[2];
 
       traveledDist += Math.hypot(bx - prevX, by - prevY, bz - prevZ);
+
+      const inLiquidNow = Boolean(ball.inWater || ball.sinkingLiquid);
+      if (inLiquidNow && !liquidEntryPos) {
+        liquidEntryPos = [bx, by, bz];
+      }
+
+      const onCourseNow =
+        ball.grounded && !ball.groundOffCourse && !inLiquidNow;
+      if (onCourseNow) {
+        groundBaseY = by;
+        lastOnCourseX = bx;
+        lastOnCourseY = by;
+        lastOnCourseZ = bz;
+        wasOnCourse = true;
+        // Returned to a playable surface (e.g. landed a jump) — clear any earlier leave-edge
+        edgeExitPos = null;
+        firstOffCoursePos = null;
+      } else {
+        if (wasOnCourse) {
+          // Ball just crossed off a playable edge (either airborne off a ledge or onto off-course ground).
+          // Record the edge exit point (skip if still right on top of the tee launch spot).
+          const dFromLaunch = Math.hypot(
+            lastOnCourseX - launchX,
+            lastOnCourseZ - launchZ
+          );
+          if (dFromLaunch > 0.25) {
+            edgeExitPos = [lastOnCourseX, lastOnCourseY, lastOnCourseZ];
+          }
+          wasOnCourse = false;
+        }
+        if (ball.grounded && ball.groundOffCourse && !firstOffCoursePos) {
+          firstOffCoursePos = [bx, by, bz];
+        }
+        if (!ball.grounded && !inLiquidNow) {
+          const air = by - groundBaseY;
+          if (air > maxAirHeight) maxAirHeight = air;
+        }
+      }
+
       prevX = bx;
       prevY = by;
       prevZ = bz;
-
-      if (ball.grounded) {
-        groundBaseY = by;
-      } else {
-        const air = by - groundBaseY;
-        if (air > maxAirHeight) maxAirHeight = air;
-      }
 
       if (recordTrail) {
         const dTrail = Math.hypot(
@@ -412,14 +457,15 @@ export class HoleSimulator {
         }
       }
 
-      if (ball.sunk || this.activeEventState.wentOob || ball.atRest) {
+      if (ball.sunk || ball.atRest) {
         break;
       }
     }
 
     const timedOut =
       !ball.sunk && !this.activeEventState.wentOob && !ball.atRest;
-    if (timedOut) {
+    // Only flag genuine full-horizon timeouts as unsettling slopes (not short margin/recovery probes)
+    if (timedOut && maxDurationSec >= 14.0) {
       this.unsettledCount++;
     }
 
@@ -442,12 +488,32 @@ export class HoleSimulator {
       }
     }
 
-    const wentOob = this.activeEventState.wentOob || timedOut;
-    const oobReason: AiOobReason = this.activeEventState.wentOob
-      ? this.activeEventState.oobReason
+    const eventWentOob = this.activeEventState.wentOob;
+    const eventOobReason = this.activeEventState.oobReason as AiOobReason;
+    const wentOob = eventWentOob || timedOut;
+    const oobReason: AiOobReason = eventWentOob
+      ? eventOobReason
       : timedOut
         ? 'timeout'
         : null;
+    let oobPos: Vec3Tuple | null = null;
+    if (eventWentOob) {
+      if (eventOobReason === 'water' || eventOobReason === 'lava') {
+        // For in-course water/lava ponds, show the entry edge of the hazard;
+        // for falling off a high cliff/island into surrounding ocean below, show the cliff exit edge.
+        if (
+          liquidEntryPos &&
+          (!edgeExitPos || Math.abs(edgeExitPos[1] - liquidEntryPos[1]) <= 0.65)
+        ) {
+          oobPos = liquidEntryPos;
+        } else {
+          oobPos = edgeExitPos ?? liquidEntryPos ?? [prevX, prevY, prevZ];
+        }
+      } else {
+        // For rolling/falling off the course, show the common course edge where it exited!
+        oobPos = edgeExitPos ?? firstOffCoursePos ?? [prevX, prevY, prevZ];
+      }
+    }
 
     return {
       startPos: [launchX, launchY, launchZ],
@@ -458,6 +524,7 @@ export class HoleSimulator {
       sunkCupId: ball.sunkCupId ?? this.activeEventState.sunkCupId,
       wentOob,
       oobReason,
+      oobPos,
       settled: ball.atRest && !wentOob,
       durationSec: steps * dt,
       bounces: this.activeEventState.bounces,

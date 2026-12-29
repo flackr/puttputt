@@ -29,6 +29,15 @@ export {
   type SolverBudget,
 } from './solver.ts';
 export {
+  AiRoutePlaybackController,
+  type AiPlaybackShooterFrame,
+  type AiRoutePlaybackStatus,
+} from './playback.ts';
+export {
+  AiAnalyzerWorkerClient,
+  type AiAnalyzeProgressCallback,
+} from './worker-client.ts';
+export {
   AI_SKILL_PROFILES,
   type AiAnalyzerOptions,
   type AiCourseAnalysis,

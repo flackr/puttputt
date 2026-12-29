@@ -36,6 +36,7 @@ import {
 } from '../course/solid-geometry.ts';
 import { COURSE_THEMES } from '../course/storage.ts';
 import { isPondPolygon } from '../course/water-builder.ts';
+import { getAiRouteColorHex } from '../designer/ai-overlay.ts';
 import {
   getAnchorableIdFromSelection,
   getObjectAnchorId,
@@ -2191,6 +2192,246 @@ function renderSelectionInspectorCard(
   return '';
 }
 
+function renderAiAnalysisPanel(state: AppUiState): string {
+  const ai = state.designer.aiAnalysis;
+  const snap = state.designer.snapshot;
+  const currentHole = snap?.course.holes[snap.activeHoleIndex] ?? null;
+  const currentHolePar = currentHole?.par ?? 3;
+  const pct = Math.max(0, Math.min(100, Math.round(ai.progress * 100)));
+  const res = ai.result;
+
+  let bodyHtml = '';
+  if (ai.error) {
+    bodyHtml += `<div class="des-quality err">⚠ ${esc(ai.error)}</div>`;
+  }
+
+  if (ai.running) {
+    bodyHtml += `
+      <div class="des-ai-progress-box">
+        <div class="des-ai-progress-head">
+          <span>${esc(ai.progressStage || 'Simulating hole…')}</span>
+          <strong>${pct}%</strong>
+        </div>
+        <div class="des-ai-progress-track">
+          <div class="des-ai-progress-fill" style="width:${pct}%"></div>
+        </div>
+      </div>
+    `;
+  }
+
+  if (res) {
+    if (ai.stale) {
+      bodyHtml += `<div class="des-quality warn">⚠ Hole edited since last analysis — re-run to refresh.</div>`;
+    }
+
+    const parDiffers = res.solvable && res.suggestedPar !== currentHolePar;
+    const solvCls = res.solvable ? 'ok' : 'err';
+    const solvText = res.solvable
+      ? `Best ${res.bestStrokes ?? '?'}`
+      : 'Unsolved';
+
+    bodyHtml += `
+      <div class="des-ai-metrics-grid">
+        <div class="des-ai-metric ${solvCls}">
+          <span class="des-ai-metric-k">Solvable</span>
+          <strong class="des-ai-metric-v">${solvText}</strong>
+        </div>
+        <div class="des-ai-metric">
+          <span class="des-ai-metric-k">Par</span>
+          <strong class="des-ai-metric-v">${currentHolePar} → ${res.suggestedPar}</strong>
+        </div>
+        <div class="des-ai-metric">
+          <span class="des-ai-metric-k">Difficulty</span>
+          <strong class="des-ai-metric-v">${res.difficultyScore.toFixed(1)} · ${esc(res.difficultyLabel)}</strong>
+        </div>
+        <div class="des-ai-metric">
+          <span class="des-ai-metric-k">Fun</span>
+          <strong class="des-ai-metric-v">${res.funScore}/100</strong>
+        </div>
+        <div class="des-ai-metric">
+          <span class="des-ai-metric-k">Risk / Reward</span>
+          <strong class="des-ai-metric-v">${res.riskRewardScore}/100</strong>
+        </div>
+        <div class="des-ai-metric">
+          <span class="des-ai-metric-k">Accessibility</span>
+          <strong class="des-ai-metric-v">${res.accessibilityScore}/100</strong>
+        </div>
+      </div>
+    `;
+
+    if (parDiffers) {
+      bodyHtml += `
+        <button class="chip-btn chip-accent des-ai-apply-par" data-action="des-ai-apply-par" data-par="${res.suggestedPar}" title="Update this hole's par (undoable)">
+          ✓ Apply Suggested Par ${res.suggestedPar}
+        </button>
+      `;
+    }
+
+    const tiers: Array<['pro' | 'average' | 'beginner', string]> = [
+      ['pro', 'Pro'],
+      ['average', 'Avg'],
+      ['beginner', 'Beg'],
+    ];
+    const skillRows = tiers
+      .map(([tier, label]) => {
+        const s = res.skillSummaries[tier];
+        return `
+          <tr>
+            <td>${label}</td>
+            <td>${s.expectedStrokes.toFixed(2)}</td>
+            <td>${s.medianStrokes.toFixed(0)}</td>
+            <td>${s.p90Strokes.toFixed(0)}</td>
+            <td>${Math.round(s.oobRate * 100)}%</td>
+          </tr>
+        `;
+      })
+      .join('');
+
+    bodyHtml += `
+      <div class="des-sub-title" style="margin-top:6px;">Skill Simulation</div>
+      <table class="des-ai-skill-table">
+        <thead>
+          <tr><th>Tier</th><th>Avg</th><th>Med</th><th>P90</th><th>OOB</th></tr>
+        </thead>
+        <tbody>${skillRows}</tbody>
+      </table>
+    `;
+
+    if (res.routes.length > 0) {
+      const routeCards = res.routes
+        .map((route, idx) => {
+          const color = getAiRouteColorHex(route, idx);
+          const isSel = ai.selectedRouteId === route.id;
+          const isPlaying = ai.playbackActive && ai.playbackRouteId === route.id;
+          const tags: string[] = [];
+          tags.push(route.bounces === 0 ? 'clean' : `${route.bounces}b`);
+          if (route.usedJump) tags.push('jump');
+          if (route.usesMovingTiming) tags.push('timed');
+          tags.push(`±${Math.round(route.openingAimMarginDeg)}°`);
+
+          const proAvg = route.robustness.pro.expectedStrokes.toFixed(1);
+          const midAvg = route.robustness.average.expectedStrokes.toFixed(1);
+          const begAvg = route.robustness.beginner.expectedStrokes.toFixed(1);
+          const proOob = Math.round(route.robustness.pro.oobRate * 100);
+          const midOob = Math.round(route.robustness.average.oobRate * 100);
+          const begOob = Math.round(route.robustness.beginner.oobRate * 100);
+          const oobCls = (pctVal: number) =>
+            pctVal >= 45 ? 'oob-high' : pctVal >= 18 ? 'oob-med' : '';
+
+          return `
+            <div class="des-ai-route-card ${isSel ? 'selected' : ''} ${isPlaying ? 'playing' : ''}" data-key="ai-route-${esc(route.id)}" data-ai-route="${esc(route.id)}">
+              <div class="des-ai-route-top">
+                <span class="des-ai-route-dot" style="background:${color}"></span>
+                <span class="des-ai-route-label">${esc(route.label)}</span>
+                <span class="des-ai-route-strokes">${route.strokes} st</span>
+              </div>
+              <div class="des-ai-route-meta">
+                <span>${esc(tags.join(' • '))}</span>
+              </div>
+              <div class="des-ai-route-tiers">
+                <span>Pro ${proAvg} <em class="${oobCls(proOob)}">(${proOob}% OOB)</em></span>
+                <span>Int ${midAvg} <em class="${oobCls(midOob)}">(${midOob}% OOB)</em></span>
+                <span>Beg ${begAvg} <em class="${oobCls(begOob)}">(${begOob}% OOB)</em></span>
+              </div>
+              <div class="des-ai-route-foot">
+                <span class="muted small">Click card to highlight path</span>
+                ${
+                  isPlaying
+                    ? `<button class="chip-btn chip-live des-ai-watch-btn" data-action="des-ai-stop-playback" title="Stop AI shot playback">⏹ ${Math.min(route.strokes, ai.playbackStrokeIndex + 1)}/${route.strokes}</button>`
+                    : `<button class="chip-btn des-ai-watch-btn" data-ai-play-route="${esc(route.id)}" title="Watch this AI route play out live in the viewport">▶ Watch</button>`
+                }
+              </div>
+            </div>
+          `;
+        })
+        .join('');
+
+      bodyHtml += `
+        <div class="des-sub-title" style="margin-top:6px;">Discovered Routes (${res.routes.length})</div>
+        <div class="des-ai-route-list">${routeCards}</div>
+      `;
+    } else {
+      bodyHtml += `<div class="muted small" style="margin-top:4px;">No tee-to-cup routes discovered yet. Try Deep mode or check for blocked geometry.</div>`;
+    }
+
+    if (
+      (res.oobHotspots && res.oobHotspots.length > 0) ||
+      (res.restHotspots && res.restHotspots.length > 0)
+    ) {
+      const oobCount = res.oobHotspots?.length ?? 0;
+      const restCount = res.restHotspots?.length ?? 0;
+      bodyHtml += `
+        <div class="des-ai-hotspot-legend">
+          <span class="des-ai-legend-item"><i class="dot-oob"></i>${oobCount} OOB zone${oobCount === 1 ? '' : 's'}</span>
+          <span class="des-ai-legend-item"><i class="dot-rest"></i>${restCount} landing zone${restCount === 1 ? '' : 's'}</span>
+        </div>
+      `;
+    }
+
+    if (res.diagnostics.length > 0) {
+      const diagItems = res.diagnostics
+        .map((d) => {
+          const cls =
+            d.severity === 'error'
+              ? 'err'
+              : d.severity === 'warning'
+                ? 'warn'
+                : 'info';
+          const icon =
+            d.severity === 'error' ? '✕' : d.severity === 'warning' ? '⚠' : 'ℹ';
+          return `<div class="des-ai-diag ${cls}"><span>${icon}</span><span>${esc(d.message)}</span></div>`;
+        })
+        .join('');
+      bodyHtml += `
+        <div class="des-sub-title" style="margin-top:6px;">Diagnostics</div>
+        <div class="des-ai-diag-list">${diagItems}</div>
+      `;
+    }
+
+    bodyHtml += `
+      <div class="des-ai-stats muted small">
+        ${res.stats.simulationsRun} sims • ${(res.stats.elapsedMs / 1000).toFixed(1)}s • ${res.stats.teeToCupGeodesicDist.toFixed(1)}m path
+      </div>
+    `;
+  } else if (!ai.running) {
+    bodyHtml += `
+      <div class="muted small des-ai-empty">
+        Simulate Pro, Average, and Beginner golfers on this hole to discover distinct routes, evaluate difficulty &amp; fun, tune par, and watch AI shots live.
+      </div>
+    `;
+  }
+
+  return `
+    <div class="des-ai-panel" data-key="des-ai-panel">
+      <div class="des-ai-header">
+        <div class="des-sub-title" style="margin:0;">🧠 AI Hole Analysis</div>
+        <button class="chip-btn des-ai-close-btn" data-action="des-ai-toggle" title="Close AI Analysis panel">✕</button>
+      </div>
+      <div class="des-ai-controls">
+        <select id="des-ai-preset" class="select-input compact" aria-label="AI Analysis Depth" ${ai.running ? 'disabled' : ''}>
+          <option value="fast" ${ai.preset === 'fast' ? 'selected' : ''}>Fast</option>
+          <option value="standard" ${ai.preset === 'standard' ? 'selected' : ''}>Standard</option>
+          <option value="deep" ${ai.preset === 'deep' ? 'selected' : ''}>Deep</option>
+        </select>
+        ${
+          ai.running
+            ? '<button class="chip-btn chip-live" data-action="des-ai-cancel">✕ Cancel</button>'
+            : '<button class="chip-btn chip-accent" data-action="des-ai-run">▶ Analyze</button>'
+        }
+      </div>
+      <div class="des-ai-toggles">
+        <button class="chip-btn ${ai.showRibbons ? 'chip-accent' : ''}" data-action="des-ai-toggle-ribbons" title="Toggle 3D route ribbons in the viewport">
+          ${ai.showRibbons ? '👁 Paths' : '🙈 Paths'}
+        </button>
+        <button class="chip-btn ${ai.showHotspots ? 'chip-accent' : ''}" data-action="des-ai-toggle-hotspots" title="Highlight frequent OOB danger edges (red) and ball stopping zones (cyan)">
+          ${ai.showHotspots ? '🔥 Zones' : '⬜ Zones'}
+        </button>
+      </div>
+      ${bodyHtml}
+    </div>
+  `;
+}
+
 export function renderDesignerStudioHtml(
   state: AppUiState,
   bannerHtml: string,
@@ -2268,6 +2509,9 @@ export function renderDesignerStudioHtml(
         </button>
         <button class="chip-btn ${snap.playtesting ? 'chip-live' : 'chip-accent'}" data-action="des-playtest">
           ${snap.playtesting ? '✎ Edit' : '▶ Playtest'}
+        </button>
+        <button class="chip-btn ${state.designer.aiAnalysis.running ? 'chip-live' : state.designer.aiAnalysis.panelOpen ? 'chip-accent' : ''}" data-action="des-ai-toggle" title="Analyze hole solvability, par, difficulty, fun, and distinct routes with AI">
+          ${state.designer.aiAnalysis.running ? `🧠 ${Math.round(state.designer.aiAnalysis.progress * 100)}%` : '🧠 Analyze'}
         </button>
         <button class="chip-btn ${snap.tool === 'drop_ball' || state.putting.placingBall ? 'chip-accent' : ''}" data-action="des-drop-ball">
           📍 Drop Ball
@@ -2417,8 +2661,10 @@ export function renderDesignerStudioHtml(
 
     <aside class="des-right-inspector" data-key="des-right-inspector" aria-label="Inspector">
       ${
-        showHoleSettings
-          ? `
+        state.designer.aiAnalysis.panelOpen
+          ? renderAiAnalysisPanel(state)
+          : showHoleSettings
+            ? `
       <div class="des-sub-title">Hole ${snap.activeHoleIndex + 1} Settings</div>
       <div class="stack-xs">
         <input id="des-hole-name" class="text-input compact" value="${esc(hole?.name ?? '')}" maxlength="32" placeholder="Hole name" />
@@ -2504,13 +2750,15 @@ export function renderDesignerStudioHtml(
     </aside>
     </div>
     ${
-      state.designer.flyMode
-        ? '<div class="des-hover-pill des-fly-pill" data-key="des-hover-pill">🛸 Fly Mode — WASD fly in look direction • Space/C up/down • Shift fast • F or Esc to edit</div>'
-        : snap.polygonLineMode
-          ? `<div class="des-hover-pill des-fly-pill" data-key="des-hover-pill">📐 Connect Line — ${snap.pendingConstraintPointA ? 'Click second point on shape to connect/toggle line' : 'Click first vertex or interior point on shape'} • Alt+Click line to remove • Esc to finish</div>`
-          : state.designer.hoveredLabel
-            ? `<div class="des-hover-pill" data-key="des-hover-pill">${esc(state.designer.hoveredLabel)}</div>`
-            : ''
+      state.designer.aiAnalysis.playbackActive
+        ? `<div class="des-hover-pill des-fly-pill" data-key="des-hover-pill">🧠 Watching AI Route — Stroke ${Math.min(Math.max(1, state.designer.aiAnalysis.playbackTotalStrokes), state.designer.aiAnalysis.playbackStrokeIndex + 1)}/${Math.max(1, state.designer.aiAnalysis.playbackTotalStrokes)} • Orbit freely or click Stop</div>`
+        : state.designer.flyMode
+          ? '<div class="des-hover-pill des-fly-pill" data-key="des-hover-pill">🛸 Fly Mode — WASD fly in look direction • Space/C up/down • Shift fast • F or Esc to edit</div>'
+          : snap.polygonLineMode
+            ? `<div class="des-hover-pill des-fly-pill" data-key="des-hover-pill">📐 Connect Line — ${snap.pendingConstraintPointA ? 'Click second point on shape to connect/toggle line' : 'Click first vertex or interior point on shape'} • Alt+Click line to remove • Esc to finish</div>`
+            : state.designer.hoveredLabel
+              ? `<div class="des-hover-pill" data-key="des-hover-pill">${esc(state.designer.hoveredLabel)}</div>`
+              : ''
     }
   `;
 }
@@ -2549,6 +2797,31 @@ export function attachDesignerEvents(
         case 'des-move-left':
           handlers.designerMoveHole?.(-1);
           return;
+        case 'des-ai-toggle':
+          handlers.designerToggleAiPanel?.();
+          return;
+        case 'des-ai-run':
+          handlers.designerRunAiAnalysis?.();
+          return;
+        case 'des-ai-cancel':
+          handlers.designerCancelAiAnalysis?.();
+          return;
+        case 'des-ai-toggle-ribbons':
+          handlers.designerToggleAiRibbons?.();
+          return;
+        case 'des-ai-toggle-hotspots':
+          handlers.designerToggleAiHotspots?.();
+          return;
+        case 'des-ai-stop-playback':
+          handlers.designerStopAiPlayback?.();
+          return;
+        case 'des-ai-apply-par': {
+          const par = Number(actionEl.dataset.par);
+          if (Number.isFinite(par)) {
+            handlers.designerApplySuggestedPar?.(par);
+          }
+          return;
+        }
         case 'des-move-right':
           handlers.designerMoveHole?.(1);
           return;
@@ -2880,6 +3153,18 @@ export function attachDesignerEvents(
       return;
     }
 
+    const aiPlayBtn = target.closest<HTMLElement>('[data-ai-play-route]');
+    if (aiPlayBtn?.dataset.aiPlayRoute) {
+      handlers.designerPlayAiRoute?.(aiPlayBtn.dataset.aiPlayRoute);
+      return;
+    }
+
+    const aiRouteCard = target.closest<HTMLElement>('[data-ai-route]');
+    if (aiRouteCard?.dataset.aiRoute) {
+      handlers.designerSelectAiRoute?.(aiRouteCard.dataset.aiRoute);
+      return;
+    }
+
     const quickNumBtn = target.closest<HTMLElement>('[data-sel-quick-num]');
     if (quickNumBtn?.dataset.selQuickNum) {
       const [k, raw] = quickNumBtn.dataset.selQuickNum.split(':');
@@ -3100,6 +3385,14 @@ export function attachDesignerEvents(
     if (el.id === 'des-solid-color') {
       const input = el as HTMLInputElement;
       handlers.designerSetSolidOptions?.({ color: input.value });
+      return;
+    }
+
+    if (el.id === 'des-ai-preset') {
+      const sel = el as HTMLSelectElement;
+      handlers.designerSetAiPreset?.(
+        sel.value as 'fast' | 'standard' | 'deep'
+      );
       return;
     }
 

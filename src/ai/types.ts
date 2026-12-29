@@ -29,6 +29,8 @@ export interface AiShotOutcome {
   sunkCupId: string | null;
   wentOob: boolean;
   oobReason: AiOobReason;
+  /** Last playable/exit 3D position where an OOB occurred (for Designer hotspot heatmaps). */
+  oobPos: Vec3Tuple | null;
   settled: boolean;
   durationSec: number;
   bounces: number;
@@ -133,6 +135,15 @@ export interface AiHoleDiagnostic {
   position?: Vec3Tuple;
 }
 
+export interface AiSpatialHotspot {
+  position: Vec3Tuple;
+  /** Number of simulated shots hitting this cluster. */
+  count: number;
+  /** Fraction of total simulated shots/attempts represented by this cluster (0..1). */
+  rate: number;
+  reason?: AiOobReason;
+}
+
 export type AiDifficultyLabel =
   | 'Easy'
   | 'Moderate'
@@ -162,6 +173,10 @@ export interface AiHoleAnalysis {
   skillSummaries: Record<AiSkillTierId, AiSkillEvaluation>;
   /** Distinct clustered tee-to-cup routes discovered on this hole. */
   routes: AiPathRoute[];
+  /** Clustered 3D spots where simulated players frequently go OOB / hit hazards. */
+  oobHotspots: AiSpatialHotspot[];
+  /** Clustered 3D spots where simulated players' balls commonly stop/settle. */
+  restHotspots: AiSpatialHotspot[];
   diagnostics: AiHoleDiagnostic[];
   stats: {
     simulationsRun: number;

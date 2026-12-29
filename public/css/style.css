@@ -2390,3 +2390,338 @@ select optgroup {
     width: auto;
   }
 }
+
+/* --- Course Designer AI Analysis Panel --- */
+.des-ai-panel {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.des-ai-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+}
+
+.des-ai-close-btn {
+  padding: 2px 7px;
+  font-size: 11px;
+}
+
+.des-ai-controls {
+  display: grid;
+  grid-template-columns: 1fr auto;
+  gap: 5px;
+  align-items: center;
+}
+
+.des-ai-toggles {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 5px;
+}
+
+.des-ai-toggles .chip-btn {
+  justify-content: center;
+}
+
+.des-ai-progress-box {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  padding: 7px 9px;
+  border-radius: 9px;
+  background: rgba(15, 23, 42, 0.55);
+  border: 1px solid rgba(56, 189, 248, 0.28);
+}
+
+.des-ai-progress-head {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 6px;
+  font-size: 11px;
+  color: #e2e8f0;
+}
+
+.des-ai-progress-track {
+  height: 6px;
+  border-radius: 999px;
+  background: rgba(255, 255, 255, 0.1);
+  overflow: hidden;
+}
+
+.des-ai-progress-fill {
+  height: 100%;
+  border-radius: 999px;
+  background: linear-gradient(90deg, #22c55e, #38bdf8);
+  transition: width 120ms ease;
+}
+
+.des-ai-metrics-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 5px;
+}
+
+.des-ai-metric {
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+  padding: 6px 8px;
+  border-radius: 8px;
+  background: rgba(255, 255, 255, 0.05);
+  border: 1px solid rgba(255, 255, 255, 0.09);
+}
+
+.des-ai-metric.ok {
+  border-color: rgba(34, 197, 94, 0.35);
+  background: rgba(34, 197, 94, 0.1);
+}
+
+.des-ai-metric.err {
+  border-color: rgba(248, 113, 113, 0.4);
+  background: rgba(248, 113, 113, 0.12);
+}
+
+.des-ai-metric-k {
+  font-size: 10px;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+  color: var(--text-muted);
+}
+
+.des-ai-metric-v {
+  font-size: 12px;
+  font-weight: 700;
+  color: #f8fafc;
+}
+
+.des-ai-apply-par {
+  width: 100%;
+  justify-content: center;
+}
+
+.des-ai-skill-table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 11px;
+  background: rgba(255, 255, 255, 0.03);
+  border-radius: 8px;
+  overflow: hidden;
+}
+
+.des-ai-skill-table th,
+.des-ai-skill-table td {
+  padding: 4px 5px;
+  text-align: right;
+  border-bottom: 1px solid rgba(255, 255, 255, 0.07);
+}
+
+.des-ai-skill-table th:first-child,
+.des-ai-skill-table td:first-child {
+  text-align: left;
+  font-weight: 600;
+}
+
+.des-ai-skill-table th {
+  font-size: 10px;
+  color: var(--text-muted);
+  font-weight: 600;
+}
+
+.des-ai-route-list {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.des-ai-route-card {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding: 7px 8px;
+  border-radius: 9px;
+  background: rgba(255, 255, 255, 0.045);
+  border: 1px solid rgba(255, 255, 255, 0.1);
+  cursor: pointer;
+  transition: border-color 120ms ease, background 120ms ease;
+}
+
+.des-ai-route-card:hover {
+  background: rgba(255, 255, 255, 0.08);
+}
+
+.des-ai-route-card.selected {
+  border-color: rgba(56, 189, 248, 0.65);
+  background: rgba(56, 189, 248, 0.11);
+}
+
+.des-ai-route-card.playing {
+  border-color: rgba(34, 197, 94, 0.78);
+  background: rgba(34, 197, 94, 0.14);
+}
+
+.des-ai-route-top {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.des-ai-route-dot {
+  width: 9px;
+  height: 9px;
+  border-radius: 999px;
+  flex-shrink: 0;
+  box-shadow: 0 0 6px rgba(0, 0, 0, 0.45);
+}
+
+.des-ai-route-label {
+  font-size: 11.5px;
+  font-weight: 600;
+  color: #f8fafc;
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.des-ai-route-strokes {
+  font-size: 10.5px;
+  font-weight: 700;
+  padding: 1px 6px;
+  border-radius: 999px;
+  background: rgba(255, 255, 255, 0.1);
+  color: #e2e8f0;
+  flex-shrink: 0;
+}
+
+.des-ai-route-meta {
+  font-size: 10.5px;
+  color: var(--text-muted);
+}
+
+.des-ai-route-tiers {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  font-size: 10.5px;
+  color: #cbd5e1;
+  padding: 4px 6px;
+  border-radius: 6px;
+  background: rgba(0, 0, 0, 0.22);
+}
+
+.des-ai-route-tiers em {
+  font-style: normal;
+  color: var(--text-muted);
+}
+
+.des-ai-route-tiers em.oob-med {
+  color: #fbbf24;
+  font-weight: 600;
+}
+
+.des-ai-route-tiers em.oob-high {
+  color: #f87171;
+  font-weight: 700;
+}
+
+.des-ai-hotspot-legend {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  padding: 5px 8px;
+  border-radius: 8px;
+  background: rgba(255, 255, 255, 0.04);
+  border: 1px solid rgba(255, 255, 255, 0.08);
+  font-size: 10.5px;
+  color: #cbd5e1;
+}
+
+.des-ai-legend-item {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+}
+
+.des-ai-legend-item .dot-oob,
+.des-ai-legend-item .dot-rest {
+  width: 8px;
+  height: 8px;
+  border-radius: 999px;
+  display: inline-block;
+}
+
+.des-ai-legend-item .dot-oob {
+  background: #ef4444;
+  box-shadow: 0 0 6px rgba(239, 68, 68, 0.65);
+}
+
+.des-ai-legend-item .dot-rest {
+  background: #38bdf8;
+  box-shadow: 0 0 6px rgba(56, 189, 248, 0.65);
+}
+
+.des-ai-route-foot {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+}
+
+.des-ai-watch-btn {
+  padding: 3px 8px;
+  font-size: 10.5px;
+  flex-shrink: 0;
+}
+
+.des-ai-diag-list {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.des-ai-diag {
+  display: flex;
+  align-items: flex-start;
+  gap: 6px;
+  padding: 5px 7px;
+  border-radius: 7px;
+  font-size: 11px;
+  line-height: 1.3;
+  border: 1px solid rgba(255, 255, 255, 0.1);
+  background: rgba(255, 255, 255, 0.04);
+}
+
+.des-ai-diag.err {
+  border-color: rgba(248, 113, 113, 0.4);
+  background: rgba(248, 113, 113, 0.12);
+  color: #fecaca;
+}
+
+.des-ai-diag.warn {
+  border-color: rgba(251, 191, 36, 0.4);
+  background: rgba(251, 191, 36, 0.1);
+  color: #fde68a;
+}
+
+.des-ai-diag.info {
+  border-color: rgba(56, 189, 248, 0.35);
+  background: rgba(56, 189, 248, 0.09);
+  color: #bae6fd;
+}
+
+.des-ai-empty {
+  line-height: 1.4;
+  padding: 4px 2px;
+}
+
+.des-ai-stats {
+  text-align: center;
+  padding-top: 2px;
+}

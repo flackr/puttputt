@@ -1,3 +1,4 @@
+import type { AiHoleAnalysis } from '../ai/types.ts';
 import {
   DEFAULT_SETTINGS,
   sanitizeSettings,
@@ -220,6 +221,44 @@ export interface ActiveRoomUiState {
   players: RoomPlayerProfile[];
 }
 
+export interface DesignerAiAnalysisState {
+  panelOpen: boolean;
+  running: boolean;
+  preset: 'fast' | 'standard' | 'deep';
+  progress: number;
+  progressStage: string;
+  holeId: string | null;
+  stale: boolean;
+  result: AiHoleAnalysis | null;
+  error: string | null;
+  selectedRouteId: string | null;
+  showRibbons: boolean;
+  showHotspots: boolean;
+  playbackActive: boolean;
+  playbackRouteId: string | null;
+  playbackStrokeIndex: number;
+  playbackTotalStrokes: number;
+}
+
+export const DEFAULT_DESIGNER_AI_ANALYSIS: DesignerAiAnalysisState = {
+  panelOpen: false,
+  running: false,
+  preset: 'fast',
+  progress: 0,
+  progressStage: '',
+  holeId: null,
+  stale: false,
+  result: null,
+  error: null,
+  selectedRouteId: null,
+  showRibbons: true,
+  showHotspots: true,
+  playbackActive: false,
+  playbackRouteId: null,
+  playbackStrokeIndex: 0,
+  playbackTotalStrokes: 0,
+};
+
 export interface DesignerUiState {
   snapshot: DesignerSnapshot | null;
   quality: HoleQualityReport | null;
@@ -229,6 +268,7 @@ export interface DesignerUiState {
   holeSelected: boolean;
   objectsPanelOpen: boolean;
   objectsFilter: DesignerObjectFilter;
+  aiAnalysis: DesignerAiAnalysisState;
 }
 
 export interface PendingSharedReplayPrompt {
@@ -358,6 +398,16 @@ export interface UiActionHandlers {
   designerTogglePolygonLineMode(): void;
   designerClearPolygonLines(): void;
   designerToggleObjectsPanel(open?: boolean): void;
+  designerToggleAiPanel(open?: boolean): void;
+  designerSetAiPreset(preset: 'fast' | 'standard' | 'deep'): void;
+  designerRunAiAnalysis(preset?: 'fast' | 'standard' | 'deep'): void;
+  designerCancelAiAnalysis(): void;
+  designerSelectAiRoute(routeId: string | null): void;
+  designerToggleAiRibbons(): void;
+  designerToggleAiHotspots(): void;
+  designerPlayAiRoute(routeId: string): void;
+  designerStopAiPlayback(): void;
+  designerApplySuggestedPar(par: number): void;
   designerSetObjectsFilter(filter: DesignerObjectFilter): void;
   designerHoverObjectItem(selection: DesignerSelection | null): void;
   designerSelectObjectItem(selection: DesignerSelection): void;
@@ -695,6 +745,7 @@ export class AppStore {
         holeSelected: false,
         objectsPanelOpen: false,
         objectsFilter: 'all',
+        aiAnalysis: { ...DEFAULT_DESIGNER_AI_ANALYSIS },
       },
       statusBanner: null,
       pendingInviteCode: null,

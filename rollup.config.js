@@ -57,4 +57,18 @@ export default [
       }),
     ],
   },
+  {
+    input: './src/ai/worker.ts',
+    output: {
+      file: './dist/ai-worker.min.js',
+      format: 'iife',
+      name: 'puttPuttAiWorker',
+      sourcemap: true,
+    },
+    plugins: [
+      resolve({ browser: true }),
+      typescript(),
+      terser(),
+    ],
+  },
 ];

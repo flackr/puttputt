@@ -1,4 +1,8 @@
 import * as THREE from 'three';
+import {
+  AiAnalyzerWorkerClient,
+  AiRoutePlaybackController,
+} from './ai/index.ts';
 import { SoundEffects } from './audio/sfx.ts';
 import { AmbientSoundscape } from './audio/soundscape.ts';
 import { FixedStepLoop } from './core/loop.ts';
@@ -43,6 +47,7 @@ import {
   type DesignerSelection,
   type GizmoActionKind,
 } from './designer/editor-state.ts';
+import { DesignerAiRouteOverlay } from './designer/ai-overlay.ts';
 import { DesignerGizmos } from './designer/gizmos.ts';
 import {
   collectGroupDescendantIds,
@@ -148,6 +153,7 @@ import { createSceneRenderer } from './scene/renderer.ts';
 import { DomUiController } from './ui/dom-ui.ts';
 import {
   AppStore,
+  DEFAULT_DESIGNER_AI_ANALYSIS,
   DEFAULT_MATCH_HUD,
   findCatalogCourse,
   makeCourseSelectionKey,
@@ -408,6 +414,31 @@ async function boot(): Promise<void> {
   const designerEngine = new CourseDesignerEngine();
   const designerGizmos = new DesignerGizmos();
   sceneRenderer.scene.add(designerGizmos.group);
+  const aiWorkerClient = new AiAnalyzerWorkerClient();
+  const aiRoutePlayback = new AiRoutePlaybackController();
+  const aiRouteOverlay = new DesignerAiRouteOverlay();
+  sceneRenderer.scene.add(aiRouteOverlay.group);
+  let lastDesignerAiHoleId = '';
+  const aiPlaybackCamAnchorPos: Vec3Tuple = [0, 0, 0];
+  let aiPlaybackCamInit = false;
+  let aiPlaybackLastStrokeIdx = -1;
+  const aiPlaybackAvatarInputsScratch: RemoteAvatarInput[] = [];
+  let lastAiAvatarShotKey = '';
+  const aiPlaybackSyntheticShot: RecordedShot = {
+    id: '__ai_shot__',
+    holeIndex: 0,
+    shooterClientId: '__ai_golfer__',
+    hitTimeSec: 0,
+    snapshotTimeSec: 0,
+    preShotBalls: [],
+    kind: 'putt',
+    position: [0, 0, 0],
+    velocity: [0, 0, -1],
+    lastSafePosition: [0, 0, 0],
+    impactSpeed: 1,
+    sweetSpot: 1,
+    strokeCount: 1,
+  };
   const designerCompileCache = new HoleCompileCache();
   let designerPublishTimer: number | null = null;
   let designerDragActive = false;
@@ -478,6 +509,7 @@ async function boot(): Promise<void> {
     remoteBalls.group,
     putterVisual.group,
     designerGizmos.group,
+    aiRouteOverlay.group,
     xrPutter.heldBallMesh,
   ];
   let activeHole: CompiledHole = compileHole(
@@ -1990,7 +2022,7 @@ async function boot(): Promise<void> {
     unsubPhysics = physics.onEvent((ev) => {
       // During Turn-Based remote playback, mainPhysics is simulating a remote
       // player's shot (and any bumped balls including ours). Play local SFX only!
-      if (puttSim.isTurnBasedPlaybackActive()) {
+      if (puttSim.isTurnBasedPlaybackActive() || aiRoutePlayback.isActive()) {
         playPhysicsEventSfx(ev);
         return;
       }
@@ -2515,6 +2547,109 @@ async function boot(): Promise<void> {
     }
   };
 
+  const syncDesignerAiOverlay = (): void => {
+    const st = store.getState();
+    const ai = st.designer.aiAnalysis;
+    const inDesignerEdit =
+      st.mode === 'designer' && !designerEngine.getSnapshot().playtesting;
+    aiRouteOverlay.rebuild(
+      ai.result,
+      ai.selectedRouteId,
+      inDesignerEdit && ai.showRibbons,
+      ai.playbackActive || aiRoutePlayback.isActive(),
+      inDesignerEdit && ai.showHotspots
+    );
+  };
+
+  const restoreDesignerViewAfterAiPlayback = (): void => {
+    aiPlaybackCamInit = false;
+    aiPlaybackLastStrokeIdx = -1;
+    lastAiAvatarShotKey = '';
+    avatarManager.syncPeers(stateSync ? remoteAvatarInputs : []);
+    cameraRig.setSpectateActive(false);
+    resetCameraOcclusion();
+    if (store.getState().mode === 'designer') {
+      const snap = designerEngine.getSnapshot();
+      activeHole.movingObstacles.setPreviewOverrides(
+        designerEngine.getMotionPreviewOverrides()
+      );
+      if (!snap.playtesting) {
+        cameraRig.setDesignerOrbitMode(true);
+        designerGizmos.rebuild(
+          designerEngine.getActiveHole(),
+          snap.selection,
+          snap.tool,
+          true,
+          snap.pendingWallPointA,
+          snap.polygonInsertAnchor,
+          snap.multiSelection,
+          snap.pendingConstraintPointA
+        );
+        designerGizmos.syncAnimatedGizmos(activeHole.movingObstacles);
+      }
+    }
+  };
+
+  const stopDesignerAiPlayback = (resetBall = true): void => {
+    const wasActive = aiRoutePlayback.isActive();
+    aiRoutePlayback.stop();
+    if (wasActive) {
+      restoreDesignerViewAfterAiPlayback();
+      if (resetBall && store.getState().mode === 'designer') {
+        physics.resetBall(LOCAL_BALL_ID, activeHole.tee.position, true);
+        ballVisual.clearTrail();
+      }
+    }
+    const cur = store.getState().designer.aiAnalysis;
+    if (cur.playbackActive || cur.playbackRouteId !== null) {
+      store.updateDesigner({
+        aiAnalysis: {
+          ...cur,
+          playbackActive: false,
+          playbackRouteId: null,
+          playbackStrokeIndex: 0,
+          playbackTotalStrokes: 0,
+        },
+      });
+    }
+    syncDesignerAiOverlay();
+  };
+
+  const resetDesignerAiState = (keepPanelOpen = true): void => {
+    aiWorkerClient.cancel();
+    const wasPlaying = aiRoutePlayback.isActive();
+    aiRoutePlayback.stop();
+    if (wasPlaying) {
+      restoreDesignerViewAfterAiPlayback();
+    }
+    aiRouteOverlay.clear();
+    const cur = store.getState().designer.aiAnalysis;
+    store.updateDesigner({
+      aiAnalysis: {
+        ...DEFAULT_DESIGNER_AI_ANALYSIS,
+        panelOpen: keepPanelOpen ? cur.panelOpen : false,
+        preset: cur.preset,
+        showRibbons: cur.showRibbons,
+        showHotspots: cur.showHotspots,
+      },
+    });
+  };
+
+  const markDesignerAiStale = (): void => {
+    if (aiRoutePlayback.isActive()) {
+      stopDesignerAiPlayback(false);
+    }
+    const cur = store.getState().designer.aiAnalysis;
+    if (cur.result && !cur.stale) {
+      store.updateDesigner({
+        aiAnalysis: {
+          ...cur,
+          stale: true,
+        },
+      });
+    }
+  };
+
   const syncDesignerHoleView = (
     recompile: boolean,
     focusCamera = false,
@@ -2542,6 +2677,7 @@ async function boot(): Promise<void> {
         env: snap.course.environment,
       });
       if (forceFullRefresh || geomKey !== lastDesignerGeometryKey) {
+        const hadPrevGeom = lastDesignerGeometryKey !== '';
         mountHole(snap.course, snap.activeHoleIndex, false, {
           preserveCamera: true,
           customHoleIndexTag: -100 - snap.activeHoleIndex,
@@ -2551,6 +2687,12 @@ async function boot(): Promise<void> {
           courseSource: 'custom',
         });
         lastDesignerGeometryKey = geomKey;
+        if (hole.id !== lastDesignerAiHoleId) {
+          lastDesignerAiHoleId = hole.id;
+          resetDesignerAiState(true);
+        } else if (hadPrevGeom) {
+          markDesignerAiStale();
+        }
       }
     }
     if (focusCamera) {
@@ -2584,6 +2726,7 @@ async function boot(): Promise<void> {
       snap.pendingConstraintPointA
     );
     designerGizmos.syncAnimatedGizmos(activeHole.movingObstacles);
+    syncDesignerAiOverlay();
     const clearHolePatch =
       snap.selection !== null || snap.multiSelection.length > 0
         ? { holeSelected: false }
@@ -2607,6 +2750,11 @@ async function boot(): Promise<void> {
     }
     const holeChanged = snap.activeHoleIndex !== lastDesignerHoleIndex;
     lastDesignerHoleIndex = snap.activeHoleIndex;
+
+    if (holeChanged) {
+      lastDesignerAiHoleId = designerEngine.getActiveHole().id;
+      resetDesignerAiState(true);
+    }
 
     if (courseMutated || holeChanged) {
       syncDesignerHoleView(true, holeChanged && !snap.playtesting);
@@ -2943,6 +3091,7 @@ async function boot(): Promise<void> {
       st.mode === 'designer' &&
       !st.putting.active &&
       !st.designer.flyMode &&
+      !aiRoutePlayback.isActive() &&
       !designerDragActive &&
       !designerMarqueeState?.active &&
       !altHeld &&
@@ -3180,7 +3329,7 @@ async function boot(): Promise<void> {
       ) {
         activeEl.blur();
       }
-      if (st.designer.flyMode) {
+      if (st.designer.flyMode || aiRoutePlayback.isActive()) {
         return;
       }
     }
@@ -4334,6 +4483,7 @@ async function boot(): Promise<void> {
       return;
     }
     if (store.getState().mode === 'designer') {
+      resetDesignerAiState(false);
       designerGizmos.rebuild(null, null, 'select', false);
       cameraRig.setDesignerOrbitMode(false);
     }
@@ -4433,6 +4583,7 @@ async function boot(): Promise<void> {
     lastSnapshotHoleStartedAtMs = 0;
     lastKnownHostClientId = null;
     auditedDesyncKeys.clear();
+    resetDesignerAiState(false);
     designerGizmos.rebuild(null, null, 'select', false);
     cameraRig.setDesignerOrbitMode(false);
     cameraRig.setSpectateActive(false);
@@ -4553,6 +4704,7 @@ async function boot(): Promise<void> {
 
     // Active Multiplayer Match (`playing` | `hole_summary` | `course_complete`)
     if (store.getState().mode === 'designer') {
+      resetDesignerAiState(false);
       designerGizmos.rebuild(null, null, 'select', false);
       cameraRig.setDesignerOrbitMode(false);
     }
@@ -6103,6 +6255,8 @@ async function boot(): Promise<void> {
       syncPuttingDrivers(false);
       cameraRig.setDesignerOrbitMode(true);
       lastDesignerHoleIndex = designerEngine.getSnapshot().activeHoleIndex;
+      lastDesignerAiHoleId = designerEngine.getActiveHole().id;
+      resetDesignerAiState(false);
       syncDesignerHoleView(true, true);
 
       if (stateSync && (!latestRoomSnapshot?.designer?.active || explicitLoad)) {
@@ -6116,6 +6270,8 @@ async function boot(): Promise<void> {
         store.getState().authUser?.alias ?? 'Creator'
       );
       designerEngine.loadCourse(fresh, 0);
+      lastDesignerAiHoleId = designerEngine.getActiveHole().id;
+      resetDesignerAiState(false);
       if (store.getState().mode === 'designer') {
         lastDesignerHoleIndex = 0;
         syncDesignerHoleView(true, true);
@@ -6812,6 +6968,7 @@ async function boot(): Promise<void> {
     },
 
     designerTogglePlaytest() {
+      stopDesignerAiPlayback(false);
       if (cameraRig.isDesignerFlyMode()) {
         cameraRig.exitDesignerFlyMode();
         store.updateDesigner({ flyMode: false });
@@ -6819,6 +6976,7 @@ async function boot(): Promise<void> {
       setDesignerHoverState(null, null, null);
       const next = !designerEngine.getSnapshot().playtesting;
       designerEngine.setPlaytesting(next);
+      syncDesignerAiOverlay();
       if (next) {
         flushDeferredDesignerPhysics();
         cameraRig.setDesignerOrbitMode(false);
@@ -6844,7 +7002,237 @@ async function boot(): Promise<void> {
       }
     },
 
+    designerToggleAiPanel(open) {
+      if (store.getState().mode !== 'designer') return;
+      if (designerEngine.getSnapshot().playtesting) {
+        store.getHandlers().designerTogglePlaytest?.();
+      }
+      const cur = store.getState().designer.aiAnalysis;
+      const nextOpen = open !== undefined ? open : !cur.panelOpen;
+      store.updateDesigner({
+        aiAnalysis: {
+          ...cur,
+          panelOpen: nextOpen,
+        },
+      });
+      const activeHoleId = designerEngine.getActiveHole().id;
+      if (
+        nextOpen &&
+        !cur.running &&
+        (!cur.result || cur.holeId !== activeHoleId)
+      ) {
+        store.getHandlers().designerRunAiAnalysis?.();
+      }
+    },
+
+    designerSetAiPreset(preset) {
+      const cur = store.getState().designer.aiAnalysis;
+      store.updateDesigner({
+        aiAnalysis: {
+          ...cur,
+          preset,
+        },
+      });
+    },
+
+    designerRunAiAnalysis(presetOverride) {
+      if (store.getState().mode !== 'designer') return;
+      if (designerEngine.getSnapshot().playtesting) {
+        store.getHandlers().designerTogglePlaytest?.();
+      }
+      stopDesignerAiPlayback(true);
+      flushDeferredDesignerPhysics();
+
+      const cur = store.getState().designer.aiAnalysis;
+      const preset = presetOverride ?? cur.preset;
+      const courseClone = structuredClone(designerEngine.getCourse());
+      const holeIndex = designerEngine.getSnapshot().activeHoleIndex;
+      const holeId = courseClone.holes[holeIndex]?.id ?? '';
+      lastDesignerAiHoleId = holeId;
+
+      store.updateDesigner({
+        aiAnalysis: {
+          ...cur,
+          panelOpen: true,
+          preset,
+          running: true,
+          progress: 0,
+          progressStage: 'Starting AI solver…',
+          error: null,
+          stale: false,
+          holeId,
+          playbackActive: false,
+          playbackRouteId: null,
+          playbackStrokeIndex: 0,
+          playbackTotalStrokes: 0,
+        },
+      });
+
+      void aiWorkerClient
+        .analyzeHoleAsync(courseClone, holeIndex, preset, (fraction, stage) => {
+          const live = store.getState();
+          if (
+            live.mode !== 'designer' ||
+            live.designer.aiAnalysis.holeId !== holeId ||
+            !live.designer.aiAnalysis.running
+          ) {
+            return;
+          }
+          store.updateDesigner({
+            aiAnalysis: {
+              ...live.designer.aiAnalysis,
+              progress: Math.max(0, Math.min(1, fraction)),
+              progressStage: stage,
+            },
+          });
+        })
+        .then((analysis) => {
+          const live = store.getState();
+          if (
+            live.mode !== 'designer' ||
+            designerEngine.getActiveHole().id !== holeId
+          ) {
+            return;
+          }
+          const prev = live.designer.aiAnalysis;
+          const nextSelected = analysis.routes[0]?.id ?? null;
+          store.updateDesigner({
+            aiAnalysis: {
+              ...prev,
+              running: false,
+              progress: 1,
+              progressStage: 'Complete',
+              error: null,
+              stale: false,
+              holeId,
+              result: analysis,
+              selectedRouteId: nextSelected,
+            },
+          });
+          syncDesignerAiOverlay();
+        })
+        .catch((err: unknown) => {
+          const msg = err instanceof Error ? err.message : String(err);
+          if (msg === 'Analysis cancelled') return;
+          const live = store.getState();
+          if (live.mode !== 'designer') return;
+          store.updateDesigner({
+            aiAnalysis: {
+              ...live.designer.aiAnalysis,
+              running: false,
+              progressStage: '',
+              error: msg,
+            },
+          });
+        });
+    },
+
+    designerCancelAiAnalysis() {
+      aiWorkerClient.cancel();
+      const cur = store.getState().designer.aiAnalysis;
+      store.updateDesigner({
+        aiAnalysis: {
+          ...cur,
+          running: false,
+          progressStage: '',
+        },
+      });
+    },
+
+    designerSelectAiRoute(routeId) {
+      const cur = store.getState().designer.aiAnalysis;
+      const next = cur.selectedRouteId === routeId ? null : routeId;
+      store.updateDesigner({
+        aiAnalysis: {
+          ...cur,
+          selectedRouteId: next,
+        },
+      });
+      syncDesignerAiOverlay();
+    },
+
+    designerToggleAiRibbons() {
+      const cur = store.getState().designer.aiAnalysis;
+      store.updateDesigner({
+        aiAnalysis: {
+          ...cur,
+          showRibbons: !cur.showRibbons,
+        },
+      });
+      syncDesignerAiOverlay();
+    },
+
+    designerToggleAiHotspots() {
+      const cur = store.getState().designer.aiAnalysis;
+      store.updateDesigner({
+        aiAnalysis: {
+          ...cur,
+          showHotspots: !cur.showHotspots,
+        },
+      });
+      syncDesignerAiOverlay();
+    },
+
+    designerPlayAiRoute(routeId) {
+      if (store.getState().mode !== 'designer') return;
+      const cur = store.getState().designer.aiAnalysis;
+      const route = cur.result?.routes.find((r) => r.id === routeId);
+      if (!route || route.shots.length === 0) return;
+
+      if (cameraRig.isDesignerFlyMode()) {
+        cameraRig.exitDesignerFlyMode();
+        store.updateDesigner({ flyMode: false });
+      }
+      if (designerEngine.getSnapshot().playtesting) {
+        store.getHandlers().designerTogglePlaytest?.();
+      }
+      setDesignerHoverState(null, null, null);
+      flushDeferredDesignerPhysics();
+      designerGizmos.rebuild(null, null, 'select', false);
+      activeHole.movingObstacles.setPreviewOverrides(null);
+      ballVisual.clearTrail();
+      aiRoutePlayback.start(
+        route,
+        activeHole.tee.position,
+        physics,
+        LOCAL_BALL_ID,
+        activeHole.movingObstacles
+      );
+      aiPlaybackCamInit = false;
+      aiPlaybackLastStrokeIdx = -1;
+      cameraRig.setDesignerOrbitMode(false);
+      cameraRig.resetSpectateOrbit();
+      cameraRig.setSpectateActive(true);
+      store.updateDesigner({
+        aiAnalysis: {
+          ...cur,
+          selectedRouteId: route.id,
+          playbackActive: true,
+          playbackRouteId: route.id,
+          playbackStrokeIndex: 0,
+          playbackTotalStrokes: route.shots.length,
+        },
+      });
+      syncDesignerAiOverlay();
+    },
+
+    designerStopAiPlayback() {
+      stopDesignerAiPlayback(true);
+    },
+
+    designerApplySuggestedPar(par) {
+      if (store.getState().mode !== 'designer') return;
+      const clamped = Math.max(1, Math.min(7, Math.round(par)));
+      designerEngine.setHoleMeta({ par: clamped });
+      const holeNum = designerEngine.getSnapshot().activeHoleIndex + 1;
+      store.setStatusBanner({
+        kind: 'success',
+        text: `Updated Hole ${holeNum} par to ${clamped} (Ctrl+Z to undo).`,
+      });
+    },
+
     designerDropBallTool() {
+      stopDesignerAiPlayback(false);
       flushDeferredDesignerPhysics();
       designerEngine.setPlaytesting(false);
       store.updatePutting({ active: false, placingBall: false });
@@ -6871,6 +7259,7 @@ async function boot(): Promise<void> {
       saveCustomCourse(course);
       persistFeaturedThumbnailForCourse(course);
       store.refreshSavedCourses();
+      resetDesignerAiState(false);
       designerGizmos.rebuild(null, null, 'select', false);
       cameraRig.setDesignerOrbitMode(false);
 
@@ -7331,6 +7720,8 @@ async function boot(): Promise<void> {
 
     // 0. Compute live synchronized match obstacle clock (driven by puttSim for
     //    exact 240 Hz substeps, Turn-Based rollback/catch-up, & Simultaneous sims)
+    const designerAiPlaying =
+      currentState.mode === 'designer' && aiRoutePlayback.isActive();
     const liveObstacleSec = getLiveObstacleSec();
     let visualObstacleSec = liveObstacleSec;
     if (
@@ -7349,6 +7740,7 @@ async function boot(): Promise<void> {
       designerVisualClockInit = false;
     }
     if (
+      !designerAiPlaying &&
       puttSim.getClockMode() === 'live' &&
       activeHole.movingObstacles.hasObstacles()
     ) {
@@ -7760,18 +8152,57 @@ async function boot(): Promise<void> {
     }
 
     // 2. Test unified putter-ball impact & step deterministic 240 Hz local + remote simulations
-    if (putterState.active && canPuttRightNow) {
-      // Ensure placed resting peer balls are initialized cleanly in PhysicsWorld right before strike
-      syncPlacedRemoteBallsIntoPhysics();
-      puttSim.saveUnifiedPreStrikeCheckpoint(liveObstacleSec);
-      physics.applyPutterStrike(
+    if (designerAiPlaying) {
+      const stillPlaying = aiRoutePlayback.step(
+        dt,
+        physics,
         LOCAL_BALL_ID,
-        putterState,
-        presenting && !xrRidingSamePlatform
+        activeHole.movingObstacles
       );
+      if (
+        designerGizmos.group.visible &&
+        activeHole.movingObstacles.hasObstacles()
+      ) {
+        designerGizmos.syncAnimatedGizmos(activeHole.movingObstacles);
+      }
+      const pbStatus = aiRoutePlayback.getStatus();
+      const curAi = currentState.designer.aiAnalysis;
+      if (!stillPlaying) {
+        restoreDesignerViewAfterAiPlayback();
+        if (curAi.playbackActive) {
+          store.updateDesigner({
+            aiAnalysis: {
+              ...curAi,
+              playbackActive: false,
+              playbackRouteId: null,
+              playbackStrokeIndex: 0,
+              playbackTotalStrokes: 0,
+            },
+          });
+        }
+        syncDesignerAiOverlay();
+      } else if (curAi.playbackStrokeIndex !== pbStatus.strokeIndex) {
+        store.updateDesigner({
+          aiAnalysis: {
+            ...curAi,
+            playbackStrokeIndex: pbStatus.strokeIndex,
+          },
+        });
+      }
+    } else {
+      if (putterState.active && canPuttRightNow) {
+        // Ensure placed resting peer balls are initialized cleanly in PhysicsWorld right before strike
+        syncPlacedRemoteBallsIntoPhysics();
+        puttSim.saveUnifiedPreStrikeCheckpoint(liveObstacleSec);
+        physics.applyPutterStrike(
+          LOCAL_BALL_ID,
+          putterState,
+          presenting && !xrRidingSamePlatform
+        );
+      }
+      puttSim.step(dt, liveObstacleSec, fixedLoop);
+      flushPendingLocalCommitIfSettled();
     }
-    puttSim.step(dt, liveObstacleSec, fixedLoop);
-    flushPendingLocalCommitIfSettled();
 
     // 3. Sync 3D Ball, Putter & Camera visuals
     const localCommitted =
@@ -7812,7 +8243,8 @@ async function boot(): Promise<void> {
     const localBallWaitingOnShot =
       localBall.oobOffCourse &&
       (puttSim.isTurnBasedPlaybackActive() || physics.hasMovingBalls());
-    const showLocalBall = localBallPlaced && !localBallWaitingOnShot;
+    const showLocalBall =
+      designerAiPlaying || (localBallPlaced && !localBallWaitingOnShot);
     if (
       showLocalBall &&
       localBall.oobOffCourse &&
@@ -7867,7 +8299,7 @@ async function boot(): Promise<void> {
       cameraRig.getMode() !== 'free_walk' &&
       currentState.menuCollapsed;
 
-    cameraRig.setSpectateActive(spectatingActive);
+    cameraRig.setSpectateActive(spectatingActive || designerAiPlaying);
     if (!presenting && currentState.platform === 'desktop') {
       const wantClassicMousePutt =
         !replayPlayer.isActive() &&
@@ -7945,6 +8377,43 @@ async function boot(): Promise<void> {
           !isOverview,
           sceneRenderer.camera.position,
           targetPos
+        );
+      }
+    } else if (designerAiPlaying && !presenting) {
+      const pbStatus = aiRoutePlayback.getStatus();
+      const strokeChanged =
+        !aiPlaybackCamInit || pbStatus.strokeIndex !== aiPlaybackLastStrokeIdx;
+      if (
+        strokeChanged ||
+        followBallSetting ||
+        (localBall.atRest && !localBall.sunk)
+      ) {
+        aiPlaybackCamAnchorPos[0] = localBall.position[0];
+        aiPlaybackCamAnchorPos[1] = localBall.position[1];
+        aiPlaybackCamAnchorPos[2] = localBall.position[2];
+        aiPlaybackLastStrokeIdx = pbStatus.strokeIndex;
+        aiPlaybackCamInit = true;
+      }
+      const cupPos = activeHole.cups[0]?.position ?? activeHole.tee.position;
+      cameraRig.updateSpectateCamera(
+        dt,
+        localBall.position,
+        cupPos,
+        activeHole.bounds,
+        false,
+        followBallSetting,
+        aiPlaybackCamAnchorPos,
+        !localBall.atRest || localBall.sunk,
+        strokeChanged
+      );
+      if (!currentState.settings.occlusionFade) {
+        resetCameraOcclusion();
+      } else {
+        stepCameraOcclusion(
+          dt,
+          true,
+          sceneRenderer.camera.position,
+          localBall.position
         );
       }
     } else if (
@@ -8255,7 +8724,7 @@ async function boot(): Promise<void> {
           peerSpatialPositions[player.clientId] = headPos;
         }
 
-        if (!replayPlayer.isActive()) {
+        if (!replayPlayer.isActive() && !designerAiPlaying) {
           avatarManager.syncPeers(remoteAvatarInputs);
         }
 
@@ -8270,9 +8739,48 @@ async function boot(): Promise<void> {
         }
       }
 
-      if (!replayPlayer.isActive()) {
+      if (!replayPlayer.isActive() && !designerAiPlaying) {
         avatarManager.update(dt, elapsedSec, listenerPose.position);
       }
+    }
+
+    // Swinging AI Golfer avatar during Course Designer AI route playback
+    if (designerAiPlaying && !replayPlayer.isActive()) {
+      const shooter = aiRoutePlayback.getShooterVisualState();
+      aiPlaybackAvatarInputsScratch.length = 0;
+      let aiShotKey = '';
+      if (shooter) {
+        const fwdX = -Math.sin(shooter.aimYawRad);
+        const fwdZ = -Math.cos(shooter.aimYawRad);
+        aiPlaybackSyntheticShot.position[0] = shooter.shotOrigin[0];
+        aiPlaybackSyntheticShot.position[1] = shooter.shotOrigin[1];
+        aiPlaybackSyntheticShot.position[2] = shooter.shotOrigin[2];
+        aiPlaybackSyntheticShot.velocity[0] = fwdX * shooter.clubSpeed;
+        aiPlaybackSyntheticShot.velocity[1] = 0;
+        aiPlaybackSyntheticShot.velocity[2] = fwdZ * shooter.clubSpeed;
+        aiPlaybackSyntheticShot.impactSpeed = shooter.clubSpeed;
+        const pose = computeReplayShooterPose(
+          aiPlaybackSyntheticShot,
+          shooter.tRelSec
+        );
+        if (pose) {
+          aiPlaybackAvatarInputsScratch.push({
+            clientId: '__ai_golfer__',
+            alias: 'AI Pro',
+            avatarColor: '#38bdf8',
+            headPos: pose.headPos,
+            headQuat: pose.headQuat,
+            putterPos: pose.putterPos,
+            putterQuat: pose.putterQuat,
+            speaking: false,
+          });
+          aiShotKey = `${aiRoutePlayback.getStatus().routeId ?? ''}:${shooter.strokeIndex}`;
+        }
+      }
+      const aiShotChanged = aiShotKey !== lastAiAvatarShotKey;
+      lastAiAvatarShotKey = aiShotKey;
+      avatarManager.syncPeers(aiPlaybackAvatarInputsScratch, aiShotChanged);
+      avatarManager.update(dt, elapsedSec, listenerPose.position);
     }
 
     // Expire pending shared-replay toast automatically after 15s

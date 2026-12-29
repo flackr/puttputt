@@ -1,16 +1,31 @@
 import {
   BotHolePlanner,
   BotMatchController,
+  HoleSimulator,
   assignBotAliases,
   createBotPlayerSpec,
   isBotClientId,
   pickUniqueBotBallColor,
   reconcileBotBallColors,
+  solveRecoveryShot,
   type BotStrikeCommand,
 } from '../../src/ai/index.ts';
+import { getBuiltinCourseById } from '../../src/course/builtin/catalog.ts';
+import { compileHole } from '../../src/course/compiler.ts';
 import type { CourseDefinition } from '../../src/course/schema.ts';
+import { FixedStepLoop } from '../../src/core/loop.ts';
 import { SoloMatchSession } from '../../src/game/match-controller.ts';
+import {
+  MultiplayerPuttSimulator,
+  type CompletedStrokeAudit,
+} from '../../src/multiplayer/putt-simulator.ts';
 import { resolveNextHostClientId } from '../../src/multiplayer/state-sync.ts';
+import { FIXED_PHYSICS_DT } from '../../src/physics/constants.ts';
+import { PhysicsWorld } from '../../src/physics/world.ts';
+import {
+  AVATAR_FADE_NEAR_M,
+  computeAvatarProximityAlpha,
+} from '../../src/scene/avatars.ts';
 
 function makeBotTestCourse(): CourseDefinition {
   return {
@@ -283,5 +298,104 @@ describe('Phase 3 Playable AI Bots', () => {
     session.addBotMidMatch(bot2, course.holes[1].tee.position);
     expect(session.bots.map((b) => b.alias)).toEqual(['ProBot']);
     expect(session.turnOrder).toContain(bot2.id);
+  });
+
+  test('MultiplayerPuttSimulator emits onRemoteSimComplete for bots in Simultaneous + Collisions', () => {
+    const course = makeBotTestCourse();
+    const hole = course.holes[0];
+    const compiled = compileHole(
+      hole,
+      course.environment.terrainColor,
+      course.environment.groundColor
+    );
+    const world = new PhysicsWorld({
+      triangles: compiled.staticTriangles,
+      cups: compiled.cups.map((c) => ({
+        id: c.id,
+        position: c.position,
+        normal: c.normal,
+      })),
+      oobMinY: hole.oobMinY,
+      waterLevel: course.environment.waterLevel,
+      gravity: compiled.gravity,
+      ballCollisions: true,
+    });
+    world.spawnBall('local', compiled.tee.position);
+
+    const audits: CompletedStrokeAudit[] = [];
+    const sim = new MultiplayerPuttSimulator();
+    sim.configureHole({
+      mainPhysics: world,
+      localBallId: 'local',
+      holeIndex: 0,
+      cups: compiled.cups.map((c) => ({
+        id: c.id,
+        position: c.position,
+        normal: c.normal,
+      })),
+      oobMinY: hole.oobMinY,
+      waterLevel: course.environment.waterLevel,
+      obstacleSampler: null,
+      updateVisualObstacles: () => {},
+      onRemotePhysicsEvent: () => {},
+      onRemoteSimComplete: (audit) => audits.push(audit),
+    });
+    sim.setMatchConfig('simultaneous', true, 'human-host');
+
+    const botId = 'bot-pro-1';
+    const fixedLoop = new FixedStepLoop(FIXED_PHYSICS_DT, 24, 0.1);
+    sim.ingestPuttEvents(
+      {
+        [botId]: {
+          strokeId: `${botId}-0-1`,
+          seq: 1,
+          clientId: botId,
+          holeIndex: 0,
+          kind: 'putt',
+          hitTimeMs: 1000,
+          obstacleTimeSec: 0,
+          position: [0, 0.022, -0.6],
+          velocity: [0, 0, -2.0],
+          lastSafePosition: [0, 0.022, -0.6],
+          impactSpeed: 1.4,
+          sweetSpot: 1,
+          strokeCount: 1,
+        },
+      },
+      1000,
+      0,
+      fixedLoop
+    );
+
+    for (let f = 1; f <= 300 && audits.length === 0; f++) {
+      sim.step(1 / 60, f / 60, fixedLoop);
+    }
+
+    expect(audits.length).toBe(1);
+    expect(audits[0].shooterClientId).toBe(botId);
+    expect(audits[0].finalBalls[botId]).toBeDefined();
+    expect(audits[0].finalBalls[botId].strokes).toBe(1);
+  });
+
+  test('solveRecoveryShot banks around the Alpine Peaks H3 divider wall instead of hitting into it', () => {
+    const alpine = getBuiltinCourseById('alpine-peaks')!;
+    const sim = new HoleSimulator(alpine, 2);
+    const behindWall: [number, number, number] = [1.8, 0.022, -5.0];
+    const shot = solveRecoveryShot(sim, behindWall, null, 0);
+    const out = sim.simulateShot(behindWall, shot, {
+      simHz: 120,
+      recordTrail: false,
+    });
+    expect(out.wentOob).toBe(false);
+    // Must cross past the divider wall (z = -4) onto the cup side (z > -4)
+    expect(out.endPos[2]).toBeGreaterThan(-4.0);
+    expect(out.endGeodesicDist).toBeLessThan(1.5);
+  });
+
+  test('nearby player avatars stay invisible within 1m and mostly transparent at 2m', () => {
+    expect(AVATAR_FADE_NEAR_M).toBeGreaterThanOrEqual(1.0);
+    expect(computeAvatarProximityAlpha(1.0)).toBe(0);
+    expect(computeAvatarProximityAlpha(2.0)).toBeLessThan(0.35);
+    expect(computeAvatarProximityAlpha(4.0)).toBe(1);
   });
 });

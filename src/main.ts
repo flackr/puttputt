@@ -432,6 +432,8 @@ async function boot(): Promise<void> {
   let activeBotHoleKey = '';
   let lastBotPosePublishMs = 0;
   let soloBotPuttSeq = 0;
+  const finalizedBotStrokeIds = new Set<string>();
+  const clubFilteredPlayersScratch: Record<string, RoomPlayerProfile> = {};
   const soloBotPlayersScratch: Record<string, RoomPlayerProfile> = {};
   const soloBotAvatarInputs: RemoteAvatarInput[] = [];
   const botBallInfoScratch: BotLiveBallInfo = {
@@ -1791,18 +1793,28 @@ async function boot(): Promise<void> {
   ): Promise<void> => {
     const final = audit.finalBalls[botId];
     if (!final || audit.holeIndex !== activeHoleIndex) return;
+    if (finalizedBotStrokeIds.has(audit.strokeId)) return;
+    finalizedBotStrokeIds.add(audit.strokeId);
+    if (finalizedBotStrokeIds.size > 128) {
+      const first = finalizedBotStrokeIds.values().next().value;
+      if (first) finalizedBotStrokeIds.delete(first);
+    }
     const simBall = puttSim.getSimulatedBalls().get(botId);
     const cupPos = activeHole.cups[0]?.position ?? activeHole.tee.position;
     const teePos = activeHole.tee.position;
+    const resolvedShotStrokes = Math.max(
+      audit.event.strokeCount,
+      typeof final.strokes === 'number' ? final.strokes : 0
+    );
 
     if (stateSync && latestRoomSnapshot?.isHost) {
       const snap = stateSync.getSnapshot();
       if (snap.match.phase !== 'playing' || !snap.players[botId]) return;
       const holePar = activeCourse.holes[activeHoleIndex]?.par ?? 3;
       const strokeCap = getStrokeCap(holePar, snap.config.maxStrokesOverPar);
-      const hitCap = !final.sunk && audit.event.strokeCount >= strokeCap;
+      const hitCap = !final.sunk && resolvedShotStrokes >= strokeCap;
       const finished = final.sunk || hitCap;
-      const finalStrokes = hitCap ? strokeCap : audit.event.strokeCount;
+      const finalStrokes = hitCap ? strokeCap : resolvedShotStrokes;
       const offCourseUntilTurn =
         snap.config.mode === 'turn_based' &&
         !finished &&
@@ -1914,8 +1926,10 @@ async function boot(): Promise<void> {
 
     if (soloSession && soloSession.phase === 'playing') {
       const cap = soloSession.getCurrentStrokeCap();
-      const hitCap = !final.sunk && audit.event.strokeCount >= cap;
+      const holePar = soloSession.getCurrentHole().par;
+      const hitCap = !final.sunk && resolvedShotStrokes >= cap;
       const finished = final.sunk || hitCap;
+      const finalStrokes = hitCap ? cap : resolvedShotStrokes;
       const offCourseUntilTurn =
         soloSession.mode === 'turn_based' &&
         !finished &&
@@ -1927,7 +1941,7 @@ async function boot(): Promise<void> {
           position: final.position,
           atRest: true,
           sunk: finished,
-          strokeCount: hitCap ? cap : audit.event.strokeCount,
+          strokeCount: finalStrokes,
           strokeId: audit.strokeId,
           offCourseUntilTurn,
           hitStrokeCap: hitCap,
@@ -1937,6 +1951,27 @@ async function boot(): Promise<void> {
         cupPos,
         teePos
       );
+      if (finished) {
+        const botSpec = soloSession.bots.find((b) => b.id === botId);
+        const alias = botSpec?.alias ?? 'Bot';
+        if (hitCap) {
+          store.setStatusBanner({
+            kind: 'info',
+            text: `⛔ ${alias} reached the stroke limit (${finalStrokes}/${cap}).`,
+          });
+          vrWristMenu.showNotification(
+            `⛔ ${alias.slice(0, 12).toUpperCase()}: STROKE LIMIT`,
+            '#f59e0b',
+            3.2
+          );
+        } else {
+          notifyPlayerSunkHole({
+            alias,
+            strokes: finalStrokes,
+            par: holePar,
+          });
+        }
+      }
       botController.notifyShotSettled(botId, finished, soloSession.mode);
       refreshSoloMatchHud();
       if (
@@ -9310,14 +9345,25 @@ async function boot(): Promise<void> {
 
       // Smooth 60-90 Hz visual rendering of all remote peers' golf balls directly
       // from local 240 Hz deterministic simulations + authoritative resting states!
+      // Hide AI bots in the Clubhouse practice green (bots only play on course holes).
       if (latestRoomSnapshot && !replayPlayer.isActive()) {
+        let ballPlayersMap = latestRoomSnapshot.players;
+        if (activeHoleIndex < 0 && latestRoomSnapshot.bots.length > 0) {
+          for (const k of Object.keys(clubFilteredPlayersScratch)) {
+            delete clubFilteredPlayersScratch[k];
+          }
+          for (const [cid, pl] of Object.entries(latestRoomSnapshot.players)) {
+            if (!pl.isBot) clubFilteredPlayersScratch[cid] = pl;
+          }
+          ballPlayersMap = clubFilteredPlayersScratch;
+        }
         remoteBalls.sync({
           localClientId: latestRoomSnapshot.localClientId,
           mode: latestRoomSnapshot.config.mode,
           activeHoleIndex,
           activeTurnClientId: latestRoomSnapshot.match.activeTurnClientId,
           holeTeePosition: activeHole.tee.position,
-          players: latestRoomSnapshot.players,
+          players: ballPlayersMap,
           simulatedBalls: puttSim.getSimulatedBalls(),
           committedBalls: latestRoomSnapshot.committedBalls,
           resolveMotion: resolveActiveMovingSurfaceMotion,
@@ -9351,6 +9397,11 @@ async function boot(): Promise<void> {
           if (player.clientId === localId) continue;
 
           const pose = poses[player.clientId];
+          // Bots do not appear in the Clubhouse, and once a bot finishes a hole
+          // and clears its pose it smoothly fades out instead of lingering!
+          if (player.isBot && (activeHoleIndex < 0 || !pose)) {
+            continue;
+          }
           const angle = fallbackIdx * 1.1 - 0.8;
           fallbackIdx++;
           const headPos: Vec3Tuple = pose
@@ -9575,6 +9626,9 @@ async function boot(): Promise<void> {
                 active: res.puttingActive,
               }
             );
+          } else if (stateSync!.getPoses()[bot.id]) {
+            // Bot finished hole & follow-through: clear pose so it fades out cleanly on all peers!
+            stateSync!.clearBotPose(bot.id);
           }
         }
       }

@@ -12,12 +12,13 @@ export interface RemoteAvatarInput {
   speaking: boolean;
 }
 
-export const AVATAR_FADE_NEAR_M = 0.55;
-export const AVATAR_FADE_FAR_M = 1.35;
+export const AVATAR_FADE_NEAR_M = 1.05;
+export const AVATAR_FADE_FAR_M = 3.6;
 
 /**
- * Smoothly fades nearby player avatars to opacity 0 when close to the viewer's
- * head so players standing near each other on tees or greens never block vision.
+ * Smoothly fades nearby player avatars to opacity 0 within `AVATAR_FADE_NEAR_M`
+ * and keeps them mostly transparent at near putting distances (`1.05 m .. 2.2 m`)
+ * so players standing near tees or greens never block your view while putting.
  */
 export function computeAvatarProximityAlpha(distanceMeters: number): number {
   if (distanceMeters <= AVATAR_FADE_NEAR_M) return 0;
@@ -47,6 +48,7 @@ interface AvatarEntity {
   color: string;
   speaking: boolean;
   currentAlpha: number;
+  fadingOut: boolean;
 }
 
 function createNameplateTexture(alias: string): THREE.CanvasTexture | null {
@@ -278,13 +280,20 @@ export class AvatarManager {
       }
 
       entity.speaking = peer.speaking;
+      entity.fadingOut = false;
     }
 
     for (const [id, entity] of this.entities.entries()) {
       if (!activeIds.has(id)) {
-        this.group.remove(entity.root);
-        this.disposeEntity(entity);
-        this.entities.delete(id);
+        if (immediate) {
+          this.group.remove(entity.root);
+          this.disposeEntity(entity);
+          this.entities.delete(id);
+        } else {
+          // Smoothly fade departed/finished avatars out instead of popping away abruptly
+          entity.fadingOut = true;
+          entity.speaking = false;
+        }
       }
     }
   }
@@ -391,6 +400,7 @@ export class AvatarManager {
       color: peer.avatarColor,
       speaking: peer.speaking,
       currentAlpha: 1,
+      fadingOut: false,
     };
   }
 
@@ -407,7 +417,28 @@ export class AvatarManager {
   update(dt: number, elapsedSec: number, localHeadPos?: Vec3Tuple): void {
     const lerpAlpha = 1 - Math.exp(-14 * dt);
 
-    for (const entity of this.entities.values()) {
+    for (const [id, entity] of this.entities.entries()) {
+      if (entity.fadingOut) {
+        entity.currentAlpha = Math.max(0, entity.currentAlpha - dt * 2.5);
+        if (entity.currentAlpha <= 0.015) {
+          this.group.remove(entity.root);
+          this.disposeEntity(entity);
+          this.entities.delete(id);
+          continue;
+        }
+        entity.root.visible = true;
+        for (const mat of entity.fadeMaterials) {
+          mat.opacity =
+            mat === entity.speakingRing.material
+              ? entity.currentAlpha * 0.9
+              : entity.currentAlpha;
+          if (mat !== entity.namePlate.material) {
+            mat.depthWrite = false;
+          }
+        }
+        continue;
+      }
+
       entity.headGroup.position.lerp(entity.targetHeadPos, lerpAlpha);
       entity.headGroup.quaternion.slerp(entity.targetHeadQuat, lerpAlpha);
 

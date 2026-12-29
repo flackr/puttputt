@@ -48,7 +48,10 @@ export interface CompletedStrokeAudit {
   holeIndex: number;
   event: PuttEvent;
   /** Final locally-simulated resting positions keyed by player `clientId` */
-  finalBalls: Record<string, { position: Vec3Tuple; sunk: boolean }>;
+  finalBalls: Record<
+    string,
+    { position: Vec3Tuple; sunk: boolean; strokes?: number }
+  >;
 }
 
 export interface SimDesyncReport {
@@ -220,6 +223,7 @@ export class MultiplayerPuttSimulator {
   private readonly unifiedEventLog: UnifiedEventEntry[] = [];
   private readonly unifiedPendingFutureEvents: UnifiedEventEntry[] = [];
   private readonly unifiedRemoteStrokeIds = new Map<string, string>();
+  private readonly unifiedActiveEvents = new Map<string, PuttEvent>();
 
   // Local shot tracking (for Turn-Based + Collisions so the shooter renders bumped remote balls live!)
   private localShotStrokeId = '';
@@ -287,6 +291,7 @@ export class MultiplayerPuttSimulator {
       this.unifiedEventLog.length = 0;
       this.unifiedPendingFutureEvents.length = 0;
       this.unifiedRemoteStrokeIds.clear();
+      this.unifiedActiveEvents.clear();
     }
   }
 
@@ -728,8 +733,10 @@ export class MultiplayerPuttSimulator {
     const finishedShooter = this.turnPlaybackShooterId;
     const strokeId = this.turnPlaybackStrokeId ?? '';
     const sourceEvent = this.turnPlaybackEvent;
-    const finalBalls: Record<string, { position: Vec3Tuple; sunk: boolean }> =
-      {};
+    const finalBalls: Record<
+      string,
+      { position: Vec3Tuple; sunk: boolean; strokes?: number }
+    > = {};
 
     for (const bid of this.turnPlaybackBallIds) {
       const b = this.mainPhysics.getBall(bid);
@@ -740,6 +747,7 @@ export class MultiplayerPuttSimulator {
         finalBalls[ownerId] = {
           position: [b.position[0], b.position[1], b.position[2]],
           sunk: b.sunk,
+          strokes: b.strokes,
         };
       }
       if (bid !== this.localBallId) {
@@ -916,6 +924,23 @@ export class MultiplayerPuttSimulator {
 
     const ball = sim.world.getBall(ev.clientId);
     if (ball) {
+      if (!sim.active) {
+        const audit: CompletedStrokeAudit = {
+          strokeId: sim.strokeId,
+          shooterClientId: sim.clientId,
+          holeIndex: this.holeIndex,
+          event: ev,
+          finalBalls: {
+            [sim.clientId]: {
+              position: [ball.position[0], ball.position[1], ball.position[2]],
+              sunk: ball.sunk,
+              strokes: ball.strokes,
+            },
+          },
+        };
+        this.recordCompletedAudit(audit);
+        this.onRemoteSimComplete?.(audit);
+      }
       this.upsertSnapshot(
         ev.clientId,
         ev.strokeId,
@@ -1030,6 +1055,9 @@ export class MultiplayerPuttSimulator {
       emitPuttEvent: undefined,
     });
     b.ownerId = ev.clientId;
+    if (ev.clientId !== this.localClientId) {
+      this.unifiedActiveEvents.set(ev.clientId, ev);
+    }
     this.mainPhysics.markOverlappingPairsIgnored();
 
     if (emitPuttSound && ev.clientId !== this.localClientId) {
@@ -1062,6 +1090,27 @@ export class MultiplayerPuttSimulator {
         b.ridingOwnerId,
         b.ridingOwnerId ? b.ridingLocalPos : undefined
       );
+      if (!moving) {
+        const activeEv = this.unifiedActiveEvents.get(b.id);
+        if (activeEv && activeEv.strokeId === strokeId) {
+          this.unifiedActiveEvents.delete(b.id);
+          const audit: CompletedStrokeAudit = {
+            strokeId: activeEv.strokeId,
+            shooterClientId: b.id,
+            holeIndex: this.holeIndex,
+            event: activeEv,
+            finalBalls: {
+              [b.id]: {
+                position: [b.position[0], b.position[1], b.position[2]],
+                sunk: b.sunk,
+                strokes: b.strokes,
+              },
+            },
+          };
+          this.recordCompletedAudit(audit);
+          this.onRemoteSimComplete?.(audit);
+        }
+      }
     }
   }
 
@@ -1438,6 +1487,7 @@ export class MultiplayerPuttSimulator {
                     ball.position[2],
                   ],
                   sunk: ball.sunk,
+                  strokes: ball.strokes,
                 },
               },
             };
@@ -1474,6 +1524,7 @@ export class MultiplayerPuttSimulator {
     }
     this.snapshots.delete(clientId);
     this.unifiedRemoteStrokeIds.delete(clientId);
+    this.unifiedActiveEvents.delete(clientId);
   }
 
   clearSimulations(): void {
@@ -1490,6 +1541,7 @@ export class MultiplayerPuttSimulator {
     this.unifiedEventLog.length = 0;
     this.unifiedPendingFutureEvents.length = 0;
     this.unifiedRemoteStrokeIds.clear();
+    this.unifiedActiveEvents.clear();
     this.turnPlaybackShooterId = null;
     this.turnPlaybackStrokeId = null;
     this.turnPlaybackEvent = null;

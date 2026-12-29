@@ -332,7 +332,6 @@ export class BotMatchController {
     if (!st) return;
     if (finished) {
       st.phase = 'finished';
-      st.plannedShot = null;
       return;
     }
     if (st.phase === 'rolling') {
@@ -365,7 +364,10 @@ export class BotMatchController {
       const info = ctx.getBallInfo(botId);
       if (!info || info.sunk || info.hitStrokeCap) {
         st.phase = 'finished';
-        st.plannedShot = null;
+        st.swingTimeSec += safeDt;
+        if (st.swingTimeSec > FOLLOW_THROUGH_SEC) {
+          st.plannedShot = null;
+        }
         idx++;
         continue;
       }
@@ -597,7 +599,9 @@ export class BotMatchController {
       origin = liveBallPos;
       puttingActive = true;
     } else if (
-      (st.phase === 'rolling' || st.phase === 'post_shot_pause') &&
+      (st.phase === 'rolling' ||
+        st.phase === 'post_shot_pause' ||
+        st.phase === 'finished') &&
       st.plannedShot &&
       st.swingTimeSec <= FOLLOW_THROUGH_SEC
     ) {

@@ -1339,6 +1339,18 @@ export class RoomStateSync {
   }
 
   /**
+   * Transient tier: Host removes a finished bot's transient avatar pose so it
+   * cleanly fades away on all peers after completing the hole.
+   */
+  clearBotPose(botId: string): void {
+    try {
+      void this.state.transient.at('poses').at(botId).delete();
+    } catch {
+      // Ignore if room is closing
+    }
+  }
+
+  /**
    * Ordered tier: select a built-in or custom course for the room (host-only).
    */
   async selectCourse(course: RoomSelectedCourse): Promise<void> {

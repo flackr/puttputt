@@ -758,18 +758,25 @@ export function solveRecoveryShot(
     });
   }
 
-  // If line to cup is blocked by a wall/corner, also add a bank-shot option
-  if (!cupHasLos && directDist > 0.8) {
-    const banks = sim.geodesic.findBankShotYaws(pos, cup, 2);
+  const startGeo = sim.geodesic.sampleDistance(pos);
+
+  // If line to cup is blocked by a wall/corner, also add multi-speed bank-shot options right away
+  if (!cupHasLos && directDist > 0.5) {
+    const banks = [
+      ...sim.geodesic.findBankShotYaws(pos, cup, 4),
+      ...sim.geodesic.findBankShotYaws(pos, target, 2),
+    ];
     for (const by of banks) {
-      candidates.push({
-        aimYawRad: by,
-        clubSpeed: Math.max(
-          AI_MIN_CLUB_SPEED,
-          Math.min(AI_MAX_CLUB_SPEED, baseSpeed * 1.25)
-        ),
-        releaseTimeSec: timeSec,
-      });
+      for (const mult of [1.0, 1.45, 1.95]) {
+        candidates.push({
+          aimYawRad: by,
+          clubSpeed: Math.max(
+            AI_MIN_CLUB_SPEED,
+            Math.min(AI_MAX_CLUB_SPEED, Math.max(1.4, baseSpeed * mult))
+          ),
+          releaseTimeSec: timeSec,
+        });
+      }
     }
   }
 
@@ -777,24 +784,36 @@ export function solveRecoveryShot(
   let bestOut: AiShotOutcome | null = null;
   let bestScore = Number.POSITIVE_INFINITY;
 
-  for (const c of candidates) {
+  const evalRecoveryCandidate = (c: AiShotSpec): boolean => {
     const out = sim.simulateShot(
       pos,
       c,
       { simHz: 120, recordTrail: false, maxDurationSec: 11.0 },
       ridingOwnerId
     );
+    const moved = Math.hypot(
+      out.endPos[0] - pos[0],
+      out.endPos[1] - pos[1],
+      out.endPos[2] - pos[2]
+    );
+    // Penalize wall-bonk stalls that leave the ball right back where it started!
+    const stallPen = !out.sunk && directDist > 0.4 && moved < 0.28 ? 2.4 : 0;
     const sc = out.sunk
       ? -1000
       : out.wentOob
         ? 500 + out.endGeodesicDist
-        : out.endGeodesicDist;
+        : out.endGeodesicDist + stallPen + out.bounces * 0.06;
     if (sc < bestScore) {
       bestScore = sc;
       bestShot = c;
       bestOut = out;
-      if (out.sunk) return bestShot;
+      if (out.sunk) return true;
     }
+    return false;
+  };
+
+  for (const c of candidates) {
+    if (evalRecoveryCandidate(c)) return bestShot;
   }
 
   // Fast 2-step slope-break & distance correction for short/medium clear-LOS putts:
@@ -803,15 +822,16 @@ export function solveRecoveryShot(
     cupHasLos &&
     directDist < 4.8 &&
     bestOut &&
-    !bestOut.sunk &&
-    !bestOut.wentOob
+    !(bestOut as AiShotOutcome).sunk &&
+    !(bestOut as AiShotOutcome).wentOob
   ) {
     for (let iter = 0; iter < 2; iter++) {
-      if (!bestOut || bestOut.sunk || bestOut.wentOob) break;
+      const curOut = bestOut as AiShotOutcome | null;
+      if (!curOut || curOut.sunk || curOut.wentOob) break;
       const toCupX = cup[0] - pos[0];
       const toCupZ = cup[2] - pos[2];
-      const toEndX = bestOut.endPos[0] - pos[0];
-      const toEndZ = bestOut.endPos[2] - pos[2];
+      const toEndX = curOut.endPos[0] - pos[0];
+      const toEndZ = curOut.endPos[2] - pos[2];
       const cupYaw = Math.atan2(-toCupX, -toCupZ);
       const endYaw = Math.atan2(-toEndX, -toEndZ);
       const yawErr = normalizeAngle(endYaw - cupYaw);
@@ -830,63 +850,63 @@ export function solveRecoveryShot(
         ),
         releaseTimeSec: timeSec,
       };
-      const corrOut = sim.simulateShot(
-        pos,
-        corrected,
-        { simHz: 120, recordTrail: false, maxDurationSec: 10.5 },
-        ridingOwnerId
-      );
-      const corrScore = corrOut.sunk
-        ? -1000
-        : corrOut.wentOob
-          ? 500 + corrOut.endGeodesicDist
-          : corrOut.endGeodesicDist;
-      if (corrScore < bestScore) {
-        bestScore = corrScore;
-        bestShot = corrected;
-        bestOut = corrOut;
-        if (corrOut.sunk) return bestShot;
-      } else {
-        break;
-      }
+      const prevScore = bestScore;
+      if (evalRecoveryCandidate(corrected)) return bestShot;
+      if (bestScore >= prevScore - 1e-4) break;
     }
   }
 
-  // Wall-escape fallback: if wedged against a bumper/obstacle (moved < 0.3m or OOB),
-  // chip out cleanly into open fairway instead of repeatedly hitting the wall!
-  const bestMoved = bestOut
+  // Wall-escape & around-the-corner bank sweep: whenever blocked by a wall or when the
+  // direct/LOS shots made poor geodesic progress (e.g. trapped behind a divider wall on
+  // Alpine Peaks H3!), explore a full 12-direction bank & layup fan so bots NEVER
+  // repeatedly bang straight into a wall toward the hole!
+  const curBest = bestOut as AiShotOutcome | null;
+  const bestMoved = curBest
     ? Math.hypot(
-        bestOut.endPos[0] - pos[0],
-        bestOut.endPos[1] - pos[1],
-        bestOut.endPos[2] - pos[2]
+        curBest.endPos[0] - pos[0],
+        curBest.endPos[1] - pos[1],
+        curBest.endPos[2] - pos[2]
       )
     : 0;
-  if (!bestOut || bestOut.wentOob || (bestMoved < 0.3 && directDist > 0.45)) {
-    const escapeOffsetsDeg = [-135, -90, -45, 45, 90, 135];
-    for (const deg of escapeOffsetsDeg) {
-      const escShot: AiShotSpec = {
-        aimYawRad: normalizeAngle(baseYaw + (deg * Math.PI) / 180),
-        clubSpeed: 1.9,
-        releaseTimeSec: timeSec,
-      };
-      const escOut = sim.simulateShot(
-        pos,
-        escShot,
-        { simHz: 120, recordTrail: false, maxDurationSec: 8.0 },
-        ridingOwnerId
-      );
-      if (escOut.wentOob) continue;
-      const moved = Math.hypot(
-        escOut.endPos[0] - pos[0],
-        escOut.endPos[2] - pos[2]
-      );
-      if (moved < 0.3) continue;
-      const sc = escOut.sunk ? -1000 : escOut.endGeodesicDist;
-      if (sc < bestScore || bestOut?.wentOob || bestMoved < 0.3) {
-        bestScore = sc;
-        bestShot = escShot;
-        bestOut = escOut;
-        if (escOut.sunk) return bestShot;
+  const poorProgress =
+    !curBest ||
+    curBest.wentOob ||
+    (directDist > 0.45 && bestMoved < 0.35) ||
+    (!cupHasLos && curBest.endGeodesicDist > startGeo - 0.3) ||
+    (curBest.bounces > 0 && curBest.endGeodesicDist > startGeo - 0.2);
+
+  if (poorProgress) {
+    // Also add bank angles even if zero-width ray falsely said cupHasLos=true (e.g. near a post/curb)
+    if (cupHasLos && directDist > 0.5) {
+      const extraBanks = sim.geodesic.findBankShotYaws(pos, cup, 3);
+      for (const by of extraBanks) {
+        for (const spd of [1.8, 3.2]) {
+          if (
+            evalRecoveryCandidate({
+              aimYawRad: by,
+              clubSpeed: spd,
+              releaseTimeSec: timeSec,
+            })
+          ) {
+            return bestShot;
+          }
+        }
+      }
+    }
+    const radialAnglesDeg = [
+      -150, -120, -90, -60, -30, 30, 60, 90, 120, 150, 180,
+    ];
+    for (const deg of radialAnglesDeg) {
+      for (const spd of [1.8, 3.1]) {
+        if (
+          evalRecoveryCandidate({
+            aimYawRad: normalizeAngle(baseYaw + (deg * Math.PI) / 180),
+            clubSpeed: spd,
+            releaseTimeSec: timeSec,
+          })
+        ) {
+          return bestShot;
+        }
       }
     }
   }

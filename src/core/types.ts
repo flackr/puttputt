@@ -56,6 +56,8 @@ export interface DynamicSurfaceMotion {
   invWorldMatrix?: Float64Array;
   /** Current world-space horizontal yaw angle (rad, +CCW around +Y) extracted from `worldMatrix` */
   yawRad?: number;
+  /** World-space bounding box [minX, minY, minZ, maxX, maxY, maxZ] updated in-place for fast culling */
+  worldAabb?: Float64Array;
 }
 
 /** Reference back to the authoring entity that produced a compiled triangle or mesh */

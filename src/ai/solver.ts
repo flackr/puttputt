@@ -1,0 +1,1201 @@
+import type { Vec3Tuple } from '../core/types.ts';
+import { GRAVITY, PUTTER_MASS_TRANSFER } from '../physics/constants.ts';
+import type { PathElevationProfile } from './geodesic.ts';
+import {
+  AI_MAX_CLUB_SPEED,
+  AI_MIN_CLUB_SPEED,
+  type HoleSimulator,
+} from './simulator.ts';
+import type { AiShotOutcome, AiShotSpec } from './types.ts';
+
+export interface DiscoveredSolution {
+  strokes: number;
+  shots: AiShotSpec[];
+  segments: Vec3Tuple[][];
+  bounces: number;
+  usedJump: boolean;
+  usesMovingTiming: boolean;
+  /** Resampled 3D polyline along the full tee-to-cup trajectory for topological clustering. */
+  resampledPath: Vec3Tuple[];
+}
+
+interface BeamState {
+  pos: Vec3Tuple;
+  ridingOwnerId: string | null;
+  timeSec: number;
+  geodesicDist: number;
+  directDist: number;
+  shots: AiShotSpec[];
+  segments: Vec3Tuple[][];
+  bounces: number;
+  usedJump: boolean;
+  usesMovingTiming: boolean;
+}
+
+export interface SolverBudget {
+  beamWidth: number;
+  maxStrokes: number;
+  radialDirsTee: number;
+  radialDirsMid: number;
+  refineBudget: number;
+  timingPhases: number;
+  compactFans: boolean;
+}
+
+export function getSolverBudget(
+  preset: 'fast' | 'standard' | 'deep',
+  authoredPar: number
+): SolverBudget {
+  const maxStrokes = Math.max(5, Math.min(8, authoredPar + 2));
+  if (preset === 'fast') {
+    return {
+      beamWidth: 5,
+      maxStrokes,
+      radialDirsTee: 14,
+      radialDirsMid: 6,
+      refineBudget: 14,
+      timingPhases: 3,
+      compactFans: true,
+    };
+  }
+  if (preset === 'deep') {
+    return {
+      beamWidth: 12,
+      maxStrokes: Math.max(6, Math.min(9, authoredPar + 3)),
+      radialDirsTee: 26,
+      radialDirsMid: 10,
+      refineBudget: 30,
+      timingPhases: 5,
+      compactFans: false,
+    };
+  }
+  return {
+    beamWidth: 8,
+    maxStrokes,
+    radialDirsTee: 20,
+    radialDirsMid: 8,
+    refineBudget: 20,
+    timingPhases: 4,
+    compactFans: false,
+  };
+}
+
+/** Deterministic fast PRNG (Mulberry32). */
+export function createSeededRng(seed: number): () => number {
+  let s = seed >>> 0;
+  return () => {
+    s = (s + 0x6d2b79f5) >>> 0;
+    let t = Math.imul(s ^ (s >>> 15), 1 | s);
+    t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
+    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+  };
+}
+
+/**
+ * Estimates putter clubhead speed (m/s) needed to roll `distMeters`,
+ * accounting for peak intermediate hill/ridge rise and surface rolling friction.
+ */
+export function estimateClubSpeedForDistance(
+  distMeters: number,
+  deltaY = 0,
+  gravity = GRAVITY,
+  effectiveFriction = 0.068
+): number {
+  const mu = Math.max(0.012, Math.min(0.65, effectiveFriction));
+  const climb = Math.max(0, deltaY);
+  // Extra 1.25x crest margin ensures the ball clears ridges/ramps instead of rolling back!
+  const energy = Math.max(
+    0.05,
+    2 * gravity * (mu * Math.max(0.18, distMeters) + climb * 1.28)
+  );
+  const ballSpeed = Math.sqrt(energy);
+  const clubSpeed = ballSpeed / PUTTER_MASS_TRANSFER;
+  return Math.max(AI_MIN_CLUB_SPEED, Math.min(AI_MAX_CLUB_SPEED, clubSpeed));
+}
+
+export function estimateClubSpeedForProfile(
+  profile: PathElevationProfile,
+  gravity = GRAVITY
+): number {
+  return estimateClubSpeedForDistance(
+    profile.pathLength,
+    Math.max(profile.maxRise, profile.netDeltaY),
+    gravity,
+    profile.avgFriction
+  );
+}
+
+function normalizeAngle(rad: number): number {
+  let a = rad % (Math.PI * 2);
+  if (a > Math.PI) a -= Math.PI * 2;
+  if (a < -Math.PI) a += Math.PI * 2;
+  return a;
+}
+
+function angleDiff(a: number, b: number): number {
+  return Math.abs(normalizeAngle(a - b));
+}
+
+/**
+ * Resamples a multi-segment 3D trajectory into `count` evenly-spaced points
+ * along arc length for comparing route topology cleanly.
+ */
+export function resampleTrajectory(
+  segments: readonly Vec3Tuple[][],
+  count = 20
+): Vec3Tuple[] {
+  const flat: Vec3Tuple[] = [];
+  for (const seg of segments) {
+    for (const pt of seg) {
+      if (flat.length === 0) {
+        flat.push(pt);
+      } else {
+        const prev = flat[flat.length - 1];
+        if (
+          Math.hypot(pt[0] - prev[0], pt[1] - prev[1], pt[2] - prev[2]) > 0.02
+        ) {
+          flat.push(pt);
+        }
+      }
+    }
+  }
+  if (flat.length === 0) return [];
+  if (flat.length === 1) {
+    return Array.from({ length: count }, () => [...flat[0]] as Vec3Tuple);
+  }
+
+  const cumLen: number[] = [0];
+  let total = 0;
+  for (let i = 1; i < flat.length; i++) {
+    const a = flat[i - 1];
+    const b = flat[i];
+    total += Math.hypot(b[0] - a[0], b[1] - a[1], b[2] - a[2]);
+    cumLen.push(total);
+  }
+  if (total < 1e-4) {
+    return Array.from({ length: count }, () => [...flat[0]] as Vec3Tuple);
+  }
+
+  const out: Vec3Tuple[] = [];
+  let segIdx = 0;
+  for (let k = 0; k < count; k++) {
+    const target = (k / (count - 1)) * total;
+    while (segIdx < cumLen.length - 2 && cumLen[segIdx + 1] < target) {
+      segIdx++;
+    }
+    const d0 = cumLen[segIdx];
+    const d1 = cumLen[segIdx + 1];
+    const span = Math.max(1e-6, d1 - d0);
+    const t = Math.max(0, Math.min(1, (target - d0) / span));
+    const a = flat[segIdx];
+    const b = flat[segIdx + 1];
+    out.push([
+      a[0] + (b[0] - a[0]) * t,
+      a[1] + (b[1] - a[1]) * t,
+      a[2] + (b[2] - a[2]) * t,
+    ]);
+  }
+  return out;
+}
+
+/**
+ * Computes average and maximum 3D separation between two resampled paths.
+ */
+export function compareResampledPaths(
+  a: readonly Vec3Tuple[],
+  b: readonly Vec3Tuple[]
+): { avgDist: number; maxDist: number } {
+  const n = Math.min(a.length, b.length);
+  if (n === 0) return { avgDist: 0, maxDist: 0 };
+  let sum = 0;
+  let maxD = 0;
+  for (let i = 0; i < n; i++) {
+    const d = Math.hypot(
+      a[i][0] - b[i][0],
+      a[i][1] - b[i][1],
+      a[i][2] - b[i][2]
+    );
+    sum += d;
+    if (d > maxD) maxD = d;
+  }
+  return { avgDist: sum / n, maxDist: maxD };
+}
+
+/**
+ * Generates high-signal, ridge/ice-aware candidate shots from `state`:
+ *  - String-pulled line-of-sight geodesic corridor aim (never aims into corner walls!)
+ *  - Direct-to-cup aim (when unobstructed or for jump shortcuts)
+ *  - Wall bank-shot mirror angles around corners & obstacles
+ *  - Exploratory radial & high-speed jump probes for alternate lanes & skips
+ */
+function generateCandidateShots(
+  sim: HoleSimulator,
+  state: BeamState,
+  isTee: boolean,
+  budget: SolverBudget
+): AiShotSpec[] {
+  const cup = sim.geodesic.getNearestCupPosition(state.pos);
+  const directDx = cup[0] - state.pos[0];
+  const directDz = cup[2] - state.pos[2];
+  const directDist = Math.hypot(directDx, directDz);
+  const directYaw = Math.atan2(-directDx, -directDz);
+
+  // String-pulled corridor waypoint: aims cleanly down the hallway to the turn apex!
+  const losTarget = sim.geodesic.sampleLineOfSightWaypoint(state.pos, 26);
+  const losDx = losTarget[0] - state.pos[0];
+  const losDz = losTarget[2] - state.pos[2];
+  const losDist = Math.hypot(losDx, losDz);
+  const losYaw =
+    losDist > 0.08 ? Math.atan2(-losDx, -losDz) : directYaw;
+
+  const grav = sim.compiled.gravity;
+  const directProfile = sim.geodesic.samplePathElevationProfile(state.pos, cup);
+  const losProfile = sim.geodesic.samplePathElevationProfile(
+    state.pos,
+    losTarget
+  );
+  const baseSpeedDirect = estimateClubSpeedForProfile(directProfile, grav);
+  const baseSpeedLos = estimateClubSpeedForProfile(losProfile, grav);
+  // Also include a speed aimed to roll BEYOND the turn apex along the remaining geodesic
+  const extendedGeoSpeed = estimateClubSpeedForDistance(
+    Math.min(state.geodesicDist, 14),
+    Math.max(losProfile.maxRise, directProfile.maxRise),
+    grav,
+    losProfile.avgFriction
+  );
+
+  const rawShots: AiShotSpec[] = [];
+  const baseTime = state.timeSec;
+
+  const addShot = (yaw: number, speed: number, timeSec = baseTime) => {
+    const clampedSpeed = Math.max(
+      AI_MIN_CLUB_SPEED,
+      Math.min(AI_MAX_CLUB_SPEED, speed)
+    );
+    rawShots.push({
+      aimYawRad: normalizeAngle(yaw),
+      clubSpeed: clampedSpeed,
+      releaseTimeSec: timeSec,
+    });
+  };
+
+  const cupHasLos = !sim.geodesic.isSegmentBlockedByWall(
+    state.pos[0],
+    state.pos[1],
+    state.pos[2],
+    cup[0],
+    cup[1],
+    cup[2]
+  );
+
+  // 1. Short/medium clear-LOS putt precision fan
+  if (cupHasLos && directDist < 4.5) {
+    const offsetsDeg = budget.compactFans
+      ? [-8, -3, 0, 3, 8]
+      : [-12, -5, -2, 0, 2, 5, 12];
+    const mults =
+      directProfile.maxRise > 0.15
+        ? [0.95, 1.15, 1.38, 1.65]
+        : [0.85, 1.02, 1.22];
+    for (const deg of offsetsDeg) {
+      for (const m of mults) {
+        addShot(directYaw + (deg * Math.PI) / 180, baseSpeedDirect * m);
+      }
+    }
+  }
+
+  // 2. String-pulled corridor fan (handles doglegs, switchbacks, hills, ice & ramps!)
+  const fanDegs = budget.compactFans
+    ? isTee
+      ? [-22, -10, 0, 10, 22]
+      : [-15, 0, 15]
+    : isTee
+      ? [-28, -14, -6, 0, 6, 14, 28]
+      : [-18, -8, 0, 8, 18];
+  const losSpeedList = [
+    baseSpeedLos * 0.85,
+    baseSpeedLos * 1.12,
+    Math.max(baseSpeedLos * 1.4, extendedGeoSpeed * 0.95),
+    Math.max(baseSpeedLos * 1.85, extendedGeoSpeed * 1.25),
+  ];
+  // Steep downhill holes (e.g. Icy Pass H6, Alpine Peaks H3): add gentle touch speeds
+  const isDownhill =
+    cup[1] < state.pos[1] - 0.8 || losTarget[1] < state.pos[1] - 0.5;
+  if (isDownhill) {
+    losSpeedList.push(0.75, 1.35);
+  }
+  // Steep uphill climbs (e.g. Pirate Cove H3, Icy Pass H5): add power climb speeds
+  const isUphill =
+    losProfile.maxRise > 0.5 || cup[1] > state.pos[1] + 0.7;
+  if (isUphill) {
+    losSpeedList.push(3.8, 5.0, 6.0);
+  }
+  const losSpeeds = Array.from(new Set(losSpeedList));
+  for (const deg of fanDegs) {
+    for (const spd of losSpeeds) {
+      addShot(losYaw + (deg * Math.PI) / 180, spd);
+    }
+  }
+
+  // If direct cup direction differs from corridor aim (e.g. jump shortcut over wall/gap), probe it too!
+  if (angleDiff(directYaw, losYaw) > 0.18) {
+    for (const deg of [-10, 0, 10]) {
+      for (const spd of [
+        baseSpeedDirect * 1.05,
+        baseSpeedDirect * 1.45,
+        Math.min(AI_MAX_CLUB_SPEED, Math.max(4.8, baseSpeedDirect * 1.8)),
+      ]) {
+        addShot(directYaw + (deg * Math.PI) / 180, spd);
+      }
+    }
+  }
+
+  // 3. Bank-shot wall reflection angles toward cup AND toward string-pulled apex
+  const bankYaws = [
+    ...sim.geodesic.findBankShotYaws(state.pos, cup, budget.compactFans ? 3 : 5),
+    ...sim.geodesic.findBankShotYaws(
+      state.pos,
+      losTarget,
+      budget.compactFans ? 2 : 3
+    ),
+  ];
+  const bankBase = Math.max(baseSpeedLos, extendedGeoSpeed);
+  for (const by of bankYaws) {
+    for (const sc of budget.compactFans ? [1.05, 1.45] : [0.95, 1.3, 1.7]) {
+      addShot(by, bankBase * sc);
+    }
+  }
+
+  // 3b. Authored tee aim direction & nearby boost pads (key human mini-golf cues!)
+  if (isTee && Number.isFinite(sim.holeDef.tee.yawDeg)) {
+    const teeYaw = (sim.holeDef.tee.yawDeg * Math.PI) / 180;
+    for (const deg of [-7, 0, 7]) {
+      for (const spd of [1.8, 3.2, 4.5, 5.7]) {
+        addShot(teeYaw + (deg * Math.PI) / 180, spd);
+      }
+    }
+  }
+  for (const obs of sim.holeDef.obstacles ?? []) {
+    if (obs.kind !== 'boost_pad') continue;
+    const bdx = obs.position[0] - state.pos[0];
+    const bdy = obs.position[1] - state.pos[1];
+    const bdz = obs.position[2] - state.pos[2];
+    const bDist = Math.hypot(bdx, bdz);
+    if (bDist < 0.35 || bDist > 7.5 || Math.abs(bdy) > 0.9) continue;
+    if (
+      !sim.geodesic.isSegmentBlockedByWall(
+        state.pos[0],
+        state.pos[1],
+        state.pos[2],
+        obs.position[0],
+        obs.position[1],
+        obs.position[2]
+      )
+    ) {
+      const bYaw = Math.atan2(-bdx, -bdz);
+      for (const spd of [1.6, 2.8, 4.2, 5.5]) {
+        addShot(bYaw, spd);
+      }
+    }
+  }
+
+  // 4. Exploratory radial sweep (discovers alternate lanes, split dividers, ramps & jumps)
+  const radialDirs = isTee ? budget.radialDirsTee : budget.radialDirsMid;
+  const radialSpeeds = isTee
+    ? isDownhill
+      ? [1.0, 1.8, 3.6, 5.4]
+      : isUphill
+        ? [2.4, 4.2, 5.8]
+        : budget.compactFans
+          ? [2.0, 4.2, 5.8]
+          : [1.5, 2.8, 4.4, 5.9]
+    : isDownhill
+      ? [1.1, 2.6, 4.6]
+      : [2.4, 4.6];
+  for (let i = 0; i < radialDirs; i++) {
+    const yaw = -Math.PI + (i / radialDirs) * Math.PI * 2;
+    for (const spd of radialSpeeds) {
+      addShot(yaw, spd);
+    }
+  }
+
+  // Deduplicate close (yaw, speed) pairs to avoid wasted rollouts
+  const deduped: AiShotSpec[] = [];
+  for (const s of rawShots) {
+    let dup = false;
+    for (let i = 0; i < deduped.length; i++) {
+      const e = deduped[i];
+      if (
+        angleDiff(e.aimYawRad, s.aimYawRad) < 0.045 &&
+        Math.abs(e.clubSpeed - s.clubSpeed) < 0.24 &&
+        Math.abs(e.releaseTimeSec - s.releaseTimeSec) < 0.1
+      ) {
+        dup = true;
+        break;
+      }
+    }
+    if (!dup) deduped.push(s);
+  }
+  return deduped;
+}
+
+/**
+ * Local 2D coordinate refinement at exact 240 Hz to either:
+ *  - Turn a near-miss shot into a clean sink, OR
+ *  - Center a winning shot in the middle of its safe acceptance corridor.
+ */
+export function refineSingleShot(
+  sim: HoleSimulator,
+  startPos: Vec3Tuple,
+  startRidingOwnerId: string | null,
+  seedShot: AiShotSpec,
+  maxEvals = 24
+): { shot: AiShotSpec; outcome: AiShotOutcome } {
+  let bestShot: AiShotSpec = { ...seedShot };
+  let bestOut = sim.simulateShot(
+    startPos,
+    bestShot,
+    { simHz: 240, recordTrail: true },
+    startRidingOwnerId
+  );
+
+  const scoreOutcome = (o: AiShotOutcome): number => {
+    if (o.sunk) return -1000 + o.durationSec * 0.05;
+    if (o.wentOob) return 500 + o.endGeodesicDist;
+    return o.endGeodesicDist;
+  };
+
+  let bestScore = scoreOutcome(bestOut);
+  let evals = 1;
+
+  const yawSteps = [0.1, 0.042, 0.016, 0.006];
+  const spdSteps = [0.55, 0.24, 0.1, 0.045];
+
+  for (let level = 0; level < yawSteps.length && evals < maxEvals; level++) {
+    const dy = yawSteps[level];
+    const ds = spdSteps[level];
+    const deltas: ReadonlyArray<readonly [number, number]> = [
+      [dy, 0],
+      [-dy, 0],
+      [0, ds],
+      [0, -ds],
+      [dy, ds],
+      [-dy, ds],
+      [dy, -ds],
+      [-dy, -ds],
+    ];
+    for (const [oy, os] of deltas) {
+      if (evals >= maxEvals) break;
+      const cand: AiShotSpec = {
+        aimYawRad: normalizeAngle(bestShot.aimYawRad + oy),
+        clubSpeed: Math.max(
+          AI_MIN_CLUB_SPEED,
+          Math.min(AI_MAX_CLUB_SPEED, bestShot.clubSpeed + os)
+        ),
+        releaseTimeSec: bestShot.releaseTimeSec,
+      };
+      const out = sim.simulateShot(
+        startPos,
+        cand,
+        { simHz: 240, recordTrail: true },
+        startRidingOwnerId
+      );
+      evals++;
+      const sc = scoreOutcome(out);
+      if (sc < bestScore - 1e-4) {
+        bestScore = sc;
+        bestShot = cand;
+        bestOut = out;
+        if (bestOut.sunk) break;
+      }
+    }
+    if (bestOut.sunk) break;
+  }
+
+  // If moving obstacles exist and shot still missed, try alternate cycle phases
+  if (!bestOut.sunk && sim.hasMovingObstacles && evals + 3 <= maxEvals) {
+    const period = sim.obstaclePeriodSec;
+    for (const frac of [0.25, 0.5, 0.75]) {
+      const cand: AiShotSpec = {
+        ...bestShot,
+        releaseTimeSec: bestShot.releaseTimeSec + period * frac,
+      };
+      const out = sim.simulateShot(
+        startPos,
+        cand,
+        { simHz: 240, recordTrail: true },
+        startRidingOwnerId
+      );
+      evals++;
+      const sc = scoreOutcome(out);
+      if (sc < bestScore - 1e-4) {
+        bestScore = sc;
+        bestShot = cand;
+        bestOut = out;
+        if (bestOut.sunk) break;
+      }
+    }
+  }
+
+  // Center a winning shot inside its left/right cup acceptance window
+  if (bestOut.sunk && evals + 4 <= maxEvals) {
+    const probeRad = (1.5 * Math.PI) / 180;
+    let leftMax = 0;
+    let rightMax = 0;
+    for (const sign of [-1, 1]) {
+      for (let step = 1; step <= 2; step++) {
+        const cand: AiShotSpec = {
+          ...bestShot,
+          aimYawRad: normalizeAngle(bestShot.aimYawRad + sign * step * probeRad),
+        };
+        const out = sim.simulateShot(
+          startPos,
+          cand,
+          { simHz: 240, recordTrail: false },
+          startRidingOwnerId
+        );
+        evals++;
+        if (out.sunk) {
+          if (sign < 0) leftMax = step * probeRad;
+          else rightMax = step * probeRad;
+        } else {
+          break;
+        }
+      }
+    }
+    const shift = (rightMax - leftMax) * 0.5;
+    if (Math.abs(shift) > 0.004) {
+      const centered: AiShotSpec = {
+        ...bestShot,
+        aimYawRad: normalizeAngle(bestShot.aimYawRad + shift),
+      };
+      const centeredOut = sim.simulateShot(
+        startPos,
+        centered,
+        { simHz: 240, recordTrail: true },
+        startRidingOwnerId
+      );
+      if (centeredOut.sunk) {
+        bestShot = centered;
+        bestOut = centeredOut;
+      }
+    }
+  }
+
+  return { shot: bestShot, outcome: bestOut };
+}
+
+/**
+ * Slope- and ridge-aware human putting/recovery aimer from an arbitrary resting lie.
+ * Uses string-pulled geodesic aiming, ridge/ice-aware speed bracketing, and a
+ * fast slope-break correction for short putts (< 3.5 m) so simulated Pro/Average
+ * players make realistic follow-up putts instead of under-hitting ridges or aiming
+ * into corner walls.
+ */
+export function solveRecoveryShot(
+  sim: HoleSimulator,
+  pos: Vec3Tuple,
+  ridingOwnerId: string | null,
+  timeSec: number,
+  targetHint?: Vec3Tuple
+): AiShotSpec {
+  const cup = sim.geodesic.getNearestCupPosition(pos);
+  const directDist = sim.geodesic.sampleDirectDistance(pos);
+  const cupHasLos = !sim.geodesic.isSegmentBlockedByWall(
+    pos[0],
+    pos[1],
+    pos[2],
+    cup[0],
+    cup[1],
+    cup[2]
+  );
+
+  // Pick the smartest aim target: cup if unobstructed & reasonable, else string-pulled geodesic apex
+  let target: Vec3Tuple;
+  if (cupHasLos && directDist < 7.5) {
+    target = cup;
+  } else {
+    const losTarget = sim.geodesic.sampleLineOfSightWaypoint(pos, 22);
+    const losDist = Math.hypot(losTarget[0] - pos[0], losTarget[2] - pos[2]);
+    if (losDist > 0.25) {
+      target = losTarget;
+    } else if (targetHint) {
+      target = targetHint;
+    } else {
+      target = cup;
+    }
+  }
+
+  const dx = target[0] - pos[0];
+  const dz = target[2] - pos[2];
+  const baseYaw = Math.atan2(-dx, -dz);
+  const profile = sim.geodesic.samplePathElevationProfile(pos, target);
+  // Real-life golf rule: aim slightly past the cup (+0.28m) so the ball arrives
+  // with ideal cup-capture speed (~0.45 m/s) instead of dying 3 cm short!
+  const aimDist =
+    target === cup ? profile.pathLength + 0.28 : profile.pathLength;
+  const baseSpeed = estimateClubSpeedForDistance(
+    aimDist,
+    Math.max(profile.maxRise, profile.netDeltaY),
+    sim.compiled.gravity,
+    profile.avgFriction
+  );
+
+  // Build smart speed bracket (extra power when clearing a ridge/hill!)
+  const speedMults =
+    profile.maxRise > 0.14
+      ? [0.95, 1.18, 1.45, 1.85]
+      : directDist < 2.2
+        ? [0.86, 1.0, 1.14, 1.3]
+        : [0.88, 1.05, 1.25, 1.48];
+
+  const candidates: AiShotSpec[] = [];
+  for (const m of speedMults) {
+    candidates.push({
+      aimYawRad: baseYaw,
+      clubSpeed: Math.max(
+        AI_MIN_CLUB_SPEED,
+        Math.min(AI_MAX_CLUB_SPEED, baseSpeed * m)
+      ),
+      releaseTimeSec: timeSec,
+    });
+  }
+
+  // If line to cup is blocked by a wall/corner, also add a bank-shot option
+  if (!cupHasLos && directDist > 0.8) {
+    const banks = sim.geodesic.findBankShotYaws(pos, cup, 2);
+    for (const by of banks) {
+      candidates.push({
+        aimYawRad: by,
+        clubSpeed: Math.max(
+          AI_MIN_CLUB_SPEED,
+          Math.min(AI_MAX_CLUB_SPEED, baseSpeed * 1.25)
+        ),
+        releaseTimeSec: timeSec,
+      });
+    }
+  }
+
+  let bestShot = candidates[0];
+  let bestOut: AiShotOutcome | null = null;
+  let bestScore = Number.POSITIVE_INFINITY;
+
+  for (const c of candidates) {
+    const out = sim.simulateShot(
+      pos,
+      c,
+      { simHz: 120, recordTrail: false, maxDurationSec: 11.0 },
+      ridingOwnerId
+    );
+    const sc = out.sunk
+      ? -1000
+      : out.wentOob
+        ? 500 + out.endGeodesicDist
+        : out.endGeodesicDist;
+    if (sc < bestScore) {
+      bestScore = sc;
+      bestShot = c;
+      bestOut = out;
+      if (out.sunk) return bestShot;
+    }
+  }
+
+  // Fast 2-step slope-break & distance correction for short/medium clear-LOS putts:
+  // if the straight putt missed laterally on a side slope, steer into the break!
+  if (
+    cupHasLos &&
+    directDist < 4.8 &&
+    bestOut &&
+    !bestOut.sunk &&
+    !bestOut.wentOob
+  ) {
+    for (let iter = 0; iter < 2; iter++) {
+      if (!bestOut || bestOut.sunk || bestOut.wentOob) break;
+      const toCupX = cup[0] - pos[0];
+      const toCupZ = cup[2] - pos[2];
+      const toEndX = bestOut.endPos[0] - pos[0];
+      const toEndZ = bestOut.endPos[2] - pos[2];
+      const cupYaw = Math.atan2(-toCupX, -toCupZ);
+      const endYaw = Math.atan2(-toEndX, -toEndZ);
+      const yawErr = normalizeAngle(endYaw - cupYaw);
+      const endDist = Math.hypot(toEndX, toEndZ);
+      const desiredDist = directDist + 0.25;
+      const distRatio =
+        endDist > 0.15
+          ? Math.max(0.65, Math.min(1.5, desiredDist / endDist))
+          : 1.18;
+
+      const corrected: AiShotSpec = {
+        aimYawRad: normalizeAngle(bestShot.aimYawRad - yawErr * 0.85),
+        clubSpeed: Math.max(
+          AI_MIN_CLUB_SPEED,
+          Math.min(AI_MAX_CLUB_SPEED, bestShot.clubSpeed * Math.sqrt(distRatio))
+        ),
+        releaseTimeSec: timeSec,
+      };
+      const corrOut = sim.simulateShot(
+        pos,
+        corrected,
+        { simHz: 120, recordTrail: false, maxDurationSec: 10.5 },
+        ridingOwnerId
+      );
+      const corrScore = corrOut.sunk
+        ? -1000
+        : corrOut.wentOob
+          ? 500 + corrOut.endGeodesicDist
+          : corrOut.endGeodesicDist;
+      if (corrScore < bestScore) {
+        bestScore = corrScore;
+        bestShot = corrected;
+        bestOut = corrOut;
+        if (corrOut.sunk) return bestShot;
+      } else {
+        break;
+      }
+    }
+  }
+
+  // Wall-escape fallback: if wedged against a bumper/obstacle (moved < 0.3m or OOB),
+  // chip out cleanly into open fairway instead of repeatedly hitting the wall!
+  const bestMoved = bestOut
+    ? Math.hypot(
+        bestOut.endPos[0] - pos[0],
+        bestOut.endPos[1] - pos[1],
+        bestOut.endPos[2] - pos[2]
+      )
+    : 0;
+  if (!bestOut || bestOut.wentOob || (bestMoved < 0.3 && directDist > 0.45)) {
+    const escapeOffsetsDeg = [-135, -90, -45, 45, 90, 135];
+    for (const deg of escapeOffsetsDeg) {
+      const escShot: AiShotSpec = {
+        aimYawRad: normalizeAngle(baseYaw + (deg * Math.PI) / 180),
+        clubSpeed: 1.9,
+        releaseTimeSec: timeSec,
+      };
+      const escOut = sim.simulateShot(
+        pos,
+        escShot,
+        { simHz: 120, recordTrail: false, maxDurationSec: 8.0 },
+        ridingOwnerId
+      );
+      if (escOut.wentOob) continue;
+      const moved = Math.hypot(
+        escOut.endPos[0] - pos[0],
+        escOut.endPos[2] - pos[2]
+      );
+      if (moved < 0.3) continue;
+      const sc = escOut.sunk ? -1000 : escOut.endGeodesicDist;
+      if (sc < bestScore || bestOut?.wentOob || bestMoved < 0.3) {
+        bestScore = sc;
+        bestShot = escShot;
+        bestOut = escOut;
+        if (escOut.sunk) return bestShot;
+      }
+    }
+  }
+
+  return bestShot;
+}
+
+function runBeamSearchPass(
+  sim: HoleSimulator,
+  budget: SolverBudget,
+  onProgress?: (fraction: number, stage: string) => void
+): DiscoveredSolution[] {
+  const solutions: DiscoveredSolution[] = [];
+
+  const teeGeo = sim.geodesic.sampleDistance(sim.teeBallPos);
+  const teeDirect = sim.geodesic.sampleDirectDistance(sim.teeBallPos);
+  const cupPos = sim.geodesic.getNearestCupPosition(sim.teeBallPos);
+  const expandedCells = new Set<string>();
+  const cellKeyOf = (p: Vec3Tuple): string =>
+    `${Math.round(p[0] / 0.7)},${Math.round(p[1] / 0.55)},${Math.round(p[2] / 0.7)}`;
+
+  let frontier: BeamState[] = [
+    {
+      pos: [...sim.teeBallPos],
+      ridingOwnerId: null,
+      timeSec: 0,
+      geodesicDist: teeGeo,
+      directDist: teeDirect,
+      shots: [],
+      segments: [],
+      bounces: 0,
+      usedJump: false,
+      usesMovingTiming: false,
+    },
+  ];
+
+  const tryRecordVerifiedSolution = (
+    shots: AiShotSpec[],
+    usesMovingTiming: boolean
+  ): boolean => {
+    const verified = sim.simulateSequence(shots, 240);
+    if (!verified.sunk) return false;
+    const segments = verified.outcomes.map((o) => o.trail);
+    const resampledPath = resampleTrajectory(segments, 20);
+    solutions.push({
+      strokes: verified.strokes,
+      shots: shots.slice(0, verified.strokes),
+      segments,
+      bounces: verified.totalBounces,
+      usedJump: verified.usedJump,
+      usesMovingTiming,
+      resampledPath,
+    });
+    return true;
+  };
+
+  let bestStrokeFound = Number.POSITIVE_INFINITY;
+
+  for (let depth = 0; depth < budget.maxStrokes; depth++) {
+    // Once we have verified solutions, explore at most +1 stroke deeper (to catch
+    // safer layup / alternate routes), while NEVER aborting an unsolved hole early!
+    if (depth >= bestStrokeFound + 1) break;
+    if (frontier.length === 0) break;
+
+    onProgress?.(
+      (depth / budget.maxStrokes) * 0.65,
+      `Searching stroke ${depth + 1}/${budget.maxStrokes}`
+    );
+
+    const nextCandidates: Array<{ state: BeamState; score: number }> = [];
+    const nearMisses: Array<{
+      parent: BeamState;
+      shot: AiShotSpec;
+      dist: number;
+    }> = [];
+
+    for (let fi = 0; fi < frontier.length; fi++) {
+      const parent = frontier[fi];
+      expandedCells.add(cellKeyOf(parent.pos));
+
+      // Dedicated Short-Putt Finisher: if already within ~4.8m of the cup, try a
+      // focused slope-aware sink + local 240 Hz polish right away!
+      if (parent.geodesicDist < 4.8 || parent.directDist < 4.2) {
+        const seedFinisher = solveRecoveryShot(
+          sim,
+          parent.pos,
+          parent.ridingOwnerId,
+          parent.timeSec
+        );
+        const finOut = sim.simulateShot(
+          parent.pos,
+          seedFinisher,
+          { simHz: 120, recordTrail: false, maxDurationSec: 12.0 },
+          parent.ridingOwnerId
+        );
+        if (finOut.sunk) {
+          let recorded = tryRecordVerifiedSolution(
+            [...parent.shots, seedFinisher],
+            parent.usesMovingTiming
+          );
+          if (!recorded) {
+            const ref = refineSingleShot(
+              sim,
+              parent.pos,
+              parent.ridingOwnerId,
+              seedFinisher,
+              budget.refineBudget
+            );
+            if (ref.outcome.sunk) {
+              recorded = tryRecordVerifiedSolution(
+                [...parent.shots, ref.shot],
+                parent.usesMovingTiming
+              );
+            }
+          }
+          if (recorded) {
+            bestStrokeFound = Math.min(bestStrokeFound, depth + 1);
+          }
+        } else if (!finOut.wentOob && sim.geodesic.sampleDirectDistance(finOut.endPos) < 1.2) {
+          const ref = refineSingleShot(
+            sim,
+            parent.pos,
+            parent.ridingOwnerId,
+            seedFinisher,
+            budget.refineBudget
+          );
+          if (ref.outcome.sunk) {
+            if (
+              tryRecordVerifiedSolution(
+                [...parent.shots, ref.shot],
+                parent.usesMovingTiming
+              )
+            ) {
+              bestStrokeFound = Math.min(bestStrokeFound, depth + 1);
+            }
+          }
+        }
+      }
+
+      const isTee = depth === 0;
+      const shots = generateCandidateShots(sim, parent, isTee, budget);
+
+      const topPromisingForTiming: Array<{ shot: AiShotSpec; dist: number }> =
+        [];
+
+      for (let si = 0; si < shots.length; si++) {
+        const shot = shots[si];
+        const out = sim.simulateShot(
+          parent.pos,
+          shot,
+          { simHz: 120, recordTrail: true, maxDurationSec: 13.5 },
+          parent.ridingOwnerId
+        );
+
+        const nextShots = [...parent.shots, shot];
+        const nextSegments = [...parent.segments, out.trail];
+        const nextBounces = parent.bounces + out.bounces;
+        const nextJump = parent.usedJump || out.maxAirHeight > 0.14;
+
+        if (out.sunk) {
+          let recorded = tryRecordVerifiedSolution(
+            nextShots,
+            parent.usesMovingTiming
+          );
+          if (!recorded) {
+            const refined = refineSingleShot(
+              sim,
+              parent.pos,
+              parent.ridingOwnerId,
+              shot,
+              Math.floor(budget.refineBudget * 0.65)
+            );
+            if (refined.outcome.sunk) {
+              recorded = tryRecordVerifiedSolution(
+                [...parent.shots, refined.shot],
+                parent.usesMovingTiming
+              );
+            }
+          }
+          if (recorded) {
+            bestStrokeFound = Math.min(bestStrokeFound, depth + 1);
+          }
+          continue;
+        }
+
+        if (out.wentOob) {
+          if (sim.hasMovingObstacles && out.traveledDist > 0.5) {
+            topPromisingForTiming.push({
+              shot,
+              dist: out.endGeodesicDist,
+            });
+          }
+          continue;
+        }
+
+        const moved = Math.hypot(
+          out.endPos[0] - parent.pos[0],
+          out.endPos[1] - parent.pos[1],
+          out.endPos[2] - parent.pos[2]
+        );
+        if (moved < 0.18) continue;
+
+        const endDirect = sim.geodesic.sampleDirectDistance(out.endPos);
+        if (endDirect < 1.2) {
+          nearMisses.push({ parent, shot, dist: endDirect });
+        }
+
+        if (sim.hasMovingObstacles && topPromisingForTiming.length < 8) {
+          topPromisingForTiming.push({ shot, dist: out.endGeodesicDist });
+        }
+
+        const alreadyExpanded = expandedCells.has(cellKeyOf(out.endPos));
+        const progress = parent.geodesicDist - out.endGeodesicDist;
+        const stallPenalty =
+          (progress < 0.25 ? 1.0 : 0) + (alreadyExpanded ? 2.5 : 0);
+        const score = out.endGeodesicDist + stallPenalty;
+
+        nextCandidates.push({
+          score,
+          state: {
+            pos: out.endPos,
+            ridingOwnerId: out.endRidingOwnerId,
+            timeSec: out.endTimeSec + 0.1,
+            geodesicDist: out.endGeodesicDist,
+            directDist: endDirect,
+            shots: nextShots,
+            segments: nextSegments,
+            bounces: nextBounces,
+            usedJump: nextJump,
+            usesMovingTiming: parent.usesMovingTiming,
+          },
+        });
+      }
+
+      // Probe moving-obstacle timing phases on top candidates
+      if (
+        sim.hasMovingObstacles &&
+        budget.timingPhases > 1 &&
+        topPromisingForTiming.length > 0
+      ) {
+        topPromisingForTiming.sort((a, b) => a.dist - b.dist);
+        const toProbe = topPromisingForTiming.slice(0, isTee ? 5 : 3);
+        const period = sim.obstaclePeriodSec;
+        for (const item of toProbe) {
+          for (let ph = 1; ph < budget.timingPhases; ph++) {
+            const phasedShot: AiShotSpec = {
+              ...item.shot,
+              releaseTimeSec:
+                parent.timeSec + (ph / budget.timingPhases) * period,
+            };
+            const out = sim.simulateShot(
+              parent.pos,
+              phasedShot,
+              { simHz: 120, recordTrail: true, maxDurationSec: 13.5 },
+              parent.ridingOwnerId
+            );
+            if (out.sunk) {
+              if (
+                tryRecordVerifiedSolution([...parent.shots, phasedShot], true)
+              ) {
+                bestStrokeFound = Math.min(bestStrokeFound, depth + 1);
+              }
+              continue;
+            }
+            if (out.wentOob) continue;
+            const moved = Math.hypot(
+              out.endPos[0] - parent.pos[0],
+              out.endPos[2] - parent.pos[2]
+            );
+            if (moved < 0.25) continue;
+            const endDirect = sim.geodesic.sampleDirectDistance(out.endPos);
+            if (endDirect < 1.2) {
+              nearMisses.push({ parent, shot: phasedShot, dist: endDirect });
+            }
+            nextCandidates.push({
+              score: out.endGeodesicDist,
+              state: {
+                pos: out.endPos,
+                ridingOwnerId: out.endRidingOwnerId,
+                timeSec: out.endTimeSec + 0.1,
+                geodesicDist: out.endGeodesicDist,
+                directDist: endDirect,
+                shots: [...parent.shots, phasedShot],
+                segments: [...parent.segments, out.trail],
+                bounces: parent.bounces + out.bounces,
+                usedJump: parent.usedJump || out.maxAirHeight > 0.14,
+                usesMovingTiming: true,
+              },
+            });
+          }
+        }
+      }
+    }
+
+    // Refine top near-misses at exact 240 Hz to convert lip-outs / close misses into clean sinks!
+    nearMisses.sort((a, b) => a.dist - b.dist);
+    const maxRefines = depth === 0 ? 4 : 4;
+    for (let ri = 0; ri < Math.min(maxRefines, nearMisses.length); ri++) {
+      const nm = nearMisses[ri];
+      const refined = refineSingleShot(
+        sim,
+        nm.parent.pos,
+        nm.parent.ridingOwnerId,
+        nm.shot,
+        budget.refineBudget
+      );
+      if (refined.outcome.sunk) {
+        if (
+          tryRecordVerifiedSolution(
+            [...nm.parent.shots, refined.shot],
+            nm.parent.usesMovingTiming ||
+              Math.abs(
+                refined.shot.releaseTimeSec - nm.shot.releaseTimeSec
+              ) > 0.05
+          )
+        ) {
+          bestStrokeFound = Math.min(bestStrokeFound, depth + 1);
+        }
+      }
+    }
+
+    // Split beam selection: ~60% best geodesic progress + ~40% novelty & elevation exploration
+    // so stalled dead-end pockets never starve ramps, arches, or alternate branches!
+    nextCandidates.sort((a, b) => a.score - b.score);
+    const nextFrontier: BeamState[] = [];
+    const selectedCells = new Set<string>();
+    const progressSlots = Math.max(2, Math.ceil(budget.beamWidth * 0.6));
+
+    const tryAddFrontier = (st: BeamState): boolean => {
+      const key = cellKeyOf(st.pos);
+      if (selectedCells.has(key)) return false;
+      selectedCells.add(key);
+      nextFrontier.push(st);
+      return true;
+    };
+
+    for (const cand of nextCandidates) {
+      if (nextFrontier.length >= progressSlots) break;
+      tryAddFrontier(cand.state);
+    }
+
+    // Remaining slots: pick unexpanded, spatially diverse / elevation-advancing states
+    const noveltyScored = nextCandidates
+      .filter((c) => !selectedCells.has(cellKeyOf(c.state.pos)))
+      .map((c) => {
+        const minDistToSelected = nextFrontier.reduce(
+          (minD, f) =>
+            Math.min(
+              minD,
+              Math.hypot(
+                f.pos[0] - c.state.pos[0],
+                f.pos[1] - c.state.pos[1],
+                f.pos[2] - c.state.pos[2]
+              )
+            ),
+          Infinity
+        );
+        const elevGainTowardCup =
+          cupPos[1] > sim.teeBallPos[1] + 0.5
+            ? Math.max(0, c.state.pos[1] - sim.teeBallPos[1]) * 1.4
+            : 0;
+        const unexpandedBonus = expandedCells.has(cellKeyOf(c.state.pos))
+          ? -4
+          : 2;
+        const novelty =
+          Math.min(4.5, minDistToSelected) +
+          elevGainTowardCup +
+          unexpandedBonus -
+          c.state.geodesicDist * 0.25;
+        return { state: c.state, novelty };
+      })
+      .sort((a, b) => b.novelty - a.novelty);
+
+    for (const item of noveltyScored) {
+      if (nextFrontier.length >= budget.beamWidth) break;
+      tryAddFrontier(item.state);
+    }
+
+    frontier = nextFrontier;
+  }
+
+  return solutions;
+}
+
+/**
+ * Discovers a diverse set of verified 240 Hz tee-to-cup solutions across
+ * multiple strokes, spatial corridors, hills/ridges, bank shots, jumps, and
+ * moving-obstacle phases. Automatically escalates search budget if an initial
+ * pass fails to solve a complex hole.
+ */
+export function discoverHoleSolutions(
+  sim: HoleSimulator,
+  preset: 'fast' | 'standard' | 'deep' = 'standard',
+  onProgress?: (fraction: number, stage: string) => void
+): DiscoveredSolution[] {
+  const budget = getSolverBudget(preset, sim.holeDef.par);
+  let solutions = runBeamSearchPass(sim, budget, onProgress);
+
+  // Automatic per-hole escalation: keep easy holes fast, while giving unsolved
+  // complex holes (steep climbs, narrow arches, multi-turn chutes) a deeper pass!
+  if (solutions.length === 0 && preset !== 'deep') {
+    const escalatedPreset = preset === 'fast' ? 'standard' : 'deep';
+    const escalatedBudget = getSolverBudget(escalatedPreset, sim.holeDef.par);
+    onProgress?.(0.45, `Escalating unsolved hole to ${escalatedPreset} search`);
+    solutions = runBeamSearchPass(sim, escalatedBudget, onProgress);
+  }
+
+  return solutions;
+}

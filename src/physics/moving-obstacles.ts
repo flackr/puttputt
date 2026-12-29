@@ -464,6 +464,7 @@ export class MovingObstaclePhysics {
         worldMatrix: makeIdentityMat64(),
         invWorldMatrix: makeIdentityMat64(),
         yawRad: 0,
+        worldAabb: new Float64Array(6),
       };
 
       const movingPieceNonWalkable = obs.walkable !== true;
@@ -502,6 +503,7 @@ export class MovingObstaclePhysics {
         worldMatrix: makeIdentityMat64(),
         invWorldMatrix: makeIdentityMat64(),
         yawRad: 0,
+        worldAabb: new Float64Array(6),
       };
       const worldTriangles: PhysicsTriangle[] = [];
       for (const lt of spec.localTriangles) {
@@ -697,6 +699,8 @@ export class MovingObstaclePhysics {
         entry.motion.yawRad = extractMatrixYawRad(entry.motion.worldMatrix);
       }
 
+      let eMinX = Infinity, eMinY = Infinity, eMinZ = Infinity;
+      let eMaxX = -Infinity, eMaxY = -Infinity, eMaxZ = -Infinity;
       for (let pIdx = 0; pIdx < entry.parts.length; pIdx++) {
         const part = entry.parts[pIdx];
         let triCursor = 0;
@@ -704,13 +708,19 @@ export class MovingObstaclePhysics {
         for (let f = 0; f < BOX_FACES.length; f++) {
           const face = BOX_FACES[f];
           for (let c = 0; c < 4; c++) {
-            this.scratchCorners[c]
+            const corner = this.scratchCorners[c]
               .set(
                 part.ox + face[c][0] * part.hx,
                 part.oy + face[c][1] * part.hy,
                 part.oz + face[c][2] * part.hz
               )
               .applyMatrix4(entry.worldMat);
+            if (corner.x < eMinX) eMinX = corner.x;
+            if (corner.y < eMinY) eMinY = corner.y;
+            if (corner.z < eMinZ) eMinZ = corner.z;
+            if (corner.x > eMaxX) eMaxX = corner.x;
+            if (corner.y > eMaxY) eMaxY = corner.y;
+            if (corner.z > eMaxZ) eMaxZ = corner.z;
           }
 
           const c0 = this.scratchCorners[0];
@@ -734,6 +744,14 @@ export class MovingObstaclePhysics {
           writeVec(t2.c, c3);
           writeVec(t2.normal, this.scratchN);
         }
+      }
+      if (entry.motion.worldAabb) {
+        entry.motion.worldAabb[0] = eMinX;
+        entry.motion.worldAabb[1] = eMinY;
+        entry.motion.worldAabb[2] = eMinZ;
+        entry.motion.worldAabb[3] = eMaxX;
+        entry.motion.worldAabb[4] = eMaxY;
+        entry.motion.worldAabb[5] = eMaxZ;
       }
     }
 
@@ -844,6 +862,8 @@ export class MovingObstaclePhysics {
       }
       const localTris = me.localTriangles;
       const worldTris = me.worldTriangles;
+      let aMinX = Infinity, aMinY = Infinity, aMinZ = Infinity;
+      let aMaxX = -Infinity, aMaxY = -Infinity, aMaxZ = -Infinity;
       for (let tIdx = 0; tIdx < localTris.length; tIdx++) {
         const lt = localTris[tIdx];
         const wt = worldTris[tIdx];
@@ -866,6 +886,25 @@ export class MovingObstaclePhysics {
         wt.a[0] = wax; wt.a[1] = way; wt.a[2] = waz;
         wt.b[0] = wbx; wt.b[1] = wby; wt.b[2] = wbz;
         wt.c[0] = wcx; wt.c[1] = wcy; wt.c[2] = wcz;
+
+        if (wax < aMinX) aMinX = wax;
+        if (wbx < aMinX) aMinX = wbx;
+        if (wcx < aMinX) aMinX = wcx;
+        if (way < aMinY) aMinY = way;
+        if (wby < aMinY) aMinY = wby;
+        if (wcy < aMinY) aMinY = wcy;
+        if (waz < aMinZ) aMinZ = waz;
+        if (wbz < aMinZ) aMinZ = wbz;
+        if (wcz < aMinZ) aMinZ = wcz;
+        if (wax > aMaxX) aMaxX = wax;
+        if (wbx > aMaxX) aMaxX = wbx;
+        if (wcx > aMaxX) aMaxX = wcx;
+        if (way > aMaxY) aMaxY = way;
+        if (wby > aMaxY) aMaxY = wby;
+        if (wcy > aMaxY) aMaxY = wcy;
+        if (waz > aMaxZ) aMaxZ = waz;
+        if (wbz > aMaxZ) aMaxZ = wbz;
+        if (wcz > aMaxZ) aMaxZ = wcz;
 
         const abx = wbx - wax, aby = wby - way, abz = wbz - waz;
         const acx = wcx - wax, acy = wcy - way, acz = wcz - waz;
@@ -904,6 +943,14 @@ export class MovingObstaclePhysics {
             }
           }
         }
+      }
+      if (me.surfaceMotion.worldAabb) {
+        me.surfaceMotion.worldAabb[0] = aMinX;
+        me.surfaceMotion.worldAabb[1] = aMinY;
+        me.surfaceMotion.worldAabb[2] = aMinZ;
+        me.surfaceMotion.worldAabb[3] = aMaxX;
+        me.surfaceMotion.worldAabb[4] = aMaxY;
+        me.surfaceMotion.worldAabb[5] = aMaxZ;
       }
     }
   }

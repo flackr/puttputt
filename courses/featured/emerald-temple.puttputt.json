@@ -5626,7 +5626,8 @@
                 "easing": "ease-in-out"
               }
             ]
-          }
+          },
+          "walkable": false
         },
         {
           "id": "et-h8-mono-b",
@@ -5670,7 +5671,8 @@
                 "easing": "ease-in-out"
               }
             ]
-          }
+          },
+          "walkable": false
         },
         {
           "id": "et-h8-diamond-l",
@@ -6946,5 +6948,5 @@
       }
     }
   ],
-  "updatedAt": 1798400040427
+  "updatedAt": 1798524013327
 }

@@ -5,7 +5,7 @@
   "author": "Sarah",
   "description": "Swashbuckling 9-hole shipwreck lagoon featuring Walk the Plank, rum-barrel wharf, Crow's Nest mast chute, broadside cannon volleys, Maelstrom rogue-wave 360° loop, Smuggler's Sea Cave, swinging ship's anchor, Kraken tentacles, and Dead Man's Treasure Chest.",
   "theme": "coastal",
-  "updatedAt": 1798521883873,
+  "updatedAt": 1798523935980,
   "featuredHoleIndex": 7,
   "environment": {
     "skyTopColor": "#0284c7",
@@ -787,7 +787,8 @@
             -3.2
           ],
           "yawDeg": 140,
-          "scale": 1.1
+          "scale": 1.1,
+          "anchorId": "pc-h1-isl-e"
         },
         {
           "id": "pc-h1-ln1",
@@ -1275,7 +1276,8 @@
           ],
           "color": "#78350f",
           "materialPreset": "elastic_bumper",
-          "anchorId": "pc-h2-b1-grp"
+          "anchorId": "pc-h2-b1-grp",
+          "walkable": false
         },
         {
           "id": "pc-h2-b1-k2",
@@ -1293,7 +1295,8 @@
           "color": "#451a03",
           "yawDeg": 45,
           "materialPreset": "elastic_bumper",
-          "anchorId": "pc-h2-b1-grp"
+          "anchorId": "pc-h2-b1-grp",
+          "walkable": false
         },
         {
           "id": "pc-h2-b2-k1",
@@ -1310,7 +1313,8 @@
           ],
           "color": "#78350f",
           "materialPreset": "elastic_bumper",
-          "anchorId": "pc-h2-b2-grp"
+          "anchorId": "pc-h2-b2-grp",
+          "walkable": false
         },
         {
           "id": "pc-h2-b2-k2",
@@ -1328,7 +1332,8 @@
           "color": "#451a03",
           "yawDeg": 45,
           "materialPreset": "elastic_bumper",
-          "anchorId": "pc-h2-b2-grp"
+          "anchorId": "pc-h2-b2-grp",
+          "walkable": false
         },
         {
           "id": "pc-h2-boat",
@@ -3174,7 +3179,8 @@
           "color": "#1e293b",
           "materialPreset": "elastic_bumper",
           "anchorId": "pc-h4-v1-grp",
-          "yawDeg": -5
+          "yawDeg": -5,
+          "walkable": false
         },
         {
           "id": "pc-h4-v1-cap",
@@ -3192,7 +3198,8 @@
           "color": "#334155",
           "yawDeg": 40,
           "materialPreset": "elastic_bumper",
-          "anchorId": "pc-h4-v1-grp"
+          "anchorId": "pc-h4-v1-grp",
+          "walkable": false
         },
         {
           "id": "pc-h4-v1-smk",
@@ -3210,7 +3217,8 @@
           "color": "#f8fafc",
           "materialPreset": "stone",
           "anchorId": "pc-h4-v1-grp",
-          "yawDeg": -5
+          "yawDeg": -5,
+          "walkable": false
         },
         {
           "id": "pc-h4-v2-ball",
@@ -3228,7 +3236,8 @@
           "color": "#1e293b",
           "materialPreset": "elastic_bumper",
           "anchorId": "pc-h4-v2-grp",
-          "yawDeg": -5
+          "yawDeg": -5,
+          "walkable": false
         },
         {
           "id": "pc-h4-v2-cap",
@@ -3246,7 +3255,8 @@
           "color": "#334155",
           "yawDeg": 40,
           "materialPreset": "elastic_bumper",
-          "anchorId": "pc-h4-v2-grp"
+          "anchorId": "pc-h4-v2-grp",
+          "walkable": false
         },
         {
           "id": "pc-h4-v2-smk",
@@ -3264,7 +3274,8 @@
           "color": "#f8fafc",
           "materialPreset": "stone",
           "anchorId": "pc-h4-v2-grp",
-          "yawDeg": -5
+          "yawDeg": -5,
+          "walkable": false
         },
         {
           "id": "pc-h4-c1-car",
@@ -7330,7 +7341,8 @@
           ],
           "color": "#78350f",
           "materialPreset": "elastic_bumper",
-          "anchorId": "pc-h9-helm-grp"
+          "anchorId": "pc-h9-helm-grp",
+          "walkable": false
         },
         {
           "id": "pc-h9-helm-b",
@@ -7347,7 +7359,8 @@
           ],
           "color": "#fbbf24",
           "materialPreset": "elastic_bumper",
-          "anchorId": "pc-h9-helm-grp"
+          "anchorId": "pc-h9-helm-grp",
+          "walkable": false
         },
         {
           "id": "pc-h9-lid-wood",
@@ -7364,7 +7377,8 @@
           ],
           "color": "#451a03",
           "materialPreset": "elastic_bumper",
-          "anchorId": "pc-h9-lid-grp"
+          "anchorId": "pc-h9-lid-grp",
+          "walkable": false
         },
         {
           "id": "pc-h9-lid-band1",
@@ -7381,7 +7395,8 @@
           ],
           "color": "#fbbf24",
           "materialPreset": "stone",
-          "anchorId": "pc-h9-lid-grp"
+          "anchorId": "pc-h9-lid-grp",
+          "walkable": false
         },
         {
           "id": "pc-h9-lid-band2",
@@ -7398,7 +7413,8 @@
           ],
           "color": "#fbbf24",
           "materialPreset": "stone",
-          "anchorId": "pc-h9-lid-grp"
+          "anchorId": "pc-h9-lid-grp",
+          "walkable": false
         },
         {
           "id": "pc-h9-lid-lock",
@@ -7415,7 +7431,8 @@
           ],
           "color": "#fbbf24",
           "materialPreset": "stone",
-          "anchorId": "pc-h9-lid-grp"
+          "anchorId": "pc-h9-lid-grp",
+          "walkable": false
         },
         {
           "id": "pc-h9-cw-n",

@@ -5,7 +5,7 @@
   "author": "Sarah",
   "description": "Swashbuckling 9-hole shipwreck lagoon featuring Walk the Plank, rum-barrel wharf, Crow's Nest mast chute, broadside cannon volleys, Maelstrom rogue-wave 360° loop, Smuggler's Sea Cave, swinging ship's anchor, Kraken tentacles, and Dead Man's Treasure Chest.",
   "theme": "coastal",
-  "updatedAt": 1798396002891,
+  "updatedAt": 1798521883873,
   "featuredHoleIndex": 7,
   "environment": {
     "skyTopColor": "#0284c7",
@@ -3173,7 +3173,8 @@
           ],
           "color": "#1e293b",
           "materialPreset": "elastic_bumper",
-          "anchorId": "pc-h4-v1-grp"
+          "anchorId": "pc-h4-v1-grp",
+          "yawDeg": -5
         },
         {
           "id": "pc-h4-v1-cap",
@@ -3189,7 +3190,7 @@
             0.4
           ],
           "color": "#334155",
-          "yawDeg": 45,
+          "yawDeg": 40,
           "materialPreset": "elastic_bumper",
           "anchorId": "pc-h4-v1-grp"
         },
@@ -3208,7 +3209,8 @@
           ],
           "color": "#f8fafc",
           "materialPreset": "stone",
-          "anchorId": "pc-h4-v1-grp"
+          "anchorId": "pc-h4-v1-grp",
+          "yawDeg": -5
         },
         {
           "id": "pc-h4-v2-ball",
@@ -3225,7 +3227,8 @@
           ],
           "color": "#1e293b",
           "materialPreset": "elastic_bumper",
-          "anchorId": "pc-h4-v2-grp"
+          "anchorId": "pc-h4-v2-grp",
+          "yawDeg": -5
         },
         {
           "id": "pc-h4-v2-cap",
@@ -3241,7 +3244,7 @@
             0.4
           ],
           "color": "#334155",
-          "yawDeg": 45,
+          "yawDeg": 40,
           "materialPreset": "elastic_bumper",
           "anchorId": "pc-h4-v2-grp"
         },
@@ -3260,7 +3263,8 @@
           ],
           "color": "#f8fafc",
           "materialPreset": "stone",
-          "anchorId": "pc-h4-v2-grp"
+          "anchorId": "pc-h4-v2-grp",
+          "yawDeg": -5
         },
         {
           "id": "pc-h4-c1-car",

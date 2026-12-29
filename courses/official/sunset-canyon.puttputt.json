@@ -310,14 +310,48 @@
           "flagColor": "#f97316"
         }
       ],
-      "pieces": [],
+      "pieces": [
+        {
+          "id": "pc-walkway_connector-5qgw",
+          "kind": "walkway_connector",
+          "position": [
+            3.175,
+            2.74,
+            3.9194
+          ],
+          "yawDeg": -90,
+          "width": 1.35,
+          "surface": "wood_bumper",
+          "bumperMaterial": "wood_bumper",
+          "walkwaySupports": true,
+          "walkwayRailings": true,
+          "anchorId": "sc-h2-mesa-top"
+        },
+        {
+          "id": "pc-walkway_connector-jdyl",
+          "kind": "walkway_connector",
+          "position": [
+            3.1223,
+            1.34,
+            0.4884
+          ],
+          "yawDeg": -94.23,
+          "width": 1.35,
+          "surface": "wood_bumper",
+          "bumperMaterial": "wood_bumper",
+          "walkwaySupports": true,
+          "walkwayRailings": true,
+          "anchorId": "sc-h2-mesa-mid"
+        }
+      ],
       "splines": [
         {
-          "id": "sc-h2-walkway",
+          "id": "sp-cu3m",
           "profile": "walkway",
-          "surface": "stone",
+          "surface": "wood_bumper",
           "bumperMaterial": "wood_bumper",
           "samplesPerSegment": 10,
+          "thickness": 0.35,
           "startCapBumper": false,
           "endCapBumper": false,
           "walkwaySupports": true,
@@ -327,66 +361,67 @@
           "points": [
             {
               "position": [
-                2.25,
-                2.8,
-                3.5
+                3.175,
+                2.74,
+                3.2444
               ],
-              "width": 1.1,
-              "leftBumper": true,
-              "rightBumper": true
-            },
-            {
-              "position": [
-                2.9,
-                2.1,
-                2.5
-              ],
-              "width": 1.1,
-              "leftBumper": true,
-              "rightBumper": true
-            },
-            {
-              "position": [
-                2.75,
-                1.6,
-                1.5
-              ],
-              "width": 1.1,
-              "leftBumper": false,
-              "rightBumper": true
-            },
-            {
-              "position": [
-                2.75,
-                1.6,
-                0
-              ],
-              "width": 1.1,
+              "width": 1.35,
               "bankDeg": 0,
               "leftBumper": true,
               "rightBumper": true
             },
             {
               "position": [
-                3.1,
-                0.65,
-                -1.7
+                3.0725,
+                1.34,
+                1.1616
               ],
-              "width": 1.1,
+              "width": 1.35,
+              "bankDeg": 0,
+              "leftBumper": true,
+              "rightBumper": true
+            }
+          ],
+          "anchorId": "pc-walkway_connector-5qgw"
+        },
+        {
+          "id": "sp-ee5q",
+          "profile": "walkway",
+          "surface": "wood_bumper",
+          "bumperMaterial": "wood_bumper",
+          "samplesPerSegment": 10,
+          "thickness": 0.35,
+          "startCapBumper": false,
+          "endCapBumper": false,
+          "walkwaySupports": true,
+          "walkwayRailings": true,
+          "walkwayStairs": true,
+          "walkwayGroundBorder": "rock_wall",
+          "points": [
+            {
+              "position": [
+                3.1721,
+                1.34,
+                -0.1848
+              ],
+              "width": 1.35,
+              "bankDeg": 0,
               "leftBumper": true,
               "rightBumper": true
             },
             {
               "position": [
-                2.9,
-                -0.15,
-                -3.9
+                3.25,
+                -0.1,
+                -2.75
               ],
-              "width": 1.1,
+              "width": 1.35,
+              "bankDeg": 0,
               "leftBumper": true,
               "rightBumper": true
             }
-          ]
+          ],
+          "anchorId": "pc-walkway_connector-jdyl"
         }
       ],
       "polygons": [
@@ -473,8 +508,8 @@
           "thickness": 7.2,
           "vertices": [
             {
-              "x": 2.94,
-              "z": 0,
+              "x": 2.5,
+              "z": 0.5,
               "wallHeightToNext": 0,
               "skirtHeightToNext": 7.2
             },
@@ -519,6 +554,12 @@
               "z": -1.53,
               "wallHeightToNext": 0,
               "skirtHeightToNext": 7.2
+            },
+            {
+              "x": 2.5,
+              "z": -1.25,
+              "wallHeightToNext": 0,
+              "skirtHeightToNext": 7.2
             }
           ]
         },
@@ -533,8 +574,8 @@
           "thickness": 5.8,
           "vertices": [
             {
-              "x": 3.36,
-              "z": 0,
+              "x": 2.5,
+              "z": -1.05,
               "wallHeightToNext": 0,
               "skirtHeightToNext": 5.8
             },
@@ -817,20 +858,22 @@
       "tee": {
         "position": [
           -3.4,
-          2.2,
+          1.75,
           4.6
         ],
-        "yawDeg": 0
+        "yawDeg": 0,
+        "anchorId": "sc-h3-ledge"
       },
       "cups": [
         {
           "id": "sc-h3-cup",
           "position": [
             3.2,
-            0.8,
+            1.2,
             -4.6
           ],
-          "flagColor": "#f97316"
+          "flagColor": "#f97316",
+          "anchorId": "sc-h3-ledge"
         }
       ],
       "pieces": [],
@@ -848,7 +891,7 @@
             {
               "position": [
                 -3.4,
-                2.2,
+                1.8,
                 5.2
               ],
               "width": 2.1,
@@ -863,7 +906,7 @@
                 1.4
               ],
               "width": 2.2,
-              "bankDeg": 6,
+              "bankDeg": 0,
               "leftBumper": true,
               "rightBumper": false
             },
@@ -874,14 +917,14 @@
                 -0.4
               ],
               "width": 2.2,
-              "bankDeg": -6,
+              "bankDeg": 0,
               "leftBumper": false,
               "rightBumper": true
             },
             {
               "position": [
                 3.2,
-                0.8,
+                1.2,
                 -3
               ],
               "width": 2.4,
@@ -892,7 +935,7 @@
             {
               "position": [
                 3.2,
-                0.8,
+                1.2,
                 -5.4
               ],
               "width": 2.6,
@@ -1160,7 +1203,7 @@
           "bumperMaterial": "stone",
           "vertices": [
             {
-              "x": -2.9,
+              "x": -2,
               "z": 5.5,
               "wallHeightToNext": 0.12,
               "skirtHeightToNext": 1.1
@@ -1172,7 +1215,13 @@
               "skirtHeightToNext": 1.1
             },
             {
-              "x": 2.9,
+              "x": 3,
+              "z": -3.75,
+              "wallHeightToNext": 0.12,
+              "skirtHeightToNext": 1.1
+            },
+            {
+              "x": 2,
               "z": -5.5,
               "wallHeightToNext": 0.12,
               "skirtHeightToNext": 1.1
@@ -1180,12 +1229,18 @@
             {
               "x": -2.9,
               "z": -5.5,
+              "wallHeightToNext": 0.12,
+              "skirtHeightToNext": 1.1
+            },
+            {
+              "x": -2.9,
+              "z": 3.743,
               "wallHeightToNext": 0.12,
               "skirtHeightToNext": 1.1
             }
           ],
           "fillMaterial": "water",
-          "fillElevation": 0.56
+          "fillElevation": 0.66
         },
         {
           "id": "sc-h4-sand-l",
@@ -1271,6 +1326,23 @@
             0.16
           ],
           "material": "wood_bumper"
+        },
+        {
+          "id": "ob-bank_ramp-tjfn",
+          "kind": "bank_ramp",
+          "position": [
+            0,
+            0.8,
+            1.75
+          ],
+          "yawDeg": 0,
+          "size": [
+            0.5,
+            0.17,
+            0.38
+          ],
+          "material": "wood_bumper",
+          "anchorId": "sc-h4-green"
         }
       ],
       "props": [
@@ -1332,7 +1404,35 @@
         ],
         "yawDeg": 146.3,
         "pitchDeg": -26.4
-      }
+      },
+      "bumpers": [
+        {
+          "id": "bm-line-jrxq",
+          "kind": "line",
+          "material": "wood_bumper",
+          "width": 0.11,
+          "height": 0.13,
+          "closed": false,
+          "points": [
+            [
+              1.5,
+              0.8,
+              -4.5
+            ],
+            [
+              0,
+              0.8,
+              -2.75
+            ],
+            [
+              -1.5,
+              0.8,
+              -4.5
+            ]
+          ],
+          "anchorId": "sc-h4-green"
+        }
+      ]
     },
     {
       "id": "sc-h5",
@@ -1358,12 +1458,45 @@
           "flagColor": "#f97316"
         }
       ],
-      "pieces": [],
+      "pieces": [
+        {
+          "id": "pc-walkway_connector-e2uw",
+          "kind": "walkway_connector",
+          "position": [
+            0.099,
+            2.34,
+            2.91
+          ],
+          "yawDeg": 90,
+          "width": 1.35,
+          "surface": "wood_bumper",
+          "bumperMaterial": "wood_bumper",
+          "walkwaySupports": true,
+          "walkwayRailings": true,
+          "anchorId": "sc-h5-mesa"
+        },
+        {
+          "id": "pc-walkway_connector-x13o",
+          "kind": "walkway_connector",
+          "position": [
+            2.9074,
+            0.85,
+            -5.2326
+          ],
+          "yawDeg": 8.13,
+          "width": 1.35,
+          "surface": "wood_bumper",
+          "bumperMaterial": "wood_bumper",
+          "walkwaySupports": true,
+          "walkwayRailings": true,
+          "anchorId": "pg-cliff_mesa-m3w2"
+        }
+      ],
       "splines": [
         {
           "id": "sc-h5-sluice",
           "profile": "half_pipe",
-          "surface": "stone",
+          "surface": "wood_bumper",
           "bumperMaterial": "stone",
           "samplesPerSegment": 14,
           "startCapBumper": false,
@@ -1371,44 +1504,71 @@
           "points": [
             {
               "position": [
-                2.8,
-                2.4,
-                2.4
+                8.25,
+                2,
+                2
               ],
-              "width": 1.3
+              "width": 0.5,
+              "bankDeg": 0,
+              "fillAngleDeg": 180,
+              "leftBumper": true,
+              "rightBumper": true
             },
             {
               "position": [
-                2.2,
-                1.65,
-                0.2
+                9.25,
+                1.75,
+                0.75
               ],
-              "width": 1.3
+              "width": 0.5,
+              "bankDeg": 0,
+              "fillAngleDeg": 180,
+              "leftBumper": true,
+              "rightBumper": true
             },
             {
               "position": [
-                -0.8,
-                0.75,
-                -0.7
+                7.5,
+                1.4,
+                -0.25
               ],
-              "width": 1.3
+              "width": 0.5
+            },
+            {
+              "position": [
+                2.25,
+                0.85,
+                1
+              ],
+              "width": 0.5
+            },
+            {
+              "position": [
+                -1.25,
+                0.5,
+                0
+              ],
+              "width": 0.5
             },
             {
               "position": [
                 -2.4,
-                0,
+                0.2,
                 -2.4
               ],
-              "width": 1.3
+              "width": 0.5
             }
-          ]
+          ],
+          "endMouth": "open",
+          "startMouth": "open"
         },
         {
-          "id": "sc-h5-walkway",
+          "id": "sp-ohc9",
           "profile": "walkway",
-          "surface": "stone",
+          "surface": "wood_bumper",
           "bumperMaterial": "wood_bumper",
           "samplesPerSegment": 10,
+          "thickness": 0.35,
           "startCapBumper": false,
           "endCapBumper": false,
           "walkwaySupports": true,
@@ -1418,55 +1578,78 @@
           "points": [
             {
               "position": [
-                0.75,
-                2.4,
-                3.75
+                -0.576,
+                2.34,
+                2.91
               ],
-              "width": 1.1,
+              "width": 1.35,
+              "bankDeg": 0,
               "leftBumper": true,
               "rightBumper": true
             },
             {
               "position": [
-                -1.5,
-                1.65,
-                2.7
+                -3.75,
+                1.35,
+                1.5
               ],
-              "width": 1.1,
+              "width": 1.35,
+              "bankDeg": 0,
               "leftBumper": true,
               "rightBumper": true
             },
             {
               "position": [
-                -3.7,
-                0.75,
-                0.2
+                -4.5,
+                0.05,
+                -1.25
               ],
-              "width": 1.1,
-              "leftBumper": true,
-              "rightBumper": true
-            },
-            {
-              "position": [
-                -4.75,
-                -0.08,
-                -2.25
-              ],
-              "width": 1.1,
-              "leftBumper": true,
-              "rightBumper": true
-            },
-            {
-              "position": [
-                -4.9,
-                -0.08,
-                -4
-              ],
-              "width": 1.1,
+              "width": 1.35,
+              "bankDeg": 0,
               "leftBumper": true,
               "rightBumper": true
             }
-          ]
+          ],
+          "anchorId": "pc-walkway_connector-e2uw"
+        },
+        {
+          "id": "sp-c3ae",
+          "profile": "walkway",
+          "surface": "wood_bumper",
+          "bumperMaterial": "wood_bumper",
+          "samplesPerSegment": 10,
+          "thickness": 0.35,
+          "startCapBumper": false,
+          "endCapBumper": false,
+          "walkwaySupports": true,
+          "walkwayRailings": true,
+          "walkwayStairs": true,
+          "walkwayGroundBorder": "rock_wall",
+          "points": [
+            {
+              "position": [
+                2.2392,
+                0.85,
+                -5.1371
+              ],
+              "width": 1.35,
+              "bankDeg": 0,
+              "leftBumper": true,
+              "rightBumper": true
+            },
+            {
+              "position": [
+                0.5,
+                -0.05,
+                -5.25
+              ],
+              "width": 1.35,
+              "bankDeg": 0,
+              "leftBumper": true,
+              "rightBumper": true
+            }
+          ],
+          "anchorId": "pc-walkway_connector-x13o"
         }
       ],
       "polygons": [
@@ -1545,9 +1728,9 @@
         {
           "id": "sc-h5-mesa",
           "position": [
-            3,
+            3.024,
             2.34,
-            3.8
+            3.629
           ],
           "surface": "rough",
           "thickness": 6.8,
@@ -1577,14 +1760,14 @@
               "skirtHeightToNext": 6.8
             },
             {
-              "x": -2.38,
-              "z": 0,
+              "x": -2.25,
+              "z": -0.05,
               "wallHeightToNext": 0,
               "skirtHeightToNext": 6.8
             },
             {
-              "x": -1.92,
-              "z": -1.63,
+              "x": -2.25,
+              "z": -1.55,
               "wallHeightToNext": 0,
               "skirtHeightToNext": 6.8
             },
@@ -1617,26 +1800,30 @@
             {
               "x": -1.3,
               "z": 1.2,
-              "wallHeightToNext": 0.12,
-              "skirtHeightToNext": 0.45
+              "wallHeightToNext": 0,
+              "skirtHeightToNext": 0.45,
+              "bumperToNext": false
             },
             {
               "x": 1.3,
               "z": 1.2,
-              "wallHeightToNext": 0.12,
-              "skirtHeightToNext": 0.45
+              "wallHeightToNext": 0,
+              "skirtHeightToNext": 0.45,
+              "bumperToNext": false
             },
             {
               "x": 1.3,
               "z": -1.2,
-              "wallHeightToNext": 0.12,
-              "skirtHeightToNext": 0.45
+              "wallHeightToNext": 0,
+              "skirtHeightToNext": 0.45,
+              "bumperToNext": false
             },
             {
               "x": -1.3,
               "z": -1.2,
-              "wallHeightToNext": 0.12,
-              "skirtHeightToNext": 0.45
+              "skirtHeightToNext": 0.45,
+              "bumperToNext": false,
+              "wallHeightToNext": 0
             }
           ]
         },
@@ -1655,28 +1842,138 @@
             {
               "x": -2,
               "z": 1.9,
-              "wallHeightToNext": 0.12,
+              "skirtHeightToNext": 0.5,
+              "bumperToNext": true
+            },
+            {
+              "x": 2.15,
+              "z": 1.95,
+              "skirtHeightToNext": 0.5,
+              "bumperToNext": true
+            },
+            {
+              "x": 2.15,
+              "z": 1.2,
+              "bumperToNext": false,
+              "skirtHeightToNext": 0.5,
+              "wallHeightToNext": 0
+            },
+            {
+              "x": 2.15,
+              "z": -0.05,
+              "bumperToNext": true,
               "skirtHeightToNext": 0.5
             },
             {
-              "x": 2,
-              "z": 1.9,
-              "wallHeightToNext": 0.12,
-              "skirtHeightToNext": 0.5
-            },
-            {
-              "x": 2,
-              "z": -1.9,
-              "wallHeightToNext": 0.12,
-              "skirtHeightToNext": 0.5
+              "x": 2.15,
+              "z": -2.05,
+              "skirtHeightToNext": 0.5,
+              "bumperToNext": true
             },
             {
               "x": -2,
               "z": -1.9,
-              "wallHeightToNext": 0.12,
-              "skirtHeightToNext": 0.5
+              "skirtHeightToNext": 0.5,
+              "bumperToNext": true
             }
           ]
+        },
+        {
+          "id": "pg-cliff_mesa-m3w2",
+          "position": [
+            4.833,
+            0.85,
+            -3.183
+          ],
+          "surface": "rough",
+          "thickness": 5.6,
+          "vertices": [
+            {
+              "x": -3.083,
+              "z": 3.183
+            },
+            {
+              "x": -0.466,
+              "z": 3.266,
+              "y": 0.06
+            },
+            {
+              "x": 0.5,
+              "z": 0.25
+            },
+            {
+              "x": -1,
+              "z": -1.5
+            },
+            {
+              "x": -2.75,
+              "z": -1.25
+            },
+            {
+              "x": -2.991,
+              "z": 0.348,
+              "y": 0.06
+            }
+          ]
+        },
+        {
+          "id": "pg-fairway_green-vkwp",
+          "position": [
+            4,
+            0.91,
+            -2.75
+          ],
+          "surface": "fairway",
+          "thickness": 0.28,
+          "subdivisionSpacing": 0.45,
+          "vertices": [
+            {
+              "x": -1.75,
+              "z": 2.5,
+              "bumperToNext": true
+            },
+            {
+              "x": 0,
+              "z": 2.5,
+              "bumperToNext": true
+            },
+            {
+              "x": 1.25,
+              "z": -0.25,
+              "bumperToNext": true
+            },
+            {
+              "x": -0.25,
+              "z": -1.5,
+              "bumperToNext": true
+            },
+            {
+              "x": -2.25,
+              "z": -1.5,
+              "bumperToNext": true
+            },
+            {
+              "x": -4.25,
+              "z": -1.5,
+              "bumperToNext": false,
+              "y": -0.91,
+              "wallHeightToNext": 0
+            },
+            {
+              "x": -4.25,
+              "z": -0.25,
+              "bumperToNext": true,
+              "y": -0.91
+            },
+            {
+              "x": -2.2,
+              "z": -0.3,
+              "bumperToNext": true
+            }
+          ],
+          "elevationNodes": [],
+          "anchorId": "pg-cliff_mesa-m3w2",
+          "bumperMaterial": "stone"
         }
       ],
       "elevationNodes": [
@@ -1740,16 +2037,17 @@
           "id": "sc-h5-b2",
           "kind": "boulder",
           "position": [
-            3.6,
+            -1.25,
             -0.1,
-            -3.5
+            -7.75
           ],
           "scale": [
             2,
             1.8,
             1.8
           ],
-          "color": "#b45309"
+          "color": "#b45309",
+          "anchorId": "sc-h5-island"
         }
       ],
       "featuredView": {
@@ -1779,11 +2077,12 @@
         {
           "id": "sc-h6-cup",
           "position": [
-            -1.4,
+            -0.5,
             0,
-            -4.8
+            -5
           ],
-          "flagColor": "#f97316"
+          "flagColor": "#f97316",
+          "anchorId": "sc-h6-bot"
         }
       ],
       "pieces": [],
@@ -1799,35 +2098,35 @@
           "points": [
             {
               "position": [
-                0,
+                -0.75,
                 1.8,
                 2
               ],
-              "width": 0.7
+              "width": 0.6
             },
             {
               "position": [
-                -0.2,
+                -1,
                 1.15,
-                0.2
+                0.25
               ],
-              "width": 0.7
+              "width": 0.6
             },
             {
               "position": [
-                -1.1,
+                -2,
                 0.45,
-                -1.1
+                -1
               ],
-              "width": 0.7
+              "width": 0.6
             },
             {
               "position": [
-                -1.4,
+                -2.3017,
                 0,
-                -2.5
+                -2.4
               ],
-              "width": 0.7
+              "width": 0.6
             }
           ]
         },
@@ -2063,8 +2362,9 @@
             {
               "x": 1.4,
               "z": -1.6,
-              "wallHeightToNext": 0.12,
-              "skirtHeightToNext": 0.45
+              "wallHeightToNext": 0,
+              "skirtHeightToNext": 0.45,
+              "bumperToNext": false
             },
             {
               "x": -1.4,
@@ -2087,26 +2387,38 @@
           "bumperMaterial": "stone",
           "vertices": [
             {
-              "x": -1.9,
-              "z": 1.9,
+              "x": -2.1,
+              "z": 1.3,
+              "wallHeightToNext": 0.12,
+              "skirtHeightToNext": 0.5
+            },
+            {
+              "x": -1.35,
+              "z": 2.05,
+              "wallHeightToNext": 0.12,
+              "skirtHeightToNext": 0.5
+            },
+            {
+              "x": 1.15,
+              "z": 2.05,
               "wallHeightToNext": 0.12,
               "skirtHeightToNext": 0.5
             },
             {
               "x": 1.9,
-              "z": 1.9,
+              "z": 1.247,
               "wallHeightToNext": 0.12,
               "skirtHeightToNext": 0.5
             },
             {
               "x": 1.9,
-              "z": -1.9,
+              "z": -1.95,
               "wallHeightToNext": 0.12,
               "skirtHeightToNext": 0.5
             },
             {
-              "x": -1.9,
-              "z": -1.9,
+              "x": -2.1,
+              "z": -1.95,
               "wallHeightToNext": 0.12,
               "skirtHeightToNext": 0.5
             }
@@ -2179,7 +2491,8 @@
             1.8,
             1.8
           ],
-          "color": "#9a3412"
+          "color": "#9a3412",
+          "yawDeg": 30
         },
         {
           "id": "sc-h6-b2",
@@ -2205,7 +2518,30 @@
         ],
         "yawDeg": -147.6,
         "pitchDeg": -26.4
-      }
+      },
+      "bumpers": [
+        {
+          "id": "bm-line-r4q7",
+          "kind": "line",
+          "material": "stone",
+          "width": 0.11,
+          "height": 0.13,
+          "closed": false,
+          "points": [
+            [
+              -1.5,
+              0,
+              -6.25
+            ],
+            [
+              -1.5,
+              0,
+              -4.5
+            ]
+          ],
+          "anchorId": "sc-h6-bot"
+        }
+      ]
     },
     {
       "id": "sc-h7",
@@ -2226,12 +2562,46 @@
           "position": [
             0,
             1,
-            -5
+            -3
           ],
-          "flagColor": "#f97316"
+          "flagColor": "#f97316",
+          "anchorId": "sc-h7-bot"
         }
       ],
-      "pieces": [],
+      "pieces": [
+        {
+          "id": "pc-walkway_connector-jvpn",
+          "kind": "walkway_connector",
+          "position": [
+            -2.925,
+            2.34,
+            3.6265
+          ],
+          "yawDeg": 90,
+          "width": 1.35,
+          "surface": "wood_bumper",
+          "bumperMaterial": "wood_bumper",
+          "walkwaySupports": true,
+          "walkwayRailings": true,
+          "anchorId": "sc-h7-mesa-top"
+        },
+        {
+          "id": "pc-walkway_connector-aoct",
+          "kind": "walkway_connector",
+          "position": [
+            -3.1719,
+            0.94,
+            -3.2193
+          ],
+          "yawDeg": 102.91,
+          "width": 1.35,
+          "surface": "wood_bumper",
+          "bumperMaterial": "wood_bumper",
+          "walkwaySupports": true,
+          "walkwayRailings": true,
+          "anchorId": "sc-h7-mesa-bot"
+        }
+      ],
       "splines": [
         {
           "id": "sc-h7-bridge",
@@ -2318,14 +2688,16 @@
               ],
               "width": 1.35
             }
-          ]
+          ],
+          "endMouth": "open"
         },
         {
-          "id": "sc-h7-walkway",
+          "id": "sp-dovp",
           "profile": "walkway",
           "surface": "wood_bumper",
           "bumperMaterial": "wood_bumper",
           "samplesPerSegment": 10,
+          "thickness": 0.35,
           "startCapBumper": false,
           "endCapBumper": false,
           "walkwaySupports": true,
@@ -2335,45 +2707,28 @@
           "points": [
             {
               "position": [
-                -2.25,
-                2.4,
-                3.75
+                -2.925,
+                2.34,
+                2.9515
               ],
-              "width": 1.1,
+              "width": 1.35,
+              "bankDeg": 0,
               "leftBumper": true,
               "rightBumper": true
             },
             {
               "position": [
-                -3.4,
-                2,
-                1.4
+                -3.0211,
+                0.94,
+                -2.5614
               ],
-              "width": 1.1,
-              "leftBumper": true,
-              "rightBumper": true
-            },
-            {
-              "position": [
-                -3.4,
-                1.45,
-                -1.2
-              ],
-              "width": 1.1,
-              "leftBumper": true,
-              "rightBumper": true
-            },
-            {
-              "position": [
-                -2.3,
-                1,
-                -3.6
-              ],
-              "width": 1.1,
+              "width": 1.35,
+              "bankDeg": 0,
               "leftBumper": true,
               "rightBumper": true
             }
-          ]
+          ],
+          "anchorId": "pc-walkway_connector-jvpn"
         }
       ],
       "polygons": [
@@ -2484,14 +2839,14 @@
               "skirtHeightToNext": 7
             },
             {
-              "x": -2.57,
-              "z": 0,
+              "x": -2.25,
+              "z": -0.25,
               "wallHeightToNext": 0,
               "skirtHeightToNext": 7
             },
             {
-              "x": -2.07,
-              "z": -1.41,
+              "x": -2.25,
+              "z": -1.75,
               "wallHeightToNext": 0,
               "skirtHeightToNext": 7
             },
@@ -2700,7 +3055,30 @@
         ],
         "yawDeg": 161.4,
         "pitchDeg": -36.6
-      }
+      },
+      "bumpers": [
+        {
+          "id": "bm-line-wpyo",
+          "kind": "line",
+          "material": "stone",
+          "width": 0.11,
+          "height": 0.13,
+          "closed": false,
+          "points": [
+            [
+              -0.5,
+              1,
+              -4.75
+            ],
+            [
+              2,
+              1,
+              -2.5
+            ]
+          ],
+          "anchorId": "sc-h7-bridge"
+        }
+      ]
     },
     {
       "id": "sc-h8",
@@ -2726,14 +3104,32 @@
           "flagColor": "#f97316"
         }
       ],
-      "pieces": [],
+      "pieces": [
+        {
+          "id": "pc-walkway_connector-pnkm",
+          "kind": "walkway_connector",
+          "position": [
+            -2.9977,
+            1.54,
+            1.1744
+          ],
+          "yawDeg": 81.06,
+          "width": 1.35,
+          "surface": "wood_bumper",
+          "bumperMaterial": "wood_bumper",
+          "walkwaySupports": true,
+          "walkwayRailings": true,
+          "anchorId": "sc-h8-mesa"
+        }
+      ],
       "splines": [
         {
-          "id": "sc-h8-walkway",
+          "id": "sp-1z8i",
           "profile": "walkway",
-          "surface": "stone",
+          "surface": "wood_bumper",
           "bumperMaterial": "wood_bumper",
           "samplesPerSegment": 10,
+          "thickness": 0.35,
           "startCapBumper": false,
           "endCapBumper": false,
           "walkwaySupports": true,
@@ -2743,45 +3139,28 @@
           "points": [
             {
               "position": [
-                -2.1,
-                1.6,
-                0.2
+                -2.8928,
+                1.54,
+                0.5076
               ],
-              "width": 1.1,
+              "width": 1.35,
+              "bankDeg": 0,
               "leftBumper": true,
               "rightBumper": true
             },
             {
               "position": [
-                -3.1,
-                0.8,
-                -1.6
+                -3.25,
+                -0.05,
+                -4
               ],
-              "width": 1.1,
-              "leftBumper": true,
-              "rightBumper": true
-            },
-            {
-              "position": [
-                -3,
-                -0.12,
-                -3.5
-              ],
-              "width": 1.1,
-              "leftBumper": true,
-              "rightBumper": true
-            },
-            {
-              "position": [
-                -2.9,
-                -0.12,
-                -4.8
-              ],
-              "width": 1.1,
+              "width": 1.35,
+              "bankDeg": 0,
               "leftBumper": true,
               "rightBumper": true
             }
-          ]
+          ],
+          "anchorId": "pc-walkway_connector-pnkm"
         }
       ],
       "polygons": [
@@ -2968,25 +3347,25 @@
           "bumperMaterial": "stone",
           "vertices": [
             {
-              "x": -2.2,
-              "z": 2.3,
+              "x": -2.25,
+              "z": 2.45,
               "wallHeightToNext": 0.12,
               "skirtHeightToNext": 0.5
             },
             {
-              "x": 2.2,
-              "z": 2.3,
+              "x": 2.25,
+              "z": 2.45,
               "wallHeightToNext": 0.12,
               "skirtHeightToNext": 0.5
             },
             {
-              "x": 2.2,
+              "x": 2.25,
               "z": -2.3,
               "wallHeightToNext": 0.12,
               "skirtHeightToNext": 0.5
             },
             {
-              "x": -2.2,
+              "x": -2.25,
               "z": -2.3,
               "wallHeightToNext": 0.12,
               "skirtHeightToNext": 0.5
@@ -3012,11 +3391,12 @@
           "position": [
             0,
             1.6,
-            0.8
+            -0.25
           ],
           "yawDeg": 0,
           "speed": 1.55,
-          "amplitude": 0.65
+          "amplitude": 0.65,
+          "anchorId": "sc-h8-upper"
         },
         {
           "id": "sc-h8-r1",
@@ -3113,7 +3493,51 @@
         ],
         "yawDeg": 133.9,
         "pitchDeg": -28.8
-      }
+      },
+      "bumpers": [
+        {
+          "id": "bm-line-vv09",
+          "kind": "line",
+          "material": "stone",
+          "width": 0.11,
+          "height": 0.13,
+          "closed": false,
+          "points": [
+            [
+              -1,
+              0,
+              -4
+            ],
+            [
+              -1,
+              0,
+              -6.5
+            ]
+          ],
+          "anchorId": "sc-h8-lower"
+        },
+        {
+          "id": "bm-line-v5y2",
+          "kind": "line",
+          "material": "stone",
+          "width": 0.11,
+          "height": 0.13,
+          "closed": false,
+          "points": [
+            [
+              1,
+              0,
+              -6.5
+            ],
+            [
+              1,
+              0,
+              -4
+            ]
+          ],
+          "anchorId": "sc-h8-lower"
+        }
+      ]
     },
     {
       "id": "sc-h9",
@@ -3132,11 +3556,12 @@
         {
           "id": "sc-h9-cup",
           "position": [
-            2.2,
+            2.25,
             0,
-            -5.2
+            -5
           ],
-          "flagColor": "#f97316"
+          "flagColor": "#f97316",
+          "anchorId": "sc-h9-tier3"
         }
       ],
       "pieces": [],
@@ -3152,35 +3577,35 @@
           "points": [
             {
               "position": [
-                -2.6,
+                -3.5,
                 2.2,
-                0.6
+                0.5
               ],
-              "width": 1.35
+              "width": 0.55
             },
             {
               "position": [
-                -0.8,
-                1.3,
-                -0.8
-              ],
-              "width": 1.35
-            },
-            {
-              "position": [
-                1.4,
+                -3,
                 0.5,
-                -1.6
+                -1.5
               ],
-              "width": 1.35
+              "width": 0.55
             },
             {
               "position": [
-                2.2,
-                0,
-                -2.8
+                -2.5,
+                0.25,
+                -5.75
               ],
-              "width": 1.35
+              "width": 0.55
+            },
+            {
+              "position": [
+                -0.2,
+                0,
+                -6.6319
+              ],
+              "width": 0.55
             }
           ]
         },
@@ -3230,7 +3655,7 @@
             {
               "position": [
                 -4.3,
-                1.15,
+                1.5,
                 -1.2
               ],
               "width": 1.1,
@@ -3239,9 +3664,9 @@
             },
             {
               "position": [
-                -1.9,
-                0.25,
-                -3.2
+                -1.75,
+                0.55,
+                -2.75
               ],
               "width": 1.1,
               "leftBumper": true,
@@ -3249,9 +3674,9 @@
             },
             {
               "position": [
-                -0.5,
-                -0.15,
-                -4.8
+                -1.25,
+                0,
+                -4.5
               ],
               "width": 1.1,
               "leftBumper": true,
@@ -3518,18 +3943,20 @@
             {
               "x": 1.7,
               "z": 1.4,
-              "wallHeightToNext": 0.12,
-              "skirtHeightToNext": 2.6
+              "wallHeightToNext": 0,
+              "skirtHeightToNext": 2.6,
+              "bumperToNext": false
             },
             {
-              "x": 1.7,
-              "z": -1.4,
-              "wallHeightToNext": 0.12,
-              "skirtHeightToNext": 2.6
+              "x": 1.6,
+              "z": -1.5,
+              "wallHeightToNext": 0,
+              "skirtHeightToNext": 2.6,
+              "bumperToNext": false
             },
             {
-              "x": -1.7,
-              "z": -1.4,
+              "x": -1.65,
+              "z": -1.5,
               "wallHeightToNext": 0.12,
               "skirtHeightToNext": 2.6
             }
@@ -3573,18 +4000,19 @@
             }
           ],
           "fillMaterial": "water",
-          "fillElevation": -0.24
+          "fillElevation": -0.09
         }
       ],
       "elevationNodes": [
         {
-          "x": 0.4,
-          "z": -5.4,
-          "radius": 1.35,
-          "deltaY": -0.48,
+          "x": 0.5,
+          "z": -4.75,
+          "radius": 1.25,
+          "deltaY": -0.28,
           "falloff": "smoothstep",
           "affectGreen": true,
-          "affectIsland": true
+          "affectIsland": true,
+          "anchorId": "sc-h9-tier3"
         },
         {
           "x": 7,
@@ -3602,15 +4030,16 @@
           "id": "sc-h9-m1",
           "kind": "mesa_pillar",
           "position": [
-            -7.4,
+            -7.75,
             -0.2,
-            4
+            3.75
           ],
           "scale": [
             1.8,
             2.1,
             1.8
-          ]
+          ],
+          "anchorId": "sc-h9-island"
         },
         {
           "id": "sc-h9-m2",
@@ -3659,11 +4088,12 @@
           "id": "sc-h9-p1",
           "kind": "palm_tree",
           "position": [
-            -0.8,
+            -0.75,
             -0.2,
-            -6.8
+            -8
           ],
-          "scale": 1.25
+          "scale": 1.25,
+          "anchorId": "sc-h9-island"
         },
         {
           "id": "sc-h9-l1",
@@ -3671,17 +4101,19 @@
           "position": [
             0,
             0,
-            -6.4
-          ]
+            -6
+          ],
+          "anchorId": "sc-h9-tier3"
         },
         {
           "id": "sc-h9-l2",
           "kind": "lantern",
           "position": [
-            4.4,
+            4.25,
             0,
-            -6.4
-          ]
+            -6
+          ],
+          "anchorId": "sc-h9-tier3"
         }
       ],
       "featuredView": {
@@ -3695,6 +4127,6 @@
       }
     }
   ],
-  "updatedAt": 1798064106937,
+  "updatedAt": 1798508291821,
   "featuredHoleIndex": 1
 }

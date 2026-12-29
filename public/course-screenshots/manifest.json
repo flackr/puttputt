@@ -1,7 +1,7 @@
 {
   "alpine-peaks": {
     "file": "alpine-peaks.jpg",
-    "hash": "3ca32e6940add8c862f41eaf7c7cd33d8fbb7de2706e8aeea9e9314114dff660",
+    "hash": "055e58dd7a95dcc02df4b6f4664f5940ba9784c73cdde73c98ec163fae9a7662",
     "holeIndex": 7
   },
   "coastal-breeze": {
@@ -26,7 +26,7 @@
   },
   "sunset-canyon": {
     "file": "sunset-canyon.jpg",
-    "hash": "a3e12e67cbe1ac37a1d4c8ba6d8392fa9b4ad1eac3735954889897ffbb046c41",
+    "hash": "56db8c198b56f0634b0fe397a9d6f0fbf4ccf40ab0725bf1ed64ac9386e10371",
     "holeIndex": 1
   }
 }

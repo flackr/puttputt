@@ -132,7 +132,40 @@ export interface MatchHudState {
 
 export type CourseCategory = 'official' | 'featured' | 'custom';
 
+export const BUILTIN_COURSE_KEY_PREFIX = 'builtin:';
+export const CUSTOM_COURSE_KEY_PREFIX = 'custom:';
+
+export function makeCourseSelectionKey(
+  source: 'builtin' | 'custom',
+  courseId: string
+): string {
+  return source === 'custom'
+    ? `${CUSTOM_COURSE_KEY_PREFIX}${courseId}`
+    : `${BUILTIN_COURSE_KEY_PREFIX}${courseId}`;
+}
+
+export function parseCourseSelectionKey(keyOrId: string): {
+  source: 'builtin' | 'custom' | null;
+  courseId: string;
+} {
+  if (keyOrId.startsWith(CUSTOM_COURSE_KEY_PREFIX)) {
+    return {
+      source: 'custom',
+      courseId: keyOrId.slice(CUSTOM_COURSE_KEY_PREFIX.length),
+    };
+  }
+  if (keyOrId.startsWith(BUILTIN_COURSE_KEY_PREFIX)) {
+    return {
+      source: 'builtin',
+      courseId: keyOrId.slice(BUILTIN_COURSE_KEY_PREFIX.length),
+    };
+  }
+  return { source: null, courseId: keyOrId };
+}
+
 export interface CourseCatalogItem {
+  /** Source-qualified catalog selection key (`builtin:<id>` or `custom:<id>`). */
+  key: string;
   id: string;
   name: string;
   description: string;
@@ -140,6 +173,36 @@ export interface CourseCatalogItem {
   source: 'builtin' | 'custom';
   category: CourseCategory;
   thumbnailUrl?: string;
+}
+
+export function findCatalogCourseIndex(
+  courses: readonly CourseCatalogItem[],
+  keyOrId: string,
+  preferredSource?: 'builtin' | 'custom'
+): number {
+  if (!keyOrId) return -1;
+  const parsed = parseCourseSelectionKey(keyOrId);
+  if (parsed.source) {
+    return courses.findIndex(
+      (c) => c.source === parsed.source && c.id === parsed.courseId
+    );
+  }
+  if (preferredSource) {
+    const exact = courses.findIndex(
+      (c) => c.source === preferredSource && c.id === parsed.courseId
+    );
+    if (exact >= 0) return exact;
+  }
+  return courses.findIndex((c) => c.id === parsed.courseId);
+}
+
+export function findCatalogCourse(
+  courses: readonly CourseCatalogItem[],
+  keyOrId: string,
+  preferredSource?: 'builtin' | 'custom'
+): CourseCatalogItem | undefined {
+  const idx = findCatalogCourseIndex(courses, keyOrId, preferredSource);
+  return idx >= 0 ? courses[idx] : undefined;
 }
 
 export interface ActiveRoomUiState {
@@ -431,6 +494,7 @@ const DEFAULT_VOICE_SNAPSHOT: SpatialVoiceSnapshot = {
 
 export const BUILTIN_COURSE_CATALOG: CourseCatalogItem[] = BUILTIN_COURSES.map(
   (c) => ({
+    key: makeCourseSelectionKey(c.source, c.id),
     id: c.id,
     name: c.name,
     description: c.description,
@@ -538,6 +602,7 @@ export class AppStore {
     const mergedCourses: CourseCatalogItem[] = [
       ...BUILTIN_COURSE_CATALOG,
       ...savedCourses.map((c) => ({
+        key: makeCourseSelectionKey('custom', c.id),
         id: c.id,
         name: c.name,
         description: c.description,
@@ -581,7 +646,7 @@ export class AppStore {
       voice: { ...DEFAULT_VOICE_SNAPSHOT },
       audioInputDevices: [],
       courses: mergedCourses,
-      selectedSoloCourseId: mergedCourses[0].id,
+      selectedSoloCourseId: mergedCourses[0].key,
       settings: initialSettings,
       putting: {
         active: false,
@@ -1132,6 +1197,7 @@ export class AppStore {
     const mergedCourses: CourseCatalogItem[] = [
       ...BUILTIN_COURSE_CATALOG,
       ...savedCourses.map((c) => ({
+        key: makeCourseSelectionKey('custom', c.id),
         id: c.id,
         name: c.name,
         description: c.description,

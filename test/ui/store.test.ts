@@ -11,9 +11,14 @@ import {
 } from '../../src/multiplayer/state-sync.ts';
 import {
   AppStore,
+  findCatalogCourse,
+  findCatalogCourseIndex,
   getRoomCourseSaveStatus,
+  makeCourseSelectionKey,
+  parseCourseSelectionKey,
   willReturnToClubhouseLeaveRoom,
 } from '../../src/ui/store.ts';
+import { getBuiltinCourseById } from '../../src/course/builtin/catalog.ts';
 
 function createMemoryStorage(): StorageLike {
   const data = new Map<string, string>();
@@ -222,5 +227,54 @@ describe('Shared AppStore for 2D DOM & 3D VR panels', () => {
       localClientId: 'host',
     });
     expect(willReturnToClubhouseLeaveRoom(store.getState())).toBe(false);
+  });
+
+  it('disambiguates a modified saved custom copy of an official built-in course sharing the same id', () => {
+    const storage = createMemoryStorage();
+    const official = getBuiltinCourseById('coastal-breeze')!;
+    expect(official).toBeTruthy();
+
+    // Save a modified copy that keeps the exact same course id
+    const modified = {
+      ...official,
+      name: 'Coastal Breeze (Remix)',
+      description: 'Modified official layout',
+    };
+    saveCustomCourse(modified, storage);
+
+    const store = new AppStore({}, storage);
+    const courses = store.getState().courses;
+
+    const builtinKey = makeCourseSelectionKey('builtin', official.id);
+    const customKey = makeCourseSelectionKey('custom', official.id);
+    expect(parseCourseSelectionKey(builtinKey)).toEqual({
+      source: 'builtin',
+      courseId: official.id,
+    });
+    expect(parseCourseSelectionKey(customKey)).toEqual({
+      source: 'custom',
+      courseId: official.id,
+    });
+    expect(parseCourseSelectionKey(official.id)).toEqual({
+      source: null,
+      courseId: official.id,
+    });
+
+    const builtinItem = findCatalogCourse(courses, builtinKey);
+    const customItem = findCatalogCourse(courses, customKey);
+    expect(builtinItem?.source).toBe('builtin');
+    expect(builtinItem?.name).toBe(official.name);
+    expect(customItem?.source).toBe('custom');
+    expect(customItem?.name).toBe('Coastal Breeze (Remix)');
+    expect(findCatalogCourseIndex(courses, builtinKey)).not.toBe(
+      findCatalogCourseIndex(courses, customKey)
+    );
+
+    // Selecting the custom copy in solo keeps its distinct source-qualified key
+    store.setSelectedSoloCourse(customKey);
+    expect(store.getState().selectedSoloCourseId).toBe(customKey);
+    expect(
+      findCatalogCourse(courses, store.getState().selectedSoloCourseId)?.source
+    ).toBe('custom');
   });
 });

@@ -1,5 +1,8 @@
 import {
+  findCatalogCourse,
+  findCatalogCourseIndex,
   getRoomCourseSaveStatus,
+  makeCourseSelectionKey,
   willReturnToClubhouseLeaveRoom,
   type AppStore,
   type AppUiState,
@@ -1298,7 +1301,7 @@ export class DomUiController {
 
   private renderCourseSelectOptions(
     courses: AppUiState['courses'],
-    selectedId: string
+    selectedKey: string
   ): string {
     return (
       [
@@ -1313,7 +1316,7 @@ export class DomUiController {
         const opts = items
           .map(
             (c) =>
-              `<option value="${escapeHtml(c.id)}" ${selectedId === c.id ? 'selected' : ''}>${escapeHtml(c.name)} (${c.holeCount} ${c.holeCount === 1 ? 'hole' : 'holes'})</option>`
+              `<option value="${escapeHtml(c.key)}" ${selectedKey === c.key ? 'selected' : ''}>${escapeHtml(c.name)} (${c.holeCount} ${c.holeCount === 1 ? 'hole' : 'holes'})</option>`
           )
           .join('');
         return `<optgroup label="${label}">${opts}</optgroup>`;
@@ -1323,9 +1326,9 @@ export class DomUiController {
 
   private renderSoloTab(state: AppUiState): string {
     const selectedCourse =
-      state.courses.find((c) => c.id === state.selectedSoloCourseId) ??
+      findCatalogCourse(state.courses, state.selectedSoloCourseId) ??
       state.courses[0];
-    const selectedId = selectedCourse?.id ?? '';
+    const selectedKey = selectedCourse?.key ?? '';
     const holesLabel = selectedCourse
       ? `${selectedCourse.holeCount} hole${selectedCourse.holeCount === 1 ? '' : 's'}`
       : '';
@@ -1347,7 +1350,7 @@ export class DomUiController {
         <div class="course-picker-row">
           <button type="button" class="icon-btn course-picker-nav" data-action="solo-course-prev" aria-label="Previous course" ${state.courses.length <= 1 ? 'disabled' : ''}>◀</button>
           <select id="solo-course-select" class="select-input" aria-label="Select course">
-            ${this.renderCourseSelectOptions(state.courses, selectedId)}
+            ${this.renderCourseSelectOptions(state.courses, selectedKey)}
           </select>
           <button type="button" class="icon-btn course-picker-nav" data-action="solo-course-next" aria-label="Next course" ${state.courses.length <= 1 ? 'disabled' : ''}>▶</button>
         </div>
@@ -1569,9 +1572,10 @@ export class DomUiController {
 
         <h3 class="section-heading">Course & Room Rules${room.isHost ? '' : ' (Host Only)'}</h3>
         ${(() => {
-          const selectedId =
-            room.course?.courseId ?? state.courses[0]?.id ?? '';
-          const matchedCourse = state.courses.find((c) => c.id === selectedId);
+          const roomCourseKey = room.course
+            ? makeCourseSelectionKey(room.course.source, room.course.courseId)
+            : (state.courses[0]?.key ?? '');
+          const matchedCourse = findCatalogCourse(state.courses, roomCourseKey);
           const previewName =
             room.course?.courseName ?? matchedCourse?.name ?? 'Course';
           const previewHoles =
@@ -1593,16 +1597,19 @@ export class DomUiController {
           `;
         })()}
         <select id="active-room-course" class="select-input" ${room.isHost ? '' : 'disabled'}>
-          ${
-            room.course &&
-            !state.courses.some((c) => c.id === room.course!.courseId)
-              ? `<option value="${escapeHtml(room.course.courseId)}" selected>${escapeHtml(room.course.courseName)} (${room.course.holeCount} ${room.course.holeCount === 1 ? 'hole' : 'holes'} • Shared)</option>`
-              : ''
-          }
-          ${this.renderCourseSelectOptions(
-            state.courses,
-            room.course?.courseId ?? state.courses[0]?.id ?? ''
-          )}
+          ${(() => {
+            const roomCourseKey = room.course
+              ? makeCourseSelectionKey(room.course.source, room.course.courseId)
+              : (state.courses[0]?.key ?? '');
+            const hasLocalMatch = Boolean(
+              room.course && findCatalogCourse(state.courses, roomCourseKey)
+            );
+            const sharedOpt =
+              room.course && !hasLocalMatch
+                ? `<option value="${escapeHtml(roomCourseKey)}" selected>${escapeHtml(room.course.courseName)} (${room.course.holeCount} ${room.course.holeCount === 1 ? 'hole' : 'holes'} • Shared)</option>`
+                : '';
+            return `${sharedOpt}${this.renderCourseSelectOptions(state.courses, roomCourseKey)}`;
+          })()}
         </select>
         ${
           room.isHost
@@ -2234,11 +2241,11 @@ export class DomUiController {
         if (list.length > 0) {
           const curIdx = Math.max(
             0,
-            list.findIndex((c) => c.id === state.selectedSoloCourseId)
+            findCatalogCourseIndex(list, state.selectedSoloCourseId)
           );
           const step = action === 'solo-course-next' ? 1 : -1;
           const next = list[(curIdx + step + list.length) % list.length];
-          if (next) this.store.setSelectedSoloCourse(next.id);
+          if (next) this.store.setSelectedSoloCourse(next.key);
         }
         break;
       }

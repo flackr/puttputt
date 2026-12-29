@@ -146,7 +146,13 @@ import { RemoteBallManager } from './scene/remote-balls.ts';
 import { WaterEffectsManager } from './scene/water-effects.ts';
 import { createSceneRenderer } from './scene/renderer.ts';
 import { DomUiController } from './ui/dom-ui.ts';
-import { AppStore, DEFAULT_MATCH_HUD } from './ui/store.ts';
+import {
+  AppStore,
+  DEFAULT_MATCH_HUD,
+  findCatalogCourse,
+  makeCourseSelectionKey,
+  parseCourseSelectionKey,
+} from './ui/store.ts';
 import { ClubhouseVrBoard } from './ui/vr-panels.ts';
 import { VrScorecardPanel } from './ui/vr-scorecard.ts';
 import { VrTutorialPanel } from './ui/vr-tutorial-panel.ts';
@@ -464,6 +470,7 @@ async function boot(): Promise<void> {
 
   // Active hole / physics / match runtime state
   let activeCourse: CourseDefinition = clubhouseCourse;
+  let activeCourseSource: 'builtin' | 'custom' = 'builtin';
   let activeHoleIndex = -1; // -1 = Clubhouse practice green, 0..N-1 = course hole
   let mountedHoleIndex = -1; // Actual 0-based hole index currently loaded in scene (-1 = Clubhouse)
   const thumbnailHiddenObjects: THREE.Object3D[] = [
@@ -2260,6 +2267,7 @@ async function boot(): Promise<void> {
       customHoleIndexTag?: number;
       compileCache?: HoleCompileCache;
       deferPhysics?: boolean;
+      courseSource?: 'builtin' | 'custom';
     } = {}
   ): void => {
     const holeDef = course.holes[Math.max(0, Math.min(course.holes.length - 1, holeIndex))];
@@ -2279,6 +2287,9 @@ async function boot(): Promise<void> {
     remoteBalls.clear();
 
     activeCourse = course;
+    activeCourseSource =
+      options.courseSource ??
+      (isClubhouse || getBuiltinCourseById(course.id) ? 'builtin' : 'custom');
     mountedHoleIndex = isClubhouse ? -1 : holeIndex;
     activeHoleIndex =
       options.customHoleIndexTag !== undefined
@@ -2389,7 +2400,7 @@ async function boot(): Promise<void> {
     if (
       !isClubhouse &&
       !options.deferPhysics &&
-      !getBuiltinCourseById(course.id) &&
+      activeCourseSource === 'custom' &&
       holeIndex === resolveFeaturedHoleIndex(course)
     ) {
       const savedCopy = loadSavedCustomCourse(course.id);
@@ -2537,6 +2548,7 @@ async function boot(): Promise<void> {
           compileCache: designerCompileCache,
           deferPhysics:
             designerDragActive && !snap.playtesting && !forceFullRefresh,
+          courseSource: 'custom',
         });
         lastDesignerGeometryKey = geomKey;
       }
@@ -4307,9 +4319,12 @@ async function boot(): Promise<void> {
   };
 
   const startSavedMatchReplay = (replay: ReplayFile): void => {
+    const resolvedFallback = resolveCourseWithSource(
+      makeCourseSelectionKey(replay.courseSource, replay.courseId)
+    );
     const course =
       replay.courseData ??
-      getBuiltinCourseById(replay.courseId) ??
+      resolvedFallback?.course ??
       resolveCourseById(replay.courseId);
     if (!course) {
       store.setStatusBanner({
@@ -4366,8 +4381,33 @@ async function boot(): Promise<void> {
   let unsubVoiceSpeaking: (() => void) | null = null;
   let unsubVoiceLevel: (() => void) | null = null;
 
-  const resolveCourseById = (courseId: string): CourseDefinition | null => {
-    return getBuiltinCourseById(courseId) ?? loadSavedCustomCourse(courseId);
+  let soloCourseSource: 'builtin' | 'custom' = 'builtin';
+  let soloCourseKey = makeCourseSelectionKey('builtin', BUILTIN_COURSES[0].id);
+
+  const resolveCourseWithSource = (
+    courseKeyOrId: string
+  ): { course: CourseDefinition; source: 'builtin' | 'custom' } | null => {
+    const { source, courseId } = parseCourseSelectionKey(courseKeyOrId);
+    if (source === 'custom') {
+      const custom = loadSavedCustomCourse(courseId);
+      if (custom) return { course: custom, source: 'custom' };
+      const builtinFallback = getBuiltinCourseById(courseId);
+      return builtinFallback
+        ? { course: builtinFallback, source: 'builtin' }
+        : null;
+    }
+    if (source === 'builtin') {
+      const builtin = getBuiltinCourseById(courseId);
+      return builtin ? { course: builtin, source: 'builtin' } : null;
+    }
+    const builtin = getBuiltinCourseById(courseId);
+    if (builtin) return { course: builtin, source: 'builtin' };
+    const custom = loadSavedCustomCourse(courseId);
+    return custom ? { course: custom, source: 'custom' } : null;
+  };
+
+  const resolveCourseById = (courseKeyOrId: string): CourseDefinition | null => {
+    return resolveCourseWithSource(courseKeyOrId)?.course ?? null;
   };
 
   const resolveCourseForRoom = (snap: SyncedRoomSnapshot): CourseDefinition => {
@@ -4375,7 +4415,10 @@ async function boot(): Promise<void> {
       return snap.course.customPayload;
     }
     const id = snap.course?.courseId ?? BUILTIN_COURSES[0].id;
-    return resolveCourseById(id) ?? getBuiltinCourseById(BUILTIN_COURSES[0].id)!;
+    const key = snap.course?.source
+      ? makeCourseSelectionKey(snap.course.source, id)
+      : id;
+    return resolveCourseById(key) ?? getBuiltinCourseById(BUILTIN_COURSES[0].id)!;
   };
 
   const enterClubhouseOverview = (): void => {
@@ -4521,6 +4564,10 @@ async function boot(): Promise<void> {
     );
     activeMatchStartTimeMs = snap.match.startTimeMs || Date.now();
 
+    const roomCourseSource: 'builtin' | 'custom' =
+      snap.course?.source === 'custom' || !getBuiltinCourseById(course.id)
+        ? 'custom'
+        : 'builtin';
     const matchChanged =
       matchPhase === 'playing' &&
       Boolean(snap.match.matchId) &&
@@ -4530,10 +4577,7 @@ async function boot(): Promise<void> {
       replayRecorder.startMatch({
         courseId: course.id,
         courseName: course.name,
-        courseSource:
-          snap.course?.source === 'custom' || !getBuiltinCourseById(course.id)
-            ? 'custom'
-            : 'builtin',
+        courseSource: roomCourseSource,
         courseData: course,
         mode: snap.config.mode,
         scoringMode: snap.config.scoringMode,
@@ -4552,6 +4596,7 @@ async function boot(): Promise<void> {
 
     const needsMount =
       activeCourse.id !== course.id ||
+      activeCourseSource !== roomCourseSource ||
       activeHoleIndex !== holeIdx ||
       (matchPhase === 'playing' &&
         Boolean(snap.match.matchId) &&
@@ -4560,7 +4605,7 @@ async function boot(): Promise<void> {
         snap.match.holeStartedAtMs > 0 &&
         snap.match.holeStartedAtMs !== lastMountedHoleStartedAtMs);
     if (needsMount) {
-      mountHole(course, holeIdx, false);
+      mountHole(course, holeIdx, false, { courseSource: roomCourseSource });
       lastMountedMatchId = snap.match.matchId;
       lastMountedHoleStartedAtMs = snap.match.holeStartedAtMs;
       cameraRig.resetSpectateOrbit();
@@ -5381,9 +5426,9 @@ async function boot(): Promise<void> {
       }
     },
 
-    async selectRoomCourse(courseId) {
+    async selectRoomCourse(courseKeyOrId) {
       if (stateSync && !stateSync.getSnapshot().isHost) return;
-      const item = store.getState().courses.find((c) => c.id === courseId);
+      const item = findCatalogCourse(store.getState().courses, courseKeyOrId);
       if (!item) return;
       if (item.source === 'custom') {
         const customCourse = loadSavedCustomCourse(item.id);
@@ -5419,7 +5464,9 @@ async function boot(): Promise<void> {
       }
       saveCustomCourse(parsed.course);
       store.refreshSavedCourses();
-      await store.getHandlers().selectRoomCourse?.(parsed.course.id);
+      await store
+        .getHandlers()
+        .selectRoomCourse?.(makeCourseSelectionKey('custom', parsed.course.id));
       store.setStatusBanner({
         kind: 'success',
         text: `Imported & selected "${parsed.course.name}"!`,
@@ -5454,11 +5501,13 @@ async function boot(): Promise<void> {
       });
     },
 
-    startSoloCourse(courseId) {
-      const course =
-        resolveCourseById(courseId) ??
-        getBuiltinCourseById(BUILTIN_COURSES[0].id)!;
-      if (course.id === 'clubhouse-island') {
+    startSoloCourse(courseKeyOrId) {
+      const resolved = resolveCourseWithSource(courseKeyOrId) ?? {
+        course: getBuiltinCourseById(BUILTIN_COURSES[0].id)!,
+        source: 'builtin' as const,
+      };
+      const { course, source } = resolved;
+      if (course.id === 'clubhouse-island' && source === 'builtin') {
         soloSession = null;
         if (activeHoleIndex !== -1) {
           mountHole(clubhouseCourse, 0, true);
@@ -5475,20 +5524,21 @@ async function boot(): Promise<void> {
         return;
       }
 
+      soloCourseSource = source;
+      soloCourseKey = makeCourseSelectionKey(source, course.id);
       soloSession = new SoloMatchSession(course, 'solo-player', 5, Date.now());
       activeMatchStartTimeMs = soloSession.startTimeMs;
-      const isBuiltin = Boolean(getBuiltinCourseById(course.id));
       replayRecorder.startMatch({
         courseId: course.id,
         courseName: course.name,
-        courseSource: isBuiltin ? 'builtin' : 'custom',
+        courseSource: source,
         courseData: course,
         mode: 'simultaneous',
         scoringMode: 'strokes',
         ballCollisions: false,
       });
       replayRecorder.upsertPlayer(getLocalPlayerReplayProfile());
-      mountHole(course, 0, false);
+      mountHole(course, 0, false, { courseSource: source });
       syncReplayAvailability();
       store.setMode('playing');
       refreshSoloMatchHud();
@@ -5752,7 +5802,9 @@ async function boot(): Promise<void> {
         const hasNext = soloSession.advanceToNextHole();
         if (hasNext) {
           store.setStatusBanner(null);
-          mountHole(soloSession.course, soloSession.holeIndex, false);
+          mountHole(soloSession.course, soloSession.holeIndex, false, {
+            courseSource: soloCourseSource,
+          });
           refreshSoloMatchHud();
           if (isWalkModeActive()) {
             exitWalkPuttingStance();
@@ -5786,7 +5838,9 @@ async function boot(): Promise<void> {
     async jumpToHole(targetIndex: number) {
       if (soloSession) {
         if (soloSession.jumpToHole(targetIndex)) {
-          mountHole(soloSession.course, soloSession.holeIndex, false);
+          mountHole(soloSession.course, soloSession.holeIndex, false, {
+            courseSource: soloCourseSource,
+          });
           refreshSoloMatchHud();
           if (isWalkModeActive()) {
             exitWalkPuttingStance();
@@ -5850,7 +5904,7 @@ async function boot(): Promise<void> {
 
     async playAgain() {
       if (soloSession) {
-        store.getHandlers().startSoloCourse?.(soloSession.course.id);
+        store.getHandlers().startSoloCourse?.(soloCourseKey);
         return;
       }
       await store.getHandlers().startRoomMatch?.();
@@ -6013,7 +6067,12 @@ async function boot(): Promise<void> {
         // load the room's currently selected course so players edit what they picked!
         const roomCourse =
           latestRoomSnapshot.course.customPayload ??
-          resolveCourseById(latestRoomSnapshot.course.courseId);
+          resolveCourseById(
+            makeCourseSelectionKey(
+              latestRoomSnapshot.course.source,
+              latestRoomSnapshot.course.courseId
+            )
+          );
         if (roomCourse) {
           designerEngine.loadCourse(roomCourse, 0);
           explicitLoad = true;
@@ -6144,7 +6203,11 @@ async function boot(): Promise<void> {
       }
       saveCustomCourse(parsed.course);
       store.refreshSavedCourses();
-      store.getHandlers().enterCourseDesigner?.(parsed.course.id);
+      store
+        .getHandlers()
+        .enterCourseDesigner?.(
+          makeCourseSelectionKey('custom', parsed.course.id)
+        );
       store.setStatusBanner({
         kind: 'success',
         text: `Imported "${parsed.course.name}"!`,
@@ -6826,7 +6889,9 @@ async function boot(): Promise<void> {
           teePosition: course.holes[0].tee.position,
         });
       } else {
-        store.getHandlers().startSoloCourse?.(course.id);
+        store
+          .getHandlers()
+          .startSoloCourse?.(makeCourseSelectionKey('custom', course.id));
       }
     },
 

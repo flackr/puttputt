@@ -1,6 +1,13 @@
 import * as THREE from 'three';
 import { BALL_COLOR_PRESETS } from '../core/settings.ts';
-import type { AppStore, AppUiState, CourseCatalogItem } from './store.ts';
+import {
+  findCatalogCourse,
+  findCatalogCourseIndex,
+  makeCourseSelectionKey,
+  type AppStore,
+  type AppUiState,
+  type CourseCatalogItem,
+} from './store.ts';
 
 type BoardTabId = 'solo' | 'multiplayer' | 'room' | 'settings';
 
@@ -490,7 +497,7 @@ export class ClubhouseVrBoard {
     if (this.boardTab === 'solo' && !inRoom) {
       const soloIdx = Math.max(
         0,
-        courses.findIndex((c) => c.id === state.selectedSoloCourseId)
+        findCatalogCourseIndex(courses, state.selectedSoloCourseId)
       );
       const soloCourse = courses[soloIdx] ?? state.courses[0];
 
@@ -507,7 +514,7 @@ export class ClubhouseVrBoard {
           disabled: courses.length <= 1,
           onClick: () => {
             const prev = courses[(soloIdx - 1 + courses.length) % courses.length];
-            if (prev) this.store.setSelectedSoloCourse(prev.id);
+            if (prev) this.store.setSelectedSoloCourse(prev.key);
           },
         },
         {
@@ -522,7 +529,7 @@ export class ClubhouseVrBoard {
           accent: '#22c55e',
           thumbnailUrl: soloCourse.thumbnailUrl,
           isCoursePreview: true,
-          onClick: () => handlers.startSoloCourse?.(soloCourse.id),
+          onClick: () => handlers.startSoloCourse?.(soloCourse.key),
         },
         {
           id: 'btn-solo-next',
@@ -535,7 +542,7 @@ export class ClubhouseVrBoard {
           disabled: courses.length <= 1,
           onClick: () => {
             const next = courses[(soloIdx + 1) % courses.length];
-            if (next) this.store.setSelectedSoloCourse(next.id);
+            if (next) this.store.setSelectedSoloCourse(next.key);
           },
         },
         {
@@ -548,7 +555,7 @@ export class ClubhouseVrBoard {
           h: 96,
           accent: '#22c55e',
           primary: true,
-          onClick: () => handlers.startSoloCourse?.(soloCourse.id),
+          onClick: () => handlers.startSoloCourse?.(soloCourse.key),
         },
         // Right side: quick clubhouse actions + tutorial launcher + ball color
         {
@@ -801,12 +808,11 @@ export class ClubhouseVrBoard {
     } else if (this.boardTab === 'room' && state.activeRoom) {
       const room = state.activeRoom;
       const canHost = room.isHost;
-      const roomCourseId = room.course?.courseId ?? courses[0]?.id;
-      const rIdx = Math.max(
-        0,
-        courses.findIndex((c) => c.id === roomCourseId)
-      );
-      const matchedRoomCourse = courses.find((c) => c.id === roomCourseId);
+      const roomCourseKey = room.course
+        ? makeCourseSelectionKey(room.course.source, room.course.courseId)
+        : (courses[0]?.key ?? '');
+      const rIdx = Math.max(0, findCatalogCourseIndex(courses, roomCourseKey));
+      const matchedRoomCourse = findCatalogCourse(courses, roomCourseKey);
       const roomCourse = matchedRoomCourse ?? courses[rIdx] ?? courses[0];
       const roomCourseName = room.course?.courseName ?? roomCourse.name;
       const roomHoleCount = room.course?.holeCount ?? roomCourse.holeCount;
@@ -828,7 +834,7 @@ export class ClubhouseVrBoard {
           onClick: () => {
             if (!canHost) return;
             const prev = courses[(rIdx - 1 + courses.length) % courses.length];
-            if (prev) void handlers.selectRoomCourse?.(prev.id);
+            if (prev) void handlers.selectRoomCourse?.(prev.key);
           },
         },
         {
@@ -847,7 +853,7 @@ export class ClubhouseVrBoard {
           onClick: () => {
             if (!canHost) return;
             const next = courses[(rIdx + 1) % courses.length];
-            if (next) void handlers.selectRoomCourse?.(next.id);
+            if (next) void handlers.selectRoomCourse?.(next.key);
           },
         },
         {
@@ -862,7 +868,7 @@ export class ClubhouseVrBoard {
           onClick: () => {
             if (!canHost) return;
             const next = courses[(rIdx + 1) % courses.length];
-            if (next) void handlers.selectRoomCourse?.(next.id);
+            if (next) void handlers.selectRoomCourse?.(next.key);
           },
         },
         {
@@ -1158,11 +1164,15 @@ export class ClubhouseVrBoard {
   private computeDrawSignature(state: AppUiState): string {
     const r = state.activeRoom;
     const soloThumb =
-      state.courses.find((c) => c.id === state.selectedSoloCourseId)
+      findCatalogCourse(state.courses, state.selectedSoloCourseId)
         ?.thumbnailUrl ?? '';
+    const roomCourseKey = r?.course
+      ? makeCourseSelectionKey(r.course.source, r.course.courseId)
+      : '';
     const roomThumb =
-      state.courses.find((c) => c.id === r?.course?.courseId)?.thumbnailUrl ??
-      '';
+      (roomCourseKey
+        ? findCatalogCourse(state.courses, roomCourseKey)?.thumbnailUrl
+        : undefined) ?? '';
     return [
       this.boardTab,
       this.enteringRoomCode ? '1' : '0',
@@ -1186,6 +1196,7 @@ export class ClubhouseVrBoard {
       r?.isHost ? '1' : '0',
       r?.players.map((p) => `${p.clientId}:${p.alias}:${p.ballColor}`).join(',') ?? '',
       r?.config.hostClientId ?? '',
+      r?.course?.source ?? '',
       r?.course?.courseId ?? '',
       r?.course?.courseName ?? '',
       roomThumb.slice(0, 64),
@@ -1255,7 +1266,7 @@ export class ClubhouseVrBoard {
     if (this.boardTab === 'solo' && !state.activeRoom) {
       const soloIdx = Math.max(
         0,
-        courses.findIndex((c) => c.id === state.selectedSoloCourseId)
+        findCatalogCourseIndex(courses, state.selectedSoloCourseId)
       );
       const soloCourse = courses[soloIdx] ?? state.courses[0];
 

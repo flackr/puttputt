@@ -71,7 +71,11 @@ import {
   type DesignerObjectFilter,
   type PolygonPresetId,
 } from '../designer/shape-tools.ts';
-import type { AppStore, AppUiState } from './store.ts';
+import {
+  makeCourseSelectionKey,
+  type AppStore,
+  type AppUiState,
+} from './store.ts';
 
 function esc(text: unknown): string {
   return String(text ?? '')
@@ -278,8 +282,8 @@ export function renderDesignerLibraryTab(state: AppUiState): string {
               </div>
             </div>
             <div class="inline-actions">
-              <button class="secondary-btn" data-des-open="${esc(c.id)}">Edit</button>
-              <button class="chip-btn" data-des-play="${esc(c.id)}">Play</button>
+              <button class="secondary-btn" data-des-open="${esc(makeCourseSelectionKey('custom', c.id))}">Edit</button>
+              <button class="chip-btn" data-des-play="${esc(makeCourseSelectionKey('custom', c.id))}">Play</button>
               <button class="icon-btn" data-des-del="${esc(c.id)}" title="Delete">✕</button>
             </div>
           </div>
@@ -2213,14 +2217,14 @@ export function renderDesignerStudioHtml(
   const savedOpts = state.designer.savedCourses
     .map(
       (c) =>
-        `<option value="course:${esc(c.id)}">${esc(c.name)} (${c.holeCount}h)</option>`
+        `<option value="course:${esc(makeCourseSelectionKey('custom', c.id))}">${esc(c.name)} (${c.holeCount}h)</option>`
     )
     .join('');
   const builtinOpts = state.courses
     .filter((c) => c.source === 'builtin')
     .map(
       (c) =>
-        `<option value="course:${esc(c.id)}">${esc(c.name)} (${c.holeCount}h)</option>`
+        `<option value="course:${esc(makeCourseSelectionKey('builtin', c.id))}">${esc(c.name)} (${c.holeCount}h)</option>`
     )
     .join('');
   const loadCoursePicker = `

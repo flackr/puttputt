@@ -548,6 +548,94 @@ describe('MouseSwingInput pointer lock & click-or-drag putting', () => {
     input.dispose();
   });
 
+  test('when touchpadFriendly is disabled, left-click anywhere on canvas starts a putt and right-click rotates aim', () => {
+    const env = createMockMouseEnv();
+    const input = new MouseSwingInput(env.canvas, env.host);
+    input.setEnabled(true);
+    input.setTouchpadFriendly(false);
+
+    // Left-click anywhere on canvas arms the putter with pointer lock (not aim rotation!)
+    env.canvas.dispatch('pointerdown', {
+      button: 0,
+      pointerType: 'mouse',
+      clientX: 400,
+      clientY: 300,
+    });
+    expect(input.isArmed()).toBe(true);
+    expect(input.isAimingDrag()).toBe(false);
+    expect(env.lockEl).toBe(env.canvas);
+
+    // Releasing without dragging keeps putter armed (click-to-putt)
+    env.winBus.dispatch('pointerup', { button: 0, pointerType: 'mouse' });
+    expect(input.isArmed()).toBe(true);
+
+    // Second click disarms and exits pointer lock
+    env.canvas.dispatch('pointerdown', {
+      button: 0,
+      pointerType: 'mouse',
+      clientX: 400,
+      clientY: 300,
+    });
+    expect(input.isArmed()).toBe(false);
+    expect(env.lockEl).toBeNull();
+    env.winBus.dispatch('pointerup', { button: 0, pointerType: 'mouse' });
+
+    // Right-click & drag rotates aim with pointer lock and unlocks on release
+    env.canvas.dispatch('pointerdown', {
+      button: 2,
+      pointerType: 'mouse',
+      clientX: 400,
+      clientY: 300,
+    });
+    expect(input.isArmed()).toBe(false);
+    expect(input.isAimingDrag()).toBe(true);
+    expect(env.lockEl).toBe(env.canvas);
+
+    // First locked move skipped cleanly, next drag rotates yaw/pitch
+    env.winBus.dispatch('pointermove', {
+      pointerType: 'mouse',
+      clientX: 400,
+      clientY: 300,
+      movementX: 450,
+      movementY: -200,
+    });
+    expect(input.consumeAimYawDelta()).toBe(0);
+    env.winBus.dispatch('pointermove', {
+      pointerType: 'mouse',
+      clientX: 400,
+      clientY: 300,
+      movementX: 60,
+      movementY: 20,
+    });
+    expect(input.consumeAimYawDelta()).toBeLessThan(-0.15);
+    expect(input.consumeAimPitchDelta()).toBeGreaterThan(0.05);
+
+    env.winBus.dispatch('pointerup', { button: 2, pointerType: 'mouse' });
+    expect(input.isAimingDrag()).toBe(false);
+    expect(env.lockEl).toBeNull();
+
+    // Right-click without moving keeps rotation locked until a second click
+    env.canvas.dispatch('pointerdown', {
+      button: 2,
+      pointerType: 'mouse',
+      clientX: 400,
+      clientY: 300,
+    });
+    env.winBus.dispatch('pointerup', { button: 2, pointerType: 'mouse' });
+    expect(input.isAimingDrag()).toBe(true);
+    expect(env.lockEl).toBe(env.canvas);
+    env.canvas.dispatch('pointerdown', {
+      button: 0,
+      pointerType: 'mouse',
+      clientX: 400,
+      clientY: 300,
+    });
+    expect(input.isAimingDrag()).toBe(false);
+    expect(env.lockEl).toBeNull();
+
+    input.dispose();
+  });
+
   test('computeCoarseAimYawToward rounds cup direction to nearest 30 degrees at >= 2m and scales smoothly to exact at <= 0.1m', () => {
     const step = COARSE_CUP_AIM_STEP_RAD; // 30° = π/6
     const cupAt = (deg: number, dist: number): [number, number, number] => {

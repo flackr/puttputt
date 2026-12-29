@@ -452,14 +452,19 @@ export function getTutorialStepView(
           placement: 'top-clear-bottom',
         };
       }
+      const touchpadFriendly = state.settings.touchpadFriendly;
       return {
         step: 'aiming',
         stepNumber,
         totalSteps,
         badge: `Step ${stepNumber} of ${totalSteps}`,
         title: 'Aim Your Shot',
-        body: 'Click & drag anywhere (or press A / D) to rotate your aim around the ball. Click without moving to stay locked until a second click.',
-        actionHint: 'Click & drag anywhere or press A / D to aim',
+        body: touchpadFriendly
+          ? 'Click & drag anywhere (or press A / D) to rotate your aim around the ball. Click without moving to stay locked until a second click.'
+          : 'Right-click & drag anywhere (or press A / D) to rotate your aim around the ball. Right-click without moving to stay locked until a second click.',
+        actionHint: touchpadFriendly
+          ? 'Click & drag anywhere or press A / D to aim'
+          : 'Right-click & drag or press A / D to aim',
         kind: 'try',
         placement: 'top-clear-bottom',
       };
@@ -505,13 +510,16 @@ export function getTutorialStepView(
           placement: 'top-clear-bottom',
         };
       }
+      const touchpadFriendly = state.settings.touchpadFriendly;
       return {
         step: 'swinging',
         stepNumber,
         totalSteps,
         badge: `Step ${stepNumber} of ${totalSteps}`,
         title: 'Swing to Putt',
-        body: 'Click or drag inside the PUTT button at the bottom, pull back slightly, and push the mouse forward smoothly through the ball. Your swing speed determines shot power!',
+        body: touchpadFriendly
+          ? 'Click or drag inside the PUTT button at the bottom, pull back slightly, and push the mouse forward smoothly through the ball. Your swing speed determines shot power!'
+          : 'Left-click or drag anywhere on the screen, pull back slightly, and push the mouse forward smoothly through the ball. Your swing speed determines shot power!',
         actionHint: 'Strike the ball to continue',
         kind: 'try',
         placement: 'top-clear-bottom',

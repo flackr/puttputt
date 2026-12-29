@@ -24,13 +24,17 @@ function isFocused(el: Element): boolean {
 
 function syncElementAttributes(cur: Element, next: Element): void {
   const isTouchPadArmed =
-    cur.id === 'touch-putt-pad' && cur.classList.contains('armed');
+    (cur.id === 'touch-putt-pad' && cur.classList.contains('armed')) ||
+    (cur.id === 'desktop-putt-btn' && cur.hasAttribute('data-touch-armed'));
 
   // Remove stale attributes
   const curAttrs = cur.attributes;
   for (let i = curAttrs.length - 1; i >= 0; i--) {
     const name = curAttrs[i].name;
     if (name === 'open' && cur.tagName === 'DETAILS') {
+      continue;
+    }
+    if (name === 'data-touch-armed' && isTouchPadArmed) {
       continue;
     }
     if (!next.hasAttribute(name)) {
@@ -135,9 +139,10 @@ function syncFormProperties(cur: Element, next: Element): void {
 function morphElement(cur: Element, next: Element): void {
   syncElementAttributes(cur, next);
 
-  // Preserve live swipe label on mobile touch pad while thumb is down
+  // Preserve live swipe label on touch pad / touchscreen desktop putt button while finger is down
   const preserveTouchPadText =
-    cur.id === 'touch-putt-pad' && cur.classList.contains('armed');
+    (cur.id === 'touch-putt-pad' && cur.classList.contains('armed')) ||
+    (cur.id === 'desktop-putt-btn' && cur.hasAttribute('data-touch-armed'));
 
   if (!preserveTouchPadText && cur.tagName !== 'TEXTAREA') {
     morphChildren(cur, next);

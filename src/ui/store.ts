@@ -82,6 +82,7 @@ export interface PuttingHudState {
   sunkCupLabel: string | null;
   armed: boolean;
   rotating: boolean;
+  lastInputTouch: boolean;
   placingBall: boolean;
   motionPermission: MotionPermissionState;
   magicAwayFromBall: boolean;
@@ -591,6 +592,7 @@ export class AppStore {
         sunkCupLabel: null,
         armed: false,
         rotating: false,
+        lastInputTouch: false,
         placingBall: false,
         motionPermission: 'unknown',
         magicAwayFromBall: false,

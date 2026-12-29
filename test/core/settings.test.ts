@@ -66,6 +66,7 @@ describe('Core loop and user settings', () => {
         turnMode: 'smooth',
         walkSpeed: 99, // clamped to 4.5
         mobileSwingMode: 'motion',
+        touchpadFriendly: false,
         mouseLookSensitivity: 0.6,
         motionArmLength: 0.72,
         shadowQuality: 'low',
@@ -92,6 +93,7 @@ describe('Core loop and user settings', () => {
     expect(loaded.turnMode).toBe('smooth');
     expect(loaded.walkSpeed).toBe(4.5);
     expect(loaded.mobileSwingMode).toBe('motion');
+    expect(loaded.touchpadFriendly).toBe(false);
     expect(loaded.mouseLookSensitivity).toBeCloseTo(0.6, 5);
     expect(loaded.motionArmLength).toBeCloseTo(0.72, 5);
     expect(loaded.shadowQuality).toBe('low');
@@ -120,6 +122,7 @@ describe('Core loop and user settings', () => {
       shadowQuality: 'ultra',
       vrOcclusionXray: 'maybe',
       followBall: 'nope',
+      touchpadFriendly: 'nope',
       mouseLookSensitivity: Number.NaN,
       sfxVolume: 9,
       ambientVolume: -4,
@@ -138,6 +141,7 @@ describe('Core loop and user settings', () => {
     expect(cleaned.shadowQuality).toBe(DEFAULT_SETTINGS.shadowQuality);
     expect(cleaned.vrOcclusionXray).toBe(true);
     expect(cleaned.followBall).toBe(DEFAULT_SETTINGS.followBall);
+    expect(cleaned.touchpadFriendly).toBe(true);
     expect(cleaned.mouseLookSensitivity).toBe(
       DEFAULT_SETTINGS.mouseLookSensitivity
     );

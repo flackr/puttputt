@@ -39,6 +39,7 @@ export interface UserSettings {
   vrOcclusionXray: boolean;
   followBall: boolean;
   mobileSwingMode: MobileSwingMode;
+  touchpadFriendly: boolean;
   mouseSensitivity: number; // 0.4 .. 2.5
   mouseLookSensitivity: number; // 0.2 .. 2.5
   motionArmLength: number; // virtual pendulum length in meters (0.45 .. 0.9)
@@ -89,6 +90,7 @@ export const DEFAULT_SETTINGS: UserSettings = {
   vrOcclusionXray: true,
   followBall: true,
   mobileSwingMode: 'touch',
+  touchpadFriendly: true,
   mouseSensitivity: 1.0,
   mouseLookSensitivity: 1.0,
   motionArmLength: 0.65,
@@ -169,6 +171,10 @@ export function sanitizeSettings(raw: unknown): UserSettings {
         ? obj.followBall
         : DEFAULT_SETTINGS.followBall,
     mobileSwingMode: obj.mobileSwingMode === 'motion' ? 'motion' : 'touch',
+    touchpadFriendly:
+      typeof obj.touchpadFriendly === 'boolean'
+        ? obj.touchpadFriendly
+        : DEFAULT_SETTINGS.touchpadFriendly,
     mouseSensitivity:
       typeof obj.mouseSensitivity === 'number' &&
       Number.isFinite(obj.mouseSensitivity)

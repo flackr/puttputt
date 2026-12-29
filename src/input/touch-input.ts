@@ -177,11 +177,13 @@ export class TouchSwingInput {
     if (!el) return;
     el.classList.toggle('armed', armed);
     if (armed) {
+      el.setAttribute('data-touch-armed', '1');
       el.textContent =
         powerPct > 5
           ? `SWIPING UP • ${Math.round(powerPct)}% POWER`
           : 'SWIPE UP THROUGH BALL & RELEASE';
     } else {
+      el.removeAttribute('data-touch-armed');
       el.textContent =
         el.dataset.idleLabel ?? '⛳ SWIPE UP TO PUTT • SPEED & ANGLE CONTROL SHOT';
     }

@@ -438,6 +438,25 @@ async function boot(): Promise<void> {
 
   // 4. Cross-Platform Unified Physical Putting Inputs
   const touchSwing = new TouchSwingInput(canvas);
+  if (platform === 'desktop') {
+    window.addEventListener(
+      'pointerdown',
+      (e) => {
+        const isTouch = e.pointerType === 'touch';
+        const isMouse = e.pointerType === 'mouse';
+        if (!isTouch && !isMouse) return;
+        queueMicrotask(() => {
+          const cur = store.getState().putting.lastInputTouch;
+          if (isTouch && !cur) {
+            store.updatePutting({ lastInputTouch: true });
+          } else if (isMouse && cur) {
+            store.updatePutting({ lastInputTouch: false });
+          }
+        });
+      },
+      { capture: true, passive: true }
+    );
+  }
   const motionSwing = new MotionSwingInput();
   const xrPutter = new XrPutterInput(sceneRenderer.renderer, xrControllers);
   sceneRenderer.scene.add(xrPutter.heldBallMesh);
@@ -7810,6 +7829,7 @@ async function boot(): Promise<void> {
         wantWalkMousePutt,
         currentState.settings.handedness
       );
+      mouseSwing.setTouchpadFriendly(currentState.settings.touchpadFriendly);
       mouseSwing.setEnabled(wantClassicMousePutt || wantWalkMousePutt);
       touchSwing.setEnabled(wantClassicMousePutt, false);
     }

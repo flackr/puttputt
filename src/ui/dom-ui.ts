@@ -1047,11 +1047,16 @@ export class DomUiController {
 
     const desktopCanPuttNow =
       p.ballAtRest && !p.sunk && (m.phase === 'clubhouse' || m.canPutt);
-    const desktopIdleLabel = '⛳ PUTT — CLICK, DRAG, OR SWIPE UP';
+    const touchpadFriendly = state.settings.touchpadFriendly;
+    const showDesktopPuttBtn = touchpadFriendly || p.lastInputTouch;
+    const desktopIdleLabel =
+      !touchpadFriendly && p.lastInputTouch
+        ? '⛳ SWIPE UP TO PUTT'
+        : '⛳ PUTT — CLICK, DRAG, OR SWIPE UP';
     const desktopBar = `
       <div class="desktop-putt-hud" data-key="desktop-putt-hud">
         ${
-          !p.placingBall
+          !p.placingBall && showDesktopPuttBtn
             ? `<div id="desktop-putt-btn" class="desktop-putt-btn ${p.armed ? 'armed' : ''} ${desktopCanPuttNow || p.armed ? '' : 'disabled'}" data-idle-label="${desktopIdleLabel}" role="button" aria-label="Putt">
                  ${
                    p.armed
@@ -1074,8 +1079,16 @@ export class DomUiController {
                   : p.rotating
                     ? 'Move mouse to rotate view (Click or Esc to stop)'
                     : p.ballAtRest
-                      ? 'Click/drag anywhere to rotate • Click or drag PUTT above'
-                      : 'Ball rolling… (Click/drag anywhere to rotate)'
+                      ? touchpadFriendly
+                        ? 'Click/drag anywhere to rotate • Click or drag PUTT above'
+                        : p.lastInputTouch
+                          ? 'Drag anywhere to rotate • Swipe up on PUTT above'
+                          : 'Left-click/drag anywhere to putt • Right-click/drag to rotate'
+                      : touchpadFriendly
+                        ? 'Ball rolling… (Click/drag anywhere to rotate)'
+                        : p.lastInputTouch
+                          ? 'Ball rolling… (Drag anywhere to rotate)'
+                          : 'Ball rolling… (Right-click/drag to rotate)'
             }
           </span>
           ${onCourse ? '' : `<button class="chip-btn ${p.placingBall ? 'chip-accent' : ''}" data-action="place-ball">📍 Place (B)</button>`}
@@ -1724,6 +1737,11 @@ export class DomUiController {
             <option value="touch" ${s.mobileSwingMode === 'touch' ? 'selected' : ''}>Touch Swipe</option>
             <option value="motion" ${s.mobileSwingMode === 'motion' ? 'selected' : ''}>Phone Swing (Magic Window)</option>
           </select>
+        </label>
+
+        <label class="checkbox-row">
+          <input id="setting-touchpad-friendly" type="checkbox" ${s.touchpadFriendly ? 'checked' : ''} />
+          <span>Touchpad-friendly mouse controls (left-click to aim, bottom button to putt; uncheck to left-click anywhere to putt &amp; right-click to aim)</span>
         </label>
 
         <label class="field-row">
@@ -2614,6 +2632,11 @@ export class DomUiController {
           mobileSwingMode: (el as HTMLSelectElement).value as
             | 'touch'
             | 'motion',
+        });
+        return;
+      case 'setting-touchpad-friendly':
+        handlers.updateSettings?.({
+          touchpadFriendly: (el as HTMLInputElement).checked,
         });
         return;
       case 'setting-avatar-color':

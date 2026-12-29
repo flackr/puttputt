@@ -108,6 +108,7 @@ export class MouseSwingInput {
   private enabled = false;
   private canSwing = true;
   private walkPuttingMode = false;
+  private touchpadFriendly = true;
   private handedness: Handedness = 'right';
   private lookSensitivity = 1.0;
   private armed = false;
@@ -186,6 +187,10 @@ export class MouseSwingInput {
     }
     this.walkPuttingMode = active;
     this.handedness = handedness;
+  }
+
+  setTouchpadFriendly(enabled: boolean): void {
+    this.touchpadFriendly = enabled;
   }
 
   isArmed(): boolean {
@@ -507,9 +512,17 @@ export class MouseSwingInput {
       return;
     }
 
-    // Clicking or dragging anywhere outside the bottom PUTT button rotates view with pointer lock
-    if (e.button === 0 || e.button === 2) {
-      this.startAiming(e.button, e.clientX, e.clientY);
+    if (this.touchpadFriendly) {
+      // Touchpad-friendly mode: clicking/dragging anywhere outside the bottom PUTT button rotates view
+      if (e.button === 0 || e.button === 2) {
+        this.startAiming(e.button, e.clientX, e.clientY);
+      }
+    } else if (e.button === 0 && this.canSwing) {
+      // Classic mouse mode: left-click anywhere on the canvas starts a putt
+      this.armSwing(e.clientX, e.clientY);
+    } else if (e.button === 2) {
+      // Classic mouse mode: right-click rotates aim/pitch
+      this.startAiming(2, e.clientX, e.clientY);
     }
   };
 
@@ -643,6 +656,7 @@ export class MouseSwingInput {
       }
     }
     this.canSwing = ballAtRest;
+    this.touchpadFriendly = settings.touchpadFriendly;
     this.handedness = settings.handedness;
     this.lookSensitivity = settings.mouseLookSensitivity;
     if (!this.enabled && this.followThroughTimer <= 0) {

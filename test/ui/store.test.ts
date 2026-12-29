@@ -58,6 +58,12 @@ describe('Shared AppStore for 2D DOM & 3D VR panels', () => {
     store.setFullscreenStatus(true, true);
     expect(store.getState().fullscreenSupported).toBe(true);
     expect(store.getState().isFullscreen).toBe(true);
+
+    expect(store.getState().putting.lastInputTouch).toBe(false);
+    store.updatePutting({ lastInputTouch: true });
+    expect(store.getState().putting.lastInputTouch).toBe(true);
+    store.updatePutting({ lastInputTouch: false });
+    expect(store.getState().putting.lastInputTouch).toBe(false);
     store.setFullscreenStatus(true, false);
     expect(store.getState().isFullscreen).toBe(false);
   });

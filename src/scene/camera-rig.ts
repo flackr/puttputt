@@ -15,6 +15,7 @@ import {
   type HapticGamepadLike,
 } from '../input/xr-input.ts';
 import {
+  attachPlayerToMovingPlatform,
   computePlayerPlatformRideDelta,
   createPlatformRideAnchor,
   updatePlayerPlatformAnchor,
@@ -25,6 +26,17 @@ import {
   type WalkColliderOptions,
   type WalkStepResult,
 } from '../physics/walkable.ts';
+
+export interface XrPlatformRideFrame {
+  ownerId: string | null;
+  riding: boolean;
+  dx: number;
+  dy: number;
+  dz: number;
+  dYaw: number;
+  pivotX: number;
+  pivotZ: number;
+}
 
 export type ClubhouseCameraPreset =
   | 'clubhouse_board'
@@ -520,6 +532,17 @@ export class CameraRigController {
   };
   private readonly fpRideAnchor: PlatformRideAnchor = createPlatformRideAnchor();
   private readonly xrRideAnchor: PlatformRideAnchor = createPlatformRideAnchor();
+  private xrHoverRidingPlatform = false;
+  private readonly lastXrRideFrame: XrPlatformRideFrame = {
+    ownerId: null,
+    riding: false,
+    dx: 0,
+    dy: 0,
+    dz: 0,
+    dYaw: 0,
+    pivotX: 0,
+    pivotZ: 0,
+  };
   private readonly scratchRideDelta: PlatformRideDelta = {
     dx: 0,
     dy: 0,
@@ -838,6 +861,9 @@ export class CameraRigController {
     this.walkable = collider;
     this.fpRideAnchor.ownerId = null;
     this.xrRideAnchor.ownerId = null;
+    this.xrHoverRidingPlatform = false;
+    this.lastXrRideFrame.ownerId = null;
+    this.lastXrRideFrame.riding = false;
     if (collider) {
       const fpGround = collider.sampleGroundHeight(
         this.fpPos.x,
@@ -1289,6 +1315,15 @@ export class CameraRigController {
   }
 
   /**
+   * Returns the moving-platform ride state applied to `xrRig` during the most
+   * recent `update()` frame so `XrPutterInput` can keep swept putter-ball
+   * collisions & swing velocity accurate in the platform's co-moving frame.
+   */
+  getLastXrPlatformRide(): Readonly<XrPlatformRideFrame> {
+    return this.lastXrRideFrame;
+  }
+
+  /**
    * True while the VR player is actively moving/turning with a joystick,
    * teleporting, or immediately after snapping next to the ball —
    * used to suppress accidental putter-ball collisions during locomotion
@@ -1360,11 +1395,13 @@ export class CameraRigController {
     standY: number,
     standZ: number,
     desiredWorldYaw: number,
-    hover: boolean
+    hover: boolean,
+    ballRidingOwnerId?: string | null
   ): void {
     const rigYaw = desiredWorldYaw - this.getXrHeadLocalYaw();
     this.xrRig.rotation.y = rigYaw;
     this.xrHovering = hover;
+    this.xrHoverRidingPlatform = false;
     this.xrHoverHoldSec = 0;
     this.xrFlightHintFired = false;
     // Brief safety lockout so snapping next to the ball never triggers a phantom putt!
@@ -1389,6 +1426,24 @@ export class CameraRigController {
       this.walkable,
       this.xrRideAnchor
     );
+    // If snapping to a ball resting on a moving platform had to enter hover mode
+    // (e.g. a narrow ski-lift chair or edge of a moving ferry), stay anchored to
+    // the ball's moving platform so the player rides alongside their ball hands-free!
+    if (!this.xrRideAnchor.ownerId && ballRidingOwnerId) {
+      const attached = attachPlayerToMovingPlatform(
+        standX,
+        standY,
+        standZ,
+        ballRidingOwnerId,
+        this.walkable,
+        this.xrRideAnchor
+      );
+      if (attached && hover) {
+        this.xrHoverRidingPlatform = true;
+      }
+    }
+    this.lastXrRideFrame.ownerId = this.xrRideAnchor.ownerId;
+    this.lastXrRideFrame.riding = false;
   }
 
   /**
@@ -1404,7 +1459,8 @@ export class CameraRigController {
   snapXrRigToBall(
     ballPos: Vec3Tuple,
     aimYawRad: number,
-    handedness: Handedness
+    handedness: Handedness,
+    ballRidingOwnerId?: string | null
   ): void {
     const { standX, standZ, desiredWorldYaw } = computeXrBallSnapStand(
       ballPos,
@@ -1429,10 +1485,24 @@ export class CameraRigController {
         },
         this.scratchSafeStand
       );
-      this.applyXrStandPose(safe.x, safe.y, safe.z, desiredWorldYaw, safe.hover);
+      this.applyXrStandPose(
+        safe.x,
+        safe.y,
+        safe.z,
+        desiredWorldYaw,
+        safe.hover,
+        ballRidingOwnerId
+      );
       return;
     }
-    this.applyXrStandPose(standX, anchorY, standZ, desiredWorldYaw, false);
+    this.applyXrStandPose(
+      standX,
+      anchorY,
+      standZ,
+      desiredWorldYaw,
+      false,
+      ballRidingOwnerId
+    );
   }
 
   /**
@@ -2133,9 +2203,19 @@ export class CameraRigController {
 
     this.snapTurnCooldown = Math.max(0, this.snapTurnCooldown - dt);
     this.xrLocomotionCooldown = Math.max(0, this.xrLocomotionCooldown - dt);
+    this.lastXrRideFrame.riding = false;
+    this.lastXrRideFrame.dx = 0;
+    this.lastXrRideFrame.dy = 0;
+    this.lastXrRideFrame.dz = 0;
+    this.lastXrRideFrame.dYaw = 0;
+    this.lastXrRideFrame.ownerId = this.xrRideAnchor.ownerId;
 
-    // Carry standing VR player smoothly with any moving platform beneath their feet
-    if (!this.xrHovering && this.walkable && this.xrRideAnchor.ownerId) {
+    // Carry standing (or platform-anchored hovering) VR player smoothly with any moving platform
+    if (
+      this.walkable &&
+      this.xrRideAnchor.ownerId &&
+      (!this.xrHovering || this.xrHoverRidingPlatform)
+    ) {
       this.xrRig.updateMatrixWorld(true);
       this.camera.getWorldPosition(this.scratchWorldPos);
       const ride = computePlayerPlatformRideDelta(
@@ -2152,9 +2232,9 @@ export class CameraRigController {
         this.xrRig.position.y += ride.dy;
         this.xrRig.position.z += ride.dz;
         this.targetXrFootY += ride.dy;
+        const hx = this.scratchWorldPos.x + ride.dx;
+        const hz = this.scratchWorldPos.z + ride.dz;
         if (Math.abs(ride.dYaw) > 1e-6) {
-          const hx = this.scratchWorldPos.x + ride.dx;
-          const hz = this.scratchWorldPos.z + ride.dz;
           const ox = this.xrRig.position.x - hx;
           const oz = this.xrRig.position.z - hz;
           const c = Math.cos(ride.dYaw);
@@ -2163,7 +2243,17 @@ export class CameraRigController {
           this.xrRig.position.z = hz - ox * s + oz * c;
           this.xrRig.rotation.y += ride.dYaw;
         }
+        this.lastXrRideFrame.ownerId = this.xrRideAnchor.ownerId;
+        this.lastXrRideFrame.riding = true;
+        this.lastXrRideFrame.dx = ride.dx;
+        this.lastXrRideFrame.dy = ride.dy;
+        this.lastXrRideFrame.dz = ride.dz;
+        this.lastXrRideFrame.dYaw = ride.dYaw;
+        this.lastXrRideFrame.pivotX = hx;
+        this.lastXrRideFrame.pivotZ = hz;
         this.xrRig.updateMatrixWorld(true);
+      } else {
+        this.xrHoverRidingPlatform = false;
       }
     }
 
@@ -2311,6 +2401,11 @@ export class CameraRigController {
       if (this.xrHovering) {
         const flySpeed = settings.walkSpeed * 1.4;
         if (hasMoveInput) {
+          // Deliberate joystick flight detaches from any hover-anchored moving platform
+          if (this.xrHoverRidingPlatform) {
+            this.xrHoverRidingPlatform = false;
+            this.xrRideAnchor.ownerId = null;
+          }
           // Clamp combined stick magnitude to <= 1.0 for consistent diagonal speed
           const mag = Math.hypot(moveX, moveZ);
           const scale = mag > 1 ? 1 / mag : 1;
@@ -2449,6 +2544,10 @@ export class CameraRigController {
             this.xrHovering = true;
             this.xrHoverHoldSec = 0;
             this.targetXrFootY = this.xrRig.position.y;
+            if (this.xrRideAnchor.ownerId) {
+              // Leaning slightly over the edge of a moving platform keeps riding with it
+              this.xrHoverRidingPlatform = true;
+            }
           } else {
             this.targetXrFootY = rs.targetFootY;
           }
@@ -2529,6 +2628,7 @@ export class CameraRigController {
           );
           this.targetXrFootY = this.teleportDestination.y;
           this.xrHovering = false;
+          this.xrHoverRidingPlatform = false;
           this.xrHoverHoldSec = 0;
           this.teleportActive = false;
           this.xrLocomotionCooldown = Math.max(this.xrLocomotionCooldown, 0.38);
@@ -2563,6 +2663,9 @@ export class CameraRigController {
               this.xrHovering = true;
               this.xrHoverHoldSec = 0;
               this.targetXrFootY = this.xrRig.position.y;
+              if (this.xrRideAnchor.ownerId) {
+                this.xrHoverRidingPlatform = true;
+              }
             } else {
               this.targetXrFootY = rs.targetFootY;
               const vDamp = 1 - Math.exp(-16 * dt);
@@ -2580,16 +2683,32 @@ export class CameraRigController {
     if (this.walkable) {
       this.xrRig.updateMatrixWorld(true);
       this.camera.getWorldPosition(this.scratchWorldPos);
-      updatePlayerPlatformAnchor(
-        this.scratchWorldPos.x,
-        this.xrRig.position.y,
-        this.scratchWorldPos.z,
-        this.xrHovering,
-        this.walkable,
-        this.xrRideAnchor
-      );
+      if (this.xrHovering && this.xrHoverRidingPlatform && this.xrRideAnchor.ownerId) {
+        // Keep hover-anchored platform ride attached at current world offset until player flies/teleports away
+        attachPlayerToMovingPlatform(
+          this.scratchWorldPos.x,
+          this.xrRig.position.y,
+          this.scratchWorldPos.z,
+          this.xrRideAnchor.ownerId,
+          this.walkable,
+          this.xrRideAnchor
+        );
+      } else {
+        this.xrHoverRidingPlatform = false;
+        updatePlayerPlatformAnchor(
+          this.scratchWorldPos.x,
+          this.xrRig.position.y,
+          this.scratchWorldPos.z,
+          this.xrHovering,
+          this.walkable,
+          this.xrRideAnchor
+        );
+      }
+      this.lastXrRideFrame.ownerId = this.xrRideAnchor.ownerId;
     } else {
       this.xrRideAnchor.ownerId = null;
+      this.xrHoverRidingPlatform = false;
+      this.lastXrRideFrame.ownerId = null;
     }
   }
 

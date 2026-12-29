@@ -1437,36 +1437,48 @@ export function samplePlayableSurfaceHeight(
   x: number,
   z: number,
   hintY: number,
-  triangles: readonly PhysicsTriangle[]
+  triangles: readonly PhysicsTriangle[],
+  dynamicTriangles?: readonly PhysicsTriangle[]
 ): number {
-  const hit = sampleSurfaceAtXZ(x, z, hintY, triangles);
+  const hit = sampleSurfaceAtXZ(x, z, hintY, triangles, dynamicTriangles);
   return hit ? hit.y : hintY;
 }
 
 /**
- * Projects a cup's (x, z) onto the nearest playable static surface triangle
- * so cups always sit 100% flush on slopes, banked splines, and sculpted mounds.
+ * Projects a cup's (x, z) onto the nearest playable static (and optional dynamic)
+ * surface triangle so cups and VR putters sit flush on slopes, banked splines,
+ * sculpted mounds, and moving platforms.
  */
 function sampleSurfaceAtXZ(
   x: number,
   z: number,
   hintY: number,
-  triangles: readonly PhysicsTriangle[]
+  triangles: readonly PhysicsTriangle[],
+  dynamicTriangles?: readonly PhysicsTriangle[]
 ): { y: number; normal: Vec3Tuple } | null {
   let bestY = hintY;
   let bestDistY = Infinity;
   let bestNormal: Vec3Tuple = [0, 1, 0];
   let found = false;
 
-  for (const tri of triangles) {
+  const dynLen = dynamicTriangles ? dynamicTriangles.length : 0;
+  const totalCount = triangles.length + dynLen;
+  for (let i = 0; i < totalCount; i++) {
+    const tri =
+      i < triangles.length ? triangles[i] : dynamicTriangles![i - triangles.length];
     if (tri.normal[1] < 0.35) continue;
-    if (
-      tri.material !== 'fairway' &&
-      tri.material !== 'rough' &&
-      tri.material !== 'ice' &&
-      tri.material !== 'sand' &&
-      tri.material !== 'boost'
-    ) {
+    const isNamedPlayable =
+      tri.material === 'fairway' ||
+      tri.material === 'rough' ||
+      tri.material === 'ice' ||
+      tri.material === 'sand' ||
+      tri.material === 'boost';
+    const isDynamicPlayableDeck =
+      i >= triangles.length &&
+      !tri.offCourse &&
+      tri.material !== 'water' &&
+      tri.material !== 'lava';
+    if (!isNamedPlayable && !isDynamicPlayableDeck) {
       continue;
     }
 
@@ -1492,7 +1504,8 @@ function sampleSurfaceAtXZ(
         tri.material === 'fairway' ||
         tri.material === 'sand' ||
         tri.material === 'ice' ||
-        tri.material === 'boost';
+        tri.material === 'boost' ||
+        isDynamicPlayableDeck;
       const priorityBias = isPlayable ? 0 : 0.25;
       if (dy + priorityBias < bestDistY) {
         bestDistY = dy + priorityBias;

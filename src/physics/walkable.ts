@@ -91,6 +91,34 @@ export function computePlayerPlatformRideDelta(
 }
 
 /**
+ * Explicitly anchors a player's foot position `(footX, footY, footZ)` to a
+ * specific moving platform `ownerId` (even when hovering slightly off the edge
+ * of a narrow platform beside their ball). Returns true if anchored.
+ */
+export function attachPlayerToMovingPlatform(
+  footX: number,
+  footY: number,
+  footZ: number,
+  ownerId: string | null | undefined,
+  walkable: WalkableCollider | null,
+  anchor: PlatformRideAnchor
+): boolean {
+  if (!ownerId || !walkable) {
+    anchor.ownerId = null;
+    return false;
+  }
+  const m = walkable.getDynamicMotion(ownerId);
+  if (!m || !m.invWorldMatrix) {
+    anchor.ownerId = null;
+    return false;
+  }
+  anchor.ownerId = ownerId;
+  transformPointByMatrix4(m.invWorldMatrix, footX, footY, footZ, anchor.localPos);
+  anchor.prevYawRad = m.yawRad ?? 0;
+  return true;
+}
+
+/**
  * Refreshes the player's moving-platform anchor from their post-walk foot position.
  * Call after player walk/teleport/hover updates each frame.
  */

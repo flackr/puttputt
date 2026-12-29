@@ -31,11 +31,27 @@ export interface XrPutterUpdateResult {
   dropBallPosition: Vec3Tuple | null;
 }
 
+export interface XrPutterPlatformRide {
+  dx: number;
+  dy: number;
+  dz: number;
+  dYaw: number;
+  pivotX: number;
+  pivotZ: number;
+}
+
 export interface XrPutterUpdateOptions {
   /** Suppresses putter-ball collisions (e.g. while walking/turning with joystick, snapping, or using VR UI) */
   suppressCollision?: boolean;
   /** Prevents trigger pull from switching putting hand while clicking a VR UI panel */
   blockTriggerSwitch?: boolean;
+  /**
+   * Frame rigid displacement applied to `xrRig` while riding the SAME moving
+   * platform as the ball. Compensating previous clubhead samples by this delta
+   * keeps swept OBB-sphere contact & swing velocity exact in the platform's
+   * co-moving frame.
+   */
+  platformRide?: XrPutterPlatformRide | null;
 }
 
 /**
@@ -459,7 +475,14 @@ export class XrPutterInput {
           const probeX = this.ctrlPos.x + this.shaftDir.x * shaftLen;
           const probeZ = this.ctrlPos.z + this.shaftDir.z * shaftLen;
           const surfaceY = sampleGroundHeight(probeX, probeZ, clampedTargetY);
-          targetGroundY = Math.max(minClubY, surfaceY + clubSoleOffset);
+          // Avoid drifting upward when sampleGroundHeight falls back to clampedTargetY
+          // over water/void, and ignore overhead bridges/ledges far above the ball.
+          const hasValidGround =
+            Math.abs(surfaceY - clampedTargetY) > 1e-5 &&
+            surfaceY <= minClubY + 0.35;
+          targetGroundY = hasValidGround
+            ? Math.max(minClubY, surfaceY + clubSoleOffset)
+            : minClubY;
         }
       }
       // Final safety clamp: never let the clubhead drop below ballPos[1]
@@ -492,7 +515,44 @@ export class XrPutterInput {
     this.basisMat.makeBasis(this.rightAxis, this.upAxis, this.negFace);
     this.putterQuat.setFromRotationMatrix(this.basisMat);
 
-    // Record sample in 35 ms velocity ring buffer
+    // When riding the same moving platform as the ball, shift prior clubhead
+    // poses by the platform's rigid displacement this frame so swept OBB-sphere
+    // contact & velocity filtering measure pure hand swing relative to the platform!
+    const ride = options.platformRide;
+    if (ride && this.wasTracking) {
+      const hasYaw = Math.abs(ride.dYaw) > 1e-6;
+      const cosR = hasYaw ? Math.cos(ride.dYaw) : 1;
+      const sinR = hasYaw ? Math.sin(ride.dYaw) : 0;
+      let px = putterOut.position[0] + ride.dx;
+      const py = putterOut.position[1] + ride.dy;
+      let pz = putterOut.position[2] + ride.dz;
+      if (hasYaw) {
+        const ox = px - ride.pivotX;
+        const oz = pz - ride.pivotZ;
+        px = ride.pivotX + ox * cosR + oz * sinR;
+        pz = ride.pivotZ - ox * sinR + oz * cosR;
+      }
+      putterOut.position[0] = px;
+      putterOut.position[1] = py;
+      putterOut.position[2] = pz;
+      for (let i = 0; i < this.ringCount; i++) {
+        const s = this.ring[i];
+        let rx = s.x + ride.dx;
+        const ry = s.y + ride.dy;
+        let rz = s.z + ride.dz;
+        if (hasYaw) {
+          const ox = rx - ride.pivotX;
+          const oz = rz - ride.pivotZ;
+          rx = ride.pivotX + ox * cosR + oz * sinR;
+          rz = ride.pivotZ - ox * sinR + oz * cosR;
+        }
+        s.x = rx;
+        s.y = ry;
+        s.z = rz;
+      }
+    }
+
+    // Record sample in velocity ring buffer
     const slot = this.ring[this.ringHead];
     slot.timeSec = elapsedSec;
     slot.x = this.clubHeadPos.x;

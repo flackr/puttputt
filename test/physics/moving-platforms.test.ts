@@ -1,8 +1,13 @@
 import { describe, expect, it } from '@jest/globals';
+import * as THREE from 'three';
 import { DEFAULT_SETTINGS, sanitizeSettings } from '../../src/core/settings.ts';
 import type { PhysicsTriangle, Vec3Tuple } from '../../src/core/types.ts';
-import { compileHole } from '../../src/course/compiler.ts';
+import {
+  compileHole,
+  samplePlayableSurfaceHeight,
+} from '../../src/course/compiler.ts';
 import type { HoleDefinition, MotionPath } from '../../src/course/schema.ts';
+import { XrPutterInput } from '../../src/input/xr-input.ts';
 import { BALL_RADIUS } from '../../src/physics/constants.ts';
 import {
   MovingObstaclePhysics,
@@ -12,6 +17,7 @@ import {
 import { createDefaultPutterState } from '../../src/physics/putter-impact.ts';
 import {
   WalkableCollider,
+  attachPlayerToMovingPlatform,
   computePlayerPlatformRideDelta,
   createPlatformRideAnchor,
   updatePlayerPlatformAnchor,
@@ -770,5 +776,209 @@ describe('Moving surfaces: ball physics, resting anchors, collisions, and player
     }
     expect(flushBall.atRest).toBe(true);
     expect(flushBall.ridingOwnerId).toBe('ferry-delay');
+  });
+
+  it('allows VR putting cleanly off fast moving platforms, under overhead decks, and while hover-anchored', () => {
+    // Fast moving platform (+4 m/s along +X) passing beneath an overhead static bridge at y = 2.0
+    const fastMotion: MotionPath = {
+      alternate: false,
+      phaseSec: 0,
+      keyframes: [
+        {
+          position: [8, 0, 0],
+          rotation: [0, 0, 0],
+          scale: [1, 1, 1],
+          durationSec: 2.0,
+          easing: 'linear',
+          delaySec: 0,
+        },
+      ],
+    };
+    const obs = new MovingObstaclePhysics(
+      [],
+      [makeMovingAssembly('fast-ferry', fastMotion, 0.8, 0.8)]
+    );
+    const overheadBridge = makePlatformLocalTriangles(12, 4, 2.0);
+    const walkable = new WalkableCollider(overheadBridge);
+    walkable.setDynamicTriangles(obs.dynamicTriangles);
+    const world = new PhysicsWorld({
+      triangles: overheadBridge,
+      cups: [],
+      oobMinY: -5,
+    });
+    world.setDynamicTriangles(obs.dynamicTriangles);
+
+    // 1. samplePlayableSurfaceHeight resolves the moving platform deck at y = 0 (not the bridge at y = 2.0)
+    obs.update(0.5); // ferry at x = 2.0, y = 0
+    expect(
+      samplePlayableSurfaceHeight(
+        2.0,
+        0,
+        BALL_RADIUS,
+        overheadBridge,
+        obs.dynamicTriangles
+      )
+    ).toBeCloseTo(0, 3);
+
+    // 2. Hover-anchoring off the edge of a narrow moving platform keeps riding with it
+    const hoverAnchor = createPlatformRideAnchor();
+    expect(
+      attachPlayerToMovingPlatform(
+        2.0,
+        0,
+        1.25, // 45 cm past the 0.8 m half-depth edge of the narrow ferry!
+        'fast-ferry',
+        walkable,
+        hoverAnchor
+      )
+    ).toBe(true);
+    obs.update(0.75); // ferry moved +1.0 m in +X
+    const rideDelta = { dx: 0, dy: 0, dz: 0, dYaw: 0, riding: false };
+    computePlayerPlatformRideDelta(
+      2.0,
+      0,
+      1.25,
+      hoverAnchor,
+      walkable,
+      false,
+      rideDelta
+    );
+    expect(rideDelta.riding).toBe(true);
+    expect(rideDelta.dx).toBeCloseTo(1.0, 2);
+
+    // 3. VR XrPutterInput with co-moving platformRide:
+    //    - Does not lift off the ball even under the overhead bridge or over void
+    //    - Produces ~0 relative velocity when held still (no phantom strikes)
+    //    - Reliably strikes the ball off a 4 m/s moving platform at 60 Hz!
+    obs.update(0.2);
+    const ball = world.spawnBall('vr-p1', [0.8, 0, 0]);
+    expect(ball.ridingOwnerId).toBe('fast-ferry');
+
+    const xrRig = new THREE.Group();
+    const camera = new THREE.PerspectiveCamera();
+    const ctrl = new THREE.Group();
+    xrRig.add(camera);
+    xrRig.add(ctrl);
+    xrRig.position.set(0.8, 0, 0.55);
+    xrRig.updateMatrixWorld(true);
+
+    const mockRenderer = {
+      xr: {
+        isPresenting: true,
+        getSession: () => ({ inputSources: [] }),
+        getController: () => ctrl,
+      },
+    } as unknown as THREE.WebGLRenderer;
+    const mockTracker = {
+      getHand: (side: 'left' | 'right') =>
+        side === 'right'
+          ? {
+              index: 0,
+              controller: ctrl,
+              inputSource: {
+                handedness: 'right',
+                gamepad: {
+                  buttons: [
+                    { pressed: false },
+                    { pressed: false },
+                    { pressed: false },
+                    { pressed: false },
+                    { pressed: false },
+                  ],
+                  axes: [0, 0, 0, 0],
+                },
+              },
+            }
+          : null,
+    } as unknown as ConstructorParameters<typeof XrPutterInput>[1];
+
+    const xrPutter = new XrPutterInput(mockRenderer, mockTracker);
+    const putterState = createDefaultPutterState();
+    const sampleGround = (x: number, z: number, hintY: number) =>
+      samplePlayableSurfaceHeight(
+        x,
+        z,
+        hintY,
+        overheadBridge,
+        obs.dynamicTriangles
+      );
+
+    const dt = 1 / 60;
+    let t = 0.2;
+    const aimCtrlAt = (localTargetZ: number) => {
+      const handWorld = new THREE.Vector3(
+        ball.position[0] + 0.22,
+        ball.position[1] + 0.85,
+        ball.position[2] + localTargetZ
+      );
+      const targetWorld = new THREE.Vector3(
+        ball.position[0],
+        ball.position[1],
+        ball.position[2] + localTargetZ
+      );
+      xrRig.updateMatrixWorld(true);
+      ctrl.position.copy(handWorld).applyMatrix4(xrRig.matrixWorld.clone().invert());
+      const lookMat = new THREE.Matrix4().lookAt(
+        handWorld,
+        targetWorld,
+        new THREE.Vector3(0, 1, 0)
+      );
+      ctrl.quaternion.setFromRotationMatrix(lookMat);
+      xrRig.updateMatrixWorld(true);
+    };
+
+    // 3a. Hold putter motionless right next to the ball for 5 frames -> zero phantom strike!
+    for (let i = 0; i < 5; i++) {
+      t += dt;
+      obs.update(t);
+      world.syncRidingBalls();
+      const dx = 4.0 * dt;
+      xrRig.position.x += dx;
+      aimCtrlAt(0.0);
+      xrPutter.update(
+        putterState,
+        ball.position,
+        DEFAULT_SETTINGS,
+        t,
+        camera,
+        sampleGround,
+        { platformRide: { dx, dy: 0, dz: 0, dYaw: 0, pivotX: xrRig.position.x, pivotZ: xrRig.position.z } }
+      );
+      expect(putterState.position[1]).toBeCloseTo(ball.position[1], 2);
+      expect(world.applyPutterStrike('vr-p1', putterState, false)).toBe(false);
+    }
+    expect(ball.atRest).toBe(true);
+
+    // 3b. Reposition behind the ball and swing perpendicular (-Z) cleanly across it on the 4 m/s platform -> strikes cleanly!
+    xrPutter.resetTracking();
+    let struck = false;
+    for (let step = 0; step < 20; step++) {
+      t += dt;
+      obs.update(t);
+      world.syncRidingBalls();
+      const dx = 4.0 * dt;
+      xrRig.position.x += dx;
+      aimCtrlAt(0.18 - step * 0.025);
+      xrPutter.update(
+        putterState,
+        ball.position,
+        DEFAULT_SETTINGS,
+        t,
+        camera,
+        sampleGround,
+        { platformRide: { dx, dy: 0, dz: 0, dYaw: 0, pivotX: xrRig.position.x, pivotZ: xrRig.position.z } }
+      );
+      if (world.applyPutterStrike('vr-p1', putterState, false)) {
+        struck = true;
+        break;
+      }
+    }
+    expect(struck).toBe(true);
+    expect(ball.atRest).toBe(false);
+    expect(ball.ridingOwnerId).toBeNull();
+    // Launched ball inherits the +4 m/s platform velocity AND the -Z putt impulse!
+    expect(ball.velocity[0]).toBeGreaterThan(3.5);
+    expect(ball.velocity[0]).toBeLessThan(4.5);
+    expect(ball.velocity[2]).toBeLessThan(-1.5);
   });
 });

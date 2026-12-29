@@ -2667,7 +2667,12 @@ async function boot(): Promise<void> {
     }
     const effHandedness = handednessOverride ?? st.settings.handedness;
     aimYawRad = getResetToBallAimYawRad();
-    cameraRig.snapXrRigToBall(localBall.position, aimYawRad, effHandedness);
+    cameraRig.snapXrRigToBall(
+      localBall.position,
+      aimYawRad,
+      effHandedness,
+      localBall.ridingOwnerId
+    );
     xrPutter.resetTracking();
   };
 
@@ -7112,7 +7117,13 @@ async function boot(): Promise<void> {
   let tutAimBaselineYaw: number | null = null;
 
   const sampleGround = (x: number, z: number, hintY: number): number =>
-    samplePlayableSurfaceHeight(x, z, hintY, activeHole.staticTriangles);
+    samplePlayableSurfaceHeight(
+      x,
+      z,
+      hintY,
+      activeHole.staticTriangles,
+      activeHole.movingObstacles.dynamicTriangles
+    );
 
   sceneRenderer.renderer.setAnimationLoop((timeMs) => {
     // Never issue WebGL draw calls while context is lost
@@ -7327,10 +7338,15 @@ async function boot(): Promise<void> {
 
     // 1. Update active physical putter driver (VR, Desktop Walk-Putting, Desktop Mouse, Mobile Touch, or Magic Window Motion)
     let shaftLengthMeters = 0.88;
+    let xrRidingSamePlatform = false;
     if (presenting) {
       // Update VR locomotion & VR floating menus FIRST on the same frame so joystick movement
       // and UI raycasts immediately suppress putter collisions & trigger hand-swaps!
       cameraRig.update(dt, currentState.settings);
+      const xrRide = cameraRig.getLastXrPlatformRide();
+      xrRidingSamePlatform = Boolean(
+        localBall.ridingOwnerId && xrRide.ownerId === localBall.ridingOwnerId
+      );
       vrScorecard.update(sceneRenderer.renderer, sceneRenderer.camera);
       // Update VR Tutorial Panel BEFORE Floating VR Menu & Clubhouse Board so it always stays
       // in front and clickable without clicking through to panels behind it!
@@ -7382,6 +7398,7 @@ async function boot(): Promise<void> {
         {
           suppressCollision: suppressPuttCollision,
           blockTriggerSwitch: uiBlockingTrigger,
+          platformRide: xrRidingSamePlatform && xrRide.riding ? xrRide : null,
         }
       );
       if (xrRes.switchedHand) {
@@ -7620,7 +7637,11 @@ async function boot(): Promise<void> {
       // Ensure placed resting peer balls are initialized cleanly in PhysicsWorld right before strike
       syncPlacedRemoteBallsIntoPhysics();
       puttSim.saveUnifiedPreStrikeCheckpoint(liveObstacleSec);
-      physics.applyPutterStrike(LOCAL_BALL_ID, putterState, presenting);
+      physics.applyPutterStrike(
+        LOCAL_BALL_ID,
+        putterState,
+        presenting && !xrRidingSamePlatform
+      );
     }
     puttSim.step(dt, liveObstacleSec, fixedLoop);
     flushPendingLocalCommitIfSettled();

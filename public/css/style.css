@@ -2725,3 +2725,58 @@ select optgroup {
   text-align: center;
   padding-top: 2px;
 }
+
+/* --- AI Bot Roster Controls (Solo & Multiplayer) --- */
+.bot-add-bar {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 6px;
+}
+
+.bot-add-btn {
+  justify-content: center;
+  font-size: 11.5px;
+  font-weight: 600;
+}
+
+.bot-add-btn.bot-beginner {
+  border-color: rgba(74, 222, 128, 0.42);
+  color: #bbf7d0;
+}
+
+.bot-add-btn.bot-average {
+  border-color: rgba(56, 189, 248, 0.42);
+  color: #bae6fd;
+}
+
+.bot-add-btn.bot-pro {
+  border-color: rgba(250, 204, 21, 0.45);
+  color: #fef08a;
+}
+
+.danger-chip {
+  color: #fca5a5;
+  border-color: rgba(248, 113, 113, 0.35);
+}
+
+.danger-chip:hover {
+  background: rgba(239, 68, 68, 0.22);
+  color: #fee2e2;
+}
+
+.solo-bot-rules {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  margin: 8px 0;
+}
+
+.solo-bot-rules .select-input {
+  flex: 1;
+}
+
+.compact-check {
+  margin: 0;
+  white-space: nowrap;
+}

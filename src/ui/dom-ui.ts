@@ -14,6 +14,11 @@ import type {
 } from '../multiplayer/lobby-types.ts';
 import type { GameRoundMode, ScoringMode } from '../core/types.ts';
 import {
+  MAX_PLAYERS_WITH_BOTS,
+  getBotSkillLabel,
+  type BotSkillTier,
+} from '../ai/bot-roster.ts';
+import {
   BALL_COLOR_PRESETS,
   meterPercentToRms,
   rmsToMeterPercent,
@@ -1213,6 +1218,17 @@ export class DomUiController {
     }
   }
 
+  private renderBotAddBar(atCap: boolean): string {
+    const dis = atCap ? `disabled title="Room limit (${MAX_PLAYERS_WITH_BOTS} players) reached"` : '';
+    return `
+      <div class="bot-add-bar">
+        <button type="button" class="chip-btn bot-add-btn bot-beginner" data-add-bot="beginner" ${dis} title="Add Beginner AI (GreenBot)">+ GreenBot</button>
+        <button type="button" class="chip-btn bot-add-btn bot-average" data-add-bot="average" ${dis} title="Add Average AI (ParBot)">+ ParBot</button>
+        <button type="button" class="chip-btn bot-add-btn bot-pro" data-add-bot="pro" ${dis} title="Add Pro AI (ProBot)">+ ProBot</button>
+      </div>
+    `;
+  }
+
   private renderBallColorPicker(selectedHex: string): string {
     const normalized = selectedHex.toLowerCase();
     const swatches = BALL_COLOR_PRESETS.map((preset) => {
@@ -1371,7 +1387,46 @@ export class DomUiController {
         `
             : ''
         }
-        <div class="modal-actions" style="margin-top:8px;">
+        <div class="divider"></div>
+
+        <h3 class="section-heading">AI Bots (${state.soloBots.length})</h3>
+        ${
+          state.soloBots.length > 0
+            ? `
+          <div class="stack-sm">
+            ${state.soloBots
+              .map(
+                (bot) => `
+              <div class="player-row" data-key="solo-bot-${escapeHtml(bot.id)}">
+                <div class="player-info">
+                  <span class="swatch" style="background:${escapeHtml(bot.ballColor)}" title="Bot ball color"></span>
+                  <div>
+                    <strong>${escapeHtml(bot.alias)}</strong>
+                    <div class="muted small">🤖 AI • ${escapeHtml(getBotSkillLabel(bot.skill))}</div>
+                  </div>
+                </div>
+                <button type="button" class="chip-btn danger-chip" data-remove-bot="${escapeHtml(bot.id)}" title="Remove ${escapeHtml(bot.alias)}">✕</button>
+              </div>
+            `
+              )
+              .join('')}
+          </div>
+          <div class="solo-bot-rules">
+            <select id="solo-mode" class="select-input compact" aria-label="Solo Bot Match Mode">
+              <option value="simultaneous" ${state.soloMode === 'simultaneous' ? 'selected' : ''}>Simultaneous</option>
+              <option value="turn_based" ${state.soloMode === 'turn_based' ? 'selected' : ''}>Turn-Based</option>
+            </select>
+            <label class="checkbox-row compact-check">
+              <input id="solo-collisions" type="checkbox" ${state.soloBallCollisions ? 'checked' : ''} />
+              <span>Ball Collisions</span>
+            </label>
+          </div>
+        `
+            : '<p class="muted small" style="margin:0 0 6px;">Play solo or add AI opponents anytime (even mid-round).</p>'
+        }
+        ${this.renderBotAddBar(state.soloBots.length + 1 >= MAX_PLAYERS_WITH_BOTS)}
+
+        <div class="modal-actions" style="margin-top:10px;">
           <button class="primary-btn" data-action="start-solo">Launch Selected Course</button>
           <button class="secondary-btn" data-action="watch-replay">🎬 Watch Replay</button>
         </div>
@@ -1505,23 +1560,31 @@ export class DomUiController {
           this.liveSpeakingIds.has(p.clientId) ||
           (isSelf ? voice.speaking : Boolean(vp?.speaking));
         const volPct = Math.round((vp?.volume ?? 1) * 100);
+        const isBot = Boolean(p.isBot);
+        const skillText =
+          isBot && p.botSkill ? `🤖 AI • ${getBotSkillLabel(p.botSkill)}` : null;
         return `
           <div class="player-row ${speaking ? 'speaking' : ''}" data-key="player-${escapeHtml(p.clientId)}" data-player-row="${escapeHtml(p.clientId)}">
             <div class="player-info">
               <span class="swatch" style="background:${escapeHtml(p.ballColor)}" title="Ball color"></span>
               <div>
                 <strong>${escapeHtml(p.alias)}${isSelf ? ' (You)' : ''}</strong>
-                <div class="muted small">${escapeHtml(p.platform.toUpperCase())}${p.clientId === room.config.hostClientId ? ' • 👑 Host' : ''}</div>
+                <div class="muted small">${skillText ? escapeHtml(skillText) : `${escapeHtml(p.platform.toUpperCase())}${p.clientId === room.config.hostClientId ? ' • 👑 Host' : ''}`}</div>
               </div>
             </div>
             <div class="peer-audio-controls">
               ${
-                room.isHost && !isSelf
+                room.isHost && isBot
+                  ? `<button type="button" class="chip-btn danger-chip" data-remove-bot="${escapeHtml(p.clientId)}" title="Remove ${escapeHtml(p.alias)}">✕</button>`
+                  : ''
+              }
+              ${
+                room.isHost && !isSelf && !isBot
                   ? `<button class="chip-btn" data-make-host="${escapeHtml(p.clientId)}" title="Make ${escapeHtml(p.alias)} the room host">Make Host</button>`
                   : ''
               }
               ${
-                !isSelf && voice.connected && vp
+                !isSelf && !isBot && voice.connected && vp
                   ? `<input type="range" min="0" max="200" value="${volPct}" data-peer-vol="${escapeHtml(p.clientId)}" aria-label="Volume for ${escapeHtml(p.alias)}" />
                      <button class="icon-btn" data-peer-mute="${escapeHtml(p.clientId)}" data-muted="${vp.muted ? '1' : '0'}">${vp.muted ? '🔇' : '🔊'}</button>`
                   : ''
@@ -1639,8 +1702,13 @@ export class DomUiController {
 
         <div class="divider"></div>
 
-        <h3 class="section-heading">Players in Room (${room.players.length})</h3>
+        <h3 class="section-heading">Players in Room (${room.players.length}/${MAX_PLAYERS_WITH_BOTS})</h3>
         <div class="stack-sm">${playerRows || '<p class="muted small">Syncing players…</p>'}</div>
+        ${
+          room.isHost
+            ? `<div style="margin-top:8px;">${this.renderBotAddBar(room.players.length >= MAX_PLAYERS_WITH_BOTS)}</div>`
+            : ''
+        }
 
         <div class="divider"></div>
         <div class="two-col">
@@ -2005,6 +2073,18 @@ export class DomUiController {
       if (Number.isFinite(roomId)) {
         void handlers.joinRoom?.({ roomId });
       }
+      return;
+    }
+
+    const addBotBtn = target.closest<HTMLElement>('[data-add-bot]');
+    if (addBotBtn?.dataset.addBot) {
+      void handlers.addBot?.(addBotBtn.dataset.addBot as BotSkillTier);
+      return;
+    }
+
+    const removeBotBtn = target.closest<HTMLElement>('[data-remove-bot]');
+    if (removeBotBtn?.dataset.removeBot) {
+      void handlers.removeBot?.(removeBotBtn.dataset.removeBot);
       return;
     }
 
@@ -2523,6 +2603,18 @@ export class DomUiController {
           reader.readAsText(file);
         }
         input.value = '';
+        return;
+      }
+      case 'solo-mode': {
+        handlers.updateSoloRules?.({
+          mode: (el as HTMLSelectElement).value as GameRoundMode,
+        });
+        return;
+      }
+      case 'solo-collisions': {
+        handlers.updateSoloRules?.({
+          ballCollisions: (el as HTMLInputElement).checked,
+        });
         return;
       }
       case 'active-room-mode': {

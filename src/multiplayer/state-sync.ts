@@ -1,3 +1,12 @@
+import {
+  MAX_PLAYERS_WITH_BOTS,
+  assignBotAliases,
+  createBotPlayerSpec,
+  isBotClientId,
+  reconcileBotBallColors,
+  type BotPlayerSpec,
+  type BotSkillTier,
+} from '../ai/bot-roster.ts';
 import type {
   GameRoundMode,
   Handedness,
@@ -8,7 +17,10 @@ import type {
   Vec3Tuple,
 } from '../core/types.ts';
 import type { CourseDefinition } from '../course/schema.ts';
-import { computeHoleTurnOrder } from '../game/match-controller.ts';
+import {
+  computeHoleTurnOrder,
+  pickNextTurnPlayer,
+} from '../game/match-controller.ts';
 import type { RecordedShot, ShotReplayBroadcast } from '../game/replay.ts';
 import { BALL_RADIUS } from '../physics/constants.ts';
 import type { LobbyRoomLike, RoomSharedStateLike } from './lobby-types.ts';
@@ -125,6 +137,10 @@ export interface RoomPlayerProfile {
   voiceJoined: boolean;
   /** Active shot replayId this player is currently watching (or null/undefined when not watching). */
   watchingReplayId?: string | null;
+  /** True when this player is a Host-driven AI bot. */
+  isBot?: boolean;
+  /** Skill tier for AI bots (`beginner` | `average` | `pro`). */
+  botSkill?: BotSkillTier;
 }
 
 export interface TransientAvatarPose {
@@ -157,6 +173,7 @@ export interface SyncedRoomSnapshot {
   committedBalls: Record<string, CommittedBallState>;
   puttEvents: Record<string, PuttEvent>;
   players: Record<string, RoomPlayerProfile>;
+  bots: BotPlayerSpec[];
   poses: Record<string, TransientAvatarPose>;
   /** Lobby transport/relay broadcaster (may migrate automatically by connection quality). */
   isBroadcaster: boolean;
@@ -177,7 +194,9 @@ export function resolveNextHostClientId(
 ): string {
   const unique = Array.from(
     new Set(
-      presentPlayerIds.filter((id) => typeof id === 'string' && id.length > 0)
+      presentPlayerIds.filter(
+        (id) => typeof id === 'string' && id.length > 0 && !isBotClientId(id)
+      )
     )
   );
   if (currentHostId && unique.includes(currentHostId)) {
@@ -248,6 +267,7 @@ export class RoomStateSync {
             puttEvents: {},
             shotReplay: null,
             players: {},
+            bots: [],
             poses: {},
           })
         : room.state;
@@ -265,6 +285,7 @@ export class RoomStateSync {
       this.state.at('scores').on(notify),
       this.state.at('committedBalls').on(notify),
       this.state.at('players').on(notify),
+      this.state.at('bots').on(notify),
       this.state.at('puttEvents').on(notifyPuttEvents),
       this.state.at('shotReplay').on(notifyShotReplay)
     );
@@ -610,6 +631,7 @@ export class RoomStateSync {
    * the shot and generates all sounds locally at 240 Hz!
    */
   publishPuttEvent(params: {
+    clientId?: string;
     holeIndex: number;
     kind: PuttEventKind;
     hitTimeMs: number;
@@ -623,7 +645,7 @@ export class RoomStateSync {
     otherBalls?: PuttEventBallSnapshot[];
   }): PuttEvent {
     this.puttSeq++;
-    const cid = this.room.clientId;
+    const cid = params.clientId ?? this.room.clientId;
     const rawMatch =
       (this.state.at<Partial<RoomMatchState>>('match').get() ??
         {}) as Partial<RoomMatchState>;
@@ -862,10 +884,37 @@ export class RoomStateSync {
       (this.state
         .at<Record<string, Partial<RoomPlayerProfile>>>('players')
         .get() ?? {}) as Record<string, Partial<RoomPlayerProfile>>;
+    const rawBots =
+      (this.state.at<BotPlayerSpec[]>('bots').get() ?? []) as BotPlayerSpec[];
+
+    const bots: BotPlayerSpec[] = Array.isArray(rawBots)
+      ? assignBotAliases(
+          rawBots
+            .filter(
+              (b): b is BotPlayerSpec =>
+                Boolean(b) &&
+                typeof b.id === 'string' &&
+                isBotClientId(b.id) &&
+                (b.skill === 'beginner' ||
+                  b.skill === 'average' ||
+                  b.skill === 'pro')
+            )
+            .map((b) => ({
+              id: b.id,
+              skill: b.skill,
+              alias: typeof b.alias === 'string' ? b.alias : 'Bot',
+              ballColor:
+                typeof b.ballColor === 'string' ? b.ballColor : '#38bdf8',
+              avatarColor:
+                typeof b.avatarColor === 'string' ? b.avatarColor : '#38bdf8',
+            }))
+        )
+      : [];
 
     const players: Record<string, RoomPlayerProfile> = {};
     for (const [key, entry] of Object.entries(rawPlayers)) {
       if (!entry || typeof entry !== 'object') continue;
+      if (isBotClientId(key)) continue;
       players[key] = {
         clientId: typeof entry.clientId === 'string' ? entry.clientId : key,
         userId: typeof entry.userId === 'number' ? entry.userId : 0,
@@ -889,6 +938,23 @@ export class RoomStateSync {
           entry.watchingReplayId.length > 0
             ? entry.watchingReplayId
             : null,
+      };
+    }
+
+    for (const bot of bots) {
+      players[bot.id] = {
+        clientId: bot.id,
+        userId: 0,
+        alias: bot.alias,
+        ballColor: bot.ballColor,
+        avatarColor: bot.avatarColor,
+        handedness: 'right',
+        platform: 'desktop',
+        ready: true,
+        voiceJoined: false,
+        watchingReplayId: null,
+        isBot: true,
+        botSkill: bot.skill,
       };
     }
 
@@ -997,6 +1063,7 @@ export class RoomStateSync {
       committedBalls,
       puttEvents: this.getPuttEvents(),
       players,
+      bots,
       poses: rawPoses,
       isBroadcaster: this.room.isBroadcaster,
       isHost,
@@ -1086,6 +1153,7 @@ export class RoomStateSync {
     if (!snap.isHost) return false;
     if (
       !targetClientId ||
+      isBotClientId(targetClientId) ||
       targetClientId === snap.config.hostClientId ||
       !snap.players[targetClientId]
     ) {
@@ -1109,6 +1177,165 @@ export class RoomStateSync {
     if (nextHostId) {
       await this.writeConfigDirect({ hostClientId: nextHostId });
     }
+  }
+
+  /**
+   * Ordered tier: Host adds an AI bot (GreenBot / ParBot / ProBot) at any time
+   * (Clubhouse lobby or mid-match). Automatically picks a unique ball color.
+   */
+  async addBot(
+    skill: BotSkillTier,
+    teePosition?: Vec3Tuple
+  ): Promise<BotPlayerSpec | null> {
+    const snap = this.getSnapshot();
+    if (!snap.isHost) return null;
+    if (Object.keys(snap.players).length >= MAX_PLAYERS_WITH_BOTS) return null;
+
+    const humanColors = Object.values(snap.players)
+      .filter((p) => !p.isBot)
+      .map((p) => p.ballColor);
+    const created = createBotPlayerSpec(skill, snap.bots, humanColors);
+    const nextBots = assignBotAliases([...snap.bots, created]);
+    const assigned = nextBots.find((b) => b.id === created.id) ?? created;
+
+    await this.state.ordered.at('bots').set(nextBots);
+
+    // If added mid-match, spawn the bot cleanly on the current hole's tee and add to turnOrder!
+    if (snap.match.phase === 'playing') {
+      const tee = teePosition ?? [0, 0, 0];
+      const ballCenterY = tee[1] + BALL_RADIUS + 0.001;
+      const activeMatchId = snap.match.matchId || undefined;
+      await this.state.ordered
+        .at('scores')
+        .at(assigned.id)
+        .set({
+          strokesByHole: {},
+          sunkByHole: {},
+          ...(activeMatchId ? { matchId: activeMatchId } : {}),
+          alias: assigned.alias,
+        });
+      await this.state.ordered
+        .at('committedBalls')
+        .at(assigned.id)
+        .set({
+          holeIndex: snap.match.holeIndex,
+          position: [tee[0], ballCenterY, tee[2]],
+          atRest: true,
+          sunk: false,
+          strokeCount: 0,
+          lastStrokeId: null,
+          ...(activeMatchId ? { matchId: activeMatchId } : {}),
+          alias: assigned.alias,
+        });
+      if (!snap.match.turnOrder.includes(assigned.id)) {
+        await this.state.ordered.at('match').set({
+          ...snap.match,
+          turnOrder: [...snap.match.turnOrder, assigned.id],
+          activeTurnClientId:
+            snap.config.mode === 'turn_based'
+              ? (snap.match.activeTurnClientId ?? assigned.id)
+              : snap.match.activeTurnClientId,
+        });
+      }
+    }
+
+    return assigned;
+  }
+
+  /**
+   * Ordered tier: Host removes an AI bot at any time (Clubhouse or mid-match).
+   * Cleans up its ball/events/poses and advances Turn-Based honor if needed.
+   */
+  async removeBot(
+    botId: string,
+    options?: { cupPosition?: Vec3Tuple; teePosition?: Vec3Tuple; par?: number }
+  ): Promise<boolean> {
+    const snap = this.getSnapshot();
+    if (!snap.isHost || !isBotClientId(botId)) return false;
+    if (!snap.bots.some((b) => b.id === botId)) return false;
+
+    const nextBots = assignBotAliases(snap.bots.filter((b) => b.id !== botId));
+    await this.state.ordered.at('bots').set(nextBots);
+    try {
+      await this.state.ordered.at('committedBalls').at(botId).delete();
+      await this.state.ordered.at('puttEvents').at(botId).delete();
+      void this.state.transient.at('poses').at(botId).delete();
+    } catch {
+      // Ignore if already deleted
+    }
+
+    if (snap.match.phase === 'playing') {
+      const nextTurnOrder = snap.match.turnOrder.filter((id) => id !== botId);
+      let nextTurn = snap.match.activeTurnClientId;
+      if (snap.config.mode === 'turn_based' && nextTurn === botId) {
+        const afterSnap = this.getSnapshot();
+        nextTurn = pickNextTurnPlayer(
+          nextTurnOrder,
+          snap.match.holeIndex,
+          options?.par ?? 3,
+          snap.config.maxStrokesOverPar,
+          options?.cupPosition ?? [0, 0, 0],
+          options?.teePosition ?? [0, 0, 0],
+          afterSnap.scores,
+          afterSnap.committedBalls,
+          null
+        );
+      }
+      await this.state.ordered.at('match').set({
+        ...snap.match,
+        turnOrder: nextTurnOrder,
+        activeTurnClientId: nextTurn,
+      });
+    }
+
+    return true;
+  }
+
+  /**
+   * Ordered tier: if any human player picked the same ball color as a bot,
+   * automatically recolor that bot to an unused color so everyone stays distinct.
+   */
+  async reconcileBotColors(): Promise<boolean> {
+    const snap = this.getSnapshot();
+    if (!snap.isHost || snap.bots.length === 0) return false;
+    const humanColors = Object.values(snap.players)
+      .filter((p) => !p.isBot)
+      .map((p) => p.ballColor);
+    const { bots: nextBots, changed } = reconcileBotBallColors(
+      snap.bots,
+      humanColors
+    );
+    if (!changed) return false;
+    await this.state.ordered.at('bots').set(assignBotAliases(nextBots));
+    return true;
+  }
+
+  /**
+   * Transient tier: Host publishes a bot's 3D head & swinging putter pose (~20 Hz)
+   * so all peers see the bot standing beside its ball and swinging smoothly.
+   */
+  publishBotPose(
+    botId: string,
+    headPos: Vec3Tuple,
+    headQuat: QuatTuple,
+    putter?: { pos: Vec3Tuple; quat: QuatTuple; active: boolean }
+  ): void {
+    const payload: TransientAvatarPose = {
+      t: this.getRoomNowMs(),
+      headPos: [headPos[0], headPos[1], headPos[2]],
+      headQuat: [headQuat[0], headQuat[1], headQuat[2], headQuat[3]],
+      puttingActive: putter?.active ?? false,
+    };
+    if (putter) {
+      payload.putterPos = [putter.pos[0], putter.pos[1], putter.pos[2]];
+      payload.putterQuat = [
+        putter.quat[0],
+        putter.quat[1],
+        putter.quat[2],
+        putter.quat[3],
+      ];
+    }
+    void this.state.transient.at('poses').at(botId).set(payload);
   }
 
   /**

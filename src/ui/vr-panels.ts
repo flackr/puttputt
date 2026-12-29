@@ -1,4 +1,5 @@
 import * as THREE from 'three';
+import { MAX_PLAYERS_WITH_BOTS } from '../ai/bot-roster.ts';
 import { BALL_COLOR_PRESETS } from '../core/settings.ts';
 import {
   findCatalogCourse,
@@ -548,7 +549,10 @@ export class ClubhouseVrBoard {
         {
           id: 'btn-solo-start',
           label: `▶ Start Solo: ${soloCourse.name}`,
-          sublabel: 'Play full course offline or solo',
+          sublabel:
+            state.soloBots.length > 0
+              ? `Offline with ${state.soloBots.length} AI bot(s): ${state.soloBots.map((b) => b.alias).join(', ')}`
+              : 'Play full course offline or add AI bots',
           x: 44,
           y: 522,
           w: 708,
@@ -557,28 +561,63 @@ export class ClubhouseVrBoard {
           primary: true,
           onClick: () => handlers.startSoloCourse?.(soloCourse.key),
         },
-        // Right side: quick clubhouse actions + tutorial launcher + ball color
+        // Right side: quick clubhouse actions + AI bot buttons + tutorial + ball color
         {
-          id: 'btn-reset-tee',
-          label: 'Reset Ball',
-          sublabel: 'Return to tee',
+          id: 'btn-solo-bot-green',
+          label: '+Green',
+          sublabel: 'Bot',
           x: 786,
           y: 320,
-          w: 220,
+          w: 106,
           h: 86,
-          accent: '#38bdf8',
-          onClick: () => handlers.resetBallToTee?.(),
+          accent: '#4ade80',
+          disabled: state.soloBots.length + 1 >= MAX_PLAYERS_WITH_BOTS,
+          onClick: () => void handlers.addBot?.('beginner'),
         },
         {
-          id: 'btn-designer',
-          label: 'Designer',
-          sublabel: 'Best in 2D',
-          x: 1018,
+          id: 'btn-solo-bot-par',
+          label: '+Par',
+          sublabel: 'Bot',
+          x: 901,
           y: 320,
-          w: 220,
+          w: 106,
           h: 86,
-          accent: '#f59e0b',
-          onClick: () => handlers.enterCourseDesigner?.(),
+          accent: '#38bdf8',
+          disabled: state.soloBots.length + 1 >= MAX_PLAYERS_WITH_BOTS,
+          onClick: () => void handlers.addBot?.('average'),
+        },
+        {
+          id: 'btn-solo-bot-pro',
+          label: '+Pro',
+          sublabel: 'Bot',
+          x: 1016,
+          y: 320,
+          w: 106,
+          h: 86,
+          accent: '#facc15',
+          disabled: state.soloBots.length + 1 >= MAX_PLAYERS_WITH_BOTS,
+          onClick: () => void handlers.addBot?.('pro'),
+        },
+        {
+          id: 'btn-solo-bot-rem',
+          label: state.soloBots.length > 0 ? '-Bot' : 'Reset',
+          sublabel:
+            state.soloBots.length > 0
+              ? `${state.soloBots.length} active`
+              : 'Tee ball',
+          x: 1131,
+          y: 320,
+          w: 107,
+          h: 86,
+          accent: state.soloBots.length > 0 ? '#ef4444' : '#38bdf8',
+          onClick: () => {
+            if (state.soloBots.length > 0) {
+              const last = state.soloBots[state.soloBots.length - 1];
+              if (last) void handlers.removeBot?.(last.id);
+            } else {
+              handlers.resetBallToTee?.();
+            }
+          },
         },
         {
           id: 'btn-tutorial',
@@ -957,19 +996,17 @@ export class ClubhouseVrBoard {
           id: 'btn-voice',
           label: state.voice.connected
             ? state.voice.receiveOnly
-              ? 'Listen-Only (No Mic)'
+              ? 'Listen-Only'
               : state.voice.muted
-                ? 'Unmute Spatial Mic'
-                : 'Mute Spatial Mic'
+                ? 'Unmute Mic'
+                : 'Mute Mic'
             : 'Join Voice',
           sublabel: state.voice.connected
-            ? `${state.voice.participants.length + 1} in voice • ${state.settings.spatialVoiceMode}`
-            : state.inXr
-              ? 'First time? Exit VR if mic prompt hidden'
-              : 'Talk & listen with room players',
+            ? `${state.voice.participants.length + 1} in voice`
+            : 'Spatial audio',
           x: 786,
           y: 414,
-          w: 452,
+          w: 218,
           h: 92,
           accent: state.voice.connected ? '#10b981' : '#0ea5e9',
           onClick: () => {
@@ -978,6 +1015,61 @@ export class ClubhouseVrBoard {
             } else {
               void handlers.connectVoice?.(false);
             }
+          },
+        },
+        {
+          id: 'btn-room-bot-green',
+          label: '+Green',
+          x: 1014,
+          y: 414,
+          w: 108,
+          h: 42,
+          accent: canHost ? '#4ade80' : '#475569',
+          disabled: !canHost || room.players.length >= MAX_PLAYERS_WITH_BOTS,
+          onClick: () => {
+            if (canHost) void handlers.addBot?.('beginner');
+          },
+        },
+        {
+          id: 'btn-room-bot-par',
+          label: '+Par',
+          x: 1130,
+          y: 414,
+          w: 108,
+          h: 42,
+          accent: canHost ? '#38bdf8' : '#475569',
+          disabled: !canHost || room.players.length >= MAX_PLAYERS_WITH_BOTS,
+          onClick: () => {
+            if (canHost) void handlers.addBot?.('average');
+          },
+        },
+        {
+          id: 'btn-room-bot-pro',
+          label: '+Pro',
+          x: 1014,
+          y: 464,
+          w: 108,
+          h: 42,
+          accent: canHost ? '#facc15' : '#475569',
+          disabled: !canHost || room.players.length >= MAX_PLAYERS_WITH_BOTS,
+          onClick: () => {
+            if (canHost) void handlers.addBot?.('pro');
+          },
+        },
+        {
+          id: 'btn-room-bot-rem',
+          label: '-Bot',
+          x: 1130,
+          y: 464,
+          w: 108,
+          h: 42,
+          accent: canHost ? '#ef4444' : '#475569',
+          disabled: !canHost || !room.players.some((p) => p.isBot),
+          onClick: () => {
+            if (!canHost) return;
+            const bots = room.players.filter((p) => p.isBot);
+            const last = bots[bots.length - 1];
+            if (last) void handlers.removeBot?.(last.clientId);
           },
         },
         {
@@ -1429,7 +1521,7 @@ export class ClubhouseVrBoard {
         ctx.fillStyle = '#e2e8f0';
         ctx.font = '18px system-ui, sans-serif';
         const isHost = p.clientId === room.config.hostClientId;
-        const label = `${isHost ? '👑 ' : ''}${p.alias}${p.clientId === room.localClientId ? ' (You)' : ''}`;
+        const label = `${isHost ? '👑 ' : p.isBot ? '🤖 ' : ''}${p.alias}${p.clientId === room.localClientId ? ' (You)' : ''}`;
         ctx.fillText(truncateText(ctx, label, 186), px + 22, py);
       });
     } else {

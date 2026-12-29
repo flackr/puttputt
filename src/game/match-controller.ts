@@ -1,3 +1,7 @@
+import {
+  assignBotAliases,
+  type BotPlayerSpec,
+} from '../ai/bot-roster.ts';
 import type { StorageLike } from '../core/settings.ts';
 import type { GameRoundMode, Vec3Tuple } from '../core/types.ts';
 import type { CourseDefinition } from '../course/schema.ts';
@@ -5,6 +9,7 @@ import type {
   CommittedBallState,
   PlayerHoleScores,
 } from '../multiplayer/state-sync.ts';
+import { BALL_RADIUS } from '../physics/constants.ts';
 import {
   getStrokeCap,
   recordPersonalBest,
@@ -578,13 +583,17 @@ export function canLocalPlayerPutt(params: {
 }
 
 /**
- * Offline-first Solo round state machine operating over any `CourseDefinition`.
+ * Offline-first Solo round state machine operating over any `CourseDefinition`,
+ * supporting both pure solo play and offline rounds against AI bots (`GreenBot`,
+ * `ParBot`, `ProBot`) in Simultaneous or Turn-Based mode.
  */
 export class SoloMatchSession {
   readonly course: CourseDefinition;
   readonly playerId: string;
   readonly maxStrokesOverPar: number;
   readonly startTimeMs: number;
+  mode: GameRoundMode;
+  ballCollisions: boolean;
 
   phase: MatchPhase = 'playing';
   holeIndex = 0;
@@ -592,6 +601,12 @@ export class SoloMatchSession {
     strokesByHole: {},
     sunkByHole: {},
   };
+  readonly scoresByPlayer: Record<string, PlayerHoleScores> = {};
+  readonly committedBalls: Record<string, CommittedBallState> = {};
+  bots: BotPlayerSpec[] = [];
+  turnOrder: string[] = [];
+  activeTurnClientId: string | null = null;
+
   lastHoleHitCap = false;
   isNewPersonalBest = false;
   personalBest: CoursePersonalBest | null = null;
@@ -600,12 +615,143 @@ export class SoloMatchSession {
     course: CourseDefinition,
     playerId = 'solo-player',
     maxStrokesOverPar = 5,
-    startTimeMs = Date.now()
+    startTimeMs = Date.now(),
+    options?: {
+      bots?: readonly BotPlayerSpec[];
+      mode?: GameRoundMode;
+      ballCollisions?: boolean;
+    }
   ) {
     this.course = course;
     this.playerId = playerId;
     this.maxStrokesOverPar = maxStrokesOverPar;
     this.startTimeMs = startTimeMs;
+    this.mode = options?.mode ?? 'simultaneous';
+    this.ballCollisions = Boolean(options?.ballCollisions);
+    this.bots = assignBotAliases(options?.bots ?? []);
+    this.scoresByPlayer[this.playerId] = this.scores;
+    for (const bot of this.bots) {
+      this.scoresByPlayer[bot.id] = {
+        strokesByHole: {},
+        sunkByHole: {},
+        alias: bot.alias,
+      };
+    }
+    this.initHoleState(0);
+  }
+
+  hasBots(): boolean {
+    return this.bots.length > 0;
+  }
+
+  getAllPlayerIds(): string[] {
+    return [this.playerId, ...this.bots.map((b) => b.id)];
+  }
+
+  private initHoleState(holeIdx: number): void {
+    const hole = this.course.holes[holeIdx];
+    const tee = hole?.tee.position ?? [0, 0, 0];
+    const ballCenterY = tee[1] + BALL_RADIUS + 0.001;
+    const allIds = this.getAllPlayerIds();
+    this.turnOrder = computeHoleTurnOrder({
+      holeIndex: holeIdx,
+      presentPlayerIds: allIds,
+      prevTurnOrder: this.turnOrder,
+      scores: this.scoresByPlayer,
+      resetScores: holeIdx === 0,
+    });
+    for (const key of Object.keys(this.committedBalls)) {
+      delete this.committedBalls[key];
+    }
+    for (const cid of allIds) {
+      this.committedBalls[cid] = {
+        holeIndex: holeIdx,
+        position: [tee[0], ballCenterY, tee[2]],
+        atRest: true,
+        sunk: false,
+        strokeCount: 0,
+        lastStrokeId: null,
+      };
+    }
+    this.activeTurnClientId =
+      this.mode === 'turn_based' ? (this.turnOrder[0] ?? this.playerId) : null;
+  }
+
+  addBotMidMatch(bot: BotPlayerSpec, teePosition: Vec3Tuple): void {
+    if (this.bots.some((b) => b.id === bot.id)) return;
+    this.bots = assignBotAliases([...this.bots, bot]);
+    for (const b of this.bots) {
+      if (!this.scoresByPlayer[b.id]) {
+        this.scoresByPlayer[b.id] = {
+          strokesByHole: {},
+          sunkByHole: {},
+          alias: b.alias,
+        };
+      } else {
+        this.scoresByPlayer[b.id].alias = b.alias;
+      }
+    }
+    if (!this.turnOrder.includes(bot.id)) {
+      this.turnOrder.push(bot.id);
+    }
+    this.committedBalls[bot.id] = {
+      holeIndex: this.holeIndex,
+      position: [
+        teePosition[0],
+        teePosition[1] + BALL_RADIUS + 0.001,
+        teePosition[2],
+      ],
+      atRest: true,
+      sunk: false,
+      strokeCount: 0,
+      lastStrokeId: null,
+    };
+  }
+
+  removeBotMidMatch(
+    botId: string,
+    cupPosition: Vec3Tuple,
+    teePosition: Vec3Tuple,
+    storage?: StorageLike | null
+  ): boolean {
+    if (!this.bots.some((b) => b.id === botId)) return false;
+    this.bots = assignBotAliases(this.bots.filter((b) => b.id !== botId));
+    for (const b of this.bots) {
+      if (this.scoresByPlayer[b.id]) {
+        this.scoresByPlayer[b.id].alias = b.alias;
+      }
+    }
+    delete this.committedBalls[botId];
+    this.turnOrder = this.turnOrder.filter((id) => id !== botId);
+    if (this.phase === 'playing') {
+      if (this.mode === 'turn_based' && this.activeTurnClientId === botId) {
+        this.activeTurnClientId = pickNextTurnPlayer(
+          this.turnOrder,
+          this.holeIndex,
+          this.getCurrentHole().par,
+          this.maxStrokesOverPar,
+          cupPosition,
+          teePosition,
+          this.scoresByPlayer,
+          this.committedBalls,
+          null
+        );
+      }
+      this.checkAndFinalizeHoleIfComplete(storage);
+    }
+    return true;
+  }
+
+  syncBotRosterColors(updatedBots: readonly BotPlayerSpec[]): void {
+    const byId = new Map(updatedBots.map((b) => [b.id, b]));
+    this.bots = assignBotAliases(
+      this.bots.map((b) => {
+        const next = byId.get(b.id);
+        return next
+          ? { ...b, ballColor: next.ballColor, avatarColor: next.avatarColor }
+          : b;
+      })
+    );
   }
 
   getCurrentHole() {
@@ -616,24 +762,105 @@ export class SoloMatchSession {
     return getStrokeCap(this.getCurrentHole().par, this.maxStrokesOverPar);
   }
 
-  recordLiveStrokes(strokes: number): void {
-    this.scores.strokesByHole[this.holeIndex] = strokes;
+  recordLiveStrokes(strokes: number, clientId = this.playerId): void {
+    const entry =
+      this.scoresByPlayer[clientId] ??
+      (this.scoresByPlayer[clientId] = { strokesByHole: {}, sunkByHole: {} });
+    entry.strokesByHole[this.holeIndex] = strokes;
   }
 
-  /**
-   * Marks the current hole finished (sunk or stroke cap) and enters `hole_summary`
-   * (or `course_complete` on the final hole, recording offline personal best).
-   */
-  completeCurrentHole(
-    strokes: number,
-    hitCap = false,
+  commitBallState(
+    clientId: string,
+    params: {
+      position: Vec3Tuple;
+      atRest: boolean;
+      sunk: boolean;
+      strokeCount: number;
+      strokeId: string | null;
+      offCourseUntilTurn?: boolean;
+      hitStrokeCap?: boolean;
+      ridingOwnerId?: string | null;
+      ridingLocalPos?: Vec3Tuple;
+    },
+    cupPosition: Vec3Tuple,
+    teePosition: Vec3Tuple,
     storage?: StorageLike | null
   ): MatchPhase {
     const cap = this.getCurrentStrokeCap();
-    const finalStrokes = hitCap ? cap : Math.max(1, strokes);
-    this.scores.strokesByHole[this.holeIndex] = finalStrokes;
-    this.scores.sunkByHole[this.holeIndex] = true;
-    this.lastHoleHitCap = hitCap;
+    const hitCap = Boolean(params.hitStrokeCap || (!params.sunk && params.strokeCount >= cap));
+    const finished = params.sunk || hitCap;
+    const finalStrokes = hitCap ? cap : params.strokeCount;
+
+    this.committedBalls[clientId] = {
+      holeIndex: this.holeIndex,
+      position: [params.position[0], params.position[1], params.position[2]],
+      atRest: params.atRest,
+      sunk: finished,
+      strokeCount: finalStrokes,
+      lastStrokeId: params.strokeId,
+      ...(params.offCourseUntilTurn && !finished
+        ? { offCourseUntilTurn: true }
+        : {}),
+      ...(hitCap ? { hitStrokeCap: true } : {}),
+      ...(!finished &&
+      !params.offCourseUntilTurn &&
+      params.ridingOwnerId &&
+      params.ridingLocalPos
+        ? {
+            ridingOwnerId: params.ridingOwnerId,
+            ridingLocalPos: [
+              params.ridingLocalPos[0],
+              params.ridingLocalPos[1],
+              params.ridingLocalPos[2],
+            ] as Vec3Tuple,
+          }
+        : {}),
+    };
+
+    const scoreEntry =
+      this.scoresByPlayer[clientId] ??
+      (this.scoresByPlayer[clientId] = { strokesByHole: {}, sunkByHole: {} });
+    scoreEntry.strokesByHole[this.holeIndex] = finished
+      ? Math.max(1, finalStrokes)
+      : finalStrokes;
+    if (finished) {
+      scoreEntry.sunkByHole[this.holeIndex] = true;
+      if (clientId === this.playerId) {
+        this.lastHoleHitCap = hitCap;
+      }
+    }
+
+    if (this.mode === 'turn_based' && this.phase === 'playing') {
+      this.activeTurnClientId = pickNextTurnPlayer(
+        this.turnOrder,
+        this.holeIndex,
+        this.getCurrentHole().par,
+        this.maxStrokesOverPar,
+        cupPosition,
+        teePosition,
+        this.scoresByPlayer,
+        this.committedBalls,
+        clientId
+      );
+    }
+
+    return this.checkAndFinalizeHoleIfComplete(storage);
+  }
+
+  private checkAndFinalizeHoleIfComplete(
+    storage?: StorageLike | null
+  ): MatchPhase {
+    if (this.phase !== 'playing') return this.phase;
+    const allIds = this.getAllPlayerIds();
+    const complete = isHoleComplete(
+      allIds,
+      this.holeIndex,
+      this.getCurrentHole().par,
+      this.maxStrokesOverPar,
+      this.scoresByPlayer,
+      this.committedBalls
+    );
+    if (!complete) return this.phase;
 
     if (this.holeIndex >= this.course.holes.length - 1) {
       this.phase = 'course_complete';
@@ -656,6 +883,30 @@ export class SoloMatchSession {
     return this.phase;
   }
 
+  /**
+   * Marks the local solo player's current hole finished (sunk or stroke cap).
+   * In pure solo play (no bots), transitions immediately to `hole_summary` or
+   * `course_complete`; when playing with bots, waits until all bots finish too!
+   */
+  completeCurrentHole(
+    strokes: number,
+    hitCap = false,
+    storage?: StorageLike | null
+  ): MatchPhase {
+    const cap = this.getCurrentStrokeCap();
+    const finalStrokes = hitCap ? cap : Math.max(1, strokes);
+    this.scores.strokesByHole[this.holeIndex] = finalStrokes;
+    this.scores.sunkByHole[this.holeIndex] = true;
+    this.lastHoleHitCap = hitCap;
+    const existing = this.committedBalls[this.playerId];
+    if (existing && existing.holeIndex === this.holeIndex) {
+      existing.sunk = true;
+      existing.strokeCount = finalStrokes;
+      if (hitCap) existing.hitStrokeCap = true;
+    }
+    return this.checkAndFinalizeHoleIfComplete(storage);
+  }
+
   advanceToNextHole(): boolean {
     if (this.holeIndex + 1 >= this.course.holes.length) {
       this.phase = 'course_complete';
@@ -664,6 +915,7 @@ export class SoloMatchSession {
     this.holeIndex++;
     this.lastHoleHitCap = false;
     this.phase = 'playing';
+    this.initHoleState(this.holeIndex);
     return true;
   }
 
@@ -676,6 +928,7 @@ export class SoloMatchSession {
     this.holeIndex = clamped;
     this.lastHoleHitCap = false;
     this.phase = 'playing';
+    this.initHoleState(this.holeIndex);
     return true;
   }
 }

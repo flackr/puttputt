@@ -35,8 +35,36 @@ export {
 } from './playback.ts';
 export {
   AiAnalyzerWorkerClient,
+  AiBotWorkerClient,
   type AiAnalyzeProgressCallback,
 } from './worker-client.ts';
+export {
+  BotHolePlanner,
+  type BotPlanShotParams,
+  type BotPreparedHoleInfo,
+} from './bot-planner.ts';
+export {
+  BOT_ID_PREFIX,
+  MAX_PLAYERS_WITH_BOTS,
+  assignBotAliases,
+  createBotPlayerSpec,
+  getBotBaseName,
+  getBotSkillLabel,
+  isBotClientId,
+  pickUniqueBotBallColor,
+  reconcileBotBallColors,
+  type BotPlayerSpec,
+  type BotSkillTier,
+} from './bot-roster.ts';
+export {
+  BotMatchController,
+  computeUnifiedBotStrikeVelocity,
+  type BotLiveBallInfo,
+  type BotPacingPhase,
+  type BotShotPlanRequest,
+  type BotStepContext,
+  type BotStrikeCommand,
+} from './bot-controller.ts';
 export {
   AI_SKILL_PROFILES,
   type AiAnalyzerOptions,

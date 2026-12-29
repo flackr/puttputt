@@ -1,3 +1,4 @@
+import type { BotPlayerSpec, BotSkillTier } from '../ai/bot-roster.ts';
 import type { AiHoleAnalysis } from '../ai/types.ts';
 import {
   DEFAULT_SETTINGS,
@@ -320,6 +321,9 @@ export interface AppUiState {
   audioInputDevices: AudioInputDeviceOption[];
   courses: CourseCatalogItem[];
   selectedSoloCourseId: string;
+  soloBots: BotPlayerSpec[];
+  soloMode: GameRoundMode;
+  soloBallCollisions: boolean;
   settings: UserSettings;
   putting: PuttingHudState;
   match: MatchHudState;
@@ -353,6 +357,12 @@ export interface UiActionHandlers {
   saveActiveRoomCourse(): void;
   startSoloCourse(courseId: string): void;
   startRoomMatch(): Promise<void>;
+  addBot(skill: BotSkillTier): Promise<void> | void;
+  removeBot(botId: string): Promise<void> | void;
+  updateSoloRules(partial: {
+    mode?: GameRoundMode;
+    ballCollisions?: boolean;
+  }): void;
   replayLastShot(): void;
   skipReplay(): void;
   toggleReplayPause(): void;
@@ -697,6 +707,9 @@ export class AppStore {
       audioInputDevices: [],
       courses: mergedCourses,
       selectedSoloCourseId: mergedCourses[0].key,
+      soloBots: [],
+      soloMode: 'simultaneous',
+      soloBallCollisions: false,
       settings: initialSettings,
       putting: {
         active: false,
@@ -960,6 +973,22 @@ export class AppStore {
 
   setSelectedSoloCourse(courseId: string): void {
     this.setState({ selectedSoloCourseId: courseId });
+  }
+
+  setSoloBots(soloBots: BotPlayerSpec[]): void {
+    this.setState({ soloBots: [...soloBots] });
+  }
+
+  updateSoloRules(partial: {
+    mode?: GameRoundMode;
+    ballCollisions?: boolean;
+  }): void {
+    this.setState({
+      ...(partial.mode !== undefined ? { soloMode: partial.mode } : {}),
+      ...(partial.ballCollisions !== undefined
+        ? { soloBallCollisions: partial.ballCollisions }
+        : {}),
+    });
   }
 
   setPendingInviteCode(code: string | null): void {

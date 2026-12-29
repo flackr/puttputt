@@ -1,7 +1,18 @@
+import type { Vec3Tuple } from '../core/types.ts';
 import type { CourseDefinition } from '../course/schema.ts';
 import { analyzeHole } from './analyzer.ts';
-import type { AiHoleAnalysis } from './types.ts';
-import type { AiWorkerAnalyzeRequest, AiWorkerResponse } from './worker.ts';
+import {
+  BotHolePlanner,
+  type BotPlanShotParams,
+  type BotPreparedHoleInfo,
+} from './bot-planner.ts';
+import type { AiHoleAnalysis, AiShotSpec } from './types.ts';
+import type {
+  AiWorkerAnalyzeRequest,
+  AiWorkerPlanBotShotRequest,
+  AiWorkerPrepareBotHoleRequest,
+  AiWorkerResponse,
+} from './worker.ts';
 
 export interface AiAnalyzeProgressCallback {
   (fraction: number, stage: string): void;
@@ -129,5 +140,201 @@ export class AiAnalyzerWorkerClient {
 
   dispose(): void {
     this.cancel();
+  }
+}
+
+/**
+ * Dedicated persistent AI Bot Web Worker client (`./ai-worker.min.js`) so the
+ * Host (or Solo player) runs hole solving and per-shot recovery planning off
+ * the main thread with zero VR/60fps frame drops. Falls back gracefully to
+ * in-process `BotHolePlanner` when Web Workers are unavailable.
+ */
+export class AiBotWorkerClient {
+  private worker: Worker | null = null;
+  private fallbackPlanner: BotHolePlanner | null = null;
+  private nextJobId = 1;
+  private activeHoleKey = '';
+  private preparedInfo: BotPreparedHoleInfo | null = null;
+  private pendingPrep = new Map<
+    number,
+    {
+      resolve: (info: BotPreparedHoleInfo) => void;
+      reject: (err: Error) => void;
+    }
+  >();
+  private pendingShots = new Map<
+    number,
+    {
+      resolve: (shot: AiShotSpec) => void;
+      reject: (err: Error) => void;
+    }
+  >();
+
+  private ensureWorker(): Worker | null {
+    if (typeof Worker === 'undefined') return null;
+    if (this.worker) return this.worker;
+    try {
+      const w = new Worker('./ai-worker.min.js');
+      w.onmessage = (ev: MessageEvent<AiWorkerResponse>) => {
+        const msg = ev.data;
+        if (!msg) return;
+        if (msg.type === 'bot_hole_ready') {
+          const p = this.pendingPrep.get(msg.jobId);
+          this.pendingPrep.delete(msg.jobId);
+          if (msg.info.holeKey === this.activeHoleKey) {
+            this.preparedInfo = msg.info;
+          }
+          p?.resolve(msg.info);
+        } else if (msg.type === 'bot_shot_plan') {
+          const p = this.pendingShots.get(msg.jobId);
+          this.pendingShots.delete(msg.jobId);
+          p?.resolve(msg.shot);
+        } else if (msg.type === 'error') {
+          const err = new Error(msg.error || 'AI Bot worker error');
+          const pp = this.pendingPrep.get(msg.jobId);
+          if (pp) {
+            this.pendingPrep.delete(msg.jobId);
+            pp.reject(err);
+          }
+          const ps = this.pendingShots.get(msg.jobId);
+          if (ps) {
+            this.pendingShots.delete(msg.jobId);
+            ps.reject(err);
+          }
+        }
+      };
+      w.onerror = (ev: ErrorEvent) => {
+        const err = new Error(ev.message || 'AI Bot Web Worker error');
+        for (const p of this.pendingPrep.values()) p.reject(err);
+        for (const p of this.pendingShots.values()) p.reject(err);
+        this.pendingPrep.clear();
+        this.pendingShots.clear();
+        w.terminate();
+        if (this.worker === w) this.worker = null;
+      };
+      this.worker = w;
+      return w;
+    } catch {
+      return null;
+    }
+  }
+
+  getPreparedInfo(holeKey: string): BotPreparedHoleInfo | null {
+    return this.preparedInfo && this.preparedInfo.holeKey === holeKey
+      ? this.preparedInfo
+      : null;
+  }
+
+  prepareHole(
+    holeKey: string,
+    course: CourseDefinition,
+    holeIndex: number
+  ): Promise<BotPreparedHoleInfo> {
+    if (this.preparedInfo && this.preparedInfo.holeKey === holeKey) {
+      return Promise.resolve(this.preparedInfo);
+    }
+    this.activeHoleKey = holeKey;
+    this.preparedInfo = null;
+
+    const w = this.ensureWorker();
+    if (!w) {
+      if (!this.fallbackPlanner) this.fallbackPlanner = new BotHolePlanner();
+      const planner = this.fallbackPlanner;
+      return new Promise((resolve, reject) => {
+        setTimeout(() => {
+          try {
+            const info = planner.prepareHole(holeKey, course, holeIndex);
+            if (holeKey === this.activeHoleKey) this.preparedInfo = info;
+            resolve(info);
+          } catch (err) {
+            reject(err instanceof Error ? err : new Error(String(err)));
+          }
+        }, 0);
+      });
+    }
+
+    const jobId = this.nextJobId++;
+    return new Promise((resolve, reject) => {
+      this.pendingPrep.set(jobId, { resolve, reject });
+      const req: AiWorkerPrepareBotHoleRequest = {
+        type: 'prepare_bot_hole',
+        jobId,
+        holeKey,
+        course,
+        holeIndex,
+      };
+      w.postMessage(req);
+    });
+  }
+
+  planShot(params: BotPlanShotParams & { botId: string }): Promise<AiShotSpec> {
+    const w = this.ensureWorker();
+    if (!w) {
+      if (!this.fallbackPlanner) this.fallbackPlanner = new BotHolePlanner();
+      const planner = this.fallbackPlanner;
+      return new Promise((resolve, reject) => {
+        setTimeout(() => {
+          try {
+            resolve(planner.planShot(params));
+          } catch (err) {
+            reject(err instanceof Error ? err : new Error(String(err)));
+          }
+        }, 0);
+      });
+    }
+
+    const jobId = this.nextJobId++;
+    return new Promise((resolve, reject) => {
+      this.pendingShots.set(jobId, { resolve, reject });
+      const req: AiWorkerPlanBotShotRequest = {
+        type: 'plan_bot_shot',
+        jobId,
+        holeKey: params.holeKey,
+        botId: params.botId,
+        skill: params.skill,
+        position: [
+          params.position[0],
+          params.position[1],
+          params.position[2],
+        ] as Vec3Tuple,
+        ridingOwnerId: params.ridingOwnerId,
+        obstacleTimeSec: params.obstacleTimeSec,
+        strokeIndex: params.strokeIndex,
+        seed: params.seed,
+      };
+      w.postMessage(req);
+    });
+  }
+
+  resetHole(): void {
+    this.activeHoleKey = '';
+    this.preparedInfo = null;
+    if (this.worker) {
+      this.worker.postMessage({ type: 'dispose_bot_hole' });
+    }
+    if (this.fallbackPlanner) {
+      this.fallbackPlanner.dispose();
+    }
+  }
+
+  dispose(): void {
+    this.activeHoleKey = '';
+    this.preparedInfo = null;
+    for (const p of this.pendingPrep.values()) {
+      p.reject(new Error('Bot worker disposed'));
+    }
+    for (const p of this.pendingShots.values()) {
+      p.reject(new Error('Bot worker disposed'));
+    }
+    this.pendingPrep.clear();
+    this.pendingShots.clear();
+    if (this.worker) {
+      this.worker.terminate();
+      this.worker = null;
+    }
+    if (this.fallbackPlanner) {
+      this.fallbackPlanner.dispose();
+      this.fallbackPlanner = null;
+    }
   }
 }

@@ -117,11 +117,16 @@ export function computeAimYawToward(from: Vec3Tuple, to: Vec3Tuple): number {
 }
 
 export const COARSE_CUP_AIM_STEP_RAD = Math.PI / 6; // 30 degrees
+export const COARSE_CUP_AIM_FAR_DIST_M = 2.0; // Full 30° rounding at >= 2.0 m from the cup
+export const COARSE_CUP_AIM_EXACT_DIST_M = 0.1; // Perfectly accurate at <= 0.1 m from the cup
 
 /**
- * Computes yaw angle toward `to` rounded to the nearest `stepRad` (default 30°),
- * so VR and Walk Mode reset-to-ball faces generally toward the hole without
- * auto-aligning a dead-center putt line.
+ * Computes yaw angle toward `to`:
+ * - At `>= 2.0 m` horizontal distance: rounded to the nearest `stepRad` (default 30°)
+ *   so the hole is clearly in view without auto-lining up a dead-center putt.
+ * - Between `2.0 m` and `0.1 m`: smoothly increases accuracy linearly toward the
+ *   exact cup direction as the ball gets closer.
+ * - At `<= 0.1 m`: returns the exact direction to the hole.
  */
 export function computeCoarseAimYawToward(
   from: Vec3Tuple,
@@ -130,5 +135,13 @@ export function computeCoarseAimYawToward(
 ): number {
   const raw = computeAimYawToward(from, to);
   if (stepRad <= 1e-6) return raw;
-  return Math.round(raw / stepRad) * stepRad;
+  const dist = Math.hypot(to[0] - from[0], to[2] - from[2]);
+  const span = COARSE_CUP_AIM_FAR_DIST_M - COARSE_CUP_AIM_EXACT_DIST_M;
+  const coarseness =
+    span > 1e-6
+      ? Math.max(0, Math.min(1, (dist - COARSE_CUP_AIM_EXACT_DIST_M) / span))
+      : 1;
+  if (coarseness <= 0) return raw;
+  const rounded = Math.round(raw / stepRad) * stepRad;
+  return raw + (rounded - raw) * coarseness;
 }

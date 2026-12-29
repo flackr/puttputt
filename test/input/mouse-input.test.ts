@@ -548,36 +548,49 @@ describe('MouseSwingInput pointer lock & click-or-drag putting', () => {
     input.dispose();
   });
 
-  test('computeCoarseAimYawToward rounds cup direction to nearest 30 degrees', () => {
+  test('computeCoarseAimYawToward rounds cup direction to nearest 30 degrees at >= 2m and scales smoothly to exact at <= 0.1m', () => {
     const step = COARSE_CUP_AIM_STEP_RAD; // 30° = π/6
-    // 10° left of -Z -> rounds to 0°
-    const ang10 = (10 * Math.PI) / 180;
-    expect(
-      computeCoarseAimYawToward([0, 0, 0], [-Math.sin(ang10), 0, -Math.cos(ang10)])
-    ).toBeCloseTo(0, 6);
+    const cupAt = (deg: number, dist: number): [number, number, number] => {
+      const rad = (deg * Math.PI) / 180;
+      return [-Math.sin(rad) * dist, 0, -Math.cos(rad) * dist];
+    };
 
-    // 20° left of -Z -> rounds to +30°
-    const ang20 = (20 * Math.PI) / 180;
-    expect(
-      computeCoarseAimYawToward([0, 0, 0], [-Math.sin(ang20), 0, -Math.cos(ang20)])
-    ).toBeCloseTo(step, 6);
+    // At >= 2.0 m: rounds to nearest 30°
+    expect(computeCoarseAimYawToward([0, 0, 0], cupAt(10, 5.0))).toBeCloseTo(
+      0,
+      6
+    );
+    expect(computeCoarseAimYawToward([0, 0, 0], cupAt(20, 2.0))).toBeCloseTo(
+      step,
+      6
+    );
+    expect(computeCoarseAimYawToward([0, 0, 0], cupAt(-43, 4.0))).toBeCloseTo(
+      -step,
+      6
+    );
+    expect(computeCoarseAimYawToward([0, 0, 0], cupAt(-47, 3.0))).toBeCloseTo(
+      -2 * step,
+      6
+    );
 
-    // 43° right of -Z (-43°) -> rounds to -30°
-    const angNeg43 = (-43 * Math.PI) / 180;
-    expect(
-      computeCoarseAimYawToward(
-        [0, 0, 0],
-        [-Math.sin(angNeg43), 0, -Math.cos(angNeg43)]
-      )
-    ).toBeCloseTo(-step, 6);
+    // Halfway between 0.1 m and 2.0 m (1.05 m): error is cut exactly in half
+    const ang12 = (12 * Math.PI) / 180;
+    const midAim = computeCoarseAimYawToward([0, 0, 0], cupAt(12, 1.05));
+    expect(midAim).toBeCloseTo(ang12 * 0.5, 6);
 
-    // 47° right of -Z (-47°) -> rounds to -60°
-    const angNeg47 = (-47 * Math.PI) / 180;
-    expect(
-      computeCoarseAimYawToward(
-        [0, 0, 0],
-        [-Math.sin(angNeg47), 0, -Math.cos(angNeg47)]
-      )
-    ).toBeCloseTo(-2 * step, 6);
+    // Closer still (0.5 m): more accurate than at 1.05 m, still slightly coarse vs exact
+    const closeAim = computeCoarseAimYawToward([0, 0, 0], cupAt(12, 0.5));
+    expect(Math.abs(closeAim - ang12)).toBeLessThan(Math.abs(midAim - ang12));
+    expect(Math.abs(closeAim - ang12)).toBeGreaterThan(0);
+
+    // At <= 0.1 m: perfectly accurate (exact direction to the hole)
+    expect(computeCoarseAimYawToward([0, 0, 0], cupAt(12, 0.1))).toBeCloseTo(
+      ang12,
+      6
+    );
+    expect(computeCoarseAimYawToward([0, 0, 0], cupAt(-43, 0.05))).toBeCloseTo(
+      (-43 * Math.PI) / 180,
+      6
+    );
   });
 });

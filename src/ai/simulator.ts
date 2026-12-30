@@ -238,6 +238,7 @@ export class HoleSimulator {
     ball.lastSafePosition[1] = py;
     ball.lastSafePosition[2] = pz;
     ball.previousSafePositions.length = 0;
+    ball.resetPenaltyPaid = false;
     ball.atRest = true;
     ball.sunk = false;
     ball.inCup = false;

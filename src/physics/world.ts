@@ -63,6 +63,12 @@ export interface BallState {
    * current resting position is unplayable, while disabling reset on the initial tee.
    */
   previousSafePositions: Vec3Tuple[];
+  /**
+   * True once the player has paid a +1 stroke penalty for a manual reset since
+   * their last putt; further manual resets before putting again cost 0 strokes
+   * so they can step back to any earlier lie (including all the way to the tee).
+   */
+  resetPenaltyPaid?: boolean;
   atRest: boolean;
   sunk: boolean;
   /** True while inside the recessed cup opening so balls in the hole never block new balls */
@@ -130,6 +136,7 @@ export type PhysicsEvent =
       type: 'oob';
       ballId: string;
       reason: 'fall' | 'water' | 'lava' | 'hazard' | 'off_green' | 'manual';
+      penaltyStrokes?: number;
     }
   | { type: 'rest'; ballId: string; position: Vec3Tuple }
   | { type: 'ball_hit'; pair: BallCollisionPairEvent }
@@ -554,6 +561,7 @@ export class PhysicsWorld {
       velocity: [0, 0, 0],
       lastSafePosition: [...startPos],
       previousSafePositions: [],
+      resetPenaltyPaid: false,
       atRest: true,
       sunk: false,
       inCup: false,
@@ -605,6 +613,7 @@ export class PhysicsWorld {
     ball.lastSafePosition[1] = ball.position[1];
     ball.lastSafePosition[2] = ball.position[2];
     ball.previousSafePositions.length = 0;
+    ball.resetPenaltyPaid = false;
     ball.velocity[0] = 0;
     ball.velocity[1] = 0;
     ball.velocity[2] = 0;
@@ -788,6 +797,7 @@ export class PhysicsWorld {
       ) > 0.02;
     if (strokeCount === 0) {
       ball.previousSafePositions.length = 0;
+      ball.resetPenaltyPaid = false;
     } else if (movedFromLastSafe && !sunk) {
       this.pushPreviousSafePosition(ball, ball.lastSafePosition);
     }
@@ -1530,6 +1540,7 @@ export class PhysicsWorld {
     ball.rimSoundCooldown = 0;
     if (countStroke) {
       ball.strokes++;
+      ball.resetPenaltyPaid = false;
     }
     this.markOverlappingPairsIgnored();
   }
@@ -1626,6 +1637,7 @@ export class PhysicsWorld {
       ball.lastSafeRidingLocalPos[2] = prevRidingLocalZ;
     }
     ball.strokes++;
+    ball.resetPenaltyPaid = false;
     ball.sleepTimer = 0;
     ball.slowSettleTimer = 0;
     ball.stuckAnchorPos[0] = ball.position[0];
@@ -2444,6 +2456,17 @@ export class PhysicsWorld {
   }
 
   /**
+   * Returns true if the next manual reset for this ball is free (0 extra
+   * strokes) because the player already paid a manual reset penalty since
+   * their last putt.
+   */
+  isNextResetFree(id: string): boolean {
+    const ball = this.balls.get(id);
+    if (!ball || ball.sunk) return false;
+    return Boolean(ball.resetPenaltyPaid);
+  }
+
+  /**
    * Manually resets a ball back to its previous safe lie with a +1 stroke penalty,
    * identical to an out-of-bounds reset (helpful if a ball ever gets wedged or
    * trapped in an unplayable spot). If the ball is already at rest in a spot the
@@ -2517,7 +2540,13 @@ export class PhysicsWorld {
     ball.sinkTimer = 0;
     ball.splashCooldown = 0;
     ball.boostTimeUsed = 0;
-    ball.strokes++;
+    const freeManualReset =
+      reason === 'manual' && Boolean(ball.resetPenaltyPaid);
+    const penaltyStrokes = freeManualReset ? 0 : 1;
+    ball.strokes += penaltyStrokes;
+    if (reason === 'manual') {
+      ball.resetPenaltyPaid = true;
+    }
     ball.teeGhost = this.isIntersectingTee(ball.position);
     if (this.keepOobBallsOffCourse && reason !== 'manual') {
       ball.oobOffCourse = true;
@@ -2528,7 +2557,7 @@ export class PhysicsWorld {
         this.markOverlappingPairsForBall(ball);
       }
     }
-    this.emit({ type: 'oob', ballId: ball.id, reason });
+    this.emit({ type: 'oob', ballId: ball.id, reason, penaltyStrokes });
   }
 
   private beginSinkingInLiquid(

@@ -1027,26 +1027,96 @@ describe('Deterministic 240 Hz mini-golf physics & cup cutouts', () => {
     expect(p2Z).toBeLessThan(p1Z - 0.5);
     expect(ball.strokes).toBe(2);
 
-    // Manual Reset #1 from P2 -> steps back to P1 (+1 stroke)
+    // Manual Reset #1 from P2 -> steps back to P1 (+1 stroke), next reset is now free
+    expect(world.isNextResetFree('p1')).toBe(false);
     expect(world.resetBallToLastSafe('p1')).toBe(true);
     expect(ball.position[2]).toBeCloseTo(p1Z, 4);
     expect(ball.strokes).toBe(3);
     expect(world.canResetBallToLastSafe('p1')).toBe(true);
+    expect(world.isNextResetFree('p1')).toBe(true);
 
-    // Putt 3 mid-roll from P1 -> manual reset mid-roll returns to P1 (+1 stroke)
+    // Putt 3 mid-roll from P1 -> clears free-reset state, manual reset mid-roll returns to P1 (+1 stroke)
     world.applyBallImpulse('p1', [0, 0, -2.0], true);
+    expect(world.isNextResetFree('p1')).toBe(false);
     stepSeconds(world, 0.25);
     expect(ball.atRest).toBe(false);
     expect(world.resetBallToLastSafe('p1')).toBe(true);
     expect(ball.position[2]).toBeCloseTo(p1Z, 4);
     expect(ball.strokes).toBe(5);
+    expect(world.isNextResetFree('p1')).toBe(true);
 
-    // Manual Reset #2 from P1 -> steps back to Tee (+1 stroke), then disables on initial tee
+    // Manual Reset #2 immediately from P1 (without putting again) -> steps back to Tee for FREE (0 extra strokes!), then disables on initial tee
     expect(world.resetBallToLastSafe('p1')).toBe(true);
     expect(ball.position[2]).toBeCloseTo(tee[2], 4);
-    expect(ball.strokes).toBe(6);
+    expect(ball.strokes).toBe(5);
     expect(world.canResetBallToLastSafe('p1')).toBe(false);
     expect(world.resetBallToLastSafe('p1')).toBe(false);
+    expect(ball.strokes).toBe(5);
+  });
+
+  it('allows chaining multiple manual resets all the way back to the tee for only 1 total penalty stroke until putting again', () => {
+    const world = new PhysicsWorld({
+      triangles: makeFlatGreen(24),
+      cups: [],
+      oobMinY: -2,
+    });
+    const tee: [number, number, number] = [0, 0, 8];
+    const ball = world.spawnBall('p1', tee);
+
+    const oobEvents: Array<{ reason: string; penaltyStrokes?: number }> = [];
+    world.onEvent((ev) => {
+      if (ev.type === 'oob') {
+        oobEvents.push({
+          reason: ev.reason,
+          penaltyStrokes: ev.penaltyStrokes,
+        });
+      }
+    });
+
+    // Take 3 putts: Tee -> P1 -> P2 -> P3
+    world.applyBallImpulse('p1', [0, 0, -1.4], true);
+    stepSeconds(world, 6);
+    const p1Z = ball.position[2];
+
+    world.applyBallImpulse('p1', [0, 0, -1.4], true);
+    stepSeconds(world, 6);
+    const p2Z = ball.position[2];
+
+    world.applyBallImpulse('p1', [0, 0, -1.4], true);
+    stepSeconds(world, 6);
+    expect(ball.strokes).toBe(3);
+
+    // Reset 1 (P3 -> P2): costs +1 stroke
+    expect(world.resetBallToLastSafe('p1')).toBe(true);
+    expect(ball.position[2]).toBeCloseTo(p2Z, 4);
+    expect(ball.strokes).toBe(4);
+    expect(world.isNextResetFree('p1')).toBe(true);
+
+    // Reset 2 (P2 -> P1): costs 0 extra strokes
+    expect(world.resetBallToLastSafe('p1')).toBe(true);
+    expect(ball.position[2]).toBeCloseTo(p1Z, 4);
+    expect(ball.strokes).toBe(4);
+
+    // Reset 3 (P1 -> Tee): costs 0 extra strokes
+    expect(world.resetBallToLastSafe('p1')).toBe(true);
+    expect(ball.position[2]).toBeCloseTo(tee[2], 4);
+    expect(ball.strokes).toBe(4);
+    expect(world.canResetBallToLastSafe('p1')).toBe(false);
+
+    expect(oobEvents).toEqual([
+      { reason: 'manual', penaltyStrokes: 1 },
+      { reason: 'manual', penaltyStrokes: 0 },
+      { reason: 'manual', penaltyStrokes: 0 },
+    ]);
+
+    // Putt again from Tee -> resets free flag, so a subsequent manual reset costs +1 again
+    world.applyBallImpulse('p1', [0, 0, -1.4], true);
+    expect(world.isNextResetFree('p1')).toBe(false);
+    stepSeconds(world, 6);
+    expect(ball.strokes).toBe(5);
+
+    expect(world.resetBallToLastSafe('p1')).toBe(true);
+    expect(ball.position[2]).toBeCloseTo(tee[2], 4);
     expect(ball.strokes).toBe(6);
   });
 

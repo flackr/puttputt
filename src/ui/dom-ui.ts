@@ -975,7 +975,7 @@ export class DomUiController {
           ${skipBtn}
           ${
             onCourse && !p.sunk && (m.isLocalTurn || m.mode !== 'turn_based')
-              ? `<button class="chip-btn" data-action="reset-last-safe" ${p.canResetBall ? '' : 'disabled'} title="${p.canResetBall ? 'Reset ball to previous lie (+1 stroke)' : 'Cannot reset from the initial tee'}">↺ Reset (+1)</button>`
+              ? `<button class="chip-btn" data-action="reset-last-safe" ${p.canResetBall ? '' : 'disabled'} title="${p.canResetBall ? (p.resetIsFree ? 'Reset ball further back to an earlier lie (no extra stroke)' : 'Reset ball to previous lie (+1 stroke)') : 'Cannot reset from the initial tee'}">↺ Reset ${p.resetIsFree ? '(Free)' : '(+1)'}</button>`
               : ''
           }
           ${replayShotBtn}
@@ -1109,7 +1109,7 @@ export class DomUiController {
           ${onCourse ? '' : `<button class="chip-btn ${p.placingBall ? 'chip-accent' : ''}" data-action="place-ball">📍 Place (B)</button>`}
           ${
             onCourse && !p.sunk && (m.isLocalTurn || m.mode !== 'turn_based')
-              ? `<button class="chip-btn" data-action="reset-last-safe" ${p.canResetBall ? '' : 'disabled'} title="${p.canResetBall ? 'Reset ball to previous lie (+1 stroke)' : 'Cannot reset from the initial tee'}">↺ Reset (+1)</button>`
+              ? `<button class="chip-btn" data-action="reset-last-safe" ${p.canResetBall ? '' : 'disabled'} title="${p.canResetBall ? (p.resetIsFree ? 'Reset ball further back to an earlier lie (no extra stroke)' : 'Reset ball to previous lie (+1 stroke)') : 'Cannot reset from the initial tee'}">↺ Reset ${p.resetIsFree ? '(Free)' : '(+1)'}</button>`
               : ''
           }
           ${replayShotBtn}
@@ -1138,7 +1138,7 @@ export class DomUiController {
           ${
             onCourse
               ? !p.sunk && (m.isLocalTurn || m.mode !== 'turn_based')
-                ? `<button class="chip-btn" data-action="reset-last-safe" ${p.canResetBall ? '' : 'disabled'} title="${p.canResetBall ? 'Reset ball to previous lie (+1 stroke)' : 'Cannot reset from the initial tee'}">↺ Reset (+1)</button>`
+                ? `<button class="chip-btn" data-action="reset-last-safe" ${p.canResetBall ? '' : 'disabled'} title="${p.canResetBall ? (p.resetIsFree ? 'Reset ball further back to an earlier lie (no extra stroke)' : 'Reset ball to previous lie (+1 stroke)') : 'Cannot reset from the initial tee'}">↺ Reset ${p.resetIsFree ? '(Free)' : '(+1)'}</button>`
                 : ''
               : `<button class="chip-btn ${p.placingBall ? 'chip-accent' : ''}" data-action="place-ball">📍 Place</button>`
           }

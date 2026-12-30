@@ -1558,6 +1558,7 @@ async function boot(): Promise<void> {
       ballAtRest: true,
       armed: false,
       canResetBall: false,
+      resetIsFree: false,
     });
     store.updateMatch({ lastHoleCallout: 'Stroke Limit' });
     if (options.playSound !== false) {
@@ -2252,7 +2253,8 @@ async function boot(): Promise<void> {
 
   const commitLocalBallToRoom = async (
     sunk: boolean,
-    hitCap = false
+    hitCap = false,
+    keepTurn = false
   ): Promise<void> => {
     if (!stateSync) return;
     const snap = stateSync.getSnapshot();
@@ -2401,17 +2403,19 @@ async function boot(): Promise<void> {
         : Object.keys(snap.players).sort();
     const nextTurnClientId =
       snap.config.mode === 'turn_based'
-        ? pickNextTurnPlayer(
-            turnOrder,
-            activeHoleIndex,
-            par,
-            snap.config.maxStrokesOverPar,
-            cupPos,
-            activeHole.tee.position,
-            nextScores,
-            nextCommitted,
-            cid
-          )
+        ? keepTurn && !finished
+          ? cid
+          : pickNextTurnPlayer(
+              turnOrder,
+              activeHoleIndex,
+              par,
+              snap.config.maxStrokesOverPar,
+              cupPos,
+              activeHole.tee.position,
+              nextScores,
+              nextCommitted,
+              cid
+            )
         : undefined;
 
     const localOffCourse =
@@ -2470,7 +2474,11 @@ async function boot(): Promise<void> {
     void commitLocalBallToRoom(pending.sunk, pending.hitCap);
   };
 
-  const commitOrDeferLocalBall = (sunk: boolean, hitCap: boolean): void => {
+  const commitOrDeferLocalBall = (
+    sunk: boolean,
+    hitCap: boolean,
+    keepTurn = false
+  ): void => {
     if (!stateSync) return;
     // In Turn-Based + Collisions, wait until any disturbed remote balls finish
     // rolling too before committing all final resting positions & handing off turn!
@@ -2482,7 +2490,7 @@ async function boot(): Promise<void> {
     }
     pendingLocalCommit = null;
     puttSim.notifyLocalShotFinished();
-    void commitLocalBallToRoom(sunk, hitCap);
+    void commitLocalBallToRoom(sunk, hitCap, keepTurn);
   };
 
   const attachPhysicsEvents = (): void => {
@@ -2542,6 +2550,7 @@ async function boot(): Promise<void> {
           strokes: localBall.strokes,
           ballAtRest: false,
           canResetBall: physics.canResetBallToLastSafe(LOCAL_BALL_ID),
+          resetIsFree: physics.isNextResetFree(LOCAL_BALL_ID),
           armed: false,
           lastPuttSpeed: ev.speed,
         });
@@ -2577,6 +2586,7 @@ async function boot(): Promise<void> {
           strokes: ev.strokes,
           ballAtRest: true,
           canResetBall: false,
+          resetIsFree: false,
         });
         store.updateMatch({ lastHoleCallout: callout });
         if (activeHoleIndex >= 0) {
@@ -2629,14 +2639,19 @@ async function boot(): Promise<void> {
           strokes: localBall.strokes,
           ballAtRest: true,
           canResetBall: physics.canResetBallToLastSafe(LOCAL_BALL_ID),
+          resetIsFree: physics.isNextResetFree(LOCAL_BALL_ID),
         });
         const isTurnBasedHole =
           store.getState().match.mode === 'turn_based' && activeHoleIndex >= 0;
+        const isFreeManualReset =
+          ev.reason === 'manual' && ev.penaltyStrokes === 0;
         store.setStatusBanner({
           kind: 'info',
           text:
             ev.reason === 'manual'
-              ? 'Ball reset to previous lie (+1 stroke).'
+              ? isFreeManualReset
+                ? 'Ball reset further back to earlier lie (no extra stroke).'
+                : 'Ball reset to previous lie (+1 stroke). Further resets before putting are free.'
               : ev.reason === 'lava'
                 ? isTurnBasedHole
                   ? 'Ball melted in lava (+1 stroke) — returns to last safe lie on your next turn.'
@@ -2674,7 +2689,9 @@ async function boot(): Promise<void> {
                 atRest: true,
                 sunk: true,
                 strokeCount: localBall.strokes,
-                strokeId: `solo-${activeHoleIndex}-${localBall.strokes}`,
+                strokeId:
+                  lastLocalStrokeId ??
+                  `solo-${activeHoleIndex}-${localBall.strokes}`,
                 hitStrokeCap: true,
               },
               cupPos,
@@ -2698,15 +2715,19 @@ async function boot(): Promise<void> {
               atRest: true,
               sunk: false,
               strokeCount: localBall.strokes,
-              strokeId: `solo-${activeHoleIndex}-${localBall.strokes}`,
-              offCourseUntilTurn: soloSession.mode === 'turn_based',
+              strokeId:
+                lastLocalStrokeId ??
+                `solo-${activeHoleIndex}-${localBall.strokes}`,
+              offCourseUntilTurn:
+                ev.reason !== 'manual' && soloSession.mode === 'turn_based',
+              keepTurn: ev.reason === 'manual',
             },
             cupPos,
             activeHole.tee.position
           );
           refreshSoloMatchHud();
         } else if (stateSync) {
-          commitOrDeferLocalBall(false, false);
+          commitOrDeferLocalBall(false, false, ev.reason === 'manual');
         }
       } else if (ev.type === 'rest') {
         // In Turn-Based mode, wait for triggerLocalTurnStart when it's our turn again.
@@ -2724,6 +2745,7 @@ async function boot(): Promise<void> {
         store.updatePutting({
           ballAtRest: true,
           canResetBall: physics.canResetBallToLastSafe(LOCAL_BALL_ID),
+          resetIsFree: physics.isNextResetFree(LOCAL_BALL_ID),
         });
 
         const m = store.getState().match;
@@ -2989,6 +3011,7 @@ async function boot(): Promise<void> {
       strokes: 0,
       ballAtRest: true,
       canResetBall: false,
+      resetIsFree: false,
       sunk: false,
       sunkCupLabel: null,
       armed: false,
@@ -3592,6 +3615,7 @@ async function boot(): Promise<void> {
       placingBall: false,
       ballAtRest: true,
       canResetBall: false,
+      resetIsFree: false,
       sunk: false,
       sunkCupLabel: null,
     });
@@ -5429,6 +5453,7 @@ async function boot(): Promise<void> {
           sunk: restoredSunk,
           ballAtRest: true,
           canResetBall: physics.canResetBallToLastSafe(LOCAL_BALL_ID),
+          resetIsFree: physics.isNextResetFree(LOCAL_BALL_ID),
         });
       }
     }
@@ -6781,6 +6806,7 @@ async function boot(): Promise<void> {
         strokes: 0,
         ballAtRest: true,
         canResetBall: false,
+        resetIsFree: false,
         sunk: false,
         sunkCupLabel: null,
         armed: false,
@@ -7685,6 +7711,7 @@ async function boot(): Promise<void> {
           strokes: 0,
           ballAtRest: true,
           canResetBall: false,
+          resetIsFree: false,
           sunk: false,
           sunkCupLabel: null,
           placingBall: false,

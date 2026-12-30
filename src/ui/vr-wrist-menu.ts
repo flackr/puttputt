@@ -835,7 +835,7 @@ export class VrWristMenu {
       list.push(
         {
           id: 'm-reset-safe',
-          label: '↺ Reset (+1)',
+          label: state.putting.resetIsFree ? '↺ Reset (Free)' : '↺ Reset (+1)',
           x: 26,
           y: 304,
           w: 170,
@@ -900,7 +900,9 @@ export class VrWristMenu {
       list.push(
         {
           id: 'm-reset-safe',
-          label: '↺ Reset Lie (+1)',
+          label: state.putting.resetIsFree
+            ? '↺ Reset Lie (Free)'
+            : '↺ Reset Lie (+1)',
           x: 26,
           y: 304,
           w: 348,
@@ -1683,6 +1685,7 @@ export class VrWristMenu {
       state.putting.strokes,
       state.putting.sunk ? '1' : '0',
       state.putting.canResetBall ? '1' : '0',
+      state.putting.resetIsFree ? '1' : '0',
       m.phase,
       m.holeIndex,
       m.holeCount,

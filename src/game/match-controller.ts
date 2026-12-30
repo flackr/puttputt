@@ -785,6 +785,7 @@ export class SoloMatchSession {
       strokeId: string | null;
       offCourseUntilTurn?: boolean;
       hitStrokeCap?: boolean;
+      keepTurn?: boolean;
       ridingOwnerId?: string | null;
       ridingLocalPos?: Vec3Tuple;
     },
@@ -837,17 +838,20 @@ export class SoloMatchSession {
     }
 
     if (this.mode === 'turn_based' && this.phase === 'playing') {
-      this.activeTurnClientId = pickNextTurnPlayer(
-        this.turnOrder,
-        this.holeIndex,
-        this.getCurrentHole().par,
-        this.maxStrokesOverPar,
-        cupPosition,
-        teePosition,
-        this.scoresByPlayer,
-        this.committedBalls,
-        clientId
-      );
+      this.activeTurnClientId =
+        params.keepTurn && !finished
+          ? clientId
+          : pickNextTurnPlayer(
+              this.turnOrder,
+              this.holeIndex,
+              this.getCurrentHole().par,
+              this.maxStrokesOverPar,
+              cupPosition,
+              teePosition,
+              this.scoresByPlayer,
+              this.committedBalls,
+              clientId
+            );
     }
 
     return this.checkAndFinalizeHoleIfComplete(storage);

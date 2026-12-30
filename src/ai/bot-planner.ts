@@ -14,8 +14,11 @@ import {
   createSeededRng,
   discoverHoleSolutionsStepwise,
   discoverLocalSolutionsStepwise,
+  indexSolutionPath,
   solveRecoveryShotWithOutcome,
+  solveRouteRejoinShot,
   type DiscoveredSolution,
+  type IndexedRoutePath,
 } from './solver.ts';
 import {
   AI_SKILL_PROFILES,
@@ -43,6 +46,8 @@ export interface BotPlanShotParams {
 export interface FastBotShotPlanResult {
   shot: AiShotSpec;
   needsLocalDiscovery: boolean;
+  /** True when `shot` already sinks or makes solid non-OOB forward progress (no reset needed if local discovery times out). */
+  hasViableFallback: boolean;
   bucketKey: string;
   fallbackBaseShot: AiShotSpec;
 }
@@ -78,6 +83,7 @@ interface CachedHolePlan {
   localRoutes: CachedLocalRoute[];
   localBucketsAttempted: Set<string>;
   pendingLocalSolves: Map<string, PendingLocalSolve>;
+  indexedRouteCache: WeakMap<DiscoveredSolution, IndexedRoutePath>;
 }
 
 const MAX_CACHED_HOLES = 2; // Active hole + pre-warmed next hole
@@ -339,7 +345,8 @@ export class BotHolePlanner {
     holeKey: string,
     course: CourseDefinition,
     holeIndex: number,
-    isPrewarm = false
+    isPrewarm = false,
+    maxComputeMs?: number
   ): BotPreparedHoleInfo {
     if (!isPrewarm) {
       this.activeHoleKey = holeKey;
@@ -366,11 +373,18 @@ export class BotHolePlanner {
       rankedRoutesBySkill: { pro: [], average: [], beginner: [] },
       routeOobRateBySkill: new Map(),
       routesSolved: false,
-      solverGen: discoverHoleSolutionsStepwise(sim, 'fast', undefined, 25),
+      solverGen: discoverHoleSolutionsStepwise(
+        sim,
+        'fast',
+        undefined,
+        25,
+        maxComputeMs
+      ),
       evalGen: null,
       localRoutes: [],
       localBucketsAttempted: new Set<string>(),
       pendingLocalSolves: new Map<string, PendingLocalSolve>(),
+      indexedRouteCache: new WeakMap<DiscoveredSolution, IndexedRoutePath>(),
     };
     this.cache.set(holeKey, entry);
     this.evictIfNeeded(holeKey);
@@ -802,13 +816,43 @@ export class BotHolePlanner {
     return best;
   }
 
+  private getIndexedRoutesForSkill(
+    entry: CachedHolePlan,
+    skill: BotSkillTier
+  ): IndexedRoutePath[] {
+    const ordered: DiscoveredSolution[] =
+      entry.rankedRoutesBySkill[skill].length > 0
+        ? [...entry.rankedRoutesBySkill[skill]]
+        : [...entry.routes];
+    for (let i = 0; i < entry.localRoutes.length; i++) {
+      ordered.push(entry.localRoutes[i].solution);
+    }
+    const result: IndexedRoutePath[] = [];
+    for (let i = 0; i < ordered.length; i++) {
+      const sol = ordered[i];
+      if (!sol || sol.segments.length === 0) continue;
+      let indexed = entry.indexedRouteCache.get(sol);
+      if (!indexed) {
+        indexed = indexSolutionPath(sol, 0.42);
+        entry.indexedRouteCache.set(sol, indexed);
+      }
+      if (indexed.waypoints.length > 0) {
+        result.push(indexed);
+      }
+    }
+    return result;
+  }
+
   /**
-   * Fast shot planning step: checks cached tee & local escape routes, then runs
-   * a quick 1-stroke recovery solver. If the bot is knocked far off all
-   * discovered routes (without clear LOS to the cup) or 1-stroke recovery fails
-   * to make solid progress (e.g. trapped behind a wall/corner), flags
-   * `needsLocalDiscovery: true` so the worker can run time-sliced multi-stroke
-   * route discovery from this spot and cache it for all bots!
+   * Fast shot planning step:
+   * 1. Checks cached tee & local escape routes at exact stroke starts,
+   * 2. Runs a fast route-rejoin & progress fallback (`solveRouteRejoinShot`) to
+   *    get back onto and advance as far as possible along any known route,
+   * 3. Runs a quick 1-stroke geodesic recovery solver (comparing against rejoin
+   *    so direct sinks or cleaner short cup putts still win),
+   * 4. Only flags `needsLocalDiscovery: true` when BOTH route-rejoin and
+   *    1-stroke geodesic recovery fail to make solid progress (or the bot stays
+   *    trapped far off all routes without rejoining).
    */
   tryPlanShotFast(params: BotPlanShotParams): FastBotShotPlanResult {
     const entry = this.cache.get(params.holeKey);
@@ -824,6 +868,7 @@ export class BotHolePlanner {
       return {
         shot: fallback,
         needsLocalDiscovery: false,
+        hasViableFallback: true,
         bucketKey,
         fallbackBaseShot: fallback,
       };
@@ -834,21 +879,14 @@ export class BotHolePlanner {
       return {
         shot: this.applySkillNoise(sim, matched.baseShot, params),
         needsLocalDiscovery: false,
+        hasViableFallback: true,
         bucketKey,
         fallbackBaseShot: matched.baseShot,
       };
     }
 
-    const recovery = solveRecoveryShotWithOutcome(
-      sim,
-      params.position,
-      params.ridingOwnerId,
-      params.obstacleTimeSec,
-      matched.targetHint,
-      180
-    );
-
     const cupPos = sim.geodesic.getNearestCupPosition(params.position);
+    const directDist = sim.geodesic.sampleDirectDistance(params.position);
     const cupHasLos = !sim.geodesic.isSegmentBlockedByWall(
       params.position[0],
       params.position[1],
@@ -857,22 +895,110 @@ export class BotHolePlanner {
       cupPos[1],
       cupPos[2]
     );
+
+    // Try fast route-rejoin & route-advancement along known tee/local routes!
+    // Skip rejoin only on very short, clear-LOS tap-ins right next to the cup
+    // where direct geodesic recovery aims straight into the cup immediately.
+    const indexedRoutes =
+      cupHasLos && directDist < 1.35
+        ? []
+        : this.getIndexedRoutesForSkill(entry, params.skill);
+    const rejoin =
+      indexedRoutes.length > 0
+        ? solveRouteRejoinShot(
+            sim,
+            params.position,
+            params.ridingOwnerId,
+            params.obstacleTimeSec,
+            indexedRoutes,
+            110
+          )
+        : null;
+
+    if (rejoin?.outcome.sunk) {
+      return {
+        shot: this.applySkillNoise(sim, rejoin.shot, params),
+        needsLocalDiscovery: false,
+        hasViableFallback: true,
+        bucketKey,
+        fallbackBaseShot: rejoin.shot,
+      };
+    }
+
+    // Run 1-stroke geodesic recovery (keep the full 180 ms budget if route-rejoin
+    // didn't find solid progress, and use a tight 75 ms check if rejoin already won).
+    const recovery = solveRecoveryShotWithOutcome(
+      sim,
+      params.position,
+      params.ridingOwnerId,
+      params.obstacleTimeSec,
+      matched.targetHint,
+      rejoin?.madeSolidProgress ? 75 : 180
+    );
+
+    let chosenShot = recovery.shot;
+    let chosenSunk = Boolean(recovery.outcome?.sunk);
+    let chosenMadeSolidProgress = recovery.madeSolidProgress;
+    let rejoinedRoute = false;
+
+    if (recovery.outcome?.sunk) {
+      chosenShot = recovery.shot;
+      chosenSunk = true;
+      chosenMadeSolidProgress = true;
+    } else if (rejoin && rejoin.madeSolidProgress && rejoin.landedOnRoute) {
+      // Prefer geodesic recovery if it finishes right near the cup OR makes
+      // significantly stronger geodesic progress than the rejoin shot.
+      const recoveryClearlyBetter =
+        recovery.madeSolidProgress &&
+        recovery.outcome !== null &&
+        !recovery.outcome.wentOob &&
+        ((cupHasLos &&
+          directDist < 4.0 &&
+          recovery.outcome.endGeodesicDist <
+            Math.min(0.55, rejoin.outcome.endGeodesicDist - 0.2)) ||
+          recovery.outcome.endGeodesicDist <
+            rejoin.outcome.endGeodesicDist - 0.85);
+      if (!recoveryClearlyBetter) {
+        chosenShot = rejoin.shot;
+        chosenMadeSolidProgress = true;
+        rejoinedRoute = true;
+      }
+    } else if (
+      rejoin &&
+      !rejoin.outcome.wentOob &&
+      (!recovery.outcome || recovery.outcome.wentOob)
+    ) {
+      chosenShot = rejoin.shot;
+      chosenMadeSolidProgress = rejoin.madeSolidProgress;
+      rejoinedRoute = rejoin.madeSolidProgress && rejoin.landedOnRoute;
+    }
+
     const farOffAllRoutes =
       entry.routesSolved &&
       !cupHasLos &&
       this.minDistanceToAnyCachedRoute(entry, params.position) > 1.8;
 
+    const hasViableFallback = Boolean(chosenSunk || chosenMadeSolidProgress);
     const needsLocalDiscovery =
-      !recovery.outcome?.sunk &&
-      (!recovery.madeSolidProgress || farOffAllRoutes) &&
+      !chosenSunk &&
+      !rejoinedRoute &&
+      (!chosenMadeSolidProgress || farOffAllRoutes) &&
       (!entry.localBucketsAttempted.has(bucketKey) ||
         entry.pendingLocalSolves.has(bucketKey));
 
+    const noisyShot = this.applySkillNoise(sim, chosenShot, params);
+    // If we already exhausted local discovery for this bucket and still have no
+    // viable forward putt from an off-tee lie, recommend resetting to the prior lie.
+    if (!needsLocalDiscovery && !hasViableFallback && params.strokeIndex > 0) {
+      noisyShot.recommendReset = true;
+    }
+
     return {
-      shot: this.applySkillNoise(sim, recovery.shot, params),
+      shot: noisyShot,
       needsLocalDiscovery,
+      hasViableFallback,
       bucketKey,
-      fallbackBaseShot: recovery.shot,
+      fallbackBaseShot: chosenShot,
     };
   }
 
@@ -886,7 +1012,8 @@ export class BotHolePlanner {
     position: Vec3Tuple,
     ridingOwnerId: string | null,
     obstacleTimeSec: number,
-    sliceMs = 25
+    sliceMs = 25,
+    maxWallMs = 750
   ): boolean {
     const entry = this.cache.get(holeKey);
     if (!entry) return false;
@@ -899,7 +1026,7 @@ export class BotHolePlanner {
       origin,
       ridingOwnerId,
       obstacleTimeSec,
-      { sliceMs, maxStrokes: 4, maxWallMs: 1400 }
+      { sliceMs, maxStrokes: 4, maxWallMs }
     );
     entry.pendingLocalSolves.set(bucketKey, {
       origin,
@@ -982,7 +1109,8 @@ export class BotHolePlanner {
       params.position,
       params.ridingOwnerId,
       params.obstacleTimeSec,
-      0
+      0,
+      1500
     );
     if (!started) {
       return fast.shot;
@@ -997,10 +1125,14 @@ export class BotHolePlanner {
       }
     }
 
-    return this.finalizeShotWithNoise(
+    const finalShot = this.finalizeShotWithNoise(
       baseShot ?? fast.fallbackBaseShot,
       params
     );
+    if (!baseShot && !fast.hasViableFallback && params.strokeIndex > 0) {
+      finalShot.recommendReset = true;
+    }
+    return finalShot;
   }
 
   dispose(): void {

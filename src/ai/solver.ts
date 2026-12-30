@@ -727,6 +727,655 @@ function isShotTimingSensitive(
   return false;
 }
 
+export interface IndexedRouteWaypoint {
+  pos: Vec3Tuple;
+  /** Cumulative 3D arc length along the route from its start. */
+  distanceAlong: number;
+  /** Remaining arc length along the route to the cup (0 at the cup). */
+  remainingDist: number;
+  /** Normalized progress along the route in [0, 1]. */
+  progress: number;
+  segmentIndex: number;
+  /** True when this waypoint is the exact start of a cached stroke (`seg[0]`). */
+  isShotStart: boolean;
+}
+
+export interface IndexedRoutePath {
+  route: DiscoveredSolution;
+  waypoints: IndexedRouteWaypoint[];
+  totalLength: number;
+}
+
+export interface RouteProjection {
+  routeIndex: number;
+  waypointIndex: number;
+  lateralDist: number;
+  verticalDelta: number;
+  remainingDist: number;
+  progress: number;
+  isNearShotStart: boolean;
+}
+
+/**
+ * Samples a discovered multi-stroke solution's 240 Hz trajectory into an ordered
+ * polyline of waypoints from tee to cup, always preserving every stroke start
+ * point (`seg[0]`) and end point so off-route bots can rejoin any point along
+ * the path and advance forward.
+ */
+export function indexSolutionPath(
+  route: DiscoveredSolution,
+  spacingMeters = 0.42
+): IndexedRoutePath {
+  const rawPts: Array<{
+    pos: Vec3Tuple;
+    distanceAlong: number;
+    segmentIndex: number;
+    isShotStart: boolean;
+  }> = [];
+
+  let cumDist = 0;
+  let lastKept: Vec3Tuple | null = null;
+  let lastAny: Vec3Tuple | null = null;
+
+  for (let s = 0; s < route.segments.length; s++) {
+    const seg = route.segments[s];
+    if (!seg || seg.length === 0) continue;
+    for (let i = 0; i < seg.length; i++) {
+      const pt = seg[i];
+      if (lastAny) {
+        cumDist += Math.hypot(
+          pt[0] - lastAny[0],
+          pt[1] - lastAny[1],
+          pt[2] - lastAny[2]
+        );
+      }
+      lastAny = pt;
+
+      const isStart = i === 0;
+      const isEnd = i === seg.length - 1;
+      const distFromKept = lastKept
+        ? Math.hypot(
+            pt[0] - lastKept[0],
+            pt[1] - lastKept[1],
+            pt[2] - lastKept[2]
+          )
+        : Number.POSITIVE_INFINITY;
+
+      if (isStart || isEnd || distFromKept >= spacingMeters) {
+        // If this is a stroke start right on top of the previous segment's end,
+        // upgrade the existing waypoint's `isShotStart` + `segmentIndex` instead
+        // of duplicating the exact same 3D coordinate.
+        if (
+          isStart &&
+          rawPts.length > 0 &&
+          distFromKept < 0.08
+        ) {
+          const prev = rawPts[rawPts.length - 1];
+          prev.isShotStart = true;
+          prev.segmentIndex = s;
+        } else {
+          rawPts.push({
+            pos: [pt[0], pt[1], pt[2]],
+            distanceAlong: cumDist,
+            segmentIndex: s,
+            isShotStart: isStart,
+          });
+        }
+        lastKept = pt;
+      }
+    }
+  }
+
+  const totalLength = Math.max(0.01, cumDist);
+  const waypoints: IndexedRouteWaypoint[] = rawPts.map((p) => ({
+    pos: p.pos,
+    distanceAlong: p.distanceAlong,
+    remainingDist: Math.max(0, totalLength - p.distanceAlong),
+    progress: Math.min(1, p.distanceAlong / totalLength),
+    segmentIndex: p.segmentIndex,
+    isShotStart: p.isShotStart,
+  }));
+
+  return { route, waypoints, totalLength };
+}
+
+/**
+ * Projects `pos` onto an indexed route polyline, weighting vertical separation
+ * so overlapping elevated ramps/bridges do not falsely match lower decks.
+ */
+export function projectOntoIndexedRoute(
+  pos: Vec3Tuple,
+  indexed: IndexedRoutePath,
+  routeIndex = 0
+): RouteProjection | null {
+  const wps = indexed.waypoints;
+  if (wps.length === 0) return null;
+
+  let bestIdx = 0;
+  let bestWeighted = Number.POSITIVE_INFINITY;
+  let bestLateral = Number.POSITIVE_INFINITY;
+  let bestDy = Number.POSITIVE_INFINITY;
+
+  for (let i = 0; i < wps.length; i++) {
+    const wp = wps[i];
+    const dx = pos[0] - wp.pos[0];
+    const dy = Math.abs(pos[1] - wp.pos[1]);
+    const dz = pos[2] - wp.pos[2];
+    const d3 = Math.hypot(dx, dy, dz);
+    const weighted = d3 + dy * 2.2;
+    if (
+      weighted < bestWeighted - 1e-4 ||
+      (Math.abs(weighted - bestWeighted) <= 1e-4 &&
+        wp.remainingDist < wps[bestIdx].remainingDist)
+    ) {
+      bestWeighted = weighted;
+      bestIdx = i;
+      bestLateral = d3;
+      bestDy = dy;
+    }
+  }
+
+  // Also check if `pos` is close to any cached stroke-start point on this route
+  let isNearShotStart = false;
+  for (let i = 0; i < wps.length; i++) {
+    const wp = wps[i];
+    if (!wp.isShotStart) continue;
+    const dy = Math.abs(pos[1] - wp.pos[1]);
+    if (dy > 0.28) continue;
+    const d = Math.hypot(
+      pos[0] - wp.pos[0],
+      pos[1] - wp.pos[1],
+      pos[2] - wp.pos[2]
+    );
+    if (d <= 0.42) {
+      isNearShotStart = true;
+      break;
+    }
+  }
+
+  const best = wps[bestIdx];
+  return {
+    routeIndex,
+    waypointIndex: bestIdx,
+    lateralDist: bestLateral,
+    verticalDelta: bestDy,
+    remainingDist: best.remainingDist,
+    progress: best.progress,
+    isNearShotStart,
+  };
+}
+
+function projectOntoBestKnownRoute(
+  pos: Vec3Tuple,
+  indexedRoutes: readonly IndexedRoutePath[],
+  maxLateral = 0.9,
+  maxVertical = 0.38
+): {
+  onRoute: RouteProjection | null;
+  nearest: RouteProjection | null;
+} {
+  let bestOn: RouteProjection | null = null;
+  let bestOnScore = Number.POSITIVE_INFINITY;
+  let nearest: RouteProjection | null = null;
+  let nearestScore = Number.POSITIVE_INFINITY;
+
+  for (let r = 0; r < indexedRoutes.length; r++) {
+    const proj = projectOntoIndexedRoute(pos, indexedRoutes[r], r);
+    if (!proj) continue;
+    const nearSc = proj.lateralDist + proj.verticalDelta * 2.2;
+    if (nearSc < nearestScore) {
+      nearestScore = nearSc;
+      nearest = proj;
+    }
+    if (proj.lateralDist <= maxLateral && proj.verticalDelta <= maxVertical) {
+      // Strongly prefer further progress along a route, with slight tie-break
+      // for lower lateral offset and preferred route order
+      const onSc =
+        proj.remainingDist +
+        proj.lateralDist * 1.15 -
+        (proj.isNearShotStart ? 0.35 : 0) +
+        r * 0.04;
+      if (onSc < bestOnScore) {
+        bestOnScore = onSc;
+        bestOn = proj;
+      }
+    }
+  }
+  return { onRoute: bestOn, nearest };
+}
+
+export interface RouteRejoinResult {
+  shot: AiShotSpec;
+  outcome: AiShotOutcome;
+  /** True when this putt either sinks, advances materially further along a known route, or cleanly rejoins from off-route. */
+  madeSolidProgress: boolean;
+  /** True when the ball finishes inside the corridor of a known route. */
+  landedOnRoute: boolean;
+  endRemainingDist: number;
+  routeAdvance: number;
+}
+
+/**
+ * Fast route-rejoin and route-advancement fallback: given previously computed
+ * tee/local routes, searches for a single putt that gets the ball back onto a
+ * known route and as far forward along it as possible (preferring landing near
+ * upcoming cached stroke starts when reachable). Runs within a tight wall-clock
+ * budget (~75 ms) so bots make smart progress without stalling on a full search.
+ */
+export function solveRouteRejoinShot(
+  sim: HoleSimulator,
+  pos: Vec3Tuple,
+  ridingOwnerId: string | null,
+  timeSec: number,
+  indexedRoutes: readonly IndexedRoutePath[],
+  maxTimeMs = 75
+): RouteRejoinResult | null {
+  if (indexedRoutes.length === 0) return null;
+  const tStart = maxTimeMs > 0 ? performance.now() : 0;
+  const isOutOfTime = (): boolean =>
+    maxTimeMs > 0 && performance.now() - tStart >= maxTimeMs;
+
+  const startGeo = sim.geodesic.sampleDistance(pos);
+  const startProjPerRoute: Array<RouteProjection | null> = indexedRoutes.map(
+    (ir, rIdx) => projectOntoIndexedRoute(pos, ir, rIdx)
+  );
+  const startProj = projectOntoBestKnownRoute(pos, indexedRoutes, 0.9, 0.38);
+  const startOnRoute = startProj.onRoute !== null;
+  const startRemainingDist = startProj.onRoute
+    ? startProj.onRoute.remainingDist
+    : (startProj.nearest?.remainingDist ?? Number.POSITIVE_INFINITY);
+  const startDistToRoute = startProj.nearest
+    ? startProj.nearest.lateralDist
+    : Number.POSITIVE_INFINITY;
+
+  // Pick up to 2 routes to target: the preferred route (index 0) plus the
+  // closest route if it is different.
+  const routeIndices: number[] = [0];
+  if (
+    startProj.nearest &&
+    startProj.nearest.routeIndex > 0 &&
+    startProj.nearest.routeIndex < indexedRoutes.length
+  ) {
+    routeIndices.push(startProj.nearest.routeIndex);
+  } else if (indexedRoutes.length > 1) {
+    routeIndices.push(1);
+  }
+
+  interface TargetCandidate {
+    wp: IndexedRouteWaypoint;
+    hasLos: boolean;
+    priority: number;
+  }
+
+  const chosenTargets: TargetCandidate[] = [];
+  const addTarget = (
+    wp: IndexedRouteWaypoint,
+    hasLos: boolean,
+    priority: number
+  ): void => {
+    const distFromBall = Math.hypot(
+      wp.pos[0] - pos[0],
+      wp.pos[1] - pos[1],
+      wp.pos[2] - pos[2]
+    );
+    if (distFromBall < 0.25) return;
+    for (let i = 0; i < chosenTargets.length; i++) {
+      const existing = chosenTargets[i].wp.pos;
+      if (
+        Math.hypot(
+          existing[0] - wp.pos[0],
+          existing[1] - wp.pos[1],
+          existing[2] - wp.pos[2]
+        ) < 0.48
+      ) {
+        return;
+      }
+    }
+    chosenTargets.push({ wp, hasLos, priority });
+  };
+
+  for (let ri = 0; ri < routeIndices.length; ri++) {
+    const rIdx = routeIndices[ri];
+    const indexed = indexedRoutes[rIdx];
+    const wps = indexed.waypoints;
+    if (wps.length === 0) continue;
+
+    const proj = startProjPerRoute[rIdx];
+    const onThisRoute =
+      proj !== null && proj.lateralDist <= 0.9 && proj.verticalDelta <= 0.38;
+    // Never aim backwards toward the tee: always target waypoints at or ahead of
+    // our projection onto this route!
+    const minIdx = proj
+      ? Math.min(wps.length - 1, proj.waypointIndex + (onThisRoute ? 1 : 0))
+      : 0;
+
+    // Collect line-of-sight waypoints ahead of our current projection (or anywhere on the route if off-route)
+    const losAhead: IndexedRouteWaypoint[] = [];
+    for (let i = wps.length - 1; i >= minIdx; i--) {
+      const wp = wps[i];
+      const dist2d = Math.hypot(wp.pos[0] - pos[0], wp.pos[2] - pos[2]);
+      if (dist2d < 0.25 || dist2d > 14.0) continue;
+      if (wp.pos[1] - pos[1] > 1.6) continue;
+      const blocked = sim.geodesic.isSegmentBlockedByWall(
+        pos[0],
+        pos[1],
+        pos[2],
+        wp.pos[0],
+        wp.pos[1],
+        wp.pos[2]
+      );
+      if (!blocked) {
+        losAhead.push(wp);
+      }
+    }
+
+    if (losAhead.length > 0) {
+      // 1. Farthest LOS waypoint along this route (furthest progress in 1 putt!)
+      addTarget(losAhead[0], true, ri * 10 + 1);
+      // 2. Furthest upcoming cached stroke-start waypoint with LOS (next putt becomes a 0ms cache hit!)
+      const shotStartLos = losAhead.find(
+        (w) => w.isShotStart && (!onThisRoute || w.remainingDist < startRemainingDist - 0.35)
+      );
+      if (shotStartLos) {
+        addTarget(shotStartLos, true, ri * 10 + 2);
+      }
+      // 3. Intermediate LOS waypoints (safer/shorter advances if farthest is over a ridge or too fast)
+      if (losAhead.length >= 3) {
+        addTarget(losAhead[Math.floor(losAhead.length * 0.35)], true, ri * 10 + 3);
+      }
+      if (losAhead.length >= 5) {
+        addTarget(losAhead[Math.floor(losAhead.length * 0.7)], true, ri * 10 + 4);
+      }
+    }
+
+    // 4. Nearest rejoin point on the route (useful when off-route or blocked by a corner)
+    if (proj && (!onThisRoute || losAhead.length === 0)) {
+      const rejoinIdx = Math.min(
+        wps.length - 1,
+        proj.waypointIndex + (losAhead.length === 0 ? 2 : 0)
+      );
+      const rejoinWp = wps[rejoinIdx];
+      const blocked = sim.geodesic.isSegmentBlockedByWall(
+        pos[0],
+        pos[1],
+        pos[2],
+        rejoinWp.pos[0],
+        rejoinWp.pos[1],
+        rejoinWp.pos[2]
+      );
+      addTarget(rejoinWp, !blocked, ri * 10 + 5);
+    }
+  }
+
+  if (chosenTargets.length === 0) return null;
+  chosenTargets.sort((a, b) => a.priority - b.priority);
+  const cappedTargets = chosenTargets.slice(0, 7);
+
+  const candidates: AiShotSpec[] = [];
+  for (let i = 0; i < cappedTargets.length; i++) {
+    const { wp, hasLos } = cappedTargets[i];
+    const dx = wp.pos[0] - pos[0];
+    const dz = wp.pos[2] - pos[2];
+    const yaw = Math.atan2(-dx, -dz);
+    const profile = sim.geodesic.samplePathElevationProfile(pos, wp.pos);
+    const aimDist =
+      wp.remainingDist < 0.25 ? profile.pathLength + 0.26 : profile.pathLength;
+    const baseSpeed = estimateClubSpeedForDistance(
+      aimDist,
+      Math.max(profile.maxRise, profile.netDeltaY),
+      sim.compiled.gravity,
+      profile.avgFriction
+    );
+
+    if (hasLos) {
+      const mults =
+        profile.maxRise > 0.12 ? [0.95, 1.25, 1.58] : [0.92, 1.12];
+      for (const m of mults) {
+        candidates.push({
+          aimYawRad: yaw,
+          clubSpeed: Math.max(
+            AI_MIN_CLUB_SPEED,
+            Math.min(AI_MAX_CLUB_SPEED, baseSpeed * m)
+          ),
+          releaseTimeSec: timeSec,
+        });
+      }
+    } else {
+      // Blocked by a wall/corner: try bank angles toward the route waypoint!
+      const banks = sim.geodesic.findBankShotYaws(pos, wp.pos, 3);
+      for (const by of banks) {
+        for (const mult of [1.05, 1.5]) {
+          candidates.push({
+            aimYawRad: by,
+            clubSpeed: Math.max(
+              AI_MIN_CLUB_SPEED,
+              Math.min(AI_MAX_CLUB_SPEED, Math.max(1.4, baseSpeed * mult))
+            ),
+            releaseTimeSec: timeSec,
+          });
+        }
+      }
+    }
+  }
+
+  if (candidates.length === 0) return null;
+
+  let bestShot: AiShotSpec | null = null;
+  let bestOut: AiShotOutcome | null = null;
+  let bestScore = Number.POSITIVE_INFINITY;
+  let bestLandedOnRoute = false;
+  let bestEndRemaining = Number.POSITIVE_INFINITY;
+  let bestRouteAdvance = 0;
+
+  for (let i = 0; i < candidates.length; i++) {
+    if (i >= 6 && isOutOfTime()) break;
+    const c = candidates[i];
+    const out = sim.simulateShot(
+      pos,
+      c,
+      { simHz: 120, recordTrail: false, maxDurationSec: 11.0 },
+      ridingOwnerId
+    );
+    if (out.wentOob) continue;
+
+    if (out.sunk) {
+      bestShot = c;
+      bestOut = out;
+      bestScore = -1000;
+      bestLandedOnRoute = true;
+      bestEndRemaining = 0;
+      bestRouteAdvance = Number.isFinite(startRemainingDist)
+        ? startRemainingDist
+        : startGeo;
+      break;
+    }
+
+    const moved = Math.hypot(
+      out.endPos[0] - pos[0],
+      out.endPos[1] - pos[1],
+      out.endPos[2] - pos[2]
+    );
+    const endProj = projectOntoBestKnownRoute(
+      out.endPos,
+      indexedRoutes,
+      0.85,
+      0.35
+    );
+    const onRoute = endProj.onRoute;
+    const landedOnRoute = onRoute !== null;
+    const sameRouteStart = onRoute
+      ? startProjPerRoute[onRoute.routeIndex]
+      : null;
+    const sameRouteStartRem =
+      sameRouteStart?.remainingDist ?? startRemainingDist;
+    const sameRouteAdvance = onRoute
+      ? sameRouteStartRem - onRoute.remainingDist
+      : 0;
+    const endRem = onRoute
+      ? onRoute.remainingDist
+      : (endProj.nearest?.remainingDist ?? Number.POSITIVE_INFINITY);
+    const geoRegression =
+      Number.isFinite(startGeo) && out.endGeodesicDist > startGeo + 0.9
+        ? out.endGeodesicDist - startGeo
+        : 0;
+    const routeAdvance =
+      startOnRoute && onRoute
+        ? sameRouteAdvance
+        : !startOnRoute && onRoute
+          ? Math.max(0, startDistToRoute - onRoute.lateralDist) +
+            Math.max(0, sameRouteAdvance)
+          : 0;
+
+    // Score prefers landing ON a known route as far forward as possible without
+    // sliding backwards down a slope or regressing away from the cup!
+    const stallPen = moved < 0.28 ? 2.4 : 0;
+    const regressPen =
+      geoRegression * 4.0 +
+      (onRoute && sameRouteAdvance < -0.35
+        ? Math.abs(sameRouteAdvance) * 3.5
+        : 0);
+    // Only award the shot-start bonus when landing strictly ahead of the tee & start
+    const validShotStartBonus =
+      onRoute &&
+      onRoute.isNearShotStart &&
+      onRoute.waypointIndex > 0 &&
+      sameRouteAdvance >= 0.15 &&
+      geoRegression === 0
+        ? 0.35
+        : 0;
+    let sc: number;
+    if (onRoute) {
+      sc =
+        onRoute.remainingDist +
+        onRoute.lateralDist * 1.15 -
+        validShotStartBonus +
+        out.bounces * 0.08 +
+        stallPen +
+        regressPen;
+    } else if (endProj.nearest) {
+      sc =
+        20 +
+        endProj.nearest.lateralDist * 2.5 +
+        endProj.nearest.remainingDist * 0.5 +
+        out.bounces * 0.08 +
+        stallPen +
+        regressPen;
+    } else {
+      sc = 40 + out.endGeodesicDist + stallPen + regressPen;
+    }
+
+    if (sc < bestScore) {
+      bestScore = sc;
+      bestShot = c;
+      bestOut = out;
+      bestLandedOnRoute = landedOnRoute;
+      bestEndRemaining = endRem;
+      bestRouteAdvance = routeAdvance;
+    }
+  }
+
+  if (!bestShot || !bestOut) return null;
+
+  // Annotate moving-obstacle timing sensitivity just like `solveRecoveryShotWithOutcome`
+  let finalizedShot: AiShotSpec = {
+    aimYawRad: bestShot.aimYawRad,
+    clubSpeed: bestShot.clubSpeed,
+    releaseTimeSec: bestShot.releaseTimeSec,
+    needsTiming: false,
+  };
+  if (sim.hasMovingObstacles && bestOut.nearDynamicOwners.length > 0) {
+    const specificPeriod = sim.getDynamicOwnersPeriodSec(
+      bestOut.nearDynamicOwners
+    );
+    const periodVal = specificPeriod > 0.25 ? specificPeriod : undefined;
+    if (ridingOwnerId || bestOut.endRidingOwnerId) {
+      finalizedShot = {
+        ...finalizedShot,
+        needsTiming: true,
+        ...(periodVal ? { timingPeriodSec: periodVal } : {}),
+      };
+    } else {
+      const timingSensitive = isShotTimingSensitive(
+        sim,
+        pos,
+        ridingOwnerId,
+        bestShot,
+        bestOut,
+        periodVal
+      );
+      finalizedShot = {
+        ...finalizedShot,
+        needsTiming: timingSensitive,
+        ...(timingSensitive && periodVal ? { timingPeriodSec: periodVal } : {}),
+      };
+    }
+  }
+
+  let madeSolidProgress = false;
+  if (bestOut.sunk) {
+    madeSolidProgress = true;
+  } else {
+    const moved = Math.hypot(
+      bestOut.endPos[0] - pos[0],
+      bestOut.endPos[1] - pos[1],
+      bestOut.endPos[2] - pos[2]
+    );
+    const geoGain = startGeo - bestOut.endGeodesicDist;
+    const isGeoRegression =
+      Number.isFinite(startGeo) && bestOut.endGeodesicDist > startGeo + 0.75;
+    const endProj = projectOntoBestKnownRoute(
+      bestOut.endPos,
+      indexedRoutes,
+      0.85,
+      0.35
+    );
+    if (bestLandedOnRoute && endProj.onRoute && moved >= 0.3 && !isGeoRegression) {
+      const sameStart = startProjPerRoute[endProj.onRoute.routeIndex];
+      const sameStartRem = sameStart?.remainingDist ?? startRemainingDist;
+      const sameAdvance = sameStartRem - endProj.onRoute.remainingDist;
+      const onSameStart =
+        sameStart !== null &&
+        sameStart.lateralDist <= 0.9 &&
+        sameStart.verticalDelta <= 0.38;
+      if (startOnRoute || onSameStart) {
+        const minAdvance = Math.min(0.45, Math.max(0.2, sameStartRem * 0.22));
+        madeSolidProgress =
+          sameAdvance >= minAdvance ||
+          Boolean(
+            endProj.onRoute.isNearShotStart &&
+              endProj.onRoute.waypointIndex > 0 &&
+              sameAdvance >= 0.2
+          );
+      } else {
+        // Off-route -> rejoined cleanly onto a known route without sliding backwards!
+        const noRouteBacktrack = sameAdvance >= -0.35;
+        madeSolidProgress =
+          noRouteBacktrack &&
+          (startDistToRoute - endProj.onRoute.lateralDist >= 0.45 ||
+            Boolean(
+              endProj.onRoute.isNearShotStart &&
+                endProj.onRoute.waypointIndex > 0
+            ));
+      }
+    }
+    if (!madeSolidProgress && moved >= 0.35) {
+      const minGeoGain = Math.min(0.45, startGeo * 0.25);
+      if (geoGain >= minGeoGain && (bestOut.bounces === 0 || geoGain >= 0.25)) {
+        madeSolidProgress = true;
+      }
+    }
+  }
+
+  return {
+    shot: finalizedShot,
+    outcome: bestOut,
+    madeSolidProgress,
+    landedOnRoute: bestLandedOnRoute,
+    endRemainingDist: bestEndRemaining,
+    routeAdvance: bestRouteAdvance,
+  };
+}
+
 export interface RecoveryShotResult {
   shot: AiShotSpec;
   outcome: AiShotOutcome | null;
@@ -1140,16 +1789,40 @@ function* runBeamSearchPassStepwise(
   budget: SolverBudget,
   onProgress?: (fraction: number, stage: string) => void,
   sliceMs = 0,
-  start?: LocalSearchStart
+  start?: LocalSearchStart,
+  maxComputeMs?: number,
+  computeTracker?: { usedMs: number }
 ): Generator<void, DiscoveredSolution[], void> {
   const solutions: DiscoveredSolution[] = [];
   const searchStartMs =
     start?.maxWallMs !== undefined ? performance.now() : 0;
-  let sliceStart = sliceMs > 0 ? performance.now() : 0;
+  let sliceStart =
+    sliceMs > 0 || maxComputeMs !== undefined ? performance.now() : 0;
+  let computeMs = 0;
 
-  const isWallTimedOut = (): boolean =>
-    start?.maxWallMs !== undefined &&
-    performance.now() - searchStartMs >= start.maxWallMs;
+  const flushSliceCompute = (): void => {
+    if (sliceMs > 0 || maxComputeMs !== undefined) {
+      const dt = Math.max(0, performance.now() - sliceStart);
+      computeMs += dt;
+      if (computeTracker) computeTracker.usedMs += dt;
+    }
+  };
+
+  const isWallTimedOut = (): boolean => {
+    if (
+      start?.maxWallMs !== undefined &&
+      performance.now() - searchStartMs >= start.maxWallMs
+    ) {
+      return true;
+    }
+    if (
+      maxComputeMs !== undefined &&
+      computeMs + (performance.now() - sliceStart) >= maxComputeMs
+    ) {
+      return true;
+    }
+    return false;
+  };
 
   const startPos: Vec3Tuple = start
     ? [start.pos[0], start.pos[1], start.pos[2]]
@@ -1188,7 +1861,10 @@ function* runBeamSearchPassStepwise(
       st.pos[1] - startPos[1],
       st.pos[2] - startPos[2]
     );
-    if (moved < 0.45 && gain < 0.4) return;
+    // Require genuine forward progress toward the cup (not merely bouncing
+    // sideways/backwards inside a dead-end trap!)
+    const minGain = Math.min(0.45, Math.max(0.2, startGeo * 0.2));
+    if (gain < minGain || moved < 0.3) return;
     if (
       !bestProgressState ||
       st.geodesicDist + st.shots.length * 0.25 <
@@ -1367,6 +2043,7 @@ function* runBeamSearchPassStepwise(
         if (start?.stopOnFirstSolution && solutions.length > 0) break;
         if (isWallTimedOut()) break;
         if (sliceMs > 0 && performance.now() - sliceStart >= sliceMs) {
+          flushSliceCompute();
           yield;
           sliceStart = performance.now();
         }
@@ -1533,6 +2210,7 @@ function* runBeamSearchPassStepwise(
       if (start?.stopOnFirstSolution && solutions.length > 0) break;
       if (isWallTimedOut()) break;
       if (sliceMs > 0 && performance.now() - sliceStart >= sliceMs) {
+        flushSliceCompute();
         yield;
         sliceStart = performance.now();
       }
@@ -1644,6 +2322,7 @@ function* runBeamSearchPassStepwise(
       if (start?.stopOnFirstSolution && solutions.length > 0) break;
       if (isWallTimedOut()) break;
       if (sliceMs > 0 && performance.now() - sliceStart >= sliceMs) {
+        flushSliceCompute();
         yield;
         sliceStart = performance.now();
       }
@@ -1690,6 +2369,7 @@ function* runBeamSearchPassStepwise(
     }
   }
 
+  flushSliceCompute();
   return solutions;
 }
 
@@ -1731,7 +2411,7 @@ export function* discoverLocalSolutionsStepwise(
       timeSec,
       stopOnFirstSolution: true,
       returnBestProgressFallback: true,
-      maxWallMs: options.maxWallMs ?? 1400,
+      maxWallMs: options.maxWallMs ?? 800,
     }
   );
 }
@@ -1746,28 +2426,47 @@ export function* discoverHoleSolutionsStepwise(
   sim: HoleSimulator,
   preset: 'fast' | 'standard' | 'deep' = 'standard',
   onProgress?: (fraction: number, stage: string) => void,
-  sliceMs = 25
+  sliceMs = 25,
+  maxComputeMs?: number
 ): Generator<void, DiscoveredSolution[], void> {
   const budget = getSolverBudget(preset, sim.holeDef.par);
+  const tracker = maxComputeMs !== undefined ? { usedMs: 0 } : undefined;
+  const pass1Cap =
+    maxComputeMs !== undefined ? Math.max(500, maxComputeMs * 0.65) : undefined;
   let solutions = yield* runBeamSearchPassStepwise(
     sim,
     budget,
     onProgress,
-    sliceMs
+    sliceMs,
+    undefined,
+    pass1Cap,
+    tracker
   );
 
   // Automatic per-hole escalation: keep easy holes fast, while giving unsolved
   // complex holes (steep climbs, narrow arches, multi-turn chutes) a deeper pass!
   if (solutions.length === 0 && preset !== 'deep') {
-    const escalatedPreset = preset === 'fast' ? 'standard' : 'deep';
-    const escalatedBudget = getSolverBudget(escalatedPreset, sim.holeDef.par);
-    onProgress?.(0.45, `Escalating unsolved hole to ${escalatedPreset} search`);
-    solutions = yield* runBeamSearchPassStepwise(
-      sim,
-      escalatedBudget,
-      onProgress,
-      sliceMs
-    );
+    const remainingCap =
+      maxComputeMs !== undefined && tracker
+        ? Math.max(0, maxComputeMs - tracker.usedMs)
+        : undefined;
+    if (remainingCap === undefined || remainingCap >= 600) {
+      const escalatedPreset = preset === 'fast' ? 'standard' : 'deep';
+      const escalatedBudget = getSolverBudget(escalatedPreset, sim.holeDef.par);
+      onProgress?.(
+        0.45,
+        `Escalating unsolved hole to ${escalatedPreset} search`
+      );
+      solutions = yield* runBeamSearchPassStepwise(
+        sim,
+        escalatedBudget,
+        onProgress,
+        sliceMs,
+        undefined,
+        remainingCap,
+        tracker
+      );
+    }
   }
 
   return solutions;

@@ -4,13 +4,17 @@ import {
   HoleSimulator,
   assignBotAliases,
   createBotPlayerSpec,
+  indexSolutionPath,
   isBotClientId,
   pickRiskAwareBotRoute,
   pickUniqueBotBallColor,
+  projectOntoIndexedRoute,
   reconcileBotBallColors,
   resampleTrajectory,
   solveRecoveryShot,
+  solveRouteRejoinShot,
   type AiSkillEvaluation,
+  type BotResetCommand,
   type BotStrikeCommand,
   type DiscoveredSolution,
 } from '../../src/ai/index.ts';
@@ -1224,4 +1228,430 @@ describe('Phase 3 Playable AI Bots', () => {
     sim.dispose();
     planner.dispose();
   }, 30000);
+
+  test('solveRouteRejoinShot rejoins and advances along a known route without needing local multi-stroke search', () => {
+    // L-shaped dogleg: tee at [0, 0, -0.6], runs north to z = -6.0, then turns east to cup at [4.2, 0, -5.2]
+    const doglegCourse: CourseDefinition = {
+      schemaVersion: 1,
+      id: 'test-route-rejoin-dogleg',
+      name: 'Dogleg Rejoin Course',
+      author: 'Test',
+      description: 'Test L-bend dogleg hole',
+      environment: {
+        skyTopColor: '#7dd3fc',
+        skyBottomColor: '#e0f2fe',
+        fogColor: '#cfe8f8',
+        fogDensity: 0.004,
+        sunDirection: [0.4, 0.85, 0.3],
+        sunColor: '#fffbeb',
+        sunIntensity: 1.4,
+        ambientIntensity: 0.65,
+        terrainColor: '#6aa84f',
+        groundColor: '#528b3b',
+      },
+      holes: [
+        {
+          id: 'dogleg-1',
+          name: 'L-Bend',
+          par: 2,
+          oobMinY: -4,
+          tee: { position: [0, 0, -0.6], yawDeg: 0 },
+          cups: [{ id: 'cup-1', position: [4.2, 0, -5.2], label: 'Cup' }],
+          pieces: [],
+          splines: [],
+          polygons: [
+            {
+              id: 'l-shape',
+              position: [0, 0, 0],
+              surface: 'fairway',
+              vertices: [
+                { x: -1.4, z: 0.2, bumperToNext: true },
+                { x: 1.4, z: 0.2, bumperToNext: true },
+                { x: 1.4, z: -4.0, bumperToNext: true },
+                { x: 5.2, z: -4.0, bumperToNext: true },
+                { x: 5.2, z: -6.4, bumperToNext: true },
+                { x: -1.4, z: -6.4, bumperToNext: true },
+              ],
+            },
+          ],
+          obstacles: [],
+          props: [],
+        },
+      ],
+    };
+
+    const planner = new BotHolePlanner();
+    const holeKey = 'dogleg:0';
+    planner.prepareHole(holeKey, doglegCourse, 0);
+    const route = planner.getPreferredRoute(holeKey, 'pro');
+    expect(route).not.toBeNull();
+
+    const sim = new HoleSimulator(doglegCourse, 0);
+    const indexed = indexSolutionPath(route!, 0.42);
+    expect(indexed.waypoints.length).toBeGreaterThanOrEqual(4);
+
+    // Place the ball halfway up the first leg and slightly off to the left
+    // (> 1.5m from tee and no direct LOS to the cup around the L-corner!)
+    const midOffRoutePos: [number, number, number] = [-0.95, 0.022, -2.4];
+    const startProj = projectOntoIndexedRoute(midOffRoutePos, indexed, 0)!;
+    expect(startProj).not.toBeNull();
+
+    const rejoin = solveRouteRejoinShot(
+      sim,
+      midOffRoutePos,
+      null,
+      0,
+      [indexed],
+      120
+    );
+    expect(rejoin).not.toBeNull();
+    expect(rejoin!.outcome.wentOob).toBe(false);
+    expect(rejoin!.landedOnRoute).toBe(true);
+    expect(rejoin!.madeSolidProgress).toBe(true);
+    expect(rejoin!.endRemainingDist).toBeLessThan(
+      startProj.remainingDist - 0.6
+    );
+
+    // Through BotHolePlanner.tryPlanShotFast, this mid-route lie should resolve
+    // immediately via route-rejoin WITHOUT triggering expensive local discovery!
+    const fast = planner.tryPlanShotFast({
+      holeKey,
+      skill: 'pro',
+      position: midOffRoutePos,
+      ridingOwnerId: null,
+      obstacleTimeSec: 0,
+      strokeIndex: 1,
+      seed: 314,
+    });
+    expect(fast.needsLocalDiscovery).toBe(false);
+    const verifyOut = sim.simulateShot(midOffRoutePos, fast.fallbackBaseShot, {
+      simHz: 240,
+      recordTrail: false,
+    });
+    expect(verifyOut.wentOob).toBe(false);
+    const endProj = projectOntoIndexedRoute(verifyOut.endPos, indexed, 0)!;
+    expect(endProj.lateralDist).toBeLessThan(0.95);
+    expect(endProj.remainingDist).toBeLessThan(startProj.remainingDist - 0.5);
+
+    sim.dispose();
+    planner.dispose();
+  }, 20000);
+
+  test('BotMatchController credits awaiting_plan think time against lining_up delay', () => {
+    const controller = new BotMatchController();
+    const proBot = createBotPlayerSpec('pro', [], ['#ffffff'], 501);
+    const tee: [number, number, number] = [0, 0, -0.6];
+    controller.syncRoster([proBot], 'credit-test:0', 'simultaneous', tee);
+
+    let requestedId: number | null = null;
+    let nowMs = 0;
+    const stepFrame = (): void => {
+      nowMs += 50;
+      controller.step({
+        dt: 0.05,
+        nowMs,
+        mode: 'simultaneous',
+        ballCollisions: false,
+        holeIndex: 0,
+        holeReady: true,
+        hasMovingObstacles: false,
+        obstaclePeriodSec: 0,
+        liveObstacleSec: nowMs / 1000,
+        activeTurnClientId: proBot.id,
+        anyBallMovingInTurnBased: false,
+        teeBusyByOther: false,
+        teePosition: tee,
+        getBallInfo: () => ({
+          position: [tee[0], tee[1] + 0.02135, tee[2]],
+          atRest: true,
+          sunk: false,
+          strokeCount: 0,
+          ridingOwnerId: null,
+        }),
+        onRequestPlan: (req) => {
+          requestedId = req.planRequestId;
+        },
+        onStrike: () => {},
+      });
+    };
+
+    // Wait until bot enters `awaiting_plan`
+    for (let i = 0; i < 120 && requestedId === null; i++) {
+      stepFrame();
+    }
+    expect(requestedId).not.toBeNull();
+    expect(controller.getBotPhase(proBot.id)).toBe('awaiting_plan');
+
+    // Simulate 2.5s of worker thinking while awaiting_plan
+    for (let i = 0; i < 50; i++) {
+      stepFrame();
+    }
+    expect(controller.getBotPhase(proBot.id)).toBe('awaiting_plan');
+
+    // Deliver the plan: because 2.5s was already spent thinking, lining_up
+    // should compress down to ~0.35s minimum address instead of stacking 1.5-2.7s!
+    controller.receiveShotPlan(
+      proBot.id,
+      { aimYawRad: 0, clubSpeed: 2.0, releaseTimeSec: 0, needsTiming: false },
+      'simultaneous',
+      requestedId!
+    );
+    expect(controller.getBotPhase(proBot.id)).toBe('lining_up');
+
+    let lineupFrames = 0;
+    while (
+      controller.getBotPhase(proBot.id) === 'lining_up' &&
+      lineupFrames < 40
+    ) {
+      stepFrame();
+      lineupFrames++;
+    }
+    expect(controller.getBotPhase(proBot.id)).toBe('swinging');
+    // 0.35s / 0.05s = 7 frames (well below an uncredited 1.35s = 27+ frames!)
+    expect(lineupFrames).toBeLessThanOrEqual(10);
+  });
+
+  test('BotHolePlanner recommends reset when trapped off-tee with no viable escape plan', () => {
+    // Fairway with a completely sealed-off bumper box beside it (no exit!)
+    const sealedTrapCourse: CourseDefinition = {
+      schemaVersion: 1,
+      id: 'test-sealed-trap',
+      name: 'Sealed Trap Course',
+      author: 'Test',
+      description: 'Fairway plus sealed side box',
+      environment: {
+        skyTopColor: '#7dd3fc',
+        skyBottomColor: '#e0f2fe',
+        fogColor: '#cfe8f8',
+        fogDensity: 0.004,
+        sunDirection: [0.4, 0.85, 0.3],
+        sunColor: '#fffbeb',
+        sunIntensity: 1.4,
+        ambientIntensity: 0.65,
+        terrainColor: '#6aa84f',
+        groundColor: '#528b3b',
+      },
+      holes: [
+        {
+          id: 'sealed-1',
+          name: 'Sealed Box',
+          par: 2,
+          oobMinY: -4,
+          tee: { position: [0, 0, -0.6], yawDeg: 0 },
+          cups: [{ id: 'cup-1', position: [0, 0, -4.6], label: 'Cup' }],
+          pieces: [
+            {
+              id: 'p1',
+              kind: 'straight',
+              length: 6,
+              width: 2.0,
+              position: [0, 0, 0],
+              yawDeg: 0,
+              material: 'fairway',
+              bumperLeft: true,
+              bumperRight: true,
+              bumperBack: true,
+              bumperFront: true,
+            },
+          ],
+          splines: [],
+          polygons: [
+            {
+              id: 'sealed-box',
+              position: [0, 0, 0],
+              surface: 'fairway',
+              vertices: [
+                { x: 4.0, z: -1.5, bumperToNext: true },
+                { x: 5.0, z: -1.5, bumperToNext: true },
+                { x: 5.0, z: -2.5, bumperToNext: true },
+                { x: 4.0, z: -2.5, bumperToNext: true },
+              ],
+            },
+          ],
+          obstacles: [],
+          props: [],
+        },
+      ],
+    };
+
+    const planner = new BotHolePlanner();
+    const holeKey = 'sealed:0';
+    planner.prepareHole(holeKey, sealedTrapCourse, 0);
+
+    // Wedged in the corner of the sealed 1m x 1m box closest to the cup at
+    // strokeIndex = 1: no putt can exit or make forward progress, so after
+    // local discovery fails/times out it recommends resetting to the prior lie!
+    const trappedPos: [number, number, number] = [4.08, 0.022, -2.42];
+    const fast = planner.tryPlanShotFast({
+      holeKey,
+      skill: 'pro',
+      position: trappedPos,
+      ridingOwnerId: null,
+      obstacleTimeSec: 0,
+      strokeIndex: 1,
+      seed: 91,
+    });
+    expect(fast.hasViableFallback).toBe(false);
+
+    // Simulate worker local discovery timing out / finding no escape
+    const started = planner.startLocalDiscovery(
+      holeKey,
+      fast.bucketKey,
+      trappedPos,
+      null,
+      0,
+      0,
+      250
+    );
+    expect(started).toBe(true);
+    let localBase = null;
+    while (true) {
+      const step = planner.stepLocalDiscovery(holeKey, fast.bucketKey);
+      if (step.done) {
+        localBase = step.baseShot;
+        break;
+      }
+    }
+    expect(localBase).toBeNull();
+
+    // Subsequent query on the same exhausted bucket immediately recommends reset
+    const afterExhaust = planner.tryPlanShotFast({
+      holeKey,
+      skill: 'pro',
+      position: trappedPos,
+      ridingOwnerId: null,
+      obstacleTimeSec: 0,
+      strokeIndex: 1,
+      seed: 92,
+    });
+    expect(afterExhaust.shot.recommendReset).toBe(true);
+
+    // On the tee (strokeIndex = 0), never recommends reset
+    const teeFast = planner.tryPlanShotFast({
+      holeKey,
+      skill: 'pro',
+      position: [0, 0.022, -0.6],
+      ridingOwnerId: null,
+      obstacleTimeSec: 0,
+      strokeIndex: 0,
+      seed: 93,
+    });
+    expect(teeFast.shot.recommendReset).toBeFalsy();
+    planner.dispose();
+  }, 15000);
+
+  test('BotMatchController resets to prior putting position on recommendReset and avoids looping at the tee', () => {
+    const controller = new BotMatchController();
+    const proBot = createBotPlayerSpec('pro', [], ['#ffffff'], 610);
+    const tee: [number, number, number] = [0, 0, -0.6];
+    const teeBall: [number, number, number] = [0, 0.02235, -0.6];
+    controller.syncRoster([proBot], 'reset-ctrl:0', 'simultaneous', tee);
+
+    let ballPos: [number, number, number] = [...teeBall];
+    let strokeCount = 0;
+    let atRest = true;
+    let lastReqId: number | null = null;
+    const strikes: BotStrikeCommand[] = [];
+    const resets: BotResetCommand[] = [];
+    let nowMs = 0;
+
+    const stepOnce = (): void => {
+      nowMs += 50;
+      controller.step({
+        dt: 0.05,
+        nowMs,
+        mode: 'simultaneous',
+        ballCollisions: false,
+        holeIndex: 0,
+        holeReady: true,
+        hasMovingObstacles: false,
+        obstaclePeriodSec: 0,
+        liveObstacleSec: nowMs / 1000,
+        activeTurnClientId: proBot.id,
+        anyBallMovingInTurnBased: false,
+        teeBusyByOther: false,
+        teePosition: tee,
+        getBallInfo: () => ({
+          position: ballPos,
+          atRest,
+          sunk: false,
+          strokeCount,
+          ridingOwnerId: null,
+        }),
+        onRequestPlan: (req) => {
+          lastReqId = req.planRequestId;
+        },
+        onStrike: (cmd) => {
+          strikes.push(cmd);
+          strokeCount = cmd.strokeCount;
+          atRest = false;
+        },
+        onReset: (cmd) => {
+          resets.push(cmd);
+          ballPos = [...cmd.targetPos];
+          strokeCount = cmd.strokeCount;
+        },
+      });
+    };
+
+    // 1. Wait for first plan request from tee, deliver a normal shot, and let bot strike
+    for (let i = 0; i < 120 && lastReqId === null; i++) stepOnce();
+    expect(lastReqId).not.toBeNull();
+    controller.receiveShotPlan(
+      proBot.id,
+      { aimYawRad: 0, clubSpeed: 2.0, releaseTimeSec: 0, needsTiming: false },
+      'simultaneous',
+      lastReqId!
+    );
+    for (let i = 0; i < 120 && strikes.length === 0; i++) stepOnce();
+    expect(strikes.length).toBe(1);
+
+    // 2. Ball settles in a trapped off-route alcove
+    ballPos = [3.5, 0.02235, -2.5];
+    atRest = true;
+    controller.notifyShotSettled(proBot.id, false, 'simultaneous');
+    const prevReqId = lastReqId;
+    for (let i = 0; i < 120 && lastReqId === prevReqId; i++) stepOnce();
+    expect(lastReqId).not.toBe(prevReqId);
+
+    // Deliver a plan with recommendReset: true -> bot should reset back to teeBall (+1 stroke) instead of striking!
+    controller.receiveShotPlan(
+      proBot.id,
+      {
+        aimYawRad: 0,
+        clubSpeed: 1.5,
+        releaseTimeSec: 0,
+        needsTiming: false,
+        recommendReset: true,
+      },
+      'simultaneous',
+      lastReqId!
+    );
+    for (let i = 0; i < 60 && resets.length === 0; i++) stepOnce();
+    expect(resets.length).toBe(1);
+    expect(strikes.length).toBe(1);
+    expect(resets[0].strokeCount).toBe(2);
+    expect(resets[0].targetPos[0]).toBeCloseTo(teeBall[0], 3);
+    expect(resets[0].targetPos[2]).toBeCloseTo(teeBall[2], 3);
+
+    // 3. Now back at teeBall: even if another recommendReset arrives, priorSafePositions
+    // is exhausted so it MUST swing instead of infinitely resetting!
+    const reqAfterReset = lastReqId;
+    for (let i = 0; i < 120 && lastReqId === reqAfterReset; i++) stepOnce();
+    controller.receiveShotPlan(
+      proBot.id,
+      {
+        aimYawRad: 0,
+        clubSpeed: 2.0,
+        releaseTimeSec: 0,
+        needsTiming: false,
+        recommendReset: true,
+      },
+      'simultaneous',
+      lastReqId!
+    );
+    for (let i = 0; i < 120 && strikes.length < 2; i++) stepOnce();
+    expect(resets.length).toBe(1);
+    expect(strikes.length).toBe(2);
+  });
 });

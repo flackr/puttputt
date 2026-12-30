@@ -18,6 +18,12 @@ export interface AiShotSpec {
   needsTiming?: boolean;
   /** Cycle period (seconds) of the specific moving obstacle(s) intersected by this shot. */
   timingPeriodSec?: number;
+  /**
+   * True when the planner timed out or found no viable forward shot from an
+   * off-tee lie, recommending a +1 penalty reset back to the bot's prior
+   * putting position (where a cached route is usually available).
+   */
+  recommendReset?: boolean;
 }
 
 export type AiOobReason =

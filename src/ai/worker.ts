@@ -95,6 +95,10 @@ interface DedicatedWorkerScopeLike {
 const workerScope = globalThis as unknown as DedicatedWorkerScopeLike;
 const botPlanner = new BotHolePlanner();
 
+const BOT_HOLE_SOLVE_MAX_COMPUTE_MS = 6000;
+const BOT_LOCAL_DISCOVERY_MAX_WALL_MS = 750;
+const BOT_LOCAL_DISCOVERY_WAIT_DEADLINE_MS = 1100;
+
 interface PendingLocalDiscoveryJob {
   holeKey: string;
   bucketKey: string;
@@ -103,7 +107,24 @@ interface PendingLocalDiscoveryJob {
     botId: string;
     params: BotPlanShotParams;
     fallbackShot: AiShotSpec;
+    hasViableFallback: boolean;
+    deadlineMs: number;
   }>;
+}
+
+function buildFallbackOrResetShot(
+  fallbackShot: AiShotSpec,
+  hasViableFallback: boolean,
+  strokeIndex: number
+): AiShotSpec {
+  if (!hasViableFallback && strokeIndex > 0) {
+    return { ...fallbackShot, recommendReset: true };
+  }
+  return fallbackShot;
+}
+
+function nowMs(): number {
+  return typeof performance !== 'undefined' ? performance.now() : Date.now();
 }
 
 let activeSolveKey: string | null = null;
@@ -140,6 +161,34 @@ function stopBackgroundSolve(): void {
   prewarmPending = null;
 }
 
+function flushExpiredLocalDiscoveryWaiters(): void {
+  const now = nowMs();
+  for (const [mapKey, job] of pendingLocalDiscoveries.entries()) {
+    const remaining: typeof job.waiters = [];
+    for (const w of job.waiters) {
+      if (now >= w.deadlineMs) {
+        workerScope.postMessage({
+          type: 'bot_shot_plan',
+          jobId: w.jobId,
+          botId: w.botId,
+          holeKey: job.holeKey,
+          shot: buildFallbackOrResetShot(
+            w.fallbackShot,
+            w.hasViableFallback,
+            w.params.strokeIndex
+          ),
+        });
+      } else {
+        remaining.push(w);
+      }
+    }
+    job.waiters = remaining;
+    if (job.waiters.length === 0) {
+      pendingLocalDiscoveries.delete(mapKey);
+    }
+  }
+}
+
 function scheduleSolveTick(): void {
   if (solveTimer !== null) return;
   if (
@@ -151,6 +200,12 @@ function scheduleSolveTick(): void {
   }
   solveTimer = setTimeout(() => {
     solveTimer = null;
+    // Enforce per-request wall-clock deadlines so queued bots never stall
+    // behind another bot's local search — they immediately use their best
+    // route-rejoin or recovery shot instead!
+    if (pendingLocalDiscoveries.size > 0) {
+      flushExpiredLocalDiscoveryWaiters();
+    }
     // Priority 1: Advance on-demand local route discovery for a bot stuck off-route!
     if (pendingLocalDiscoveries.size > 0) {
       const firstEntry = pendingLocalDiscoveries.entries().next().value as
@@ -171,7 +226,11 @@ function scheduleSolveTick(): void {
           for (const w of job.waiters) {
             const shot = res.baseShot
               ? botPlanner.finalizeShotWithNoise(res.baseShot, w.params)
-              : w.fallbackShot;
+              : buildFallbackOrResetShot(
+                  w.fallbackShot,
+                  w.hasViableFallback,
+                  w.params.strokeIndex
+                );
             workerScope.postMessage({
               type: 'bot_shot_plan',
               jobId: w.jobId,
@@ -188,7 +247,11 @@ function scheduleSolveTick(): void {
               jobId: w.jobId,
               botId: w.botId,
               holeKey: job.holeKey,
-              shot: w.fallbackShot,
+              shot: buildFallbackOrResetShot(
+                w.fallbackShot,
+                w.hasViableFallback,
+                w.params.strokeIndex
+              ),
             });
           }
         }
@@ -212,7 +275,13 @@ function scheduleSolveTick(): void {
       const job = prewarmPending;
       if (!botPlanner.hasCachedHole(job.holeKey)) {
         try {
-          botPlanner.initHoleFast(job.holeKey, job.course, job.holeIndex, true);
+          botPlanner.initHoleFast(
+            job.holeKey,
+            job.course,
+            job.holeIndex,
+            true,
+            BOT_HOLE_SOLVE_MAX_COMPUTE_MS
+          );
         } catch {
           prewarmPending = null;
           return;
@@ -252,7 +321,8 @@ workerScope.onmessage = (ev: MessageEvent<AiWorkerRequest>) => {
         msg.holeKey,
         msg.course,
         msg.holeIndex,
-        false
+        false,
+        BOT_HOLE_SOLVE_MAX_COMPUTE_MS
       );
       workerScope.postMessage({
         type: 'bot_hole_ready',
@@ -304,7 +374,8 @@ workerScope.onmessage = (ev: MessageEvent<AiWorkerRequest>) => {
           msg.position,
           msg.ridingOwnerId,
           msg.obstacleTimeSec,
-          25
+          25,
+          BOT_LOCAL_DISCOVERY_MAX_WALL_MS
         );
         if (started) {
           const mapKey = `${msg.holeKey}|${fast.bucketKey}`;
@@ -322,6 +393,8 @@ workerScope.onmessage = (ev: MessageEvent<AiWorkerRequest>) => {
             botId: msg.botId,
             params,
             fallbackShot: fast.shot,
+            hasViableFallback: fast.hasViableFallback,
+            deadlineMs: nowMs() + BOT_LOCAL_DISCOVERY_WAIT_DEADLINE_MS,
           });
           scheduleSolveTick();
           return;

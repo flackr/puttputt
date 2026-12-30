@@ -10,6 +10,7 @@ import {
   isBotClientId,
   reconcileBotBallColors,
   type BotLiveBallInfo,
+  type BotResetCommand,
   type BotStrikeCommand,
 } from './ai/index.ts';
 import { SoundEffects } from './audio/sfx.ts';
@@ -2411,6 +2412,202 @@ async function boot(): Promise<void> {
         getLiveObstacleSec(),
         fixedLoop
       );
+    }
+  };
+
+  const dispatchBotReset = async (cmd: BotResetCommand): Promise<void> => {
+    if (activeHoleIndex < 0) return;
+
+    // Live-physics guard: never reset if another player already moved/sunk the bot's ball
+    const liveBotBall = physics.getBall(cmd.botId);
+    if (
+      liveBotBall &&
+      puttSim.isUnifiedSimCollisionsActive() &&
+      (!liveBotBall.atRest || liveBotBall.sunk)
+    ) {
+      const activeMode =
+        latestRoomSnapshot?.config.mode ?? soloSession?.mode ?? 'simultaneous';
+      botController.notifyShotSettled(cmd.botId, liveBotBall.sunk, activeMode);
+      return;
+    }
+
+    const cupPos = activeHole.cups[0]?.position ?? activeHole.tee.position;
+    const teePos = activeHole.tee.position;
+
+    if (stateSync && latestRoomSnapshot?.isHost) {
+      const snap = stateSync.getSnapshot();
+      if (snap.match.phase !== 'playing' || !snap.players[cmd.botId]) return;
+      const holePar = activeCourse.holes[activeHoleIndex]?.par ?? 3;
+      const strokeCap = getStrokeCap(holePar, snap.config.maxStrokesOverPar);
+      const hitCap = cmd.strokeCount >= strokeCap;
+      const finalStrokes = hitCap ? strokeCap : cmd.strokeCount;
+      const alias = snap.players[cmd.botId]?.alias ?? 'Bot';
+
+      const ev = stateSync.publishPuttEvent({
+        clientId: cmd.botId,
+        holeIndex: activeHoleIndex,
+        kind: 'reset',
+        hitTimeMs: stateSync.getRoomNowMs(),
+        obstacleTimeSec: cmd.obstacleTimeSec,
+        position: cmd.targetPos,
+        velocity: [0, 0, 0],
+        lastSafePosition: cmd.targetPos,
+        impactSpeed: 0,
+        sweetSpot: 1,
+        strokeCount: finalStrokes,
+      });
+      puttSim.ingestPuttEvents(
+        { [cmd.botId]: ev },
+        stateSync.getRoomNowMs(),
+        getLiveObstacleSec(),
+        fixedLoop
+      );
+
+      let nextTurnClientId: string | null | undefined;
+      if (snap.config.mode === 'turn_based') {
+        const nextScores = {
+          ...snap.scores,
+          [cmd.botId]: {
+            strokesByHole: {
+              ...(snap.scores[cmd.botId]?.strokesByHole ?? {}),
+              [activeHoleIndex]: finalStrokes,
+            },
+            sunkByHole: {
+              ...(snap.scores[cmd.botId]?.sunkByHole ?? {}),
+              [activeHoleIndex]: hitCap,
+            },
+          },
+        };
+        const nextCommitted = {
+          ...snap.committedBalls,
+          [cmd.botId]: {
+            holeIndex: activeHoleIndex,
+            position: cmd.targetPos,
+            atRest: true,
+            sunk: hitCap,
+            strokeCount: finalStrokes,
+            lastStrokeId: ev.strokeId,
+            ...(hitCap ? { hitStrokeCap: true } : {}),
+          },
+        };
+        nextTurnClientId = pickNextTurnPlayer(
+          snap.match.turnOrder,
+          activeHoleIndex,
+          holePar,
+          snap.config.maxStrokesOverPar,
+          cupPos,
+          teePos,
+          nextScores,
+          nextCommitted,
+          cmd.botId
+        );
+      }
+
+      await stateSync.commitBallAndScore({
+        clientId: cmd.botId,
+        holeIndex: activeHoleIndex,
+        position: cmd.targetPos,
+        atRest: true,
+        sunk: hitCap,
+        strokeCount: finalStrokes,
+        strokeId: ev.strokeId,
+        hitStrokeCap: hitCap,
+        ridingOwnerId: null,
+        recordScore: true,
+        ...(nextTurnClientId !== undefined ? { nextTurnClientId } : {}),
+      });
+      store.setStatusBanner({
+        kind: 'info',
+        text: hitCap
+          ? `⛔ ${alias} reached the stroke limit (${finalStrokes}/${strokeCap}).`
+          : `↩️ ${alias} reset ball (+1 stroke).`,
+      });
+      botController.notifyShotSettled(cmd.botId, hitCap, snap.config.mode);
+      return;
+    }
+
+    if (soloSession && soloSession.phase === 'playing') {
+      const cap = soloSession.getCurrentStrokeCap();
+      const hitCap = cmd.strokeCount >= cap;
+      const finalStrokes = hitCap ? cap : cmd.strokeCount;
+      const botSpec = soloSession.bots.find((b) => b.id === cmd.botId);
+      const alias = botSpec?.alias ?? 'Bot';
+      soloBotPuttSeq++;
+      const nowMs = Date.now();
+      const strokeId = `${cmd.botId}-${activeHoleIndex}-reset-${soloBotPuttSeq}-${Math.round(nowMs)}`;
+      const ev: PuttEvent = {
+        strokeId,
+        seq: soloBotPuttSeq,
+        clientId: cmd.botId,
+        holeIndex: activeHoleIndex,
+        kind: 'reset',
+        hitTimeMs: nowMs,
+        obstacleTimeSec: cmd.obstacleTimeSec,
+        position: cmd.targetPos,
+        velocity: [0, 0, 0],
+        lastSafePosition: cmd.targetPos,
+        impactSpeed: 0,
+        sweetSpot: 1,
+        strokeCount: finalStrokes,
+      };
+      replayRecorder.recordShot({
+        id: ev.strokeId,
+        holeIndex: ev.holeIndex,
+        shooterClientId: ev.clientId,
+        hitTimeSec: ev.obstacleTimeSec,
+        kind: ev.kind,
+        position: ev.position,
+        velocity: ev.velocity,
+        lastSafePosition: ev.lastSafePosition,
+        impactSpeed: 0,
+        sweetSpot: 1,
+        strokeCount: finalStrokes,
+        fallbackPreShotBalls: collectCurrentHoleBallStates(),
+      });
+      syncReplayAvailability();
+      puttSim.ingestPuttEvents(
+        { [cmd.botId]: ev },
+        nowMs,
+        getLiveObstacleSec(),
+        fixedLoop
+      );
+      soloSession.commitBallState(
+        cmd.botId,
+        {
+          position: cmd.targetPos,
+          atRest: true,
+          sunk: hitCap,
+          strokeCount: finalStrokes,
+          strokeId,
+          hitStrokeCap: hitCap,
+          ridingOwnerId: null,
+        },
+        cupPos,
+        teePos
+      );
+      store.setStatusBanner({
+        kind: 'info',
+        text: hitCap
+          ? `⛔ ${alias} reached the stroke limit (${finalStrokes}/${cap}).`
+          : `↩️ ${alias} reset ball (+1 stroke).`,
+      });
+      if (hitCap) {
+        vrWristMenu.showNotification(
+          `⛔ ${alias.slice(0, 12).toUpperCase()}: STROKE LIMIT`,
+          '#f59e0b',
+          3.2
+        );
+      }
+      botController.notifyShotSettled(cmd.botId, hitCap, soloSession.mode);
+      refreshSoloMatchHud();
+      if (
+        soloSession.phase === 'playing' &&
+        soloSession.mode === 'turn_based' &&
+        soloSession.activeTurnClientId === soloSession.playerId &&
+        !localBall.sunk
+      ) {
+        triggerLocalTurnStart();
+      }
     }
   };
 
@@ -10318,6 +10515,9 @@ async function boot(): Promise<void> {
         },
         onStrike: (cmd) => {
           dispatchBotStrike(cmd);
+        },
+        onReset: (cmd) => {
+          void dispatchBotReset(cmd);
         },
       });
 

@@ -56,6 +56,13 @@ export interface BotStrikeCommand {
   obstacleTimeSec: number;
 }
 
+export interface BotResetCommand {
+  botId: string;
+  targetPos: Vec3Tuple;
+  strokeCount: number;
+  obstacleTimeSec: number;
+}
+
 export interface BotStepContext {
   dt: number;
   nowMs: number;
@@ -74,6 +81,8 @@ export interface BotStepContext {
   getBallInfo: (botId: string) => BotLiveBallInfo | null;
   onRequestPlan: (req: BotShotPlanRequest) => void;
   onStrike: (cmd: BotStrikeCommand) => void;
+  /** Optional handler invoked when a bot with no viable forward plan resets (+1 stroke) to its prior putting position. */
+  onReset?: (cmd: BotResetCommand) => void;
 }
 
 interface BotRuntimeState {
@@ -82,10 +91,13 @@ interface BotRuntimeState {
   timerSec: number;
   swingTimeSec: number; // negative before strike (-0.7..0), positive follow-through (0..1.05)
   plannedShot: AiShotSpec | null;
+  pendingResetTarget: Vec3Tuple | null;
+  priorSafePositions: Vec3Tuple[];
   shotOrigin: Vec3Tuple;
   plannedOrigin: Vec3Tuple;
   plannedRidingOwnerId: string | null;
   planRequestId: number;
+  planWaitSec: number;
   strokeCounter: number;
   waitingObstacleAlign: boolean;
 }
@@ -93,6 +105,7 @@ interface BotRuntimeState {
 const SWING_LEAD_SEC = 0.7; // Address (-0.7) -> backswing (-0.68..-0.2) -> downswing (-0.2..0)
 const FOLLOW_THROUGH_SEC = 1.05;
 const BOT_BALL_DISTURB_DRIFT_M = 0.03;
+const MIN_LINEUP_AFTER_THINK_SEC = 0.35;
 
 function isBallDisturbedFromPlan(
   st: BotRuntimeState,
@@ -288,24 +301,24 @@ export class BotMatchController {
       if (existing) {
         existing.spec = spec;
       } else {
+        const teeBallPos: Vec3Tuple = [
+          teePosition[0],
+          teePosition[1] + BALL_RADIUS + 0.001,
+          teePosition[2],
+        ];
         this.bots.set(spec.id, {
           spec,
           phase: 'surveying',
           timerSec: this.sampleDelay(spec.skill, 'opening', mode, i),
           swingTimeSec: -SWING_LEAD_SEC,
           plannedShot: null,
-          shotOrigin: [
-            teePosition[0],
-            teePosition[1] + BALL_RADIUS + 0.001,
-            teePosition[2],
-          ],
-          plannedOrigin: [
-            teePosition[0],
-            teePosition[1] + BALL_RADIUS + 0.001,
-            teePosition[2],
-          ],
+          pendingResetTarget: null,
+          priorSafePositions: [[teeBallPos[0], teeBallPos[1], teeBallPos[2]]],
+          shotOrigin: [teeBallPos[0], teeBallPos[1], teeBallPos[2]],
+          plannedOrigin: [teeBallPos[0], teeBallPos[1], teeBallPos[2]],
           plannedRidingOwnerId: null,
           planRequestId: 0,
+          planWaitSec: 0,
           strokeCounter: 0,
           waitingObstacleAlign: false,
         });
@@ -344,8 +357,34 @@ export class BotMatchController {
       return;
     }
     st.plannedShot = shot;
+    st.pendingResetTarget = null;
+    if (shot.recommendReset) {
+      // Pop prior putting positions until we find one meaningfully different
+      // from the bot's current trapped lie (usually a cached route point or tee).
+      while (st.priorSafePositions.length > 0) {
+        const candidate = st.priorSafePositions.pop()!;
+        const dist = Math.hypot(
+          candidate[0] - st.plannedOrigin[0],
+          candidate[1] - st.plannedOrigin[1],
+          candidate[2] - st.plannedOrigin[2]
+        );
+        if (dist > 0.15) {
+          st.pendingResetTarget = candidate;
+          break;
+        }
+      }
+    }
     st.phase = 'lining_up';
-    st.timerSec = this.sampleDelay(st.spec.skill, 'lineup', mode, 0);
+    // Credit time already spent thinking in `awaiting_plan` against the lineup
+    // delay so slow worker computations don't stack on top of a full lineup pause.
+    const rawLineupSec = st.pendingResetTarget
+      ? MIN_LINEUP_AFTER_THINK_SEC
+      : this.sampleDelay(st.spec.skill, 'lineup', mode, 0);
+    st.timerSec = Math.max(
+      MIN_LINEUP_AFTER_THINK_SEC,
+      rawLineupSec - st.planWaitSec
+    );
+    st.planWaitSec = 0;
     st.swingTimeSec = -SWING_LEAD_SEC;
     st.waitingObstacleAlign = false;
   }
@@ -493,6 +532,7 @@ export class BotMatchController {
 
           st.phase = 'awaiting_plan';
           st.planRequestId++;
+          st.planWaitSec = 0;
           st.shotOrigin[0] = info.position[0];
           st.shotOrigin[1] = info.position[1];
           st.shotOrigin[2] = info.position[2];
@@ -520,9 +560,11 @@ export class BotMatchController {
       }
 
       if (st.phase === 'awaiting_plan') {
+        st.planWaitSec += safeDt;
         if (isBallDisturbedFromPlan(st, info)) {
           // Ball was knocked/moved while worker was computing a shot: discard stale plan and re-survey!
           st.planRequestId++;
+          st.planWaitSec = 0;
           st.plannedShot = null;
           st.phase = 'surveying';
           st.timerSec = 0.4;
@@ -534,6 +576,7 @@ export class BotMatchController {
       if (st.phase === 'lining_up') {
         if (!st.plannedShot || isBallDisturbedFromPlan(st, info)) {
           st.plannedShot = null;
+          st.pendingResetTarget = null;
           st.waitingObstacleAlign = false;
           st.phase = 'surveying';
           st.timerSec = 0.4;
@@ -547,6 +590,34 @@ export class BotMatchController {
 
         st.timerSec -= safeDt;
         if (st.timerSec <= 0) {
+          // If the planner found no viable forward plan and we have a prior
+          // safe putting position + reset handler, reset (+1 stroke) back to it!
+          if (st.pendingResetTarget && ctx.onReset) {
+            const target: Vec3Tuple = [
+              st.pendingResetTarget[0],
+              st.pendingResetTarget[1],
+              st.pendingResetTarget[2],
+            ];
+            st.pendingResetTarget = null;
+            st.plannedShot = null;
+            st.waitingObstacleAlign = false;
+            st.phase = 'post_shot_pause';
+            st.timerSec = this.sampleDelay(
+              st.spec.skill,
+              'post_shot',
+              ctx.mode,
+              idx
+            );
+            ctx.onReset({
+              botId,
+              targetPos: target,
+              strokeCount: info.strokeCount + 1,
+              obstacleTimeSec: ctx.liveObstacleSec,
+            });
+            idx++;
+            continue;
+          }
+          st.pendingResetTarget = null;
           // Only wait for moving-obstacle phase alignment when this specific shot
           // genuinely depends on a moving obstacle along its path (`needsTiming`),
           // using that specific obstacle's cycle period (never an unrelated slow
@@ -607,6 +678,30 @@ export class BotMatchController {
           );
           if (info.strokeCount === 0) {
             this.lastBotTeeOffMs = ctx.nowMs;
+          }
+          // Record this putting spot on the prior-safe stack (skipping moving
+          // platform coordinates) so if the shot ends up trapped, the bot can
+          // reset back here where we likely have a cached route!
+          if (!info.ridingOwnerId) {
+            const top =
+              st.priorSafePositions[st.priorSafePositions.length - 1];
+            const distFromTop = top
+              ? Math.hypot(
+                  st.shotOrigin[0] - top[0],
+                  st.shotOrigin[1] - top[1],
+                  st.shotOrigin[2] - top[2]
+                )
+              : Number.POSITIVE_INFINITY;
+            if (distFromTop > 0.12) {
+              st.priorSafePositions.push([
+                st.shotOrigin[0],
+                st.shotOrigin[1],
+                st.shotOrigin[2],
+              ]);
+              if (st.priorSafePositions.length > 16) {
+                st.priorSafePositions.shift();
+              }
+            }
           }
           const nextStroke = info.strokeCount + 1;
           st.phase = 'rolling';

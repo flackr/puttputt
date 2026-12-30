@@ -1360,6 +1360,16 @@ export class PhysicsWorld {
   }
 
   /**
+   * Refreshes `teeGhost` for every ball based on the active tee clearance zone.
+   * Useful after direct state seeding (e.g. replay snapshot restoration).
+   */
+  refreshTeeGhosts(): void {
+    for (const b of this.balls.values()) {
+      b.teeGhost = !b.sunk && this.isIntersectingTee(b.position);
+    }
+  }
+
+  /**
    * Scans all in-play, non-sunk balls and marks any genuinely penetrating/overlapping
    * pairs (`dist < 2 * BALL_RADIUS - eps`) as ignored until they cleanly separate.
    * Adjacent/touching balls (`dist >= 2 * BALL_RADIUS - eps`) are NOT ignored so a
@@ -2779,7 +2789,7 @@ export class PhysicsWorld {
       const cy = ball.position[1] - this.scratchClosest[1];
       const cz = ball.position[2] - this.scratchClosest[2];
       const distSq = cx * cx + cy * cy + cz * cz;
-      if (distSq >= BALL_RADIUS * BALL_RADIUS) return;
+      if (!(distSq < BALL_RADIUS * BALL_RADIUS)) return;
 
       let nx: number;
       let ny: number;
@@ -3049,7 +3059,7 @@ export class PhysicsWorld {
         const dz = ball.position[2] - this.scratchClosest[2];
         const distSq = dx * dx + dy * dy + dz * dz;
 
-        if (distSq >= (BALL_RADIUS + 0.0005) * (BALL_RADIUS + 0.0005)) continue;
+        if (!(distSq < (BALL_RADIUS + 0.0005) * (BALL_RADIUS + 0.0005))) continue;
 
         const dist = Math.sqrt(distSq);
         let nx: number;

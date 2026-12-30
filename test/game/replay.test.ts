@@ -1482,4 +1482,108 @@ describe('ReplayPlayer isolated simulation, 500ms lead-in & gap skipping', () =>
     player.stop();
     compiled.dispose();
   });
+
+  it('ignores initial collisions with overlapping tee balls in turn-based match replays until they clear', () => {
+    const course = makeFlatTestHole();
+    const compiled = compileHole(course.holes[0], course.environment.terrainColor);
+    const bvh = new TriangleBVH(compiled.staticTriangles);
+    const tee = compiled.tee.position;
+    const teeBallPos: [number, number, number] = [
+      tee[0],
+      tee[1] + BALL_RADIUS + 0.001,
+      tee[2],
+    ];
+
+    const replay: ReplayFile = {
+      schemaVersion: 1,
+      recordedAt: 1700000000000,
+      courseId: course.id,
+      courseName: course.name,
+      courseSource: 'custom',
+      mode: 'turn_based',
+      scoringMode: 'strokes',
+      ballCollisions: true,
+      players: [
+        { clientId: 'rob', alias: 'Rob', ballColor: '#ef4444', avatarColor: '#38bdf8' },
+        { clientId: 'bot1', alias: 'Bot1', ballColor: '#22c55e', avatarColor: '#22c55e' },
+        { clientId: 'parbot', alias: 'ParBot', ballColor: '#eab308', avatarColor: '#eab308' },
+      ],
+      shots: [
+        {
+          id: 'rob-tee-1',
+          holeIndex: 0,
+          shooterClientId: 'rob',
+          hitTimeSec: 1.0,
+          snapshotTimeSec: 0.5,
+          preShotBalls: [
+            {
+              clientId: 'rob',
+              position: [teeBallPos[0], teeBallPos[1] - 0.0004, teeBallPos[2]],
+              velocity: [0, 0, 0],
+              lastSafePosition: teeBallPos,
+              atRest: true,
+              sunk: false,
+              inPlay: true,
+            },
+            {
+              clientId: 'bot1',
+              position: teeBallPos,
+              velocity: [0, 0, 0],
+              lastSafePosition: teeBallPos,
+              atRest: true,
+              sunk: false,
+              inPlay: true,
+            },
+            {
+              clientId: 'parbot',
+              position: teeBallPos,
+              velocity: [0, 0, 0],
+              lastSafePosition: teeBallPos,
+              atRest: true,
+              sunk: false,
+              inPlay: true,
+            },
+          ],
+          kind: 'putt',
+          position: [teeBallPos[0], teeBallPos[1] - 0.0004, teeBallPos[2]],
+          velocity: [0, 0, -2.5],
+          lastSafePosition: teeBallPos,
+          impactSpeed: 2.5,
+          sweetSpot: 1,
+          strokeCount: 1,
+        },
+      ],
+    };
+
+    let ballHits = 0;
+    const player = new ReplayPlayer();
+    player.startMatchReplay(replay);
+    player.bindHole({
+      holeIndex: 0,
+      bvh,
+      cups: compiled.cups,
+      oobMinY: course.holes[0].oobMinY,
+      waterLevel: course.environment.waterLevel,
+      teePosition: tee,
+      obstacleSampler: null,
+      onPhysicsEvent: (ev) => {
+        if (ev.type === 'ball_hit') ballHits++;
+      },
+    });
+
+    for (let i = 0; i < 360 && !player.isFinished(); i++) {
+      player.update(1 / 60);
+    }
+
+    expect(ballHits).toBe(0);
+    const snaps = player.getBallSnapshots();
+    // Rob rolled cleanly downrange while both overlapping tee balls stayed completely undisturbed
+    expect(snaps.get('rob')!.position[2]).toBeLessThan(teeBallPos[2] - 1.5);
+    expect(snaps.get('bot1')!.position[0]).toBeCloseTo(teeBallPos[0], 4);
+    expect(snaps.get('bot1')!.position[2]).toBeCloseTo(teeBallPos[2], 4);
+    expect(snaps.get('parbot')!.position[0]).toBeCloseTo(teeBallPos[0], 4);
+    expect(snaps.get('parbot')!.position[2]).toBeCloseTo(teeBallPos[2], 4);
+    player.stop();
+    compiled.dispose();
+  });
 });

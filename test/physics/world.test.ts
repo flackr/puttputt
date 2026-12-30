@@ -10,7 +10,7 @@ import {
   CUP_RADIUS,
   cutCupHoleFromTriangles,
 } from '../../src/course/compiler.ts';
-import { pushQuad } from '../../src/course/modular-pieces.ts';
+import { pushQuad, pushTri } from '../../src/course/modular-pieces.ts';
 import {
   computeMouseClubSpeed,
   mapMouseDeltaToSwingAxes,
@@ -28,6 +28,7 @@ import {
   SURFACE_PHYSICS,
   computeEffectiveRollingFriction,
 } from '../../src/physics/constants.ts';
+import { closestPointOnTriangle } from '../../src/physics/bvh.ts';
 import { MovingObstaclePhysics } from '../../src/physics/moving-obstacles.ts';
 import {
   createDefaultPutterState,
@@ -1503,5 +1504,108 @@ describe('Deterministic 240 Hz mini-golf physics & cup cutouts', () => {
     expect(ahead.atRest).toBe(false);
     expect(ahead.position[2]).toBeLessThan(0.5);
     expect(onTee.position[2]).toBeGreaterThan(ahead.position[2]);
+  });
+
+  it('never produces NaN or phantom mid-air ground contacts on degenerate zero-area triangles', () => {
+    const out: [number, number, number] = [0, 0, 0];
+
+    // 1. closestPointOnTriangle must stay finite and exact for every degenerate vertex configuration
+    closestPointOnTriangle(
+      0.5,
+      1.0,
+      0.0,
+      [0, 0, 0],
+      [0, 0, 0],
+      [2, 0, 0],
+      out
+    );
+    expect(Number.isFinite(out[0])).toBe(true);
+    expect(out[0]).toBeCloseTo(0.5, 5);
+    expect(out[1]).toBeCloseTo(0, 5);
+    expect(out[2]).toBeCloseTo(0, 5);
+
+    closestPointOnTriangle(
+      1.5,
+      1.0,
+      0.0,
+      [0, 0, 0],
+      [2, 0, 0],
+      [2, 0, 0],
+      out
+    );
+    expect(Number.isFinite(out[0])).toBe(true);
+    expect(out[0]).toBeCloseTo(1.5, 5);
+
+    closestPointOnTriangle(
+      1.0,
+      1.0,
+      0.0,
+      [0, 0, 0],
+      [1, 0, 0],
+      [2, 0, 0],
+      out
+    );
+    expect(Number.isFinite(out[0])).toBe(true);
+    expect(out[0]).toBeCloseTo(1.0, 5);
+
+    closestPointOnTriangle(
+      1.0,
+      2.0,
+      3.0,
+      [0.2, 0.3, 0.4],
+      [0.2, 0.3, 0.4],
+      [0.2, 0.3, 0.4],
+      out
+    );
+    expect(out).toEqual([0.2, 0.3, 0.4]);
+
+    // 2. pushTri skips zero-area degenerate triangles automatically
+    const builtTris: PhysicsTriangle[] = [];
+    pushTri(builtTris, [0, 0, 0], [0, 0, 0], [2, 0, 0], 'stone');
+    pushTri(builtTris, [0, 0, 0], [1, 0, 0], [2, 0, 0], 'stone');
+    expect(builtTris.length).toBe(0);
+
+    // 3. Even if degenerate triangles with fallback [0, 1, 0] normals are fed directly into
+    //    PhysicsWorld (static BVH or dynamic triangles), an airborne ball above them must fall
+    //    freely under gravity instead of levitating/gliding with grounded = true.
+    const floorY = 0;
+    const tris: PhysicsTriangle[] = [
+      ...makeFlatGreen(12, floorY),
+      {
+        a: [-2, 0.2, -2],
+        b: [-2, 0.2, -2],
+        c: [2, 0.8, 2],
+        normal: [0, 1, 0],
+        material: 'stone',
+      },
+      {
+        a: [-2, 0.2, 2],
+        b: [2, 0.8, -2],
+        c: [2, 0.8, -2],
+        normal: [0, 1, 0],
+        material: 'stone',
+      },
+    ];
+    const world = new PhysicsWorld({
+      triangles: tris,
+      cups: [],
+      oobMinY: -2,
+    });
+    const ball = world.spawnBall('air', [0, 0.65, 0]);
+    ball.position = [0, 0.65, 0];
+    ball.atRest = false;
+    ball.grounded = false;
+    ball.velocity = [2.0, 0, 0];
+
+    let midAirGroundedSteps = 0;
+    for (let i = 0; i < 60; i++) {
+      world.step(FIXED_PHYSICS_DT);
+      if (ball.position[1] > 0.2 && ball.grounded) {
+        midAirGroundedSteps++;
+      }
+    }
+    expect(midAirGroundedSteps).toBe(0);
+    // After 0.25s of freefall (0.5 * 9.81 * 0.25^2 ~= 0.306 m), ball must drop well below 0.55 m
+    expect(ball.position[1]).toBeLessThan(0.5);
   });
 });

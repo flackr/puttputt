@@ -33,16 +33,29 @@ export class TriangleBVH {
     const centroidsY = new Float32Array(n);
     const centroidsZ = new Float32Array(n);
 
+    let validCount = 0;
     for (let i = 0; i < n; i++) {
-      this.triOrder[i] = i;
       const t = triangles[i];
+      const abx = t.b[0] - t.a[0];
+      const aby = t.b[1] - t.a[1];
+      const abz = t.b[2] - t.a[2];
+      const acx = t.c[0] - t.a[0];
+      const acy = t.c[1] - t.a[1];
+      const acz = t.c[2] - t.a[2];
+      const cx = aby * acz - abz * acy;
+      const cy = abz * acx - abx * acz;
+      const cz = abx * acy - aby * acx;
+      if (cx * cx + cy * cy + cz * cz < 1e-16) {
+        continue;
+      }
+      this.triOrder[validCount++] = i;
       centroidsX[i] = (t.a[0] + t.b[0] + t.c[0]) / 3;
       centroidsY[i] = (t.a[1] + t.b[1] + t.c[1]) / 3;
       centroidsZ[i] = (t.a[2] + t.b[2] + t.c[2]) / 3;
     }
 
-    if (n > 0) {
-      this.buildNode(0, n, centroidsX, centroidsY, centroidsZ);
+    if (validCount > 0) {
+      this.buildNode(0, validCount, centroidsX, centroidsY, centroidsZ);
     }
   }
 
@@ -235,8 +248,9 @@ export function closestPointOnTriangle(
   }
 
   const vc = d1 * d4 - d3 * d2;
-  if (vc <= 0 && d1 >= 0 && d3 <= 0) {
-    const v = d1 / (d1 - d3);
+  const denomAB = d1 - d3;
+  if (vc <= 0 && d1 >= 0 && d3 <= 0 && denomAB > 1e-20) {
+    const v = d1 / denomAB;
     out[0] = a[0] + v * abx;
     out[1] = a[1] + v * aby;
     out[2] = a[2] + v * abz;
@@ -256,8 +270,9 @@ export function closestPointOnTriangle(
   }
 
   const vb = d5 * d2 - d1 * d6;
-  if (vb <= 0 && d2 >= 0 && d6 <= 0) {
-    const w = d2 / (d2 - d6);
+  const denomAC = d2 - d6;
+  if (vb <= 0 && d2 >= 0 && d6 <= 0 && denomAC > 1e-20) {
+    const w = d2 / denomAC;
     out[0] = a[0] + w * acx;
     out[1] = a[1] + w * acy;
     out[2] = a[2] + w * acz;
@@ -265,15 +280,53 @@ export function closestPointOnTriangle(
   }
 
   const va = d3 * d6 - d5 * d4;
-  if (va <= 0 && d4 - d3 >= 0 && d5 - d6 >= 0) {
-    const w = (d4 - d3) / (d4 - d3 + (d5 - d6));
+  const d43 = d4 - d3;
+  const d56 = d5 - d6;
+  const denomBC = d43 + d56;
+  if (va <= 0 && d43 >= 0 && d56 >= 0 && denomBC > 1e-20) {
+    const w = d43 / denomBC;
     out[0] = b[0] + w * (c[0] - b[0]);
     out[1] = b[1] + w * (c[1] - b[1]);
     out[2] = b[2] + w * (c[2] - b[2]);
     return;
   }
 
-  const denom = 1 / (va + vb + vc);
+  const sum = va + vb + vc;
+  if (!(sum > 1e-24)) {
+    // Degenerate zero-area / collinear triangle fallback: project onto longest edge (or vertex a)
+    const abLenSq = abx * abx + aby * aby + abz * abz;
+    const acLenSq = acx * acx + acy * acy + acz * acz;
+    const bcx = c[0] - b[0];
+    const bcy = c[1] - b[1];
+    const bcz = c[2] - b[2];
+    const bcLenSq = bcx * bcx + bcy * bcy + bcz * bcz;
+    if (abLenSq >= acLenSq && abLenSq >= bcLenSq && abLenSq > 1e-20) {
+      const t = Math.max(0, Math.min(1, d1 / abLenSq));
+      out[0] = a[0] + t * abx;
+      out[1] = a[1] + t * aby;
+      out[2] = a[2] + t * abz;
+    } else if (acLenSq >= bcLenSq && acLenSq > 1e-20) {
+      const t = Math.max(0, Math.min(1, d2 / acLenSq));
+      out[0] = a[0] + t * acx;
+      out[1] = a[1] + t * acy;
+      out[2] = a[2] + t * acz;
+    } else if (bcLenSq > 1e-20) {
+      const t = Math.max(
+        0,
+        Math.min(1, (bcx * bpx + bcy * bpy + bcz * bpz) / bcLenSq)
+      );
+      out[0] = b[0] + t * bcx;
+      out[1] = b[1] + t * bcy;
+      out[2] = b[2] + t * bcz;
+    } else {
+      out[0] = a[0];
+      out[1] = a[1];
+      out[2] = a[2];
+    }
+    return;
+  }
+
+  const denom = 1 / sum;
   const v = vb * denom;
   const w = vc * denom;
   out[0] = a[0] + abx * v + acx * w;

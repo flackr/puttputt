@@ -184,11 +184,24 @@ export function pushTri(
   material: SurfaceMaterialId,
   smoothSeam = false
 ): void {
+  const abx = b[0] - a[0];
+  const aby = b[1] - a[1];
+  const abz = b[2] - a[2];
+  const acx = c[0] - a[0];
+  const acy = c[1] - a[1];
+  const acz = c[2] - a[2];
+  const nx = aby * acz - abz * acy;
+  const ny = abz * acx - abx * acz;
+  const nz = abx * acy - aby * acx;
+  const len = detHypot(nx, ny, nz);
+  // Skip zero-area / collinear degenerate triangles (e.g. collapsed inner spline miters)
+  // so they never pollute static/dynamic physics or render meshes with bogus [0, 1, 0] normals.
+  if (len < 1e-8) return;
   list.push({
     a,
     b,
     c,
-    normal: computeNormal(a, b, c),
+    normal: [nx / len, ny / len, nz / len],
     material,
     smoothSeam,
   });

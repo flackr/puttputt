@@ -1487,6 +1487,8 @@ export class ReplayPlayer {
       }
     }
     world.syncRidingBalls();
+    world.refreshTeeGhosts();
+    world.markOverlappingPairsIgnored();
   }
 
   private applyRecordedShot(shot: RecordedShot): void {
@@ -1553,6 +1555,8 @@ export class ReplayPlayer {
     ball.sinkTimer = 0;
     ball.strokes = shot.strokeCount;
     ball.ridingOwnerId = null;
+    world.refreshTeeGhosts();
+    world.markOverlappingPairsIgnored();
 
     if (this.kind === 'shot') {
       // Keep camera & focus locked to the primary replayed shooter even when

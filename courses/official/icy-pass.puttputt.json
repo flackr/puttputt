@@ -1376,11 +1376,11 @@
           "id": "h3-nom2-boulder",
           "kind": "boulder",
           "position": [
-            3.5,
+            3.75,
             -0.06,
-            -0.75
+            -0.25
           ],
-          "yawDeg": 40,
+          "yawDeg": 10,
           "scale": 2.25,
           "anchorId": "h3-nom2-island"
         },
@@ -1910,8 +1910,8 @@
           "id": "h5-ot5j-cup",
           "position": [
             -0.5,
-            3,
-            -0.25
+            2.6,
+            0
           ],
           "flagColor": "#ef4444",
           "anchorId": "pg-fairway_green-0e1w"
@@ -2016,6 +2016,86 @@
           "anchorId": "pc-straight-glzc",
           "angleDeg": 135,
           "bumperFront": false
+        },
+        {
+          "id": "pc-straight-00kv",
+          "kind": "straight",
+          "position": [
+            0.158,
+            0.45,
+            4.998
+          ],
+          "yawDeg": -90,
+          "length": 0.8,
+          "width": 0.6,
+          "surface": "fairway",
+          "bumperLeft": true,
+          "bumperRight": true,
+          "anchorId": "pc-straight-dlmy",
+          "bumperBack": false,
+          "bumperBackHeight": 0,
+          "bumperFront": true,
+          "bumperFrontHeight": 0.12
+        },
+        {
+          "id": "pc-straight-ytvy43",
+          "kind": "straight",
+          "position": [
+            -2.148,
+            1.2,
+            6.002
+          ],
+          "yawDeg": -90,
+          "length": 0.8,
+          "width": 0.6,
+          "surface": "fairway",
+          "bumperLeft": true,
+          "bumperRight": true,
+          "bumperBack": false,
+          "bumperBackHeight": 0,
+          "bumperFront": true,
+          "bumperFrontHeight": 0.12,
+          "anchorId": "pc-straight-dlmy"
+        },
+        {
+          "id": "pc-straight-05m5d6",
+          "kind": "straight",
+          "position": [
+            -5.069,
+            1.8,
+            1.576
+          ],
+          "yawDeg": 180,
+          "length": 0.8,
+          "width": 0.6,
+          "surface": "fairway",
+          "bumperLeft": true,
+          "bumperRight": true,
+          "bumperBack": false,
+          "bumperBackHeight": 0,
+          "bumperFront": true,
+          "bumperFrontHeight": 0.12,
+          "anchorId": "pc-straight-glzc"
+        },
+        {
+          "id": "pc-straight-0pc26z",
+          "kind": "straight",
+          "position": [
+            -6.08,
+            2.6,
+            -0.442
+          ],
+          "yawDeg": 180,
+          "length": 0.8,
+          "width": 0.6,
+          "surface": "fairway",
+          "bumperLeft": true,
+          "bumperRight": true,
+          "bumperBack": false,
+          "bumperBackHeight": 0,
+          "bumperFront": true,
+          "bumperFrontHeight": 0.12,
+          "anchorId": "pc-straight-glzc"
         }
       ],
       "splines": [
@@ -2303,100 +2383,15 @@
           "x": -0.5,
           "z": -0.25,
           "baseY": 2.91,
-          "radius": 2.35,
-          "deltaY": 0.24,
+          "radius": 2.55,
+          "deltaY": -0.21,
           "falloff": "flat_top",
           "affectGreen": true,
           "affectIsland": false,
           "anchorId": "pg-fairway_green-0e1w"
         }
       ],
-      "bumpers": [
-        {
-          "id": "bm-line-flpx",
-          "kind": "line",
-          "material": "wood_bumper",
-          "width": 0.11,
-          "height": 0.13,
-          "closed": false,
-          "points": [
-            [
-              0.25,
-              0.41,
-              5.4
-            ],
-            [
-              0.25,
-              0.41,
-              4.65
-            ]
-          ],
-          "anchorId": "pc-straight-dlmy"
-        },
-        {
-          "id": "bm-line-ex97",
-          "kind": "line",
-          "material": "wood_bumper",
-          "width": 0.11,
-          "height": 0.13,
-          "closed": false,
-          "points": [
-            [
-              -1.75,
-              1.108,
-              6.35
-            ],
-            [
-              -1.876,
-              1.108,
-              5.717
-            ]
-          ],
-          "anchorId": "pc-straight-dlmy"
-        },
-        {
-          "id": "bm-line-1328",
-          "kind": "line",
-          "material": "wood_bumper",
-          "width": 0.11,
-          "height": 0.13,
-          "closed": false,
-          "points": [
-            [
-              -5.25,
-              1.582,
-              2.25
-            ],
-            [
-              -4.75,
-              1.582,
-              2.25
-            ]
-          ],
-          "anchorId": "pc-straight-glzc"
-        },
-        {
-          "id": "bm-line-7nqy",
-          "kind": "line",
-          "material": "wood_bumper",
-          "width": 0.11,
-          "height": 0.13,
-          "closed": false,
-          "points": [
-            [
-              -6.384,
-              2.279,
-              0.361
-            ],
-            [
-              -5.799,
-              2.279,
-              0.221
-            ]
-          ],
-          "anchorId": "pc-straight-glzc"
-        }
-      ],
+      "bumpers": [],
       "featuredView": {
         "position": [
           -2.19,
@@ -8009,8 +8004,8 @@
               "z": -2.868
             },
             {
-              "x": 9.791,
-              "z": -1.288
+              "x": 9.5,
+              "z": -1.5
             },
             {
               "x": 9.823,
@@ -8210,8 +8205,50 @@
             },
             {
               "x": 9.5,
-              "z": -3.5,
+              "z": -3.25,
               "y": 0.121
+            },
+            {
+              "x": 10,
+              "z": 0,
+              "y": 0.36
+            },
+            {
+              "x": 9.75,
+              "z": 0.25,
+              "y": 0.03
+            },
+            {
+              "x": 9.75,
+              "z": 3,
+              "y": 0.36
+            },
+            {
+              "x": 9.25,
+              "z": 5.5,
+              "y": 0.306
+            }
+          ],
+          "constraintLines": [
+            {
+              "a": {
+                "kind": "interior",
+                "index": 54
+              },
+              "b": {
+                "kind": "interior",
+                "index": 52
+              }
+            },
+            {
+              "a": {
+                "kind": "interior",
+                "index": 52
+              },
+              "b": {
+                "kind": "interior",
+                "index": 51
+              }
             }
           ]
         },
@@ -8910,6 +8947,6 @@
       }
     }
   ],
-  "updatedAt": 1798500035331,
+  "updatedAt": 1798597298886,
   "featuredHoleIndex": 7
 }

@@ -1,7 +1,8 @@
 import { describe, expect, it } from '@jest/globals';
 import { FixedStepLoop } from '../../src/core/loop.ts';
 import type { PhysicsTriangle, Vec3Tuple } from '../../src/core/types.ts';
-import type { ObstacleInstance } from '../../src/course/schema.ts';
+import { compileHole } from '../../src/course/compiler.ts';
+import type { HoleDefinition, ObstacleInstance } from '../../src/course/schema.ts';
 import {
   MultiplayerPuttSimulator,
   evaluateSimulationDesync,
@@ -1080,5 +1081,263 @@ describe('Deterministic local multiplayer putt simulation (Turn-Based rollback &
     expect(bob.lb.position).toEqual(alice.world.getBall('bob')!.position);
     expect(Math.abs(alice.lb.position[0])).toBeLessThan(1e-6);
     expect(alice.lb.position[2]).toBeLessThan(-1.0);
+  });
+
+  it('notifies settledToRest and never double-steps a moving local ball when a late remote shot arrives in Simultaneous + Collisions', () => {
+    const tris = makeFlatGreenWithBackWall();
+    const world = new PhysicsWorld({
+      triangles: tris,
+      cups: [],
+      oobMinY: -4,
+      ballCollisions: true,
+      teeClearZonePosition: [0, 0, 3.0],
+    });
+    const localBall = world.spawnBall('local-player', [0, 0, 1.0]);
+    localBall.strokes = 1;
+    localBall.ownerId = 'rob';
+    const remoteBall = world.spawnBall('cait', [1.5, 0, 1.0]);
+    remoteBall.strokes = 1;
+    remoteBall.ownerId = 'cait';
+
+    let restEventCount = 0;
+    let settledViaDisturbed = 0;
+    world.onEvent((ev) => {
+      if (ev.type === 'rest' && ev.ballId === 'local-player') {
+        restEventCount++;
+      }
+    });
+
+    const loop = new FixedStepLoop(FIXED_PHYSICS_DT, 24, 0.1);
+    const sim = new MultiplayerPuttSimulator();
+    sim.configureHole({
+      mainPhysics: world,
+      localBallId: 'local-player',
+      holeIndex: 0,
+      cups: [],
+      oobMinY: -4,
+      obstacleSampler: null,
+      updateVisualObstacles: () => {},
+      onRemotePhysicsEvent: () => {},
+      onUnifiedLocalBallDisturbed: (change) => {
+        if (change.settledToRest) settledViaDisturbed++;
+      },
+    });
+    sim.setMatchConfig('simultaneous', true, 'rob');
+
+    // Launch a gentle local putt at t = 10.0 s (rolls ~1.2 s before settling)
+    let t = 10.0;
+    sim.step(1 / 60, t, loop);
+    const robEv: PuttEvent = {
+      strokeId: 'rob-1',
+      seq: 1,
+      clientId: 'rob',
+      holeIndex: 0,
+      kind: 'putt',
+      hitTimeMs: 20000,
+      obstacleTimeSec: sim.getUnifiedSimTick(t) * FIXED_PHYSICS_DT,
+      position: [0, BALL_RADIUS + 0.001, 1.0],
+      velocity: [0, 0, -0.55],
+      lastSafePosition: [0, BALL_RADIUS + 0.001, 1.0],
+      impactSpeed: 0.55,
+      sweetSpot: 1,
+      strokeCount: 2,
+    };
+    sim.saveUnifiedPreStrikeCheckpoint(t);
+    world.launchBallFromEvent('local-player', {
+      position: robEv.position,
+      velocity: robEv.velocity,
+      lastSafePosition: robEv.lastSafePosition,
+      strokeCount: 2,
+    });
+    sim.notifyLocalShotStarted(robEv.obstacleTimeSec, loop, robEv.strokeId, robEv);
+
+    // Advance until right before localBall finishes settling
+    for (let f = 0; f < 45; f++) {
+      t += 1 / 60;
+      sim.step(1 / 60, t, loop);
+    }
+    expect(localBall.atRest).toBe(false);
+
+    // A very delayed remote shot arrives whose timestamp predates the earliest checkpoint
+    // (previously fell into the else fast-forward branch, double-stepping localBall to rest
+    // with suppressEvents=true and permanently stranding ballAtRest=false!)
+    const lateRemoteEv: PuttEvent = {
+      strokeId: 'cait-late',
+      seq: 1,
+      clientId: 'cait',
+      holeIndex: 0,
+      kind: 'putt',
+      hitTimeMs: 18500,
+      obstacleTimeSec: t - 2.5,
+      position: [1.5, BALL_RADIUS + 0.001, 1.0],
+      velocity: [0, 0, -1.2],
+      lastSafePosition: [1.5, BALL_RADIUS + 0.001, 1.0],
+      impactSpeed: 1.2,
+      sweetSpot: 1,
+      strokeCount: 2,
+    };
+    sim.ingestPuttEvents({ cait: lateRemoteEv }, 20750, t, loop);
+
+    // Finish stepping until everything settles
+    for (let f = 0; f < 240; f++) {
+      t += 1 / 60;
+      sim.step(1 / 60, t, loop);
+    }
+
+    expect(localBall.atRest).toBe(true);
+    // Either normal physics rest OR settledToRest notification MUST have fired!
+    expect(restEventCount + settledViaDisturbed).toBeGreaterThanOrEqual(1);
+  });
+
+  it('emits onUnifiedRemoteBallDisturbed and updates strokeId when a resting bot ball is knocked into the cup', () => {
+    const holeDef: HoleDefinition = {
+      id: 'knock-in-hole',
+      name: 'Knock In Test',
+      par: 2,
+      tee: { position: [0, 0, 2.0], yawDeg: 0 },
+      cups: [{ id: 'cup-1', position: [0, 0, -2.0], label: 'Cup' }],
+      oobMinY: -4,
+      pieces: [
+        {
+          id: 'p1',
+          kind: 'straight',
+          position: [0, 0, 2.5],
+          yawDeg: 0,
+          length: 5.5,
+          width: 2.0,
+          surface: 'fairway',
+          walls: { left: true, right: true, start: true, end: true },
+        },
+      ],
+      splines: [],
+      polygons: [],
+      obstacles: [],
+      props: [],
+    };
+    const compiled = compileHole(holeDef);
+    const cupPos = compiled.cups[0].position;
+    const world = new PhysicsWorld({
+      triangles: compiled.staticTriangles,
+      cups: compiled.cups.map((c) => ({
+        id: c.id,
+        position: c.position,
+        normal: c.normal,
+      })),
+      oobMinY: -4,
+      ballCollisions: true,
+      teeClearZonePosition: compiled.tee.position,
+    });
+    const localBall = world.spawnBall('local-player', [0, 0, -1.0]);
+    localBall.strokes = 1;
+    localBall.ownerId = 'host';
+
+    const botId = 'bot-average-1';
+    const botBall = world.setBallRestingState(
+      botId,
+      [0, BALL_RADIUS + 0.001, -1.75],
+      false,
+      1
+    );
+    botBall.ownerId = botId;
+
+    const disturbances: Array<{
+      clientId: string;
+      strokeId: string;
+      sunk: boolean;
+      strokes: number;
+    }> = [];
+
+    const loop = new FixedStepLoop(FIXED_PHYSICS_DT, 24, 0.1);
+    const sim = new MultiplayerPuttSimulator();
+    sim.configureHole({
+      mainPhysics: world,
+      localBallId: 'local-player',
+      holeIndex: 0,
+      cups: [{ id: 'cup-1', position: cupPos, normal: [0, 1, 0] }],
+      oobMinY: -4,
+      obstacleSampler: null,
+      updateVisualObstacles: () => {},
+      onRemotePhysicsEvent: () => {},
+      onUnifiedRemoteBallDisturbed: (d) => disturbances.push(d),
+    });
+    sim.setMatchConfig('simultaneous', true, 'host');
+    sim.seedUnifiedRemoteBaseline(
+      botId,
+      'bot-prev-stroke',
+      botBall.position,
+      false,
+      1
+    );
+
+    let t = 5.0;
+    sim.step(1 / 60, t, loop);
+    expect(sim.getSimulatedBalls().get(botId)?.strokeId).toBe('bot-prev-stroke');
+
+    // Host putts straight into the bot's ball, knocking it into the cup!
+    sim.saveUnifiedPreStrikeCheckpoint(t);
+    const hostEv: PuttEvent = {
+      strokeId: 'host-knock-in',
+      seq: 1,
+      clientId: 'host',
+      holeIndex: 0,
+      kind: 'putt',
+      hitTimeMs: 15000,
+      obstacleTimeSec: sim.getUnifiedSimTick(t) * FIXED_PHYSICS_DT,
+      position: [0, BALL_RADIUS + 0.001, -1.2],
+      velocity: [0, 0, -1.3],
+      lastSafePosition: [0, BALL_RADIUS + 0.001, -1.2],
+      impactSpeed: 1.3,
+      sweetSpot: 1,
+      strokeCount: 2,
+    };
+    world.launchBallFromEvent('local-player', {
+      position: hostEv.position,
+      velocity: hostEv.velocity,
+      lastSafePosition: hostEv.lastSafePosition,
+      strokeCount: 2,
+    });
+    sim.notifyLocalShotStarted(hostEv.obstacleTimeSec, loop, hostEv.strokeId, hostEv);
+
+    for (let f = 0; f < 240; f++) {
+      t += 1 / 60;
+      sim.step(1 / 60, t, loop);
+      if (botBall.sunk && localBall.atRest) break;
+    }
+
+    expect(botBall.sunk).toBe(true);
+    expect(disturbances.length).toBe(1);
+    expect(disturbances[0].clientId).toBe(botId);
+    expect(disturbances[0].sunk).toBe(true);
+    expect(disturbances[0].strokeId).not.toBe('bot-prev-stroke');
+
+    // Simulated snapshot keeps the fresh disturbed strokeId and sunk=true so callers
+    // NEVER fall back to the stale pre-bump committed ball outside the hole!
+    const snap = sim.getSimulatedBalls().get(botId)!;
+    expect(snap.sunk).toBe(true);
+    expect(snap.moving).toBe(false);
+    expect(snap.strokeId).toBe(disturbances[0].strokeId);
+
+    // Even if a stale bot PuttEvent from outside the cup arrives later, unified physics rejects it
+    // without overwriting the disturbed snapshot!
+    const staleBotEv: PuttEvent = {
+      strokeId: 'bot-stale-putt',
+      seq: 2,
+      clientId: botId,
+      holeIndex: 0,
+      kind: 'putt',
+      hitTimeMs: 16000,
+      obstacleTimeSec: t,
+      position: [0, BALL_RADIUS + 0.001, -1.75],
+      velocity: [0, 0, -0.9],
+      lastSafePosition: [0, BALL_RADIUS + 0.001, -1.75],
+      impactSpeed: 0.9,
+      sweetSpot: 1,
+      strokeCount: 2,
+    };
+    sim.ingestPuttEvents({ [botId]: staleBotEv }, 16050, t, loop);
+    expect(botBall.sunk).toBe(true);
+    expect(sim.getSimulatedBalls().get(botId)?.strokeId).toBe(
+      disturbances[0].strokeId
+    );
   });
 });

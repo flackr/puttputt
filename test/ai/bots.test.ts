@@ -569,4 +569,205 @@ describe('Phase 3 Playable AI Bots', () => {
 
     planner.dispose();
   });
+
+  test('BotMatchController aborts swinging, lining up, and pending plans when its ball is bumped or knocked into the cup', () => {
+    const bot = createBotPlayerSpec('pro', [], ['#ffffff'], 999);
+    const tee: [number, number, number] = [0, 0, 0];
+
+    // Case 1: Bot enters 'swinging', then another player bumps the ball into motion -> MUST abort!
+    const ctrl = new BotMatchController();
+    ctrl.syncRoster([bot], 'disturb-swing:0', 'simultaneous', tee);
+
+    let ballPos: [number, number, number] = [0, 0.022, -2.0];
+    let ballAtRest = true;
+    let ballSunk = false;
+    const strikes: BotStrikeCommand[] = [];
+    const planOrigins: Array<[number, number, number]> = [];
+    let bumpedMidSwing = false;
+
+    for (let step = 0; step < 500; step++) {
+      const tSec = step * 0.05;
+      // The instant the bot begins swinging, bump its ball away and mark it moving!
+      if (!bumpedMidSwing && ctrl.getBotPhase(bot.id) === 'swinging') {
+        bumpedMidSwing = true;
+        ballAtRest = false;
+        ballPos = [0.6, 0.022, -2.4];
+      } else if (bumpedMidSwing && !ballAtRest && step % 10 === 0) {
+        // Ball settles at its new bumped location
+        ballAtRest = true;
+      }
+
+      ctrl.step({
+        dt: 0.05,
+        nowMs: tSec * 1000,
+        mode: 'simultaneous',
+        ballCollisions: true,
+        holeIndex: 0,
+        holeReady: true,
+        hasMovingObstacles: false,
+        obstaclePeriodSec: 0,
+        liveObstacleSec: tSec,
+        activeTurnClientId: null,
+        anyBallMovingInTurnBased: false,
+        teeBusyByOther: false,
+        teePosition: tee,
+        getBallInfo: () => ({
+          position: ballPos,
+          atRest: ballAtRest,
+          sunk: ballSunk,
+          strokeCount: 1,
+          ridingOwnerId: null,
+        }),
+        onRequestPlan: (req) => {
+          planOrigins.push([...req.position]);
+          ctrl.receiveShotPlan(
+            req.botId,
+            { aimYawRad: 0, clubSpeed: 1.5, releaseTimeSec: tSec },
+            'simultaneous',
+            req.planRequestId
+          );
+        },
+        onStrike: (cmd) => {
+          strikes.push(cmd);
+          ballSunk = true;
+        },
+      });
+      if (strikes.length > 0) break;
+    }
+
+    expect(bumpedMidSwing).toBe(true);
+    // Must have re-planned from the NEW position (0.6, 0.022, -2.4), never striking the old spot!
+    expect(planOrigins.length).toBeGreaterThanOrEqual(2);
+    expect(strikes.length).toBe(1);
+    expect(strikes[0].ballPos[0]).toBeCloseTo(0.6, 4);
+    expect(strikes[0].ballPos[2]).toBeCloseTo(-2.4, 4);
+
+    // Case 2: Bot is knocked into the cup mid-swing -> immediately finishes with ZERO strike!
+    const ctrl2 = new BotMatchController();
+    ctrl2.syncRoster([bot], 'disturb-sunk:0', 'simultaneous', tee);
+    let sunkMidSwing = false;
+    let sunk2 = false;
+    const strikes2: BotStrikeCommand[] = [];
+
+    for (let step = 0; step < 300; step++) {
+      const tSec = step * 0.05;
+      if (!sunkMidSwing && ctrl2.getBotPhase(bot.id) === 'swinging') {
+        sunkMidSwing = true;
+        sunk2 = true;
+      }
+      ctrl2.step({
+        dt: 0.05,
+        nowMs: tSec * 1000,
+        mode: 'simultaneous',
+        ballCollisions: true,
+        holeIndex: 0,
+        holeReady: true,
+        hasMovingObstacles: false,
+        obstaclePeriodSec: 0,
+        liveObstacleSec: tSec,
+        activeTurnClientId: null,
+        anyBallMovingInTurnBased: false,
+        teeBusyByOther: false,
+        teePosition: tee,
+        getBallInfo: () => ({
+          position: [0, 0.022, -2.0],
+          atRest: true,
+          sunk: sunk2,
+          strokeCount: 1,
+          ridingOwnerId: null,
+        }),
+        onRequestPlan: (req) => {
+          ctrl2.receiveShotPlan(
+            req.botId,
+            { aimYawRad: 0, clubSpeed: 1.5, releaseTimeSec: tSec },
+            'simultaneous',
+            req.planRequestId
+          );
+        },
+        onStrike: (cmd) => strikes2.push(cmd),
+      });
+    }
+
+    expect(sunkMidSwing).toBe(true);
+    expect(strikes2.length).toBe(0);
+    expect(ctrl2.getBotPhase(bot.id)).toBe('finished');
+
+    // Case 3: Stale async worker plan with an outdated planRequestId is ignored after a bump!
+    const ctrl3 = new BotMatchController();
+    ctrl3.syncRoster([bot], 'disturb-async:0', 'simultaneous', tee);
+    let pendingReq: { botId: string; planRequestId: number } | null = null;
+    let pos3: [number, number, number] = [0, 0.022, -2.0];
+    let rest3 = true;
+
+    for (let step = 0; step < 200 && !pendingReq; step++) {
+      const tSec = step * 0.05;
+      ctrl3.step({
+        dt: 0.05,
+        nowMs: tSec * 1000,
+        mode: 'simultaneous',
+        ballCollisions: true,
+        holeIndex: 0,
+        holeReady: true,
+        hasMovingObstacles: false,
+        obstaclePeriodSec: 0,
+        liveObstacleSec: tSec,
+        activeTurnClientId: null,
+        anyBallMovingInTurnBased: false,
+        teeBusyByOther: false,
+        teePosition: tee,
+        getBallInfo: () => ({
+          position: pos3,
+          atRest: rest3,
+          sunk: false,
+          strokeCount: 1,
+          ridingOwnerId: null,
+        }),
+        onRequestPlan: (req) => {
+          pendingReq = { botId: req.botId, planRequestId: req.planRequestId };
+        },
+        onStrike: () => {},
+      });
+    }
+
+    expect(pendingReq).not.toBeNull();
+    expect(ctrl3.getBotPhase(bot.id)).toBe('awaiting_plan');
+
+    // Ball shifts while worker is still computing
+    pos3 = [0.5, 0.022, -2.0];
+    rest3 = true;
+    ctrl3.step({
+      dt: 0.05,
+      nowMs: 12000,
+      mode: 'simultaneous',
+      ballCollisions: true,
+      holeIndex: 0,
+      holeReady: true,
+      hasMovingObstacles: false,
+      obstaclePeriodSec: 0,
+      liveObstacleSec: 12,
+      activeTurnClientId: null,
+      anyBallMovingInTurnBased: false,
+      teeBusyByOther: false,
+      teePosition: tee,
+      getBallInfo: () => ({
+        position: pos3,
+        atRest: rest3,
+        sunk: false,
+        strokeCount: 1,
+        ridingOwnerId: null,
+      }),
+      onRequestPlan: () => {},
+      onStrike: () => {},
+    });
+    expect(ctrl3.getBotPhase(bot.id)).toBe('surveying');
+
+    // Stale plan arrives late -> must NOT enter lining_up!
+    ctrl3.receiveShotPlan(
+      pendingReq!.botId,
+      { aimYawRad: 0, clubSpeed: 1.5, releaseTimeSec: 12 },
+      'simultaneous',
+      pendingReq!.planRequestId
+    );
+    expect(ctrl3.getBotPhase(bot.id)).toBe('surveying');
+  });
 });

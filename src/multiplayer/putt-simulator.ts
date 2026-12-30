@@ -123,6 +123,18 @@ export function evaluateSimulationDesync(params: {
   };
 }
 
+export interface UnifiedRemoteBallDisturbance {
+  clientId: string;
+  holeIndex: number;
+  strokeId: string;
+  position: Vec3Tuple;
+  sunk: boolean;
+  strokes: number;
+  oobPenalized: boolean;
+  ridingOwnerId?: string | null;
+  ridingLocalPos?: Vec3Tuple;
+}
+
 export interface PuttSimulatorHoleConfig {
   mainPhysics: PhysicsWorld;
   localBallId: string;
@@ -138,13 +150,18 @@ export interface PuttSimulatorHoleConfig {
     audit: CompletedStrokeAudit | null
   ) => void;
   onRemoteSimComplete?: (audit: CompletedStrokeAudit) => void;
-  /** Fired in Simultaneous + Collisions when a fast-forwarded/rolled-back remote shot disturbs the local ball */
+  /** Fired in Simultaneous + Collisions when a fast-forwarded/rolled-back remote shot disturbs or settles the local ball */
   onUnifiedLocalBallDisturbed?: (change: {
     startedMoving: boolean;
+    settledToRest: boolean;
     sunk: boolean;
     oobPenalized: boolean;
     cancelledLocalShot: boolean;
   }) => void;
+  /** Fired in Simultaneous + Collisions when a non-local ball is knocked into motion/cup/OOB by another shot and settles */
+  onUnifiedRemoteBallDisturbed?: (
+    disturbance: UnifiedRemoteBallDisturbance
+  ) => void;
 }
 
 const CATCH_UP_RATE = 2.4; // Smoothly catches rolled-back Turn-Based clock up to live time
@@ -153,7 +170,7 @@ const STALE_EVENT_AGE_MS = 10_000;
 const SIMULTANEOUS_LAG_SKIP_THRESHOLD_SEC = 1.5;
 const SIMULTANEOUS_MAX_FASTFORWARD_SUBSTEPS = 1200;
 const UNIFIED_CHECKPOINT_INTERVAL_TICKS = 12; // 50 ms at 240 Hz
-const UNIFIED_MAX_CHECKPOINTS = 64; // 3.2 s of rollback history
+const UNIFIED_MAX_CHECKPOINTS = 96; // 4.8 s of rollback history (covers 3.0 s window + pre-strike checkpoints)
 const UNIFIED_MAX_ROLLBACK_TICKS = 720; // 3.0 s max catch-up window
 const UNIFIED_MAX_FUTURE_SKEW_TICKS = 120; // 0.5 s future tick queue cap
 
@@ -165,6 +182,15 @@ interface UnifiedCheckpoint {
 interface UnifiedEventEntry {
   hitTick: number;
   event: PuttEvent;
+}
+
+interface UnifiedRemoteTrack {
+  wasMoving: boolean;
+  wasSunk: boolean;
+  prevStrokes: number;
+  prevPos: Vec3Tuple;
+  disturbedPendingCommit: boolean;
+  disturbedOobPenalized: boolean;
 }
 
 /**
@@ -204,10 +230,14 @@ export class MultiplayerPuttSimulator {
   private onRemoteSimComplete?: (audit: CompletedStrokeAudit) => void;
   private onUnifiedLocalBallDisturbed?: (change: {
     startedMoving: boolean;
+    settledToRest: boolean;
     sunk: boolean;
     oobPenalized: boolean;
     cancelledLocalShot: boolean;
   }) => void;
+  private onUnifiedRemoteBallDisturbed?: (
+    disturbance: UnifiedRemoteBallDisturbance
+  ) => void;
 
   private mode: GameRoundMode = 'simultaneous';
   private ballCollisions = false;
@@ -219,11 +249,13 @@ export class MultiplayerPuttSimulator {
   // Unified-clock Simultaneous + Ball Collisions state (single shared 240 Hz tick timeline)
   private unifiedInitialized = false;
   private unifiedSimTick = 0;
+  private unifiedDisturbSeq = 0;
   private readonly unifiedCheckpoints: UnifiedCheckpoint[] = [];
   private readonly unifiedEventLog: UnifiedEventEntry[] = [];
   private readonly unifiedPendingFutureEvents: UnifiedEventEntry[] = [];
   private readonly unifiedRemoteStrokeIds = new Map<string, string>();
   private readonly unifiedActiveEvents = new Map<string, PuttEvent>();
+  private readonly unifiedRemoteTracks = new Map<string, UnifiedRemoteTrack>();
 
   // Local shot tracking (for Turn-Based + Collisions so the shooter renders bumped remote balls live!)
   private localShotStrokeId = '';
@@ -265,6 +297,7 @@ export class MultiplayerPuttSimulator {
     this.onTurnPlaybackComplete = config.onTurnPlaybackComplete;
     this.onRemoteSimComplete = config.onRemoteSimComplete;
     this.onUnifiedLocalBallDisturbed = config.onUnifiedLocalBallDisturbed;
+    this.onUnifiedRemoteBallDisturbed = config.onUnifiedRemoteBallDisturbed;
     this.clockMode = 'live';
     const localBall = this.mainPhysics.getBall(this.localBallId);
     if (localBall && this.localClientId) {
@@ -292,6 +325,7 @@ export class MultiplayerPuttSimulator {
       this.unifiedPendingFutureEvents.length = 0;
       this.unifiedRemoteStrokeIds.clear();
       this.unifiedActiveEvents.clear();
+      this.unifiedRemoteTracks.clear();
     }
   }
 
@@ -1008,11 +1042,12 @@ export class MultiplayerPuttSimulator {
   ): boolean {
     const ballId =
       ev.clientId === this.localClientId ? this.localBallId : ev.clientId;
-    if (ev.clientId !== this.localClientId) {
-      this.unifiedRemoteStrokeIds.set(ev.clientId, ev.strokeId);
-    }
 
     if (ev.kind === 'reset') {
+      if (ev.clientId !== this.localClientId) {
+        this.unifiedRemoteStrokeIds.set(ev.clientId, ev.strokeId);
+        this.unifiedActiveEvents.delete(ev.clientId);
+      }
       const b = this.mainPhysics.setBallRestingState(
         ballId,
         ev.position,
@@ -1020,6 +1055,9 @@ export class MultiplayerPuttSimulator {
         ev.strokeCount
       );
       b.ownerId = ev.clientId;
+      if (ev.clientId !== this.localClientId) {
+        this.syncUnifiedTrackAfterEvent(ev.clientId, b);
+      }
       if (emitPuttSound && ev.clientId !== this.localClientId) {
         this.onRemotePhysicsEvent(
           { type: 'oob', ballId: ev.clientId, reason: 'manual' },
@@ -1056,7 +1094,9 @@ export class MultiplayerPuttSimulator {
     });
     b.ownerId = ev.clientId;
     if (ev.clientId !== this.localClientId) {
+      this.unifiedRemoteStrokeIds.set(ev.clientId, ev.strokeId);
       this.unifiedActiveEvents.set(ev.clientId, ev);
+      this.syncUnifiedTrackAfterEvent(ev.clientId, b);
     }
     this.mainPhysics.markOverlappingPairsIgnored();
 
@@ -1074,11 +1114,122 @@ export class MultiplayerPuttSimulator {
     return true;
   }
 
+  private syncUnifiedTrackAfterEvent(
+    clientId: string,
+    b: {
+      position: Vec3Tuple;
+      atRest: boolean;
+      sunk: boolean;
+      strokes: number;
+    }
+  ): void {
+    const moving = !b.atRest && !b.sunk;
+    let track = this.unifiedRemoteTracks.get(clientId);
+    if (!track) {
+      track = {
+        wasMoving: moving,
+        wasSunk: b.sunk,
+        prevStrokes: b.strokes,
+        prevPos: [b.position[0], b.position[1], b.position[2]],
+        disturbedPendingCommit: false,
+        disturbedOobPenalized: false,
+      };
+      this.unifiedRemoteTracks.set(clientId, track);
+    } else {
+      track.wasMoving = moving;
+      track.wasSunk = b.sunk;
+      track.prevStrokes = b.strokes;
+      track.prevPos[0] = b.position[0];
+      track.prevPos[1] = b.position[1];
+      track.prevPos[2] = b.position[2];
+      track.disturbedPendingCommit = false;
+      track.disturbedOobPenalized = false;
+    }
+  }
+
+  /**
+   * Keeps the unified remote tracking baseline aligned when an externally
+   * committed ball is seeded/updated into `mainPhysics` while idle.
+   */
+  seedUnifiedRemoteBaseline(
+    clientId: string,
+    strokeId: string | null | undefined,
+    position: Vec3Tuple,
+    sunk: boolean,
+    strokes: number
+  ): void {
+    if (strokeId && !this.unifiedRemoteStrokeIds.has(clientId)) {
+      this.unifiedRemoteStrokeIds.set(clientId, strokeId);
+    }
+    const existing = this.unifiedRemoteTracks.get(clientId);
+    if (!existing) {
+      this.unifiedRemoteTracks.set(clientId, {
+        wasMoving: false,
+        wasSunk: sunk,
+        prevStrokes: strokes,
+        prevPos: [position[0], position[1], position[2]],
+        disturbedPendingCommit: false,
+        disturbedOobPenalized: false,
+      });
+    } else if (!existing.disturbedPendingCommit && !existing.wasMoving) {
+      existing.wasSunk = sunk;
+      existing.prevStrokes = strokes;
+      existing.prevPos[0] = position[0];
+      existing.prevPos[1] = position[1];
+      existing.prevPos[2] = position[2];
+    }
+  }
+
   private syncAllUnifiedRemoteSnapshots(): void {
     for (const b of this.mainPhysics.getAllBalls()) {
       if (b.id === this.localBallId) continue;
-      const strokeId = this.unifiedRemoteStrokeIds.get(b.id) ?? '';
       const moving = !b.atRest && !b.sunk;
+      let strokeId = this.unifiedRemoteStrokeIds.get(b.id) ?? '';
+      let track = this.unifiedRemoteTracks.get(b.id);
+      if (!track) {
+        track = {
+          wasMoving: moving,
+          wasSunk: b.sunk,
+          prevStrokes: b.strokes,
+          prevPos: [b.position[0], b.position[1], b.position[2]],
+          disturbedPendingCommit: false,
+          disturbedOobPenalized: false,
+        };
+        this.unifiedRemoteTracks.set(b.id, track);
+      } else {
+        const hasOwnActiveShot = this.unifiedActiveEvents.has(b.id);
+        const becameMoving = !track.wasMoving && moving;
+        const newlySunk = !track.wasSunk && b.sunk;
+        const oobPenalized = b.strokes > track.prevStrokes;
+        const shiftedWhileResting =
+          !moving &&
+          !b.ridingOwnerId &&
+          detHypot3(
+            b.position[0] - track.prevPos[0],
+            b.position[1] - track.prevPos[1],
+            b.position[2] - track.prevPos[2]
+          ) > 0.015;
+        if (
+          !hasOwnActiveShot &&
+          (becameMoving || newlySunk || oobPenalized || shiftedWhileResting)
+        ) {
+          if (!track.disturbedPendingCommit) {
+            strokeId = `disturbed-${b.id}-${this.holeIndex}-${++this.unifiedDisturbSeq}`;
+            this.unifiedRemoteStrokeIds.set(b.id, strokeId);
+          }
+          track.disturbedPendingCommit = true;
+          if (oobPenalized) {
+            track.disturbedOobPenalized = true;
+          }
+        }
+        track.wasMoving = moving;
+        track.wasSunk = b.sunk;
+        track.prevStrokes = b.strokes;
+        track.prevPos[0] = b.position[0];
+        track.prevPos[1] = b.position[1];
+        track.prevPos[2] = b.position[2];
+      }
+
       this.upsertSnapshot(
         b.id,
         strokeId,
@@ -1094,6 +1245,8 @@ export class MultiplayerPuttSimulator {
         const activeEv = this.unifiedActiveEvents.get(b.id);
         if (activeEv && activeEv.strokeId === strokeId) {
           this.unifiedActiveEvents.delete(b.id);
+          track.disturbedPendingCommit = false;
+          track.disturbedOobPenalized = false;
           const audit: CompletedStrokeAudit = {
             strokeId: activeEv.strokeId,
             shooterClientId: b.id,
@@ -1109,6 +1262,23 @@ export class MultiplayerPuttSimulator {
           };
           this.recordCompletedAudit(audit);
           this.onRemoteSimComplete?.(audit);
+        } else if (track.disturbedPendingCommit) {
+          track.disturbedPendingCommit = false;
+          const oob = track.disturbedOobPenalized;
+          track.disturbedOobPenalized = false;
+          this.onUnifiedRemoteBallDisturbed?.({
+            clientId: b.id,
+            holeIndex: this.holeIndex,
+            strokeId,
+            position: [b.position[0], b.position[1], b.position[2]],
+            sunk: b.sunk,
+            strokes: b.strokes,
+            oobPenalized: oob,
+            ridingOwnerId: b.ridingOwnerId,
+            ridingLocalPos: b.ridingOwnerId
+              ? [b.ridingLocalPos[0], b.ridingLocalPos[1], b.ridingLocalPos[2]]
+              : undefined,
+          });
         }
       }
     }
@@ -1195,6 +1365,22 @@ export class MultiplayerPuttSimulator {
           break;
         }
       }
+      if (!rollbackCkpt && this.unifiedCheckpoints.length > 0) {
+        // Oldest checkpoint is slightly newer than `evTick`: roll back to it and
+        // clamp this event's replay tick instead of double-stepping active balls!
+        rollbackCkpt = this.unifiedCheckpoints[0];
+        evTick = rollbackCkpt.tick;
+        for (let i = 0; i < this.unifiedEventLog.length; i++) {
+          if (this.unifiedEventLog[i].event.strokeId === ev.strokeId) {
+            this.unifiedEventLog[i].hitTick = evTick;
+            break;
+          }
+        }
+        this.unifiedEventLog.sort((a, b) => {
+          if (a.hitTick !== b.hitTick) return a.hitTick - b.hitTick;
+          return a.event.clientId.localeCompare(b.event.clientId);
+        });
+      }
     }
 
     let cancelledLocalShot = false;
@@ -1248,6 +1434,10 @@ export class MultiplayerPuttSimulator {
             }
           }
         }
+      } else if (hadConcurrentActivity) {
+        // Other balls are active and no rollback checkpoint exists at all:
+        // inject the remote event at the live tick without double-stepping other balls!
+        this.applyUnifiedEventToMainPhysics(ev, false);
       } else {
         // Fast-forward path: no other balls moved during `[evTick, unifiedSimTick]`.
         // Save a checkpoint at `evTick` first so a subsequent slightly-later shot can still roll back!
@@ -1272,12 +1462,21 @@ export class MultiplayerPuttSimulator {
     const localBallAfter = this.mainPhysics.getBall(this.localBallId);
     if (localBallAfter) {
       const startedMoving = localWasAtRest && !localBallAfter.atRest;
+      const settledToRest =
+        !localWasAtRest && localBallAfter.atRest && !localBallAfter.sunk;
       const sunkNow = !localWasSunk && localBallAfter.sunk;
       const oobPenalized =
         !cancelledLocalShot && localBallAfter.strokes > localPrevStrokes;
-      if (startedMoving || sunkNow || oobPenalized || cancelledLocalShot) {
+      if (
+        startedMoving ||
+        settledToRest ||
+        sunkNow ||
+        oobPenalized ||
+        cancelledLocalShot
+      ) {
         this.onUnifiedLocalBallDisturbed?.({
           startedMoving,
+          settledToRest,
           sunk: sunkNow,
           oobPenalized,
           cancelledLocalShot,
@@ -1525,6 +1724,7 @@ export class MultiplayerPuttSimulator {
     this.snapshots.delete(clientId);
     this.unifiedRemoteStrokeIds.delete(clientId);
     this.unifiedActiveEvents.delete(clientId);
+    this.unifiedRemoteTracks.delete(clientId);
   }
 
   clearSimulations(): void {
@@ -1542,6 +1742,7 @@ export class MultiplayerPuttSimulator {
     this.unifiedPendingFutureEvents.length = 0;
     this.unifiedRemoteStrokeIds.clear();
     this.unifiedActiveEvents.clear();
+    this.unifiedRemoteTracks.clear();
     this.turnPlaybackShooterId = null;
     this.turnPlaybackStrokeId = null;
     this.turnPlaybackEvent = null;

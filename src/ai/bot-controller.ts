@@ -42,6 +42,7 @@ export interface BotShotPlanRequest {
   obstacleTimeSec: number;
   strokeIndex: number;
   seed: number;
+  planRequestId: number;
 }
 
 export interface BotStrikeCommand {
@@ -82,6 +83,8 @@ interface BotRuntimeState {
   swingTimeSec: number; // negative before strike (-0.7..0), positive follow-through (0..1.05)
   plannedShot: AiShotSpec | null;
   shotOrigin: Vec3Tuple;
+  plannedOrigin: Vec3Tuple;
+  plannedRidingOwnerId: string | null;
   planRequestId: number;
   strokeCounter: number;
   waitingObstacleAlign: boolean;
@@ -89,6 +92,24 @@ interface BotRuntimeState {
 
 const SWING_LEAD_SEC = 0.7; // Address (-0.7) -> backswing (-0.68..-0.2) -> downswing (-0.2..0)
 const FOLLOW_THROUGH_SEC = 1.05;
+const BOT_BALL_DISTURB_DRIFT_M = 0.03;
+
+function isBallDisturbedFromPlan(
+  st: BotRuntimeState,
+  info: BotLiveBallInfo
+): boolean {
+  if (!info.atRest || info.sunk || info.hitStrokeCap) return true;
+  if (st.plannedRidingOwnerId !== info.ridingOwnerId) return true;
+  if (!info.ridingOwnerId) {
+    const dx = info.position[0] - st.plannedOrigin[0];
+    const dy = info.position[1] - st.plannedOrigin[1];
+    const dz = info.position[2] - st.plannedOrigin[2];
+    if (dx * dx + dy * dy + dz * dz > BOT_BALL_DISTURB_DRIFT_M * BOT_BALL_DISTURB_DRIFT_M) {
+      return true;
+    }
+  }
+  return false;
+}
 
 function deterministicHash01(seed: number): number {
   let x = (seed ^ 0x9e3779b9) >>> 0;
@@ -278,6 +299,12 @@ export class BotMatchController {
             teePosition[1] + BALL_RADIUS + 0.001,
             teePosition[2],
           ],
+          plannedOrigin: [
+            teePosition[0],
+            teePosition[1] + BALL_RADIUS + 0.001,
+            teePosition[2],
+          ],
+          plannedRidingOwnerId: null,
           planRequestId: 0,
           strokeCounter: 0,
           waitingObstacleAlign: false,
@@ -308,10 +335,14 @@ export class BotMatchController {
   receiveShotPlan(
     botId: string,
     shot: AiShotSpec,
-    mode: GameRoundMode
+    mode: GameRoundMode,
+    planRequestId?: number
   ): void {
     const st = this.bots.get(botId);
     if (!st || st.phase !== 'awaiting_plan') return;
+    if (planRequestId !== undefined && planRequestId !== st.planRequestId) {
+      return;
+    }
     st.plannedShot = shot;
     st.phase = 'lining_up';
     st.timerSec = this.sampleDelay(st.spec.skill, 'lineup', mode, 0);
@@ -331,7 +362,11 @@ export class BotMatchController {
     const st = this.bots.get(botId);
     if (!st) return;
     if (finished) {
+      const wasRolling = st.phase === 'rolling';
       st.phase = 'finished';
+      if (!wasRolling) {
+        st.plannedShot = null;
+      }
       return;
     }
     if (st.phase === 'rolling') {
@@ -461,6 +496,10 @@ export class BotMatchController {
           st.shotOrigin[0] = info.position[0];
           st.shotOrigin[1] = info.position[1];
           st.shotOrigin[2] = info.position[2];
+          st.plannedOrigin[0] = info.position[0];
+          st.plannedOrigin[1] = info.position[1];
+          st.plannedOrigin[2] = info.position[2];
+          st.plannedRidingOwnerId = info.ridingOwnerId;
           const impactLeadSec = ctx.mode === 'turn_based' ? 1.6 : 2.2;
           ctx.onRequestPlan({
             botId,
@@ -473,6 +512,7 @@ export class BotMatchController {
               Math.floor(ctx.nowMs) ^
               (st.planRequestId * 7919) ^
               (idx * 104729),
+            planRequestId: st.planRequestId,
           });
         }
         idx++;
@@ -480,18 +520,27 @@ export class BotMatchController {
       }
 
       if (st.phase === 'awaiting_plan') {
+        if (isBallDisturbedFromPlan(st, info)) {
+          // Ball was knocked/moved while worker was computing a shot: discard stale plan and re-survey!
+          st.planRequestId++;
+          st.plannedShot = null;
+          st.phase = 'surveying';
+          st.timerSec = 0.4;
+        }
         idx++;
         continue;
       }
 
       if (st.phase === 'lining_up') {
-        if (!info.atRest || !st.plannedShot) {
+        if (!st.plannedShot || isBallDisturbedFromPlan(st, info)) {
+          st.plannedShot = null;
+          st.waitingObstacleAlign = false;
           st.phase = 'surveying';
           st.timerSec = 0.4;
           idx++;
           continue;
         }
-        // Keep shotOrigin synced in case ball is riding a moving platform!
+        // Keep shotOrigin synced while riding a moving platform (stationary lies already verified <= 3 cm).
         st.shotOrigin[0] = info.position[0];
         st.shotOrigin[1] = info.position[1];
         st.shotOrigin[2] = info.position[2];
@@ -534,9 +583,13 @@ export class BotMatchController {
       }
 
       if (st.phase === 'swinging') {
-        if (!st.plannedShot) {
+        if (!st.plannedShot || isBallDisturbedFromPlan(st, info)) {
+          // Abort the swing immediately if another player bumped/moved/sunk the bot's ball!
+          st.plannedShot = null;
+          st.waitingObstacleAlign = false;
+          st.swingTimeSec = -SWING_LEAD_SEC;
           st.phase = 'surveying';
-          st.timerSec = 0.3;
+          st.timerSec = 0.45;
           idx++;
           continue;
         }

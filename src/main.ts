@@ -121,6 +121,7 @@ import {
   MultiplayerPuttSimulator,
   evaluateSimulationDesync,
   type CompletedStrokeAudit,
+  type UnifiedRemoteBallDisturbance,
 } from './multiplayer/putt-simulator.ts';
 import { enumerateAudioInputDevices } from './multiplayer/audio-input.ts';
 import { SpatialVoiceController } from './multiplayer/spatial-voice.ts';
@@ -567,6 +568,7 @@ async function boot(): Promise<void> {
   let activeMatchStartTimeMs = Date.now();
   let lastSyncedCommittedStrokeId: string | null = null;
   let lastLocalStrokeId: string | undefined;
+  let localDisturbStrokeSeq = 0;
   let pendingLocalCommit: { sunk: boolean; hitCap: boolean } | null = null;
   let localShotWentOob = false;
   let committingLocalShot = false;
@@ -1006,7 +1008,7 @@ async function boot(): Promise<void> {
             : localBall.atRest && !localBall.sunk;
           const allowedNow =
             !puttSim.isTurnBasedPlaybackActive() &&
-            !committingLocalShot &&
+            !(isTurnBasedNow && committingLocalShot) &&
             pendingLocalCommit === null &&
             readyNow &&
             (stNow.match.phase === 'clubhouse' || stNow.match.canPutt);
@@ -1302,6 +1304,15 @@ async function boot(): Promise<void> {
         ridingAnchor
       );
       placedBall.ownerId = cid;
+      if (!isTurnBased) {
+        puttSim.seedUnifiedRemoteBaseline(
+          cid,
+          committedMatches ? committed!.lastStrokeId : null,
+          exactPos,
+          sunk,
+          peerStrokes
+        );
+      }
     }
 
     for (const b of physics.getAllBalls()) {
@@ -1677,6 +1688,12 @@ async function boot(): Promise<void> {
         }
       },
       onUnifiedLocalBallDisturbed: (change) => {
+        if (
+          (change.startedMoving || change.sunk || change.oobPenalized) &&
+          latestRoomSnapshot
+        ) {
+          lastLocalStrokeId = `${latestRoomSnapshot.localClientId}-${activeHoleIndex}-disturbed-${++localDisturbStrokeSeq}`;
+        }
         if (change.cancelledLocalShot) {
           mouseSwing.notifyBallStruck();
           touchSwing.notifyBallStruck();
@@ -1740,6 +1757,13 @@ async function boot(): Promise<void> {
             });
           }
           void commitLocalBallToRoom(localBall.sunk, hitCap);
+        } else if (change.settledToRest) {
+          handleLocalBallRest();
+        }
+      },
+      onUnifiedRemoteBallDisturbed: (dist) => {
+        if (isBotClientId(dist.clientId)) {
+          void finalizeBotDisturbance(dist);
         }
       },
       onTurnPlaybackComplete: (shooterId, audit) => {
@@ -1990,8 +2014,137 @@ async function boot(): Promise<void> {
     }
   };
 
+  const finalizeBotDisturbance = async (
+    dist: UnifiedRemoteBallDisturbance
+  ): Promise<void> => {
+    const botId = dist.clientId;
+    if (dist.holeIndex !== activeHoleIndex) return;
+    if (finalizedBotStrokeIds.has(dist.strokeId)) return;
+    finalizedBotStrokeIds.add(dist.strokeId);
+    if (finalizedBotStrokeIds.size > 128) {
+      const first = finalizedBotStrokeIds.values().next().value;
+      if (first) finalizedBotStrokeIds.delete(first);
+    }
+    const cupPos = activeHole.cups[0]?.position ?? activeHole.tee.position;
+    const teePos = activeHole.tee.position;
+
+    if (stateSync && latestRoomSnapshot?.isHost) {
+      const snap = stateSync.getSnapshot();
+      if (snap.match.phase !== 'playing' || !snap.players[botId]) return;
+      const holePar = activeCourse.holes[activeHoleIndex]?.par ?? 3;
+      const strokeCap = getStrokeCap(holePar, snap.config.maxStrokesOverPar);
+      const prevStrokes =
+        snap.committedBalls[botId]?.holeIndex === activeHoleIndex
+          ? snap.committedBalls[botId].strokeCount
+          : (snap.scores[botId]?.strokesByHole?.[activeHoleIndex] ?? 0);
+      const resolvedStrokes = Math.max(
+        prevStrokes,
+        dist.strokes,
+        dist.sunk ? 1 : 0
+      );
+      const hitCap = !dist.sunk && resolvedStrokes >= strokeCap;
+      const finished = dist.sunk || hitCap;
+      const finalStrokes = hitCap ? strokeCap : resolvedStrokes;
+
+      await stateSync.commitBallAndScore({
+        clientId: botId,
+        holeIndex: activeHoleIndex,
+        position: dist.position,
+        atRest: true,
+        sunk: finished,
+        strokeCount: finalStrokes,
+        strokeId: dist.strokeId,
+        hitStrokeCap: hitCap,
+        ridingOwnerId: dist.ridingOwnerId ?? null,
+        ridingLocalPos: dist.ridingLocalPos,
+        recordScore: finished || dist.oobPenalized,
+      });
+      botController.notifyShotSettled(botId, finished, snap.config.mode);
+      return;
+    }
+
+    if (soloSession && soloSession.phase === 'playing') {
+      const cap = soloSession.getCurrentStrokeCap();
+      const holePar = soloSession.getCurrentHole().par;
+      const prevStrokes =
+        soloSession.committedBalls[botId]?.holeIndex === activeHoleIndex
+          ? soloSession.committedBalls[botId].strokeCount
+          : (soloSession.scoresByPlayer[botId]?.strokesByHole?.[activeHoleIndex] ?? 0);
+      const resolvedStrokes = Math.max(
+        prevStrokes,
+        dist.strokes,
+        dist.sunk ? 1 : 0
+      );
+      const hitCap = !dist.sunk && resolvedStrokes >= cap;
+      const finished = dist.sunk || hitCap;
+      const finalStrokes = hitCap ? cap : resolvedStrokes;
+
+      soloSession.commitBallState(
+        botId,
+        {
+          position: dist.position,
+          atRest: true,
+          sunk: finished,
+          strokeCount: finalStrokes,
+          strokeId: dist.strokeId,
+          hitStrokeCap: hitCap,
+          ridingOwnerId: dist.ridingOwnerId ?? null,
+          ridingLocalPos: dist.ridingLocalPos,
+        },
+        cupPos,
+        teePos
+      );
+      if (finished) {
+        const botSpec = soloSession.bots.find((b) => b.id === botId);
+        const alias = botSpec?.alias ?? 'Bot';
+        if (hitCap) {
+          store.setStatusBanner({
+            kind: 'info',
+            text: `⛔ ${alias} reached the stroke limit (${finalStrokes}/${cap}).`,
+          });
+          vrWristMenu.showNotification(
+            `⛔ ${alias.slice(0, 12).toUpperCase()}: STROKE LIMIT`,
+            '#f59e0b',
+            3.2
+          );
+        } else {
+          notifyPlayerSunkHole({
+            alias,
+            strokes: finalStrokes,
+            par: holePar,
+            knockedIn: true,
+          });
+        }
+      }
+      botController.notifyShotSettled(botId, finished, soloSession.mode);
+      refreshSoloMatchHud();
+    }
+  };
+
   const dispatchBotStrike = (cmd: BotStrikeCommand): void => {
     if (activeHoleIndex < 0) return;
+
+    // Final live-physics guard right before emitting a bot strike: if another
+    // player's ball bumped, moved, or knocked the bot's ball into the cup on
+    // the same tick, abort cleanly instead of putting from a stale position!
+    const liveBotBall = physics.getBall(cmd.botId);
+    if (liveBotBall && puttSim.isUnifiedSimCollisionsActive()) {
+      const drift = Math.hypot(
+        liveBotBall.position[0] - cmd.ballPos[0],
+        liveBotBall.position[1] - cmd.ballPos[1],
+        liveBotBall.position[2] - cmd.ballPos[2]
+      );
+      if (
+        !liveBotBall.atRest ||
+        liveBotBall.sunk ||
+        (!liveBotBall.ridingOwnerId && drift > 0.03)
+      ) {
+        const activeMode =
+          latestRoomSnapshot?.config.mode ?? soloSession?.mode ?? 'simultaneous';
+        botController.notifyShotSettled(cmd.botId, liveBotBall.sunk, activeMode);
+        return;
+      }
+    }
 
     if (stateSync && latestRoomSnapshot?.isHost) {
       const snap = stateSync.getSnapshot();
@@ -2493,6 +2646,87 @@ async function boot(): Promise<void> {
     void commitLocalBallToRoom(sunk, hitCap, keepTurn);
   };
 
+  const handleLocalBallRest = (): void => {
+    // In Turn-Based mode, wait for triggerLocalTurnStart when it's our turn again.
+    // In Magic Window stay-put mode, wait until the player taps "Go to Ball" so we
+    // don't abruptly rotate their view while they watch their ball settle.
+    const stRest = store.getState();
+    const inMagicStayPut =
+      !sceneRenderer.isInXr() &&
+      stRest.platform === 'mobile' &&
+      stRest.settings.mobileSwingMode === 'motion' &&
+      !stRest.settings.followBall;
+    if (stRest.match.mode !== 'turn_based' && !inMagicStayPut) {
+      alignAimToCoarseCup();
+    }
+    store.updatePutting({
+      ballAtRest: true,
+      canResetBall: physics.canResetBallToLastSafe(LOCAL_BALL_ID),
+      resetIsFree: physics.isNextResetFree(LOCAL_BALL_ID),
+    });
+
+    const m = store.getState().match;
+    if (m.phase === 'playing' && localBall.strokes >= m.strokeCap) {
+      notifyLocalStrokeLimitReached(m.strokeCap, { wasOob: false });
+      if (soloSession) {
+        puttSim.notifyLocalShotFinished();
+        const cupPos = activeHole.cups[0]?.position ?? activeHole.tee.position;
+        soloSession.commitBallState(
+          soloSession.playerId,
+          {
+            position: [
+              localBall.position[0],
+              localBall.position[1],
+              localBall.position[2],
+            ],
+            atRest: true,
+            sunk: true,
+            strokeCount: localBall.strokes,
+            strokeId: `solo-${activeHoleIndex}-${localBall.strokes}`,
+            hitStrokeCap: true,
+          },
+          cupPos,
+          activeHole.tee.position
+        );
+        refreshSoloMatchHud();
+      } else if (stateSync) {
+        commitOrDeferLocalBall(true, true);
+      }
+    } else if (soloSession) {
+      puttSim.notifyLocalShotFinished();
+      const cupPos = activeHole.cups[0]?.position ?? activeHole.tee.position;
+      soloSession.commitBallState(
+        soloSession.playerId,
+        {
+          position: [
+            localBall.position[0],
+            localBall.position[1],
+            localBall.position[2],
+          ],
+          atRest: true,
+          sunk: false,
+          strokeCount: localBall.strokes,
+          strokeId: `solo-${activeHoleIndex}-${localBall.strokes}`,
+          ridingOwnerId: localBall.ridingOwnerId,
+          ridingLocalPos: localBall.ridingOwnerId
+            ? [
+                localBall.ridingLocalPos[0],
+                localBall.ridingLocalPos[1],
+                localBall.ridingLocalPos[2],
+              ]
+            : undefined,
+        },
+        cupPos,
+        activeHole.tee.position
+      );
+      refreshSoloMatchHud();
+    } else if (stateSync) {
+      commitOrDeferLocalBall(false, false);
+    } else {
+      puttSim.notifyLocalShotFinished();
+    }
+  };
+
   const attachPhysicsEvents = (): void => {
     unsubPhysics?.();
     unsubPhysics = physics.onEvent((ev) => {
@@ -2509,6 +2743,9 @@ async function boot(): Promise<void> {
           ev.pair.ballAId === LOCAL_BALL_ID ||
           ev.pair.ballBId === LOCAL_BALL_ID
         ) {
+          if (latestRoomSnapshot) {
+            lastLocalStrokeId = `${latestRoomSnapshot.localClientId}-${activeHoleIndex}-disturbed-${++localDisturbStrokeSeq}`;
+          }
           // Local ball was knocked into motion by another player's ball:
           // lock putting until our ball comes to rest again!
           mouseSwing.notifyBallStruck();
@@ -2730,84 +2967,7 @@ async function boot(): Promise<void> {
           commitOrDeferLocalBall(false, false, ev.reason === 'manual');
         }
       } else if (ev.type === 'rest') {
-        // In Turn-Based mode, wait for triggerLocalTurnStart when it's our turn again.
-        // In Magic Window stay-put mode, wait until the player taps "Go to Ball" so we
-        // don't abruptly rotate their view while they watch their ball settle.
-        const stRest = store.getState();
-        const inMagicStayPut =
-          !sceneRenderer.isInXr() &&
-          stRest.platform === 'mobile' &&
-          stRest.settings.mobileSwingMode === 'motion' &&
-          !stRest.settings.followBall;
-        if (stRest.match.mode !== 'turn_based' && !inMagicStayPut) {
-          alignAimToCoarseCup();
-        }
-        store.updatePutting({
-          ballAtRest: true,
-          canResetBall: physics.canResetBallToLastSafe(LOCAL_BALL_ID),
-          resetIsFree: physics.isNextResetFree(LOCAL_BALL_ID),
-        });
-
-        const m = store.getState().match;
-        if (m.phase === 'playing' && localBall.strokes >= m.strokeCap) {
-          notifyLocalStrokeLimitReached(m.strokeCap, { wasOob: false });
-          if (soloSession) {
-            puttSim.notifyLocalShotFinished();
-            const cupPos = activeHole.cups[0]?.position ?? activeHole.tee.position;
-            soloSession.commitBallState(
-              soloSession.playerId,
-              {
-                position: [
-                  localBall.position[0],
-                  localBall.position[1],
-                  localBall.position[2],
-                ],
-                atRest: true,
-                sunk: true,
-                strokeCount: localBall.strokes,
-                strokeId: `solo-${activeHoleIndex}-${localBall.strokes}`,
-                hitStrokeCap: true,
-              },
-              cupPos,
-              activeHole.tee.position
-            );
-            refreshSoloMatchHud();
-          } else if (stateSync) {
-            commitOrDeferLocalBall(true, true);
-          }
-        } else if (soloSession) {
-          puttSim.notifyLocalShotFinished();
-          const cupPos = activeHole.cups[0]?.position ?? activeHole.tee.position;
-          soloSession.commitBallState(
-            soloSession.playerId,
-            {
-              position: [
-                localBall.position[0],
-                localBall.position[1],
-                localBall.position[2],
-              ],
-              atRest: true,
-              sunk: false,
-              strokeCount: localBall.strokes,
-              strokeId: `solo-${activeHoleIndex}-${localBall.strokes}`,
-              ridingOwnerId: localBall.ridingOwnerId,
-              ridingLocalPos: localBall.ridingOwnerId
-                ? [
-                    localBall.ridingLocalPos[0],
-                    localBall.ridingLocalPos[1],
-                    localBall.ridingLocalPos[2],
-                  ]
-                : undefined,
-            },
-            cupPos,
-            activeHole.tee.position
-          );
-          refreshSoloMatchHud();
-        } else if (stateSync) {
-          commitOrDeferLocalBall(false, false);
-        } else {
-          puttSim.notifyLocalShotFinished();
-        }
+        handleLocalBallRest();
       }
     });
   };
@@ -8563,7 +8723,7 @@ async function boot(): Promise<void> {
       : localBall.atRest && !localBall.sunk;
     const canPuttRightNow =
       !puttSim.isTurnBasedPlaybackActive() &&
-      !committingLocalShot &&
+      !(isTurnBased && committingLocalShot) &&
       pendingLocalCommit === null &&
       ballReadyToPutt &&
       !(useMagic && !followBallSetting && magicAwayFromBall) &&
@@ -8945,6 +9105,18 @@ async function boot(): Promise<void> {
       }
       puttSim.step(dt, liveObstacleSec, fixedLoop);
       flushPendingLocalCommitIfSettled();
+      // Safety net: if localBall settled to rest without the UI store observing
+      // the transition (e.g. suppressed rollback replay), reconcile immediately so
+      // the PUTT button can never stay stuck on "BALL ROLLING…"!
+      if (
+        !puttSim.isTurnBasedPlaybackActive() &&
+        !aiRoutePlayback.isActive() &&
+        localBall.atRest &&
+        !localBall.sunk &&
+        !store.getState().putting.ballAtRest
+      ) {
+        handleLocalBallRest();
+      }
     }
 
     // 3. Sync 3D Ball, Putter & Camera visuals
@@ -9650,7 +9822,12 @@ async function boot(): Promise<void> {
             .planShot({ ...req, holeKey })
             .then((shot) => {
               if (holeKey === activeBotHoleKey) {
-                botController.receiveShotPlan(req.botId, shot, botMode);
+                botController.receiveShotPlan(
+                  req.botId,
+                  shot,
+                  botMode,
+                  req.planRequestId
+                );
               }
             })
             .catch(() => {

@@ -743,6 +743,26 @@ export class SoloMatchSession {
       this.mode === 'turn_based' ? (this.turnOrder[0] ?? this.playerId) : null;
   }
 
+  /**
+   * Aligns all un-putted players on the current hole's tee to the compiled
+   * ground-snapped tee position so bots and players never spawn below the turf
+   * when an authored `hole.tee.position[1]` sits slightly under the surface.
+   */
+  syncInitialTeePosition(teePosition: Vec3Tuple): void {
+    const ballCenterY = teePosition[1] + BALL_RADIUS + 0.001;
+    for (const ball of Object.values(this.committedBalls)) {
+      if (
+        ball.holeIndex === this.holeIndex &&
+        ball.strokeCount === 0 &&
+        !ball.lastStrokeId &&
+        ball.atRest &&
+        !ball.sunk
+      ) {
+        ball.position = [teePosition[0], ballCenterY, teePosition[2]];
+      }
+    }
+  }
+
   addBotMidMatch(bot: BotPlayerSpec, teePosition: Vec3Tuple): void {
     if (this.bots.some((b) => b.id === bot.id)) return;
     this.bots = assignBotAliases([...this.bots, bot]);

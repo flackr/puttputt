@@ -1,6 +1,9 @@
 import type { Vec3Tuple } from '../core/types.ts';
 import type { CourseDefinition } from '../course/schema.ts';
-import { clusterDiscoveredSolutions } from './analyzer.ts';
+import {
+  clusterDiscoveredSolutions,
+  evaluateRouteForSkill,
+} from './analyzer.ts';
 import type { BotSkillTier } from './bot-roster.ts';
 import {
   AI_MAX_CLUB_SPEED,
@@ -14,7 +17,11 @@ import {
   solveRecoveryShotWithOutcome,
   type DiscoveredSolution,
 } from './solver.ts';
-import { AI_SKILL_PROFILES, type AiShotSpec } from './types.ts';
+import {
+  AI_SKILL_PROFILES,
+  type AiShotSpec,
+  type AiSkillEvaluation,
+} from './types.ts';
 
 export interface BotPreparedHoleInfo {
   holeKey: string;
@@ -63,8 +70,11 @@ interface CachedHolePlan {
   sim: HoleSimulator;
   routes: DiscoveredSolution[];
   routeBySkill: Record<BotSkillTier, DiscoveredSolution | null>;
+  rankedRoutesBySkill: Record<BotSkillTier, DiscoveredSolution[]>;
+  routeOobRateBySkill: Map<DiscoveredSolution, Record<BotSkillTier, number>>;
   routesSolved: boolean;
   solverGen: Generator<void, DiscoveredSolution[], void> | null;
+  evalGen: Generator<void, void, void> | null;
   localRoutes: CachedLocalRoute[];
   localBucketsAttempted: Set<string>;
   pendingLocalSolves: Map<string, PendingLocalSolve>;
@@ -72,6 +82,83 @@ interface CachedHolePlan {
 
 const MAX_CACHED_HOLES = 2; // Active hole + pre-warmed next hole
 const MAX_CACHED_LOCAL_ROUTES = 24; // Shared off-route escape cache per hole
+const BOT_ROUTE_EVAL_ROLLOUTS = 6;
+const BOT_SKILL_TIERS: readonly BotSkillTier[] = ['pro', 'average', 'beginner'];
+
+const SKILL_ROUTE_RISK_WEIGHTS: Record<
+  BotSkillTier,
+  { oobWeight: number; failWeight: number }
+> = {
+  pro: { oobWeight: 0.35, failWeight: 1.5 },
+  average: { oobWeight: 0.9, failWeight: 2.5 },
+  beginner: { oobWeight: 1.6, failWeight: 3.5 },
+};
+
+function nowMs(): number {
+  return typeof performance !== 'undefined' ? performance.now() : Date.now();
+}
+
+/**
+ * Computes a risk-adjusted expected-stroke cost for choosing a candidate route
+ * under a bot skill tier's noisy Monte Carlo evaluation. Lower is better.
+ */
+export function scoreBotRouteForSkill(
+  ev: AiSkillEvaluation,
+  skill: BotSkillTier
+): number {
+  const { oobWeight, failWeight } = SKILL_ROUTE_RISK_WEIGHTS[skill];
+  return (
+    ev.expectedStrokes +
+    ev.oobRate * oobWeight +
+    (1 - ev.completionRate) * failWeight
+  );
+}
+
+/**
+ * Ranks candidate solutions best-to-worst for a bot skill tier using risk-adjusted
+ * expected strokes, avoiding suicidal low-stroke lines when a reliable +1-stroke
+ * layup produces better risk-adjusted expected score.
+ */
+export function rankRiskAwareBotRoutes(
+  routes: readonly DiscoveredSolution[],
+  evalsByRoute: readonly Record<BotSkillTier, AiSkillEvaluation>[],
+  skill: BotSkillTier
+): DiscoveredSolution[] {
+  if (routes.length <= 1) return [...routes];
+  const indices = routes.map((_, idx) => idx);
+  indices.sort((ai, bi) => {
+    const aEv = evalsByRoute[ai]?.[skill];
+    const bEv = evalsByRoute[bi]?.[skill];
+    const aScore = aEv
+      ? scoreBotRouteForSkill(aEv, skill)
+      : Number.POSITIVE_INFINITY;
+    const bScore = bEv
+      ? scoreBotRouteForSkill(bEv, skill)
+      : Number.POSITIVE_INFINITY;
+    if (Math.abs(aScore - bScore) > 1e-6) return aScore - bScore;
+    if (aEv && bEv && Math.abs(aEv.oobRate - bEv.oobRate) > 1e-6) {
+      return aEv.oobRate - bEv.oobRate;
+    }
+    if (routes[ai].bounces !== routes[bi].bounces) {
+      return routes[ai].bounces - routes[bi].bounces;
+    }
+    return routes[ai].strokes - routes[bi].strokes;
+  });
+  return indices.map((i) => routes[i]);
+}
+
+/**
+ * Picks the preferred route for a bot skill tier from candidate solutions and
+ * their per-tier noisy rollout evaluations, avoiding suicidal low-stroke lines
+ * when a reliable +1-stroke layup produces better risk-adjusted expected score.
+ */
+export function pickRiskAwareBotRoute(
+  routes: readonly DiscoveredSolution[],
+  evalsByRoute: readonly Record<BotSkillTier, AiSkillEvaluation>[],
+  skill: BotSkillTier
+): DiscoveredSolution | null {
+  return rankRiskAwareBotRoutes(routes, evalsByRoute, skill)[0] ?? null;
+}
 
 function makeLocalBucketKey(
   pos: Vec3Tuple,
@@ -106,6 +193,13 @@ export class BotHolePlanner {
     return this.cache.get(holeKey)?.localRoutes.length ?? 0;
   }
 
+  getPreferredRoute(
+    holeKey: string,
+    skill: BotSkillTier
+  ): DiscoveredSolution | null {
+    return this.cache.get(holeKey)?.routeBySkill[skill] ?? null;
+  }
+
   private evictIfNeeded(keepKey: string): void {
     while (this.cache.size > MAX_CACHED_HOLES) {
       let evictKey: string | null = null;
@@ -132,10 +226,12 @@ export class BotHolePlanner {
     }
   }
 
-  private finalizeRoutes(
+  private *createRouteEvalGenerator(
     entry: CachedHolePlan,
-    raw: DiscoveredSolution[]
-  ): void {
+    raw: DiscoveredSolution[],
+    sliceMs = 25
+  ): Generator<void, void, void> {
+    let sliceStart = nowMs();
     const clustered = clusterDiscoveredSolutions(
       raw,
       4,
@@ -143,29 +239,94 @@ export class BotHolePlanner {
       entry.sim
     );
 
-    // Pick skill-appropriate preferred routes from the shared hole solutions:
-    //  - Pro: lowest strokes (optimal/shortcut line)
-    //  - Average: clean non-jump line if within +1 stroke, else optimal
-    //  - Beginner: cleanest / fewest-bounce non-jump route if available
-    const proRoute = clustered[0] ?? null;
+    // Immediately populate routes + quick initial heuristic so any mid-eval
+    // planShot query already has valid cached paths to draw from.
+    const fallbackPro = clustered[0] ?? null;
     const nonJump = clustered.filter((r) => !r.usedJump);
-    const avgRoute =
-      nonJump.find((r) => proRoute && r.strokes <= proRoute.strokes + 1) ??
-      proRoute;
-    const begRoute =
+    const fallbackAvg =
+      nonJump.find((r) => fallbackPro && r.strokes <= fallbackPro.strokes + 1) ??
+      fallbackPro;
+    const fallbackBeg =
       nonJump
         .slice()
         .sort((a, b) => a.bounces - b.bounces || a.strokes - b.strokes)[0] ??
-      avgRoute;
+      fallbackAvg;
 
     entry.routes = clustered;
+    const orderWithFirst = (
+      first: DiscoveredSolution | null
+    ): DiscoveredSolution[] =>
+      first
+        ? [first, ...clustered.filter((r) => r !== first)]
+        : [...clustered];
     entry.routeBySkill = {
-      pro: proRoute,
-      average: avgRoute,
-      beginner: begRoute,
+      pro: fallbackPro,
+      average: fallbackAvg,
+      beginner: fallbackBeg,
+    };
+    entry.rankedRoutesBySkill = {
+      pro: orderWithFirst(fallbackPro),
+      average: orderWithFirst(fallbackAvg),
+      beginner: orderWithFirst(fallbackBeg),
+    };
+    entry.routeOobRateBySkill.clear();
+
+    if (clustered.length <= 1) {
+      entry.routesSolved = true;
+      entry.evalGen = null;
+      return;
+    }
+
+    if (sliceMs > 0 && nowMs() - sliceStart >= sliceMs) {
+      yield;
+      sliceStart = nowMs();
+    }
+
+    // Score each candidate route under each skill tier's actual aim/speed/timing
+    // noise using Common Random Numbers, yielding every ~sliceMs so live shot
+    // queries never stall.
+    const evalsByRoute: Array<Record<BotSkillTier, AiSkillEvaluation>> = [];
+    const authoredPar = entry.sim.holeDef.par;
+
+    for (let i = 0; i < clustered.length; i++) {
+      const sol = clustered[i];
+      const routeSeed = 1337 + (i + 1) * 104729;
+      const tierEvals = {} as Record<BotSkillTier, AiSkillEvaluation>;
+      for (let t = 0; t < BOT_SKILL_TIERS.length; t++) {
+        const tier = BOT_SKILL_TIERS[t];
+        tierEvals[tier] = evaluateRouteForSkill(
+          entry.sim,
+          sol,
+          AI_SKILL_PROFILES[tier],
+          BOT_ROUTE_EVAL_ROLLOUTS,
+          authoredPar,
+          createSeededRng(routeSeed)
+        );
+        if (sliceMs > 0 && nowMs() - sliceStart >= sliceMs) {
+          yield;
+          sliceStart = nowMs();
+        }
+      }
+      evalsByRoute.push(tierEvals);
+      entry.routeOobRateBySkill.set(sol, {
+        pro: tierEvals.pro.oobRate,
+        average: tierEvals.average.oobRate,
+        beginner: tierEvals.beginner.oobRate,
+      });
+    }
+
+    entry.rankedRoutesBySkill = {
+      pro: rankRiskAwareBotRoutes(clustered, evalsByRoute, 'pro'),
+      average: rankRiskAwareBotRoutes(clustered, evalsByRoute, 'average'),
+      beginner: rankRiskAwareBotRoutes(clustered, evalsByRoute, 'beginner'),
+    };
+    entry.routeBySkill = {
+      pro: entry.rankedRoutesBySkill.pro[0] ?? null,
+      average: entry.rankedRoutesBySkill.average[0] ?? null,
+      beginner: entry.rankedRoutesBySkill.beginner[0] ?? null,
     };
     entry.routesSolved = true;
-    entry.solverGen = null;
+    entry.evalGen = null;
   }
 
   /**
@@ -202,8 +363,11 @@ export class BotHolePlanner {
       sim,
       routes: [],
       routeBySkill: { pro: null, average: null, beginner: null },
+      rankedRoutesBySkill: { pro: [], average: [], beginner: [] },
+      routeOobRateBySkill: new Map(),
       routesSolved: false,
       solverGen: discoverHoleSolutionsStepwise(sim, 'fast', undefined, 25),
+      evalGen: null,
       localRoutes: [],
       localBucketsAttempted: new Set<string>(),
       pendingLocalSolves: new Map<string, PendingLocalSolve>(),
@@ -220,25 +384,40 @@ export class BotHolePlanner {
   }
 
   /**
-   * Advances background route discovery for `holeKey` by a single ~25 ms slice.
-   * Returns `true` once route discovery is complete (or if `holeKey` is missing).
+   * Advances background route discovery and risk-aware route evaluation for
+   * `holeKey` by a single ~25 ms slice. Returns `true` once route selection is
+   * complete (or if `holeKey` is missing).
    */
   stepPendingSolve(holeKey: string): boolean {
     const entry = this.cache.get(holeKey);
-    if (!entry || entry.routesSolved || !entry.solverGen) {
+    if (!entry || entry.routesSolved) {
       return true;
     }
-    const step = entry.solverGen.next();
-    if (step.done) {
-      this.finalizeRoutes(entry, step.value);
-      return true;
+    if (entry.solverGen) {
+      const step = entry.solverGen.next();
+      if (!step.done) {
+        return false;
+      }
+      entry.solverGen = null;
+      entry.evalGen = this.createRouteEvalGenerator(entry, step.value, 25);
+      return false;
     }
-    return false;
+    if (entry.evalGen) {
+      const evalStep = entry.evalGen.next();
+      if (evalStep.done) {
+        entry.evalGen = null;
+        entry.routesSolved = true;
+        return true;
+      }
+      return false;
+    }
+    entry.routesSolved = true;
+    return true;
   }
 
   /**
-   * Synchronous full preparation (Stage 1 + full route discovery to completion).
-   * Reuses any already-cached / pre-warmed hole instantaneously.
+   * Synchronous full preparation (Stage 1 + route discovery + risk-aware route
+   * evaluation to completion). Reuses any already-cached / pre-warmed hole.
    */
   prepareHole(
     holeKey: string,
@@ -247,11 +426,8 @@ export class BotHolePlanner {
   ): BotPreparedHoleInfo {
     this.initHoleFast(holeKey, course, holeIndex, false);
     const entry = this.cache.get(holeKey)!;
-    while (!entry.routesSolved && entry.solverGen) {
-      const step = entry.solverGen.next();
-      if (step.done) {
-        this.finalizeRoutes(entry, step.value);
-      }
+    while (!entry.routesSolved) {
+      if (this.stepPendingSolve(holeKey)) break;
     }
     return {
       holeKey,
@@ -300,9 +476,71 @@ export class BotHolePlanner {
   }
 
   /**
-   * Searches the bot's preferred tee route, alternate tee routes, AND shared
-   * cached off-route local escape routes across ALL stroke steps to reuse a
-   * previously discovered trajectory whenever the ball is nearby.
+   * Verifies that a cached route shot actually stays in bounds and makes
+   * meaningful progress from the bot's real ball position (not just the
+   * planned lie). For offset lies (> 4 cm away from the planned start), also
+   * rejects knife-edge shots whose ±1° aim perturbations immediately go OOB.
+   */
+  private verifyCachedShot(
+    sim: HoleSimulator,
+    params: BotPlanShotParams,
+    shot: AiShotSpec,
+    distToPlanned: number,
+    targetHint?: Vec3Tuple
+  ): boolean {
+    const simShot: AiShotSpec = {
+      aimYawRad: shot.aimYawRad,
+      clubSpeed: shot.clubSpeed,
+      releaseTimeSec:
+        shot.needsTiming && sim.hasMovingObstacles
+          ? shot.releaseTimeSec
+          : params.obstacleTimeSec,
+    };
+    const startGeo = sim.geodesic.sampleDistance(params.position);
+    const out = sim.simulateShot(
+      params.position,
+      simShot,
+      { simHz: 120, recordTrail: false, maxDurationSec: 18.0 },
+      params.ridingOwnerId
+    );
+    if (out.wentOob && out.oobReason !== 'timeout') return false;
+    if (!out.sunk) {
+      const progress = startGeo - out.endGeodesicDist;
+      const distToTarget = targetHint
+        ? Math.hypot(
+            out.endPos[0] - targetHint[0],
+            out.endPos[1] - targetHint[1],
+            out.endPos[2] - targetHint[2]
+          )
+        : Number.POSITIVE_INFINITY;
+      if (progress < 0.12 && distToTarget > 0.65) {
+        return false;
+      }
+    }
+    if (distToPlanned > 0.04) {
+      const epsRad = (1.0 * Math.PI) / 180;
+      for (const dir of [-1, 1] as const) {
+        const probe = sim.simulateShot(
+          params.position,
+          {
+            ...simShot,
+            aimYawRad: simShot.aimYawRad + dir * epsRad,
+          },
+          { simHz: 120, recordTrail: false, maxDurationSec: 16.0 },
+          params.ridingOwnerId
+        );
+        if (probe.wentOob && probe.oobReason !== 'timeout') return false;
+      }
+    }
+    return true;
+  }
+
+  /**
+   * Searches the bot's risk-ranked tee routes and shared cached off-route local
+   * escape routes across all stroke steps, verifying that the matched shot
+   * actually succeeds from `params.position` instead of blindly firing a stale
+   * or guaranteed-OOB cached line. When retrying from the tee after a prior OOB
+   * (`strokeIndex >= 2`), automatically adapts to a lower-OOB route if available.
    */
   private findMatchingCachedShot(
     entry: CachedHolePlan,
@@ -326,40 +564,86 @@ export class BotHolePlanner {
           ? 0.48
           : 0.14;
 
-    const prefRoute = entry.routeBySkill[params.skill];
+    const rankedBase =
+      entry.rankedRoutesBySkill[params.skill].length > 0
+        ? entry.rankedRoutesBySkill[params.skill]
+        : entry.routes;
     let targetHint: Vec3Tuple | undefined;
 
-    // 1. Exact preferred-route stroke progression first (preserves skill-tier tee/route lines)
-    if (prefRoute && prefRoute.shots.length > 0) {
-      const sIdx = Math.min(params.strokeIndex, prefRoute.shots.length - 1);
-      const seg = prefRoute.segments[sIdx];
-      const plannedStart = seg && seg.length > 0 ? seg[0] : sim.teeBallPos;
-      if (seg && seg.length > 0) {
-        targetHint = seg[seg.length - 1];
-      }
-      const distToPlanned = Math.hypot(
-        params.position[0] - plannedStart[0],
-        params.position[1] - plannedStart[1],
-        params.position[2] - plannedStart[2]
+    // Detect if the bot is back near the tee after going OOB on an earlier try:
+    // if so, prefer strictly safer (lower-OOB) routes first so it adapts instead
+    // of repeating a risky opening line.
+    const distToTee = Math.hypot(
+      params.position[0] - sim.teeBallPos[0],
+      params.position[1] - sim.teeBallPos[1],
+      params.position[2] - sim.teeBallPos[2]
+    );
+    const isTeeOobRetry =
+      !params.ridingOwnerId && params.strokeIndex >= 2 && distToTee < 0.45;
+    let orderedTeeRoutes = rankedBase;
+    if (isTeeOobRetry && rankedBase.length > 1) {
+      const primaryOob =
+        entry.routeOobRateBySkill.get(rankedBase[0])?.[params.skill] ?? 0;
+      const hasSaferAlt = rankedBase.some(
+        (r, idx) =>
+          idx > 0 &&
+          (entry.routeOobRateBySkill.get(r)?.[params.skill] ?? primaryOob) <
+            primaryOob - 0.08
       );
-      if (
-        params.strokeIndex < prefRoute.shots.length &&
-        !params.ridingOwnerId &&
-        distToPlanned < maxMatchDist
-      ) {
-        return { baseShot: { ...prefRoute.shots[params.strokeIndex] }, targetHint };
+      if (hasSaferAlt) {
+        orderedTeeRoutes = [...rankedBase].sort((a, b) => {
+          const ao = entry.routeOobRateBySkill.get(a)?.[params.skill] ?? 0;
+          const bo = entry.routeOobRateBySkill.get(b)?.[params.skill] ?? 0;
+          if (Math.abs(ao - bo) > 1e-6) return ao - bo;
+          return rankedBase.indexOf(a) - rankedBase.indexOf(b);
+        });
       }
     }
 
-    // 2. Scan all steps across preferred route, other tee routes, and cached local escape routes
-    let bestShot: AiShotSpec | null = null;
-    let bestRemaining = Number.POSITIVE_INFINITY;
-    let bestDist = Number.POSITIVE_INFINITY;
-
-    const scanRoute = (
+    const matchBestStepInRoute = (
       route: DiscoveredSolution,
       originRidingOwnerId: string | null
-    ): void => {
+    ): {
+      shot: AiShotSpec;
+      dist: number;
+      target?: Vec3Tuple;
+      stepIdx: number;
+    } | null => {
+      if (route.shots.length === 0) return null;
+      // Check exact strokeIndex first when in range & valid
+      if (
+        params.strokeIndex < route.shots.length &&
+        (params.strokeIndex > 0
+          ? !params.ridingOwnerId
+          : originRidingOwnerId === params.ridingOwnerId)
+      ) {
+        const seg = route.segments[params.strokeIndex];
+        const plannedStart = seg && seg.length > 0 ? seg[0] : sim.teeBallPos;
+        const target = seg && seg.length > 0 ? seg[seg.length - 1] : undefined;
+        if (Math.abs(params.position[1] - plannedStart[1]) <= 0.28) {
+          const d = Math.hypot(
+            params.position[0] - plannedStart[0],
+            params.position[1] - plannedStart[1],
+            params.position[2] - plannedStart[2]
+          );
+          if (d < maxMatchDist) {
+            return {
+              shot: { ...route.shots[params.strokeIndex] },
+              dist: d,
+              target,
+              stepIdx: params.strokeIndex,
+            };
+          }
+        }
+      }
+      // Otherwise scan all steps on this route (handles OOB resets where
+      // strokeIndex incremented past step index k!)
+      let bestMatch: {
+        shot: AiShotSpec;
+        dist: number;
+        target?: Vec3Tuple;
+        stepIdx: number;
+      } | null = null;
       for (let k = 0; k < route.shots.length; k++) {
         if (k === 0 && originRidingOwnerId !== params.ridingOwnerId) continue;
         if (k > 0 && params.ridingOwnerId) continue;
@@ -373,31 +657,85 @@ export class BotHolePlanner {
           params.position[2] - start[2]
         );
         if (d >= maxMatchDist) continue;
-        const remaining = route.shots.length - k;
         if (
-          remaining < bestRemaining ||
-          (remaining === bestRemaining && d < bestDist)
+          !bestMatch ||
+          d < bestMatch.dist - 0.05 ||
+          (Math.abs(d - bestMatch.dist) <= 0.05 && k > bestMatch.stepIdx)
         ) {
-          bestRemaining = remaining;
-          bestDist = d;
-          bestShot = { ...route.shots[k] };
-          targetHint = seg[seg.length - 1];
+          bestMatch = {
+            shot: { ...route.shots[k] },
+            dist: d,
+            target: seg[seg.length - 1],
+            stepIdx: k,
+          };
         }
       }
+      return bestMatch;
     };
 
-    if (prefRoute) scanRoute(prefRoute, null);
-    for (let i = 0; i < entry.routes.length; i++) {
-      if (entry.routes[i] !== prefRoute) {
-        scanRoute(entry.routes[i], null);
+    // 1. Check preferred (risk-selected, or safest on tee OOB retry) route first!
+    const primaryRoute = orderedTeeRoutes[0];
+    if (primaryRoute) {
+      const m = matchBestStepInRoute(primaryRoute, null);
+      if (m) {
+        targetHint = m.target;
+        if (this.verifyCachedShot(sim, params, m.shot, m.dist, m.target)) {
+          return { baseShot: m.shot, targetHint };
+        }
       }
     }
+
+    // 2. Check cached off-route local escape routes (discovered from nearby spots)
+    let bestLocal: {
+      shot: AiShotSpec;
+      dist: number;
+      target?: Vec3Tuple;
+      remaining: number;
+    } | null = null;
     for (let i = 0; i < entry.localRoutes.length; i++) {
       const lr = entry.localRoutes[i];
-      scanRoute(lr.solution, lr.ridingOwnerId);
+      const m = matchBestStepInRoute(lr.solution, lr.ridingOwnerId);
+      if (!m) continue;
+      const remaining = lr.solution.shots.length - m.stepIdx;
+      if (
+        !bestLocal ||
+        remaining < bestLocal.remaining ||
+        (remaining === bestLocal.remaining && m.dist < bestLocal.dist)
+      ) {
+        if (this.verifyCachedShot(sim, params, m.shot, m.dist, m.target)) {
+          bestLocal = {
+            shot: m.shot,
+            dist: m.dist,
+            target: m.target,
+            remaining,
+          };
+        }
+      }
+    }
+    if (bestLocal) {
+      return { baseShot: bestLocal.shot, targetHint: bestLocal.target ?? targetHint };
     }
 
-    return { baseShot: bestShot, targetHint };
+    // 3. Check remaining risk-ranked tee routes in order (never jumping over a
+    //    safer preferred route to a riskier high-OOB shortcut on an OOB retry!)
+    for (let i = 1; i < orderedTeeRoutes.length; i++) {
+      const route = orderedTeeRoutes[i];
+      if (isTeeOobRetry) {
+        const oobRate =
+          entry.routeOobRateBySkill.get(route)?.[params.skill] ?? 0;
+        if (oobRate >= 0.45) continue;
+      }
+      const m = matchBestStepInRoute(route, null);
+      if (!m) continue;
+      if (!targetHint && m.target) {
+        targetHint = m.target;
+      }
+      if (this.verifyCachedShot(sim, params, m.shot, m.dist, m.target)) {
+        return { baseShot: m.shot, targetHint: m.target ?? targetHint };
+      }
+    }
+
+    return { baseShot: null, targetHint };
   }
 
   private minDistanceToAnyCachedRoute(

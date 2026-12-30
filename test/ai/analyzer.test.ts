@@ -141,6 +141,77 @@ describe('Headless AI Solver & Course Analyzer (Phase 1)', () => {
     expect(analysis.routes.length).toBeGreaterThanOrEqual(2);
   });
 
+  it('preserves a safer +1-stroke layup in the same corridor when the fastest line has opening OOB risk', () => {
+    // Open-sided narrow strip (no side or back bumpers): a hard 1-stroke blast
+    // to the far cup flies OOB under slight aim/speed perturbations, whereas a
+    // gentle 2-stroke layup stays comfortably in-bounds.
+    const base = makeStraightTestCourse();
+    const hole = base.holes[0];
+    hole.id = 'risky-hio-corridor';
+    hole.pieces = [
+      {
+        id: 'p-narrow',
+        kind: 'straight',
+        position: [0, 0, 0],
+        yawDeg: 0,
+        length: 6.5,
+        width: 0.7,
+        bumperLeft: false,
+        bumperRight: false,
+        bumperBack: true,
+        bumperFront: false,
+      },
+    ];
+    hole.tee = { position: [0, 0, -0.5], yawDeg: 0 };
+    hole.cups = [{ id: 'cup-1', position: [0, 0, -6.1], radius: 0.054 }];
+
+    const sim = new HoleSimulator(base, 0);
+    const riskyHioSeg: [number, number, number][] = [
+      [0, 0.022, -0.5],
+      [0, 0.022, -3.3],
+      [0, 0.022, -6.1],
+    ];
+    const riskyHio: DiscoveredSolution = {
+      strokes: 1,
+      shots: [{ aimYawRad: 0, clubSpeed: 4.5, releaseTimeSec: 0 }],
+      segments: [riskyHioSeg],
+      bounces: 0,
+      usedJump: false,
+      usesMovingTiming: false,
+      resampledPath: resampleTrajectory([riskyHioSeg], 20),
+    };
+    const safeSeg1: [number, number, number][] = [
+      [0, 0.022, -0.5],
+      [0, 0.022, -2.1],
+    ];
+    const safeSeg2: [number, number, number][] = [
+      [0, 0.022, -2.1],
+      [0, 0.022, -6.1],
+    ];
+    const safeLayup: DiscoveredSolution = {
+      strokes: 2,
+      shots: [
+        { aimYawRad: 0, clubSpeed: 1.5, releaseTimeSec: 0 },
+        { aimYawRad: 0, clubSpeed: 2.3, releaseTimeSec: 0 },
+      ],
+      segments: [safeSeg1, safeSeg2],
+      bounces: 0,
+      usedJump: false,
+      usesMovingTiming: false,
+      resampledPath: resampleTrajectory([safeSeg1, safeSeg2], 20),
+    };
+
+    const clustered = clusterDiscoveredSolutions(
+      [riskyHio, safeLayup],
+      4,
+      sim.geodesic,
+      sim
+    );
+    expect(clustered.length).toBe(2);
+    expect(clustered.map((r) => r.strokes)).toEqual([1, 2]);
+    sim.dispose();
+  });
+
   it('flags an unreachable cup with UNREACHABLE_CUP error diagnostic', () => {
     const course = makeStraightTestCourse({ blocked: true });
     const analysis = analyzeHole(course, 0, { preset: 'fast', seed: 7 });

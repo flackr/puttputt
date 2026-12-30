@@ -3156,6 +3156,9 @@ async function boot(): Promise<void> {
         options.customHoleIndexTag
       );
     }
+    if (soloSession && !isClubhouse && soloSession.holeIndex === holeIndex) {
+      soloSession.syncInitialTeePosition(activeHole.tee.position);
+    }
     ballVisual.clearTrail();
     ballVisual.resetOrientation();
     resetCameraOcclusion();
@@ -9993,11 +9996,23 @@ async function boot(): Promise<void> {
             return botBallInfoScratch;
           }
           if (committedMatches && committed) {
-            resolveRidingWorldPosition(
-              committed,
-              resolveActiveMovingSurfaceMotion,
-              botBallInfoScratch.position
-            );
+            const onInitialTee =
+              committed.strokeCount === 0 &&
+              !committed.lastStrokeId &&
+              committed.atRest &&
+              !committed.sunk;
+            if (onInitialTee) {
+              botBallInfoScratch.position[0] = activeHole.tee.position[0];
+              botBallInfoScratch.position[1] =
+                activeHole.tee.position[1] + BALL_RADIUS + 0.001;
+              botBallInfoScratch.position[2] = activeHole.tee.position[2];
+            } else {
+              resolveRidingWorldPosition(
+                committed,
+                resolveActiveMovingSurfaceMotion,
+                botBallInfoScratch.position
+              );
+            }
             botBallInfoScratch.atRest = committed.atRest;
             botBallInfoScratch.sunk = committed.sunk;
             botBallInfoScratch.strokeCount = committed.strokeCount;
@@ -10044,10 +10059,20 @@ async function boot(): Promise<void> {
           const bot = mpHostBots[bi];
           const committed = committedMap[bot.id];
           const sim = simBallsMap.get(bot.id);
+          const onInitialTee = Boolean(
+            committed &&
+              committed.holeIndex === activeHoleIndex &&
+              committed.strokeCount === 0 &&
+              !committed.lastStrokeId &&
+              committed.atRest &&
+              !committed.sunk
+          );
           const pos: Vec3Tuple =
             sim && sim.holeIndex === activeHoleIndex
               ? sim.position
-              : committed && committed.holeIndex === activeHoleIndex
+              : committed &&
+                  committed.holeIndex === activeHoleIndex &&
+                  !onInitialTee
                 ? committed.position
                 : [
                     activeHole.tee.position[0],
@@ -10097,10 +10122,20 @@ async function boot(): Promise<void> {
           };
           const sim = simBallsMap.get(bot.id);
           const committed = soloSession.committedBalls[bot.id];
+          const onInitialTee = Boolean(
+            committed &&
+              committed.holeIndex === activeHoleIndex &&
+              committed.strokeCount === 0 &&
+              !committed.lastStrokeId &&
+              committed.atRest &&
+              !committed.sunk
+          );
           const pos: Vec3Tuple =
             sim && sim.holeIndex === activeHoleIndex
               ? sim.position
-              : committed && committed.holeIndex === activeHoleIndex
+              : committed &&
+                  committed.holeIndex === activeHoleIndex &&
+                  !onInitialTee
                 ? committed.position
                 : [
                     activeHole.tee.position[0],

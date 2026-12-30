@@ -5,10 +5,14 @@ import {
   assignBotAliases,
   createBotPlayerSpec,
   isBotClientId,
+  pickRiskAwareBotRoute,
   pickUniqueBotBallColor,
   reconcileBotBallColors,
+  resampleTrajectory,
   solveRecoveryShot,
+  type AiSkillEvaluation,
   type BotStrikeCommand,
+  type DiscoveredSolution,
 } from '../../src/ai/index.ts';
 import { getBuiltinCourseById } from '../../src/course/builtin/catalog.ts';
 import { compileHole } from '../../src/course/compiler.ts';
@@ -908,4 +912,205 @@ describe('Phase 3 Playable AI Bots', () => {
 
     planner.dispose();
   });
+
+  test('pickRiskAwareBotRoute avoids suicidal hole-in-one lines in favor of reliable layups', () => {
+    const makeRoute = (strokes: number, bounces = 0): DiscoveredSolution => {
+      const seg: [number, number, number][] = [
+        [0, 0.022, 0],
+        [0, 0.022, -4],
+      ];
+      return {
+        strokes,
+        shots: Array.from({ length: strokes }, () => ({
+          aimYawRad: 0,
+          clubSpeed: 2.0,
+          releaseTimeSec: 0,
+        })),
+        segments: Array.from({ length: strokes }, () => seg),
+        bounces,
+        usedJump: false,
+        usesMovingTiming: false,
+        resampledPath: resampleTrajectory([seg], 16),
+      };
+    };
+    const makeEval = (
+      tier: 'pro' | 'average' | 'beginner',
+      expectedStrokes: number,
+      oobRate: number,
+      completionRate = 1
+    ): AiSkillEvaluation => ({
+      tier,
+      rollouts: 6,
+      completionRate,
+      expectedStrokes,
+      medianStrokes: Math.round(expectedStrokes),
+      p90Strokes: Math.ceil(expectedStrokes + 1),
+      oobRate,
+      avgOobsPerAttempt: oobRate,
+      aceRate: expectedStrokes <= 1.2 ? 0.8 : 0,
+      parOrBetterRate: completionRate,
+    });
+
+    const riskyHio = makeRoute(1);
+    const solidLayup = makeRoute(2);
+
+    // Case 1: Extremely risky HIO loses to solid 2-stroke layup for ALL skill tiers
+    const suicidalEvals = [
+      {
+        pro: makeEval('pro', 2.6, 0.65, 0.85),
+        average: makeEval('average', 3.5, 0.8, 0.7),
+        beginner: makeEval('beginner', 4.4, 0.9, 0.5),
+      },
+      {
+        pro: makeEval('pro', 2.0, 0.0, 1.0),
+        average: makeEval('average', 2.15, 0.02, 1.0),
+        beginner: makeEval('beginner', 2.45, 0.05, 1.0),
+      },
+    ];
+    expect(pickRiskAwareBotRoute([riskyHio, solidLayup], suicidalEvals, 'pro')).toBe(
+      solidLayup
+    );
+    expect(
+      pickRiskAwareBotRoute([riskyHio, solidLayup], suicidalEvals, 'average')
+    ).toBe(solidLayup);
+    expect(
+      pickRiskAwareBotRoute([riskyHio, solidLayup], suicidalEvals, 'beginner')
+    ).toBe(solidLayup);
+
+    // Case 2: High-upside HIO pays off for ProBot, while ParBot & GreenBot play the safe layup
+    const riskRewardEvals = [
+      {
+        pro: makeEval('pro', 1.35, 0.12, 1.0),
+        average: makeEval('average', 2.55, 0.45, 0.9),
+        beginner: makeEval('beginner', 3.4, 0.72, 0.75),
+      },
+      {
+        pro: makeEval('pro', 2.0, 0.0, 1.0),
+        average: makeEval('average', 2.1, 0.02, 1.0),
+        beginner: makeEval('beginner', 2.35, 0.05, 1.0),
+      },
+    ];
+    expect(
+      pickRiskAwareBotRoute([riskyHio, solidLayup], riskRewardEvals, 'pro')
+    ).toBe(riskyHio);
+    expect(
+      pickRiskAwareBotRoute([riskyHio, solidLayup], riskRewardEvals, 'average')
+    ).toBe(solidLayup);
+    expect(
+      pickRiskAwareBotRoute([riskyHio, solidLayup], riskRewardEvals, 'beginner')
+    ).toBe(solidLayup);
+  });
+
+  test('BotHolePlanner completes time-sliced route discovery + risk evaluation cleanly', () => {
+    const course = makeBotTestCourse();
+    // Add a center divider so multiple candidate corridors trigger risk-aware evaluation
+    course.holes[0].solids = [
+      {
+        id: 'split-pillar',
+        shape: 'box',
+        position: [0, 0, -2.5],
+        scale: [0.55, 0.5, 0.5],
+        color: '#b45309',
+        materialPreset: 'wood_bumper',
+      },
+    ];
+    const planner = new BotHolePlanner();
+    const holeKey = 'test-risk-eval:0:hole-1';
+    planner.initHoleFast(holeKey, course, 0);
+    expect(planner.isHoleSolved(holeKey)).toBe(false);
+
+    let ticks = 0;
+    while (!planner.stepPendingSolve(holeKey) && ticks < 200) {
+      ticks++;
+    }
+    expect(planner.isHoleSolved(holeKey)).toBe(true);
+    expect(planner.getPreferredRoute(holeKey, 'pro')).not.toBeNull();
+    expect(planner.getPreferredRoute(holeKey, 'average')).not.toBeNull();
+    expect(planner.getPreferredRoute(holeKey, 'beginner')).not.toBeNull();
+    planner.dispose();
+  });
+
+  test('SoloMatchSession.syncInitialTeePosition snaps un-putted tee balls to compiled turf height', () => {
+    const icy = getBuiltinCourseById('icy-pass')!;
+    const bot = createBotPlayerSpec('pro', [], ['#ffffff'], 912);
+    const session = new SoloMatchSession(icy, 'solo-player', 5, 2000, {
+      bots: [bot],
+      mode: 'simultaneous',
+      ballCollisions: false,
+    });
+    session.jumpToHole(5); // Icy Pass Hole 6: raw tee.y=5.35 sits 5cm below fairway y=5.40
+    const compiled = compileHole(
+      icy.holes[5],
+      icy.environment.terrainColor,
+      icy.environment.groundColor
+    );
+    expect(compiled.tee.position[1]).toBeGreaterThan(
+      icy.holes[5].tee.position[1] + 0.03
+    );
+    session.syncInitialTeePosition(compiled.tee.position);
+    expect(session.committedBalls[bot.id].position[1]).toBeCloseTo(
+      compiled.tee.position[1] + 0.02135 + 0.001,
+      4
+    );
+    compiled.dispose();
+  });
+
+  test('BotHolePlanner verifies offset cached shots and avoids OOB loops on Icy Pass H5 & H6', () => {
+    const icy = getBuiltinCourseById('icy-pass')!;
+    const planner = new BotHolePlanner();
+
+    // Hole 5: from the replay's 14.5 cm offset lie [-5.54651, 1.4216, 4.51905],
+    // planner must NOT blindly fire an OOB cached bank shot; its planned shot stays in-bounds!
+    const h5Key = 'icy-pass:4:h5';
+    planner.prepareHole(h5Key, icy, 4);
+    const sim5 = new HoleSimulator(icy, 4);
+    const h5StuckPos: [number, number, number] = [-5.54651, 1.4216, 4.51905];
+    const h5Shot = planner.planShot({
+      holeKey: h5Key,
+      skill: 'pro',
+      position: h5StuckPos,
+      ridingOwnerId: null,
+      obstacleTimeSec: 0,
+      strokeIndex: 1,
+      seed: 42,
+    });
+    const h5Out = sim5.simulateShot(h5StuckPos, h5Shot, {
+      simHz: 240,
+      recordTrail: false,
+    });
+    expect(h5Out.wentOob).toBe(false);
+    expect(h5Out.endGeodesicDist).toBeLessThan(
+      sim5.geodesic.sampleDistance(h5StuckPos) - 0.25
+    );
+    sim5.dispose();
+
+    // Hole 6: even on an OOB retry from the tee (strokeIndex = 2), planner keeps the
+    // safe downhill preferred route (not jumping to the risky 1-stroke cliff shot!)
+    const h6Key = 'icy-pass:5:h6';
+    planner.prepareHole(h6Key, icy, 5);
+    const sim6 = new HoleSimulator(icy, 5);
+    const h6Pref = planner.getPreferredRoute(h6Key, 'pro');
+    expect(h6Pref).not.toBeNull();
+    const retryFast = planner.tryPlanShotFast({
+      holeKey: h6Key,
+      skill: 'pro',
+      position: sim6.teeBallPos,
+      ridingOwnerId: null,
+      obstacleTimeSec: 0,
+      strokeIndex: 2,
+      seed: 77,
+    });
+    expect(retryFast.fallbackBaseShot.aimYawRad).toBeCloseTo(
+      h6Pref!.shots[0].aimYawRad,
+      2
+    );
+    const h6Out = sim6.simulateShot(
+      sim6.teeBallPos,
+      retryFast.fallbackBaseShot,
+      { simHz: 240, recordTrail: false }
+    );
+    expect(h6Out.wentOob).toBe(false);
+    sim6.dispose();
+    planner.dispose();
+  }, 45000);
 });

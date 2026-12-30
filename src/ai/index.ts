@@ -40,6 +40,8 @@ export {
 } from './worker-client.ts';
 export {
   BotHolePlanner,
+  pickRiskAwareBotRoute,
+  scoreBotRouteForSkill,
   type BotPlanShotParams,
   type BotPreparedHoleInfo,
 } from './bot-planner.ts';

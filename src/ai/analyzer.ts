@@ -103,9 +103,9 @@ function hasPointlessCloseBacktrack(
 function scoreOpeningStability(
   sim: HoleSimulator,
   sol: DiscoveredSolution
-): number {
+): { score: number; oobRate: number } {
   const shot0 = sol.shots[0];
-  if (!shot0) return 1000;
+  if (!shot0) return { score: 1000, oobRate: 1 };
   const probes: ReadonlyArray<readonly [number, number]> = [
     [-2.8, 1.0],
     [2.8, 1.0],
@@ -115,6 +115,7 @@ function scoreOpeningStability(
     [2.0, 1.08],
   ];
   let sum = 0;
+  let oobCount = 0;
   for (let i = 0; i < probes.length; i++) {
     const [deg, mult] = probes[i];
     const out = sim.simulateShot(
@@ -128,17 +129,21 @@ function scoreOpeningStability(
         ),
         releaseTimeSec: shot0.releaseTimeSec,
       },
-      { simHz: 120, recordTrail: false, maxDurationSec: 9.0 }
+      { simHz: 120, recordTrail: false, maxDurationSec: 14.0 }
     );
     if (out.sunk) {
       sum += -2;
-    } else if (out.wentOob) {
+    } else if (out.wentOob && out.oobReason !== 'timeout') {
+      oobCount++;
       sum += 22;
     } else {
       sum += out.endGeodesicDist;
     }
   }
-  return sum / probes.length + sol.bounces * 0.18;
+  return {
+    score: sum / probes.length + sol.bounces * 0.18,
+    oobRate: oobCount / probes.length,
+  };
 }
 
 export function clusterDiscoveredSolutions(
@@ -171,12 +176,15 @@ export function clusterDiscoveredSolutions(
     return a.bounces - b.bounces;
   });
 
-  const buckets: DiscoveredSolution[][] = [];
+  const buckets: Array<{
+    sameStroke: DiscoveredSolution[];
+    layups: DiscoveredSolution[];
+  }> = [];
 
   for (const sol of sorted) {
-    let matchedBucket: DiscoveredSolution[] | null = null;
+    let matchedBucket: (typeof buckets)[number] | null = null;
     for (const bucket of buckets) {
-      const rep = bucket[0];
+      const rep = bucket.sameStroke[0];
       if (geodesic) {
         const distinct = geodesic.arePathsTopologicallyDistinct(
           sol.resampledPath,
@@ -202,30 +210,63 @@ export function clusterDiscoveredSolutions(
       }
     }
     if (matchedBucket) {
-      if (
-        sol.strokes === matchedBucket[0].strokes &&
-        matchedBucket.length < 4
+      const baseStrokes = matchedBucket.sameStroke[0].strokes;
+      if (sol.strokes === baseStrokes && matchedBucket.sameStroke.length < 4) {
+        matchedBucket.sameStroke.push(sol);
+      } else if (
+        sol.strokes === baseStrokes + 1 &&
+        matchedBucket.layups.length < 4
       ) {
-        matchedBucket.push(sol);
+        matchedBucket.layups.push(sol);
       }
     } else if (buckets.length < maxClusters) {
-      buckets.push([sol]);
+      buckets.push({ sameStroke: [sol], layups: [] });
     }
   }
 
-  return buckets.map((bucket) => {
-    if (!sim || bucket.length <= 1) return bucket[0];
-    let best = bucket[0];
-    let bestScore = scoreOpeningStability(sim, best);
-    for (let i = 1; i < bucket.length; i++) {
-      const sc = scoreOpeningStability(sim, bucket[i]);
-      if (sc < bestScore) {
-        bestScore = sc;
-        best = bucket[i];
+  const pickBestStable = (
+    cands: readonly DiscoveredSolution[]
+  ): { sol: DiscoveredSolution; score: number; oobRate: number } => {
+    if (!sim || cands.length === 0) {
+      return { sol: cands[0], score: 0, oobRate: 0 };
+    }
+    let best = cands[0];
+    let bestRes = scoreOpeningStability(sim, best);
+    for (let i = 1; i < cands.length; i++) {
+      const res = scoreOpeningStability(sim, cands[i]);
+      if (res.score < bestRes.score) {
+        bestRes = res;
+        best = cands[i];
       }
     }
-    return best;
-  });
+    return { sol: best, score: bestRes.score, oobRate: bestRes.oobRate };
+  };
+
+  const results: DiscoveredSolution[] = [];
+  const safeLayupExtras: DiscoveredSolution[] = [];
+
+  for (const bucket of buckets) {
+    const primary = pickBestStable(bucket.sameStroke);
+    results.push(primary.sol);
+
+    // If a corridor's fastest line (e.g. a risky 1-stroke HIO) has real opening OOB risk,
+    // preserve a safer +1-stroke layup from the SAME corridor so both the course analyzer
+    // and live bots can compare risky fast shot vs. reliable layup!
+    if (sim && primary.oobRate > 0 && bucket.layups.length > 0) {
+      const layup = pickBestStable(bucket.layups);
+      if (layup.oobRate < primary.oobRate) {
+        safeLayupExtras.push(layup.sol);
+      }
+    }
+  }
+
+  for (const extra of safeLayupExtras) {
+    if (results.length < maxClusters + 2) {
+      results.push(extra);
+    }
+  }
+
+  return results;
 }
 
 /**
@@ -354,7 +395,7 @@ function clusterSpatialHotspots(
  * using Monte Carlo rollouts with realistic recovery re-aiming whenever a noisy
  * putt lands off the planned line.
  */
-function evaluateRouteForSkill(
+export function evaluateRouteForSkill(
   sim: HoleSimulator,
   route: DiscoveredSolution,
   profile: AiSkillProfile,
@@ -404,7 +445,8 @@ function evaluateRouteForSkill(
           )
         : Number.POSITIVE_INFINITY;
 
-      if (planIdx < route.shots.length && distToPlanned < 0.42) {
+      const maxPlanMatch = planIdx === 0 ? 0.42 : 0.16;
+      if (planIdx < route.shots.length && distToPlanned < maxPlanMatch) {
         baseShot = {
           ...route.shots[planIdx],
           releaseTimeSec:
@@ -453,13 +495,15 @@ function evaluateRouteForSkill(
 
       if (out.wentOob) {
         oobs++;
+        // Real mini-golf penalty: +1 stroke for the OOB shot (already counted above)
+        // PLUS +1 penalty stroke when resetting to the previous safe lie (2 total).
+        strokes = Math.min(strokeCap, strokes + 1);
         if (oobSamples && out.oobPos && out.oobReason !== 'timeout') {
           oobSamples.push({
             position: out.oobPos,
             reason: out.oobReason,
           });
         }
-        // Real mini-golf penalty: ball resets to previous safe lie (+1 stroke already counted)
         curTimeSec = out.endTimeSec + 0.35;
       } else {
         if (restSamples && out.settled) {

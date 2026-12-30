@@ -18,6 +18,8 @@ export interface DiscoveredSolution {
   usesMovingTiming: boolean;
   /** Resampled 3D polyline along the full tee-to-cup trajectory for topological clustering. */
   resampledPath: Vec3Tuple[];
+  /** True when the verified rollout sinks into the cup; false for partial best-progress escape fallbacks. */
+  reachedCup?: boolean;
 }
 
 interface BeamState {
@@ -953,6 +955,8 @@ export interface RouteRejoinResult {
   landedOnRoute: boolean;
   endRemainingDist: number;
   routeAdvance: number;
+  /** Estimated total strokes to cup if we take this rejoin putt and follow the rejoined route. */
+  estimatedTotalStrokes?: number;
 }
 
 /**
@@ -1312,8 +1316,10 @@ export function solveRouteRejoinShot(
   }
 
   let madeSolidProgress = false;
+  let estimatedTotalStrokes: number | undefined;
   if (bestOut.sunk) {
     madeSolidProgress = true;
+    estimatedTotalStrokes = 1;
   } else {
     const moved = Math.hypot(
       bestOut.endPos[0] - pos[0],
@@ -1329,6 +1335,17 @@ export function solveRouteRejoinShot(
       0.85,
       0.35
     );
+    if (bestLandedOnRoute && endProj.onRoute) {
+      const targetIndexed = indexedRoutes[endProj.onRoute.routeIndex];
+      const wp = targetIndexed?.waypoints[endProj.onRoute.waypointIndex];
+      if (targetIndexed && wp) {
+        const remainingRouteStrokes =
+          endProj.onRoute.remainingDist < 0.08
+            ? 0
+            : Math.max(1, targetIndexed.route.shots.length - wp.segmentIndex);
+        estimatedTotalStrokes = 1 + remainingRouteStrokes;
+      }
+    }
     if (bestLandedOnRoute && endProj.onRoute && moved >= 0.3 && !isGeoRegression) {
       const sameStart = startProjPerRoute[endProj.onRoute.routeIndex];
       const sameStartRem = sameStart?.remainingDist ?? startRemainingDist;
@@ -1373,6 +1390,7 @@ export function solveRouteRejoinShot(
     landedOnRoute: bestLandedOnRoute,
     endRemainingDist: bestEndRemaining,
     routeAdvance: bestRouteAdvance,
+    ...(estimatedTotalStrokes !== undefined ? { estimatedTotalStrokes } : {}),
   };
 }
 
@@ -1924,6 +1942,7 @@ function* runBeamSearchPassStepwise(
       usedJump: verified.usedJump,
       usesMovingTiming: usesMovingTiming || anyStrokeTimed,
       resampledPath,
+      reachedCup: verified.sunk,
     };
   };
 

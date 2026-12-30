@@ -48,6 +48,10 @@ export interface FastBotShotPlanResult {
   needsLocalDiscovery: boolean;
   /** True when `shot` already sinks or makes solid non-OOB forward progress (no reset needed if local discovery times out). */
   hasViableFallback: boolean;
+  /** True when `shot` is a route-rejoin putt landing cleanly on a known route. */
+  rejoinedRoute: boolean;
+  /** Estimated total strokes to cup via the route-rejoin fallback, if applicable. */
+  rejoinEstimatedStrokes?: number;
   bucketKey: string;
   fallbackBaseShot: AiShotSpec;
 }
@@ -869,6 +873,7 @@ export class BotHolePlanner {
         shot: fallback,
         needsLocalDiscovery: false,
         hasViableFallback: true,
+        rejoinedRoute: false,
         bucketKey,
         fallbackBaseShot: fallback,
       };
@@ -880,6 +885,7 @@ export class BotHolePlanner {
         shot: this.applySkillNoise(sim, matched.baseShot, params),
         needsLocalDiscovery: false,
         hasViableFallback: true,
+        rejoinedRoute: false,
         bucketKey,
         fallbackBaseShot: matched.baseShot,
       };
@@ -920,6 +926,8 @@ export class BotHolePlanner {
         shot: this.applySkillNoise(sim, rejoin.shot, params),
         needsLocalDiscovery: false,
         hasViableFallback: true,
+        rejoinedRoute: true,
+        rejoinEstimatedStrokes: 1,
         bucketKey,
         fallbackBaseShot: rejoin.shot,
       };
@@ -979,10 +987,13 @@ export class BotHolePlanner {
       this.minDistanceToAnyCachedRoute(entry, params.position) > 1.8;
 
     const hasViableFallback = Boolean(chosenSunk || chosenMadeSolidProgress);
+    // When genuinely far off all known routes (without clear LOS to the cup),
+    // STILL allow time-bounded local route discovery to look for a better new
+    // route — keeping the route-rejoin putt as a ready fallback if local search
+    // times out or finds nothing better!
     const needsLocalDiscovery =
       !chosenSunk &&
-      !rejoinedRoute &&
-      (!chosenMadeSolidProgress || farOffAllRoutes) &&
+      ((!chosenMadeSolidProgress && !rejoinedRoute) || farOffAllRoutes) &&
       (!entry.localBucketsAttempted.has(bucketKey) ||
         entry.pendingLocalSolves.has(bucketKey));
 
@@ -997,6 +1008,10 @@ export class BotHolePlanner {
       shot: noisyShot,
       needsLocalDiscovery,
       hasViableFallback,
+      rejoinedRoute,
+      ...(rejoinedRoute && rejoin?.estimatedTotalStrokes !== undefined
+        ? { rejoinEstimatedStrokes: rejoin.estimatedTotalStrokes }
+        : {}),
       bucketKey,
       fallbackBaseShot: chosenShot,
     };
@@ -1037,6 +1052,36 @@ export class BotHolePlanner {
   }
 
   /**
+   * Decides whether a locally discovered off-route solution should replace a
+   * fast fallback shot (such as a route-rejoin putt). When the fast path
+   * already found a clean route-rejoin, only override it if local discovery
+   * found a verified cup-sinking route with equal or fewer total strokes!
+   */
+  shouldPreferLocalSolution(
+    fallback: {
+      hasViableFallback: boolean;
+      rejoinedRoute: boolean;
+      rejoinEstimatedStrokes?: number;
+    },
+    localSol: DiscoveredSolution | null | undefined
+  ): boolean {
+    if (!localSol || localSol.shots.length === 0) return false;
+    if (!fallback.hasViableFallback) return true;
+    const reachedCup = localSol.reachedCup !== false;
+    if (fallback.rejoinedRoute) {
+      if (!reachedCup) return false;
+      if (
+        fallback.rejoinEstimatedStrokes !== undefined &&
+        localSol.strokes > fallback.rejoinEstimatedStrokes
+      ) {
+        return false;
+      }
+      return true;
+    }
+    return reachedCup;
+  }
+
+  /**
    * Advances a single ~25 ms slice of local route discovery for `bucketKey`.
    * When complete, caches the best discovered route (if any) in `localRoutes`
    * so the current bot AND any other bot landing nearby reuse it immediately.
@@ -1044,15 +1089,19 @@ export class BotHolePlanner {
   stepLocalDiscovery(
     holeKey: string,
     bucketKey: string
-  ): { done: boolean; baseShot: AiShotSpec | null } {
+  ): {
+    done: boolean;
+    baseShot: AiShotSpec | null;
+    solution?: DiscoveredSolution | null;
+  } {
     const entry = this.cache.get(holeKey);
-    if (!entry) return { done: true, baseShot: null };
+    if (!entry) return { done: true, baseShot: null, solution: null };
     const job = entry.pendingLocalSolves.get(bucketKey);
-    if (!job) return { done: true, baseShot: null };
+    if (!job) return { done: true, baseShot: null, solution: null };
 
     const step = job.gen.next();
     if (!step.done) {
-      return { done: false, baseShot: null };
+      return { done: false, baseShot: null, solution: null };
     }
 
     entry.pendingLocalSolves.delete(bucketKey);
@@ -1060,13 +1109,13 @@ export class BotHolePlanner {
 
     const sols = step.value;
     if (!sols || sols.length === 0) {
-      return { done: true, baseShot: null };
+      return { done: true, baseShot: null, solution: null };
     }
 
     sols.sort((a, b) => a.strokes - b.strokes || a.bounces - b.bounces);
     const best = sols[0];
     if (best.shots.length === 0) {
-      return { done: true, baseShot: null };
+      return { done: true, baseShot: null, solution: null };
     }
 
     entry.localRoutes.push({
@@ -1078,7 +1127,7 @@ export class BotHolePlanner {
       entry.localRoutes.shift();
     }
 
-    return { done: true, baseShot: { ...best.shots[0] } };
+    return { done: true, baseShot: { ...best.shots[0] }, solution: best };
   }
 
   /**
@@ -1117,19 +1166,23 @@ export class BotHolePlanner {
     }
 
     let baseShot: AiShotSpec | null = null;
+    let discoveredSol: DiscoveredSolution | null = null;
     while (true) {
       const res = this.stepLocalDiscovery(params.holeKey, fast.bucketKey);
       if (res.done) {
         baseShot = res.baseShot;
+        discoveredSol = res.solution ?? null;
         break;
       }
     }
 
+    const useDiscovered =
+      baseShot !== null && this.shouldPreferLocalSolution(fast, discoveredSol);
     const finalShot = this.finalizeShotWithNoise(
-      baseShot ?? fast.fallbackBaseShot,
+      useDiscovered && baseShot ? baseShot : fast.fallbackBaseShot,
       params
     );
-    if (!baseShot && !fast.hasViableFallback && params.strokeIndex > 0) {
+    if (!useDiscovered && !fast.hasViableFallback && params.strokeIndex > 0) {
       finalShot.recommendReset = true;
     }
     return finalShot;

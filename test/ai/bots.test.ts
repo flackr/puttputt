@@ -1654,4 +1654,147 @@ describe('Phase 3 Playable AI Bots', () => {
     expect(resets.length).toBe(1);
     expect(strikes.length).toBe(2);
   });
+
+  test('BotHolePlanner keeps local discovery enabled when far off-route and only overrides route-rejoin with a better cup solution', () => {
+    const planner = new BotHolePlanner();
+    const dummyShot = {
+      aimYawRad: 0,
+      clubSpeed: 2.0,
+      releaseTimeSec: 0,
+      needsTiming: false,
+    };
+    const makeSol = (
+      strokes: number,
+      reachedCup: boolean
+    ): DiscoveredSolution => ({
+      strokes,
+      shots: Array.from({ length: strokes }, () => ({ ...dummyShot })),
+      segments: Array.from({ length: strokes }, () => [
+        [0, 0, 0],
+        [0, 0, -1],
+      ]),
+      bounces: 0,
+      usedJump: false,
+      usesMovingTiming: false,
+      resampledPath: [[0, 0, 0]],
+      reachedCup,
+    });
+
+    const rejoinFallback = {
+      hasViableFallback: true,
+      rejoinedRoute: true,
+      rejoinEstimatedStrokes: 2,
+    };
+    // Partial non-sinking progress fallback must NOT override a solid route-rejoin
+    expect(
+      planner.shouldPreferLocalSolution(rejoinFallback, makeSol(1, false))
+    ).toBe(false);
+    // Longer verified cup detour (3 strokes > 2) must NOT override a 2-stroke route-rejoin
+    expect(
+      planner.shouldPreferLocalSolution(rejoinFallback, makeSol(3, true))
+    ).toBe(false);
+    // Equal or shorter verified cup solution (<= 2 strokes) SHOULD override route-rejoin!
+    expect(
+      planner.shouldPreferLocalSolution(rejoinFallback, makeSol(2, true))
+    ).toBe(true);
+    expect(
+      planner.shouldPreferLocalSolution(rejoinFallback, makeSol(1, true))
+    ).toBe(true);
+    // When fast fallback was NOT viable, accept even a partial escape fallback
+    expect(
+      planner.shouldPreferLocalSolution(
+        { hasViableFallback: false, rejoinedRoute: false },
+        makeSol(2, false)
+      )
+    ).toBe(true);
+
+    // Wide L-bend with a large side bay > 2.2m off the tee-to-cup route:
+    // from far inside the side bay (no cup LOS), route-rejoin succeeds as a
+    // viable fallback AND `needsLocalDiscovery` stays true so local search can
+    // still check for a better off-path route before falling back to rejoin!
+    const bayCourse: CourseDefinition = {
+      schemaVersion: 1,
+      id: 'test-far-offroute-bay',
+      name: 'Far Off-Route Bay',
+      author: 'Test',
+      description: 'Dogleg with wide side bay',
+      environment: {
+        skyTopColor: '#7dd3fc',
+        skyBottomColor: '#e0f2fe',
+        fogColor: '#cfe8f8',
+        fogDensity: 0.004,
+        sunDirection: [0.4, 0.85, 0.3],
+        sunColor: '#fffbeb',
+        sunIntensity: 1.4,
+        ambientIntensity: 0.65,
+        terrainColor: '#6aa84f',
+        groundColor: '#528b3b',
+      },
+      holes: [
+        {
+          id: 'bay-1',
+          name: 'Side Bay',
+          par: 2,
+          oobMinY: -4,
+          tee: { position: [0, 0, -0.6], yawDeg: 0 },
+          cups: [{ id: 'cup-1', position: [4.2, 0, -5.2], label: 'Cup' }],
+          pieces: [],
+          splines: [],
+          polygons: [
+            {
+              id: 'bay-poly',
+              position: [0, 0, 0],
+              surface: 'fairway',
+              vertices: [
+                { x: -3.6, z: 0.2, bumperToNext: true },
+                { x: 1.4, z: 0.2, bumperToNext: true },
+                { x: 1.4, z: -4.0, bumperToNext: true },
+                { x: 5.2, z: -4.0, bumperToNext: true },
+                { x: 5.2, z: -6.4, bumperToNext: true },
+                { x: -1.4, z: -6.4, bumperToNext: true },
+                { x: -1.4, z: -3.4, bumperToNext: true },
+                { x: -3.6, z: -3.4, bumperToNext: true },
+              ],
+            },
+          ],
+          obstacles: [],
+          props: [],
+        },
+      ],
+    };
+
+    const holeKey = 'bay:0';
+    planner.prepareHole(holeKey, bayCourse, 0);
+    const bayRoute = planner.getPreferredRoute(holeKey, 'pro');
+    expect(bayRoute).not.toBeNull();
+    const baySim = new HoleSimulator(bayCourse, 0);
+    const farBayPos: [number, number, number] = [-3.0, 0.022, -2.0];
+    const bayRejoin = solveRouteRejoinShot(
+      baySim,
+      farBayPos,
+      null,
+      0,
+      [indexSolutionPath(bayRoute!, 0.42)],
+      110
+    );
+    expect(bayRejoin).not.toBeNull();
+    expect(bayRejoin!.landedOnRoute).toBe(true);
+    expect(bayRejoin!.madeSolidProgress).toBe(true);
+    expect(bayRejoin!.estimatedTotalStrokes).toBeGreaterThanOrEqual(2);
+
+    const fast = planner.tryPlanShotFast({
+      holeKey,
+      skill: 'pro',
+      position: farBayPos,
+      ridingOwnerId: null,
+      obstacleTimeSec: 0,
+      strokeIndex: 1,
+      seed: 404,
+    });
+    expect(fast.hasViableFallback).toBe(true);
+    expect(fast.needsLocalDiscovery).toBe(true);
+    expect(fast.shot.recommendReset).toBeFalsy();
+    baySim.dispose();
+    planner.dispose();
+  }, 20000);
 });

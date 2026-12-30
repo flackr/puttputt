@@ -108,6 +108,8 @@ interface PendingLocalDiscoveryJob {
     params: BotPlanShotParams;
     fallbackShot: AiShotSpec;
     hasViableFallback: boolean;
+    rejoinedRoute: boolean;
+    rejoinEstimatedStrokes?: number;
     deadlineMs: number;
   }>;
 }
@@ -224,13 +226,17 @@ function scheduleSolveTick(): void {
           }
           pendingLocalDiscoveries.delete(mapKey);
           for (const w of job.waiters) {
-            const shot = res.baseShot
-              ? botPlanner.finalizeShotWithNoise(res.baseShot, w.params)
-              : buildFallbackOrResetShot(
-                  w.fallbackShot,
-                  w.hasViableFallback,
-                  w.params.strokeIndex
-                );
+            const useLocal =
+              res.baseShot !== null &&
+              botPlanner.shouldPreferLocalSolution(w, res.solution);
+            const shot =
+              useLocal && res.baseShot
+                ? botPlanner.finalizeShotWithNoise(res.baseShot, w.params)
+                : buildFallbackOrResetShot(
+                    w.fallbackShot,
+                    w.hasViableFallback,
+                    w.params.strokeIndex
+                  );
             workerScope.postMessage({
               type: 'bot_shot_plan',
               jobId: w.jobId,
@@ -394,6 +400,10 @@ workerScope.onmessage = (ev: MessageEvent<AiWorkerRequest>) => {
             params,
             fallbackShot: fast.shot,
             hasViableFallback: fast.hasViableFallback,
+            rejoinedRoute: fast.rejoinedRoute,
+            ...(fast.rejoinEstimatedStrokes !== undefined
+              ? { rejoinEstimatedStrokes: fast.rejoinEstimatedStrokes }
+              : {}),
             deadlineMs: nowMs() + BOT_LOCAL_DISCOVERY_WAIT_DEADLINE_MS,
           });
           scheduleSolveTick();

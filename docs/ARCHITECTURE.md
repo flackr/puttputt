@@ -107,7 +107,16 @@ puttputt/
 │   │       └── courses/           # Built-in playable 9-hole courses (Coastal Breeze)
 │   ├── game/
 │   │   ├── match-controller.ts    # Solo & multiplayer match state machine, turn order, player-leave recovery
+│   │   ├── replay.ts              # Deterministic shot replay recorder & sequential/simultaneous player
 │   │   └── scorecard.ts           # Par/stroke tracking, hole summary, leaderboard calculation
+│   ├── ai/
+│   │   ├── simulator.ts           # Headless HoleSimulator wrapping PhysicsWorld + HoleGeodesicField
+│   │   ├── geodesic.ts            # Surface-aware geodesic field, LOS waypoints, elevation profiles, bank angles
+│   │   ├── solver.ts              # Time-sliced beam search, route-rejoin & advancement, 1-stroke recovery
+│   │   ├── analyzer.ts            # Route clustering, Monte Carlo skill eval, OOB hotspots, par recommendations
+│   │   ├── bot-planner.ts         # 4-tier live bot shot planner, prewarm cache, risk-aware route ranking
+│   │   ├── bot-controller.ts      # Live bot pacing, simultaneous stagger, disturbance aborts, reset fallback
+│   │   └── worker.ts              # Dedicated Web Worker (dist/ai-worker.min.js) with priority & deadlines
 │   ├── multiplayer/
 │   │   ├── lobby-types.ts         # TypeScript declarations for lobby.min.js SDK
 │   │   ├── lobby-client.ts        # Auth, room create/list/join/leave, offline fallback

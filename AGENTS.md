@@ -8,12 +8,13 @@ This file defines the architectural invariants, coding standards, testing expect
 - [docs/CONTROLS_AND_PHYSICS.md](docs/CONTROLS_AND_PHYSICS.md) — Fixed-timestep physics engine, putter strike model, VR/Mouse/Touch/Accelerometer inputs.
 - [docs/COURSE_FORMAT.md](docs/COURSE_FORMAT.md) — Versioned `CourseDefinition` JSON format, hybrid modular + spline/polygon geometry compiler.
 - [docs/MULTIPLAYER.md](docs/MULTIPLAYER.md) — Lobby SDK usage (`https://lobby.serializer.ca/`), `room.state` schema, consistency tiers, spatial voice.
+- [docs/AI.md](docs/AI.md) — Headless AI Course Analyzer, geodesic navigation, multi-stroke solver, risk-aware bot routing, 4-tier live bot shot planning, and thinking budgets.
 - [docs/PLAN.md](docs/PLAN.md) — Phased roadmap and progress checklist. **Keep checkboxes and milestone notes updated as work lands.**
 
 ## Core Invariants (Do Not Violate)
 
 1. **Deterministic, Headless-Testable Core Logic**
-   - Physics (`src/physics/`), course geometry compilation (`src/course/`), game rules/scoring (`src/game/`), and multiplayer state reducers (`src/multiplayer/`) MUST NOT depend on `window`, DOM, WebGL, or `THREE.WebGLRenderer`.
+   - Physics (`src/physics/`), course geometry compilation (`src/course/`), AI analysis/planning (`src/ai/`), game rules/scoring (`src/game/`), and multiplayer state reducers (`src/multiplayer/`) MUST NOT depend on `window`, DOM, WebGL, or `THREE.WebGLRenderer`.
    - Pure math/geometry modules may use `three` math primitives (`Vector3`, `Quaternion`, `Matrix4`, `BufferGeometry`) only if they run cleanly in Node/Jest without a DOM or WebGL context.
    - Always write deterministic Jest tests for physics edge cases (slopes, bounces, cup lip-out/capture, OOB, ball-ball collisions), course compilation, and multiplayer state synchronization.
 

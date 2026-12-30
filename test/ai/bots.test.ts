@@ -1113,4 +1113,115 @@ describe('Phase 3 Playable AI Bots', () => {
     sim6.dispose();
     planner.dispose();
   }, 45000);
+
+  test('SoloMatchSession.commitBallState atomically commits knocked-in disturbedBalls without turn deadlock', () => {
+    const course = makeBotTestCourse();
+    const proBot = createBotPlayerSpec('pro', [], ['#ffffff'], 930);
+    const greenBot = createBotPlayerSpec('beginner', [proBot], ['#ffffff'], 931);
+    const session = new SoloMatchSession(course, 'solo-player', 5, 3000, {
+      bots: [proBot, greenBot],
+      mode: 'turn_based',
+      ballCollisions: true,
+      spectator: true,
+    });
+    const tee = course.holes[0].tee.position;
+    const cup = course.holes[0].cups[0].position;
+
+    // Both bots have taken their opening tee shots and are near the cup
+    session.commitBallState(
+      greenBot.id,
+      {
+        position: [0, 0.022, -4.45],
+        atRest: true,
+        sunk: false,
+        strokeCount: 1,
+        strokeId: `${greenBot.id}-0-1`,
+      },
+      cup,
+      tee
+    );
+    session.commitBallState(
+      proBot.id,
+      {
+        position: [0, 0.022, -4.1],
+        atRest: true,
+        sunk: false,
+        strokeCount: 1,
+        strokeId: `${proBot.id}-0-1`,
+      },
+      cup,
+      tee
+    );
+    expect(session.activeTurnClientId).toBe(proBot.id);
+
+    // ProBot putts, knocks GreenBot INTO the cup, while ProBot stops short (stroke 2 of 7):
+    // Turn MUST remain on ProBot (never deadlocking on already-sunk GreenBot)!
+    const phase1 = session.commitBallState(
+      proBot.id,
+      {
+        position: [0, 0.022, -4.4],
+        atRest: true,
+        sunk: false,
+        strokeCount: 2,
+        strokeId: `${proBot.id}-0-2`,
+        disturbedBalls: [
+          {
+            clientId: greenBot.id,
+            position: [cup[0], cup[1] - 0.08, cup[2]],
+            sunk: true,
+            strokeCount: 1,
+          },
+        ],
+      },
+      cup,
+      tee
+    );
+    expect(phase1).toBe('playing');
+    expect(session.committedBalls[greenBot.id].sunk).toBe(true);
+    expect(session.scoresByPlayer[greenBot.id].sunkByHole[0]).toBe(true);
+    expect(session.activeTurnClientId).toBe(proBot.id);
+
+    // ProBot finishes its final putt -> hole immediately completes!
+    const phase2 = session.commitBallState(
+      proBot.id,
+      {
+        position: [cup[0], cup[1] - 0.08, cup[2]],
+        atRest: true,
+        sunk: true,
+        strokeCount: 3,
+        strokeId: `${proBot.id}-0-3`,
+      },
+      cup,
+      tee
+    );
+    expect(phase2).toBe('hole_summary');
+  });
+
+  test('BotHolePlanner aims straight into the cup on short direct putts instead of reusing an opposite-side cached shot', () => {
+    const icy = getBuiltinCourseById('icy-pass')!;
+    const planner = new BotHolePlanner();
+    const h2Key = 'icy-pass:1:h2';
+    planner.prepareHole(h2Key, icy, 1);
+    const sim = new HoleSimulator(icy, 1);
+
+    // Exact replay position on Hole 2: 6.8 cm behind cup [1.5, 0, -1.25],
+    // within 14 cm of Route 1's tap-in from the opposite side of the cup!
+    const nearCupPos: [number, number, number] = [1.47802, 0.0216, -1.31499];
+    const fast = planner.tryPlanShotFast({
+      holeKey: h2Key,
+      skill: 'pro',
+      position: nearCupPos,
+      ridingOwnerId: null,
+      obstacleTimeSec: 0,
+      strokeIndex: 2,
+      seed: 102,
+    });
+    const out = sim.simulateShot(nearCupPos, fast.fallbackBaseShot, {
+      simHz: 240,
+      recordTrail: false,
+    });
+    expect(out.sunk).toBe(true);
+    sim.dispose();
+    planner.dispose();
+  }, 30000);
 });

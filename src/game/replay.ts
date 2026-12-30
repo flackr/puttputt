@@ -1392,20 +1392,26 @@ export class ReplayPlayer {
 
   private seedBallsFromSnapshot(
     preShotBalls: readonly ReplayBallState[],
-    fallbackPos: Vec3Tuple
+    fallbackPos: Vec3Tuple,
+    preserveUnlistedBalls = false
   ): void {
     const world = this.replayWorld;
     if (!world) return;
-    // Remove any existing balls before seeding exact snapshot
-    for (const b of world.getAllBalls()) {
-      world.removeBall(b.id);
+    if (!preserveUnlistedBalls) {
+      // Remove any existing balls before seeding exact snapshot
+      for (const b of world.getAllBalls()) {
+        world.removeBall(b.id);
+      }
     }
     for (const bs of preShotBalls) {
-      const ball = world.spawnBall(bs.clientId, [
-        bs.position[0],
-        bs.position[1] - BALL_RADIUS,
-        bs.position[2],
-      ]);
+      let ball = world.getBall(bs.clientId);
+      if (!ball) {
+        ball = world.spawnBall(bs.clientId, [
+          bs.position[0],
+          bs.position[1] - BALL_RADIUS,
+          bs.position[2],
+        ]);
+      }
       ball.position = [bs.position[0], bs.position[1], bs.position[2]];
       ball.velocity = [bs.velocity[0], bs.velocity[1], bs.velocity[2]];
       ball.lastSafePosition = [
@@ -1431,6 +1437,8 @@ export class ReplayPlayer {
           bs.ridingLocalPos[1],
           bs.ridingLocalPos[2],
         ];
+      } else {
+        ball.ridingOwnerId = null;
       }
     }
     // Always ensure the upcoming shooter's ball is visibly in-play at its pre-shot
@@ -1661,7 +1669,8 @@ export class ReplayPlayer {
             if (nextShot.preShotBalls.length > 0) {
               this.seedBallsFromSnapshot(
                 nextShot.preShotBalls,
-                nextShot.lastSafePosition
+                nextShot.lastSafePosition,
+                true
               );
             }
           }

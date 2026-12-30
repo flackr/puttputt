@@ -486,6 +486,7 @@ export class BotHolePlanner {
     params: BotPlanShotParams,
     shot: AiShotSpec,
     distToPlanned: number,
+    isFinalCupShot: boolean,
     targetHint?: Vec3Tuple
   ): boolean {
     const simShot: AiShotSpec = {
@@ -504,8 +505,20 @@ export class BotHolePlanner {
       params.ridingOwnerId
     );
     if (out.wentOob && out.oobReason !== 'timeout') return false;
+    // If reusing a final cup-sinking putt from an offset lie (> 1.5 cm), it must
+    // actually sink — otherwise let recovery re-aim straight into the cup!
+    if (isFinalCupShot && distToPlanned > 0.015 && !out.sunk) {
+      return false;
+    }
     if (!out.sunk) {
       const progress = startGeo - out.endGeodesicDist;
+      const startDistToTarget = targetHint
+        ? Math.hypot(
+            params.position[0] - targetHint[0],
+            params.position[1] - targetHint[1],
+            params.position[2] - targetHint[2]
+          )
+        : Number.POSITIVE_INFINITY;
       const distToTarget = targetHint
         ? Math.hypot(
             out.endPos[0] - targetHint[0],
@@ -513,7 +526,11 @@ export class BotHolePlanner {
             out.endPos[2] - targetHint[2]
           )
         : Number.POSITIVE_INFINITY;
-      if (progress < 0.12 && distToTarget > 0.65) {
+      const reachedCloserToTarget =
+        distToTarget <= 0.65 &&
+        distToTarget < startDistToTarget - 0.08 &&
+        out.endGeodesicDist <= startGeo + 0.05;
+      if (progress < 0.12 && !reachedCloserToTarget) {
         return false;
       }
     }
@@ -560,9 +577,9 @@ export class BotHolePlanner {
     const maxMatchDist =
       params.strokeIndex === 0
         ? 0.45
-        : !cupHasLos || directDist > 1.8
+        : !cupHasLos || directDist > 2.0
           ? 0.48
-          : 0.14;
+          : Math.min(0.04, directDist * 0.12);
 
     const rankedBase =
       entry.rankedRoutesBySkill[params.skill].length > 0
@@ -679,7 +696,10 @@ export class BotHolePlanner {
       const m = matchBestStepInRoute(primaryRoute, null);
       if (m) {
         targetHint = m.target;
-        if (this.verifyCachedShot(sim, params, m.shot, m.dist, m.target)) {
+        const isFinal = m.stepIdx === primaryRoute.shots.length - 1;
+        if (
+          this.verifyCachedShot(sim, params, m.shot, m.dist, isFinal, m.target)
+        ) {
           return { baseShot: m.shot, targetHint };
         }
       }
@@ -697,12 +717,15 @@ export class BotHolePlanner {
       const m = matchBestStepInRoute(lr.solution, lr.ridingOwnerId);
       if (!m) continue;
       const remaining = lr.solution.shots.length - m.stepIdx;
+      const isFinal = m.stepIdx === lr.solution.shots.length - 1;
       if (
         !bestLocal ||
         remaining < bestLocal.remaining ||
         (remaining === bestLocal.remaining && m.dist < bestLocal.dist)
       ) {
-        if (this.verifyCachedShot(sim, params, m.shot, m.dist, m.target)) {
+        if (
+          this.verifyCachedShot(sim, params, m.shot, m.dist, isFinal, m.target)
+        ) {
           bestLocal = {
             shot: m.shot,
             dist: m.dist,
@@ -730,7 +753,10 @@ export class BotHolePlanner {
       if (!targetHint && m.target) {
         targetHint = m.target;
       }
-      if (this.verifyCachedShot(sim, params, m.shot, m.dist, m.target)) {
+      const isFinal = m.stepIdx === route.shots.length - 1;
+      if (
+        this.verifyCachedShot(sim, params, m.shot, m.dist, isFinal, m.target)
+      ) {
         return { baseShot: m.shot, targetHint: m.target ?? targetHint };
       }
     }

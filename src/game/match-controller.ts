@@ -874,6 +874,16 @@ export class SoloMatchSession {
       keepTurn?: boolean;
       ridingOwnerId?: string | null;
       ridingLocalPos?: Vec3Tuple;
+      disturbedBalls?: ReadonlyArray<{
+        clientId: string;
+        position: Vec3Tuple;
+        sunk: boolean;
+        hitStrokeCap?: boolean;
+        strokeCount: number;
+        offCourseUntilTurn?: boolean;
+        ridingOwnerId?: string | null;
+        ridingLocalPos?: Vec3Tuple;
+      }>;
     },
     cupPosition: Vec3Tuple,
     teePosition: Vec3Tuple,
@@ -920,6 +930,61 @@ export class SoloMatchSession {
       scoreEntry.sunkByHole[this.holeIndex] = true;
       if (clientId === this.playerId) {
         this.lastHoleHitCap = hitCap;
+      }
+    }
+
+    // Atomically apply any other players'/bots' balls disturbed or knocked into
+    // the cup during this shot BEFORE picking the next turn or checking hole end!
+    if (params.disturbedBalls && params.disturbedBalls.length > 0) {
+      for (const d of params.disturbedBalls) {
+        if (d.clientId === clientId) continue;
+        const dHitCap = Boolean(
+          d.hitStrokeCap || (!d.sunk && d.strokeCount >= cap)
+        );
+        const dFinished = d.sunk || dHitCap;
+        const dFinalStrokes = dHitCap ? cap : d.strokeCount;
+        this.committedBalls[d.clientId] = {
+          holeIndex: this.holeIndex,
+          position: [d.position[0], d.position[1], d.position[2]],
+          atRest: true,
+          sunk: dFinished,
+          strokeCount: dFinalStrokes,
+          lastStrokeId: params.strokeId
+            ? `${params.strokeId}-dist-${d.clientId}`
+            : null,
+          ...(d.offCourseUntilTurn && !dFinished
+            ? { offCourseUntilTurn: true }
+            : {}),
+          ...(dHitCap ? { hitStrokeCap: true } : {}),
+          ...(!dFinished &&
+          !d.offCourseUntilTurn &&
+          d.ridingOwnerId &&
+          d.ridingLocalPos
+            ? {
+                ridingOwnerId: d.ridingOwnerId,
+                ridingLocalPos: [
+                  d.ridingLocalPos[0],
+                  d.ridingLocalPos[1],
+                  d.ridingLocalPos[2],
+                ] as Vec3Tuple,
+              }
+            : {}),
+        };
+        const dScore =
+          this.scoresByPlayer[d.clientId] ??
+          (this.scoresByPlayer[d.clientId] = {
+            strokesByHole: {},
+            sunkByHole: {},
+          });
+        dScore.strokesByHole[this.holeIndex] = dFinished
+          ? Math.max(1, dFinalStrokes)
+          : dFinalStrokes;
+        if (dFinished) {
+          dScore.sunkByHole[this.holeIndex] = true;
+          if (d.clientId === this.playerId) {
+            this.lastHoleHitCap = dHitCap;
+          }
+        }
       }
     }
 

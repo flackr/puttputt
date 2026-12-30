@@ -1393,6 +1393,10 @@ async function boot(): Promise<void> {
       lastLocalStrokeId = ev.strokeId;
     }
 
+    if (kind === 'reset') {
+      puttSim.notifyLocalReset(obstacleTimeSec, publishedEv);
+    }
+
     if (kind === 'putt' || kind === 'drop') {
       puttSim.notifyLocalShotStarted(
         obstacleTimeSec,
@@ -7640,6 +7644,9 @@ async function boot(): Promise<void> {
       }
       if (localBall.sunk) return;
       if (m.mode === 'turn_based' && !m.isLocalTurn) return;
+      if (puttSim.isUnifiedSimCollisionsActive()) {
+        puttSim.saveUnifiedPreStrikeCheckpoint(getLiveObstacleSec());
+      }
       physics.resetBallToLastSafe(LOCAL_BALL_ID);
     },
 

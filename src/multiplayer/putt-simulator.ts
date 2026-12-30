@@ -530,6 +530,25 @@ export class MultiplayerPuttSimulator {
   }
 
   /**
+   * Records a local manual ball reset into the unified event log so later
+   * rollbacks to earlier ticks deterministically replay the reset instead of
+   * erasing it.
+   */
+  notifyLocalReset(obstacleTimeSec: number, localEvent?: PuttEvent | null): void {
+    if (!this.isUnifiedSimCollisionsActive() || !localEvent) return;
+    this.ensureUnifiedHoleStartCheckpoint();
+    const hitTick = Math.max(
+      0,
+      Math.round(Math.max(0, obstacleTimeSec) / FIXED_PHYSICS_DT)
+    );
+    if (!this.unifiedInitialized) {
+      this.unifiedSimTick = hitTick;
+      this.unifiedInitialized = true;
+    }
+    this.recordUnifiedEvent(hitTick, localEvent);
+  }
+
+  /**
    * Called when the local player's shot finishes (all local-owned balls at rest/sunk).
    */
   notifyLocalShotFinished(): void {
@@ -1131,16 +1150,30 @@ export class MultiplayerPuttSimulator {
     const ballId =
       ev.clientId === this.localClientId ? this.localBallId : ev.clientId;
 
+    const existing = this.mainPhysics.getBall(ballId);
+
     if (ev.kind === 'reset') {
+      // Never un-sink a ball that was already knocked into the cup before this reset!
+      if (existing?.sunk) {
+        return false;
+      }
       if (ev.clientId !== this.localClientId) {
         this.unifiedRemoteStrokeIds.set(ev.clientId, ev.strokeId);
         this.unifiedActiveEvents.delete(ev.clientId);
       }
+      // Preserve both free secondary resets (existing.strokes) and paid resets
+      // (existing.strokes + 1) without charging for any earlier cancelled putt.
+      const resolvedResetStrokes = existing
+        ? Math.min(
+            existing.strokes + 1,
+            Math.max(existing.strokes, ev.strokeCount)
+          )
+        : ev.strokeCount;
       const b = this.mainPhysics.setBallRestingState(
         ballId,
         ev.position,
         false,
-        ev.strokeCount
+        resolvedResetStrokes
       );
       b.ownerId = ev.clientId;
       if (ev.clientId !== this.localClientId) {
@@ -1155,7 +1188,6 @@ export class MultiplayerPuttSimulator {
       return true;
     }
 
-    const existing = this.mainPhysics.getBall(ballId);
     if (existing) {
       // If another player's ball hit this ball BEFORE this putt happened (so the
       // ball is already moving, sunk, or knocked away from where the player swung),
@@ -1173,11 +1205,18 @@ export class MultiplayerPuttSimulator {
       }
     }
 
+    // Derive deterministic stroke count from the simulated ball's actual valid
+    // strokes (+1 for this valid putt) so an earlier invalidated putt never
+    // inflates the score on subsequent putts!
+    const resolvedStrokeCount = existing
+      ? existing.strokes + 1
+      : Math.max(1, ev.strokeCount);
+
     const b = this.mainPhysics.launchBallFromEvent(ballId, {
       position: ev.position,
       velocity: ev.velocity,
       lastSafePosition: ev.lastSafePosition,
-      strokeCount: ev.strokeCount,
+      strokeCount: resolvedStrokeCount,
       emitPuttEvent: undefined,
     });
     b.ownerId = ev.clientId;
@@ -1393,13 +1432,6 @@ export class MultiplayerPuttSimulator {
       this.unifiedInitialized = true;
     }
 
-    if (ev.kind === 'reset') {
-      this.saveUnifiedCheckpoint(this.unifiedSimTick, true);
-      this.applyUnifiedEventToMainPhysics(ev, true);
-      this.syncAllUnifiedRemoteSnapshots();
-      return;
-    }
-
     let evTick = Math.max(0, Math.round(ev.obstacleTimeSec / FIXED_PHYSICS_DT));
 
     // Tiny clock skew where sender's room clock is slightly ahead of ours:
@@ -1417,12 +1449,15 @@ export class MultiplayerPuttSimulator {
       evTick = this.unifiedSimTick;
     }
 
+    // Roll back whenever balls are currently moving OR this event belongs to an
+    // earlier tick while ANY other event already ran on this hole (including an
+    // earlier putt that already rolled through `evTick` and settled before now!).
+    const hadOtherEvents = this.unifiedEventLog.some(
+      (entry) => entry.event.strokeId !== ev.strokeId
+    );
     const hadConcurrentActivity =
       this.mainPhysics.hasMovingBalls() ||
-      this.unifiedEventLog.some(
-        (entry) =>
-          entry.hitTick >= evTick && entry.event.strokeId !== ev.strokeId
-      );
+      (evTick < this.unifiedSimTick && hadOtherEvents);
 
     this.recordUnifiedEvent(evTick, ev);
 
@@ -1430,17 +1465,6 @@ export class MultiplayerPuttSimulator {
     const localWasAtRest = localBallBefore ? localBallBefore.atRest : true;
     const localWasSunk = localBallBefore ? localBallBefore.sunk : false;
     const localPrevStrokes = localBallBefore ? localBallBefore.strokes : 0;
-
-    // Emit the newly arrived remote shot's putt audio cue once
-    this.onRemotePhysicsEvent(
-      {
-        type: 'putt',
-        ballId: ev.clientId,
-        speed: ev.impactSpeed || 0.25,
-        sweetSpot: ev.sweetSpot,
-      },
-      ev.clientId
-    );
 
     // Find latest saved checkpoint at or before `evTick`
     let rollbackCkpt: UnifiedCheckpoint | null = null;
@@ -1470,11 +1494,32 @@ export class MultiplayerPuttSimulator {
     }
 
     let cancelledLocalShot = false;
+    let incomingEventApplied = false;
     const prevSuppress = this.mainPhysics.suppressEvents;
     this.mainPhysics.suppressEvents = true;
     try {
       if (rollbackCkpt) {
         this.mainPhysics.restoreSnapshot(rollbackCkpt.snapshot);
+        // Clear any remote active-shot tracking for events at or after rollbackCkpt.tick
+        // so that if a previously active remote putt gets invalidated during replay,
+        // we never emit a bogus completion audit for the cancelled shot!
+        const replayedStrokeIds = new Set<string>();
+        for (let i = 0; i < this.unifiedEventLog.length; i++) {
+          if (this.unifiedEventLog[i].hitTick >= rollbackCkpt.tick) {
+            replayedStrokeIds.add(this.unifiedEventLog[i].event.strokeId);
+          }
+        }
+        for (const [cid, activeEv] of Array.from(
+          this.unifiedActiveEvents.entries()
+        )) {
+          if (replayedStrokeIds.has(activeEv.strokeId)) {
+            this.unifiedActiveEvents.delete(cid);
+            const restoredBall = this.mainPhysics.getBall(cid);
+            if (restoredBall) {
+              this.syncUnifiedTrackAfterEvent(cid, restoredBall);
+            }
+          }
+        }
         // Drop invalidated checkpoints strictly newer than rollbackCkpt.tick;
         // newer pre-putt pinned checkpoints will be re-captured below as events replay!
         while (
@@ -1504,6 +1549,9 @@ export class MultiplayerPuttSimulator {
                   entry.event,
                   false
                 );
+                if (entry.event.strokeId === ev.strokeId && applied) {
+                  incomingEventApplied = true;
+                }
                 if (!applied && entry.event.clientId === this.localClientId) {
                   cancelledLocalShot = true;
                 }
@@ -1553,6 +1601,9 @@ export class MultiplayerPuttSimulator {
                 entry.event,
                 false
               );
+              if (entry.event.strokeId === ev.strokeId && applied) {
+                incomingEventApplied = true;
+              }
               if (!applied && entry.event.clientId === this.localClientId) {
                 cancelledLocalShot = true;
               }
@@ -1562,12 +1613,12 @@ export class MultiplayerPuttSimulator {
       } else if (hadConcurrentActivity) {
         // Fallback if somehow no checkpoint existed at all
         this.saveUnifiedCheckpoint(this.unifiedSimTick, true);
-        this.applyUnifiedEventToMainPhysics(ev, false);
+        incomingEventApplied = this.applyUnifiedEventToMainPhysics(ev, false);
       } else {
         // Fast-forward path: no other balls moved during `[evTick, unifiedSimTick]`.
         // Pin a pre-putt checkpoint at `evTick` so any future rollback lands right here!
         this.saveUnifiedCheckpoint(evTick, true);
-        this.applyUnifiedEventToMainPhysics(ev, false);
+        incomingEventApplied = this.applyUnifiedEventToMainPhysics(ev, false);
         for (let t = evTick; t < this.unifiedSimTick; t++) {
           if (!this.mainPhysics.hasMovingBalls()) {
             this.updateVisualObstacles(this.unifiedSimTick * FIXED_PHYSICS_DT);
@@ -1582,6 +1633,26 @@ export class MultiplayerPuttSimulator {
       }
     } finally {
       this.mainPhysics.suppressEvents = prevSuppress;
+    }
+
+    // Emit the remote putt/reset SFX only when the event was actually valid and applied!
+    if (incomingEventApplied && ev.clientId !== this.localClientId) {
+      if (ev.kind === 'reset') {
+        this.onRemotePhysicsEvent(
+          { type: 'oob', ballId: ev.clientId, reason: 'manual' },
+          ev.clientId
+        );
+      } else {
+        this.onRemotePhysicsEvent(
+          {
+            type: 'putt',
+            ballId: ev.clientId,
+            speed: ev.impactSpeed || 0.25,
+            sweetSpot: ev.sweetSpot,
+          },
+          ev.clientId
+        );
+      }
     }
 
     this.visualObstacleSec = this.unifiedSimTick * FIXED_PHYSICS_DT;

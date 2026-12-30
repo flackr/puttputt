@@ -1493,6 +1493,36 @@ export class ReplayPlayer {
     const world = this.replayWorld;
     if (!world) return;
     let ball = world.getBall(shot.shooterClientId);
+
+    // In Simultaneous + Ball Collisions replays, mirror live rollback validity:
+    // if an earlier collision already put this ball into motion, knocked it into
+    // the cup, or (in chronological match replays) displaced it > 1.5 cm from
+    // where the player swung, skip the invalidated shot instead of teleporting
+    // the ball and double-firing!
+    if (
+      ball &&
+      this.mode === 'simultaneous' &&
+      this.ballCollisions &&
+      (this.kind === 'match' || shot.id !== this.primaryShot?.id)
+    ) {
+      if (shot.kind === 'reset') {
+        if (ball.sunk) return;
+      } else if (shot.kind === 'putt') {
+        const drift = Math.hypot(
+          ball.position[0] - shot.position[0],
+          ball.position[1] - shot.position[1],
+          ball.position[2] - shot.position[2]
+        );
+        if (
+          !ball.atRest ||
+          ball.sunk ||
+          (this.kind === 'match' && drift > 0.015)
+        ) {
+          return;
+        }
+      }
+    }
+
     if (!ball) {
       ball = world.spawnBall(shot.shooterClientId, [
         shot.position[0],

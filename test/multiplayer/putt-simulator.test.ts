@@ -1508,4 +1508,196 @@ describe('Deterministic local multiplayer putt simulation (Turn-Based rollback &
     expect(sim.getUnifiedCheckpointStats().earliestTick).toBe(0);
     expect(sim.getUnifiedCheckpointStats().pinned).toBeGreaterThanOrEqual(5);
   });
+
+  it('invalidates a delayed putt when an earlier already-settled shot had put that ball in motion, preserves deterministic stroke counts, and retains resets across rollbacks', () => {
+    const tris = makeFlatGreenWithBackWall();
+    const world = new PhysicsWorld({
+      triangles: tris,
+      cups: [],
+      oobMinY: -4,
+      ballCollisions: true,
+    });
+    const localBall = world.spawnBall('local-player', [0, 0, 2.0]);
+    const bobBall = world.spawnBall('bob', [0, 0, 1.3]);
+    bobBall.ownerId = 'bob';
+    const charlieBall = world.spawnBall('charlie', [0.9, 0, 2.0]);
+    charlieBall.ownerId = 'charlie';
+
+    const remoteAudio: Array<{ type: string; clientId: string }> = [];
+    const loop = new FixedStepLoop(FIXED_PHYSICS_DT, 24, 0.1);
+    const sim = new MultiplayerPuttSimulator();
+    sim.configureHole({
+      mainPhysics: world,
+      localBallId: 'local-player',
+      holeIndex: 0,
+      cups: [],
+      oobMinY: -4,
+      obstacleSampler: null,
+      updateVisualObstacles: () => {},
+      onRemotePhysicsEvent: (ev, cid) => {
+        remoteAudio.push({ type: ev.type, clientId: cid });
+      },
+    });
+    sim.setMatchConfig('simultaneous', true, 'alice');
+
+    // 1. Alice putts straight into Bob's stationary ball at t = 1.0s!
+    //    Alice collides with Bob around t ≈ 1.25s, knocking Bob forward down -Z,
+    //    and BOTH balls come completely to rest by t = 6.0s!
+    let t = 1.0;
+    sim.step(1 / 60, t, loop);
+    sim.saveUnifiedPreStrikeCheckpoint(t);
+    const aliceEv: PuttEvent = {
+      strokeId: 'alice-0-1',
+      seq: 1,
+      clientId: 'alice',
+      holeIndex: 0,
+      kind: 'putt',
+      hitTimeMs: 11000,
+      obstacleTimeSec: sim.getUnifiedSimTick(t) * FIXED_PHYSICS_DT,
+      position: [0, BALL_RADIUS + 0.001, 2.0],
+      velocity: [0, 0, -2.4],
+      lastSafePosition: [0, BALL_RADIUS + 0.001, 2.0],
+      impactSpeed: 2.4,
+      sweetSpot: 1,
+      strokeCount: 1,
+    };
+    world.launchBallFromEvent('local-player', {
+      position: aliceEv.position,
+      velocity: aliceEv.velocity,
+      lastSafePosition: aliceEv.lastSafePosition,
+      strokeCount: 1,
+    });
+    sim.notifyLocalShotStarted(aliceEv.obstacleTimeSec, loop, aliceEv.strokeId, aliceEv);
+
+    for (let f = 0; f < 360; f++) {
+      t += 1 / 60;
+      sim.step(1 / 60, t, loop);
+    }
+    expect(localBall.atRest).toBe(true);
+    expect(bobBall.atRest).toBe(true);
+    expect(world.hasMovingBalls()).toBe(false);
+    // Confirm Alice actually bumped Bob well forward of z = 1.3!
+    const bobRestAfterBump: [number, number, number] = [
+      bobBall.position[0],
+      bobBall.position[1],
+      bobBall.position[2],
+    ];
+    expect(bobRestAfterBump[2]).toBeLessThan(0.5);
+
+    // 2. Now at t = 7.0s (AFTER Alice's shot already settled and hasMovingBalls() === false!),
+    //    Bob's delayed putt list arrives containing:
+    //    - bob-0-1 at t = 1.4s (INVALID: Bob's ball was already moving/displaced from z=1.3 by Alice!)
+    //    - bob-0-2 at t = 6.5s (VALID: from Bob's true post-bump resting spot, carrying stale strokeCount: 2!)
+    const bobInvalidShot: PuttEvent = {
+      strokeId: 'bob-0-1',
+      seq: 1,
+      clientId: 'bob',
+      holeIndex: 0,
+      kind: 'putt',
+      hitTimeMs: 11400,
+      obstacleTimeSec: 1.4,
+      position: [0, BALL_RADIUS + 0.001, 1.3],
+      velocity: [1.5, 0, 0], // Would launch sideways +X if falsely applied!
+      lastSafePosition: [0, BALL_RADIUS + 0.001, 1.3],
+      impactSpeed: 1.5,
+      sweetSpot: 1,
+      strokeCount: 1,
+    };
+    const bobValidShot: PuttEvent = {
+      strokeId: 'bob-0-2',
+      seq: 2,
+      clientId: 'bob',
+      holeIndex: 0,
+      kind: 'putt',
+      hitTimeMs: 16500,
+      obstacleTimeSec: 6.5,
+      position: bobRestAfterBump,
+      velocity: [0, 0, -1.0],
+      lastSafePosition: bobRestAfterBump,
+      impactSpeed: 1.0,
+      sweetSpot: 1,
+      strokeCount: 2, // Stale sender count assuming bob-0-1 counted!
+    };
+
+    remoteAudio.length = 0;
+    sim.ingestPuttEvents(
+      { bob: [bobInvalidShot, bobValidShot] },
+      10000 + t * 1000,
+      t,
+      loop
+    );
+
+    // Step to settle Bob's valid shot
+    for (let f = 0; f < 240; f++) {
+      t += 1 / 60;
+      sim.step(1 / 60, t, loop);
+    }
+
+    // Bob's invalid shot was rejected (only 1 putt SFX for Bob, NOT 2; stayed on x ≈ 0, NOT launched +X!)
+    const bobPuttSfx = remoteAudio.filter(
+      (a) => a.clientId === 'bob' && a.type === 'putt'
+    );
+    expect(bobPuttSfx.length).toBe(1);
+    expect(Math.abs(bobBall.position[0])).toBeLessThan(0.15);
+    expect(bobBall.position[2]).toBeLessThan(bobRestAfterBump[2] - 0.3);
+    // Deterministic stroke count is 1 (only bob-0-2 counted, NOT the invalidated bob-0-1!)
+    expect(bobBall.strokes).toBe(1);
+
+    // 3. Now Bob performs a manual reset at t = 11.0s (back to [0.2, y, 1.8]),
+    //    and THEN a delayed putt from Charlie at t = 2.0s triggers rollback to t = 2.0s:
+    //    Bob's reset at t = 11.0s MUST survive the rollback!
+    const resetTarget: [number, number, number] = [0.2, BALL_RADIUS + 0.001, 1.8];
+    const bobResetEv: PuttEvent = {
+      strokeId: 'bob-0-reset-3',
+      seq: 3,
+      clientId: 'bob',
+      holeIndex: 0,
+      kind: 'reset',
+      hitTimeMs: 10000 + t * 1000,
+      obstacleTimeSec: sim.getUnifiedSimTick(t) * FIXED_PHYSICS_DT,
+      position: resetTarget,
+      velocity: [0, 0, 0],
+      lastSafePosition: resetTarget,
+      impactSpeed: 0,
+      sweetSpot: 1,
+      strokeCount: 2,
+    };
+    sim.ingestPuttEvents(
+      { bob: [bobInvalidShot, bobValidShot, bobResetEv] },
+      10000 + t * 1000,
+      t,
+      loop
+    );
+    expect(bobBall.position[0]).toBeCloseTo(resetTarget[0], 3);
+    expect(bobBall.position[2]).toBeCloseTo(resetTarget[2], 3);
+    expect(bobBall.strokes).toBe(2);
+
+    const charlieLateShot: PuttEvent = {
+      strokeId: 'charlie-0-1',
+      seq: 1,
+      clientId: 'charlie',
+      holeIndex: 0,
+      kind: 'putt',
+      hitTimeMs: 12000,
+      obstacleTimeSec: 2.0,
+      position: [0.9, BALL_RADIUS + 0.001, 2.0],
+      velocity: [0, 0, -1.2],
+      lastSafePosition: [0.9, BALL_RADIUS + 0.001, 2.0],
+      impactSpeed: 1.2,
+      sweetSpot: 1,
+      strokeCount: 1,
+    };
+    sim.ingestPuttEvents(
+      { charlie: [charlieLateShot] },
+      10000 + t * 1000,
+      t,
+      loop
+    );
+
+    // Charlie's delayed shot ran AND Bob's later reset was preserved across the rollback!
+    expect(charlieBall.position[2]).toBeLessThan(1.2);
+    expect(bobBall.position[0]).toBeCloseTo(resetTarget[0], 3);
+    expect(bobBall.position[2]).toBeCloseTo(resetTarget[2], 3);
+    expect(bobBall.strokes).toBe(2);
+  });
 });

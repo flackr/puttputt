@@ -1366,4 +1366,120 @@ describe('ReplayPlayer isolated simulation, 500ms lead-in & gap skipping', () =>
     player.stop();
     compiled.dispose();
   });
+
+  test('ReplayPlayer skips invalidated Simultaneous+Collisions putts whose ball was already knocked into motion', () => {
+    const course = makeFlatTestHole();
+    const compiled = compileHole(course.holes[0], course.environment);
+    const bvh = new TriangleBVH(compiled.staticTriangles);
+    const tee = compiled.tee.position;
+    const y = tee[1] + BALL_RADIUS + 0.001;
+
+    const aliceStart: [number, number, number] = [tee[0], y, tee[2]];
+    const bobStart: [number, number, number] = [tee[0], y, tee[2] - 0.55];
+
+    const replay: ReplayFile = {
+      schemaVersion: 1,
+      recordedAt: Date.now(),
+      courseId: course.id,
+      courseName: course.name,
+      courseSource: 'custom',
+      mode: 'simultaneous',
+      scoringMode: 'strokes',
+      ballCollisions: true,
+      players: [
+        {
+          clientId: 'alice',
+          alias: 'Alice',
+          ballColor: '#ef4444',
+          avatarColor: '#38bdf8',
+        },
+        {
+          clientId: 'bob',
+          alias: 'Bob',
+          ballColor: '#22c55e',
+          avatarColor: '#f59e0b',
+        },
+      ],
+      shots: [
+        {
+          id: 'alice-1',
+          holeIndex: 0,
+          shooterClientId: 'alice',
+          hitTimeSec: 1.0,
+          snapshotTimeSec: 0.5,
+          preShotBalls: [
+            {
+              clientId: 'alice',
+              position: aliceStart,
+              velocity: [0, 0, 0],
+              lastSafePosition: aliceStart,
+              atRest: true,
+              sunk: false,
+              inPlay: true,
+            },
+            {
+              clientId: 'bob',
+              position: bobStart,
+              velocity: [0, 0, 0],
+              lastSafePosition: bobStart,
+              atRest: true,
+              sunk: false,
+              inPlay: true,
+            },
+          ],
+          kind: 'putt',
+          position: aliceStart,
+          velocity: [0, 0, -2.5],
+          lastSafePosition: aliceStart,
+          impactSpeed: 2.5,
+          sweetSpot: 1,
+          strokeCount: 1,
+        },
+        {
+          id: 'bob-invalid-1',
+          holeIndex: 0,
+          shooterClientId: 'bob',
+          // Fires while Bob's ball is already knocked moving forward by Alice!
+          hitTimeSec: 1.35,
+          snapshotTimeSec: 0.85,
+          preShotBalls: [],
+          kind: 'putt',
+          position: bobStart,
+          velocity: [2.2, 0, 0], // Would launch sideways +X if not skipped!
+          lastSafePosition: bobStart,
+          impactSpeed: 2.2,
+          sweetSpot: 1,
+          strokeCount: 1,
+        },
+      ],
+    };
+
+    const puttEvents: string[] = [];
+    const player = new ReplayPlayer();
+    player.startMatchReplay(replay);
+    player.bindHole({
+      holeIndex: 0,
+      bvh,
+      cups: compiled.cups,
+      oobMinY: course.holes[0].oobMinY,
+      waterLevel: course.environment.waterLevel,
+      teePosition: tee,
+      obstacleSampler: null,
+      onPhysicsEvent: (ev, cid) => {
+        if (ev.type === 'putt' && cid) puttEvents.push(cid);
+      },
+    });
+
+    for (let i = 0; i < 420 && !player.isFinished(); i++) {
+      player.update(1 / 60);
+    }
+
+    // Only Alice's putt fired; Bob's invalidated putt was skipped and Bob did not launch +X!
+    expect(puttEvents).toEqual(['alice']);
+    const bobSnap = player.getBallSnapshots().get('bob')!;
+    expect(bobSnap).toBeDefined();
+    expect(Math.abs(bobSnap.position[0] - bobStart[0])).toBeLessThan(0.15);
+    player.stop();
+    compiled.dispose();
+  });
 });

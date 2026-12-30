@@ -140,6 +140,8 @@ export interface RoomPlayerProfile {
   voiceJoined: boolean;
   /** Active shot replayId this player is currently watching (or null/undefined when not watching). */
   watchingReplayId?: string | null;
+  /** True when this player is spectating (no ball on course; excluded from hole completion & turns). */
+  spectator?: boolean;
   /** True when this player is a Host-driven AI bot. */
   isBot?: boolean;
   /** Skill tier for AI bots (`beginner` | `average` | `pro`). */
@@ -956,6 +958,7 @@ export class RoomStateSync {
           entry.watchingReplayId.length > 0
             ? entry.watchingReplayId
             : null,
+        ...(entry.spectator ? { spectator: true } : {}),
       };
     }
 
@@ -1416,8 +1419,12 @@ export class RoomStateSync {
     options: { resetScores?: boolean; teePosition?: Vec3Tuple } = {}
   ): Promise<void> {
     const snap = this.getSnapshot();
-    const playerIds = Object.keys(snap.players).sort();
-    if (!playerIds.includes(this.room.clientId)) {
+    const playerIds = Object.values(snap.players)
+      .filter((p) => !p.spectator)
+      .map((p) => p.clientId)
+      .sort();
+    const localProfile = snap.players[this.room.clientId];
+    if (!localProfile?.spectator && !playerIds.includes(this.room.clientId)) {
       playerIds.unshift(this.room.clientId);
     }
     const now = this.getRoomNowMs();

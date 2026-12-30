@@ -1,4 +1,5 @@
 import { describe, expect, it } from '@jest/globals';
+import { createBotPlayerSpec } from '../../src/ai/bot-roster.ts';
 import type { StorageLike } from '../../src/core/settings.ts';
 import {
   createNewCustomCourse,
@@ -1070,5 +1071,92 @@ describe('Scorecard, Solo round loop & Multiplayer match rules', () => {
       },
     });
     expect(afterP2Leaves.nextTurnClientId).toBe('p3');
+  });
+
+  it('supports Spectator mode in SoloMatchSession and Turn-Based/Simultaneous hole completion', () => {
+    const course = createNewCustomCourse('Spectate Test');
+    course.holes = [createStarterHole(1), createStarterHole(2)];
+    const bot1 = createBotPlayerSpec('pro', [], ['#ffffff'], 100);
+    const bot2 = createBotPlayerSpec('beginner', [bot1], ['#ffffff'], 101);
+    const tee = course.holes[0].tee.position;
+    const cup = course.holes[0].cups[0].position;
+
+    // 1. Start a Solo + Bots session while spectating: human is excluded from active players & turnOrder
+    const session = new SoloMatchSession(course, 'solo-player', 5, 1000, {
+      bots: [bot1, bot2],
+      mode: 'turn_based',
+      ballCollisions: true,
+      spectator: true,
+    });
+    expect(session.localSpectating).toBe(true);
+    expect(session.getAllPlayerIds()).toEqual([bot1.id, bot2.id]);
+    expect(session.turnOrder).not.toContain('solo-player');
+    expect(session.committedBalls['solo-player']).toBeUndefined();
+    expect(
+      canLocalPlayerPutt({
+        phase: 'playing',
+        mode: 'simultaneous',
+        activeTurnClientId: null,
+        localClientId: 'solo-player',
+        localSunk: false,
+        localStrokes: 0,
+        par: 3,
+        maxStrokesOverPar: 5,
+        localSpectating: true,
+      })
+    ).toBe(false);
+
+    // Hole finishes automatically as soon as BOTH bots sink (without human putting!)
+    expect(
+      session.commitBallState(
+        bot1.id,
+        { position: cup, atRest: true, sunk: true, strokeCount: 2, strokeId: 'b1-0-2' },
+        cup,
+        tee
+      )
+    ).toBe('playing');
+    expect(
+      session.commitBallState(
+        bot2.id,
+        { position: cup, atRest: true, sunk: true, strokeCount: 3, strokeId: 'b2-0-3' },
+        cup,
+        tee
+      )
+    ).toBe('hole_summary');
+
+    // 2. Advance to Hole 2 -> still spectating; then join play mid-hole & toggle back to spectate!
+    expect(session.advanceToNextHole()).toBe(true);
+    expect(session.phase).toBe('playing');
+    expect(session.committedBalls['solo-player']).toBeUndefined();
+
+    const hole2Tee = course.holes[1].tee.position;
+    const hole2Cup = course.holes[1].cups[0].position;
+
+    // Join play mid-hole -> spawns resting ball & joins turnOrder
+    session.setLocalSpectating(false, hole2Cup, hole2Tee);
+    expect(session.localSpectating).toBe(false);
+    expect(session.turnOrder).toContain('solo-player');
+    expect(session.committedBalls['solo-player']).toBeDefined();
+
+    // Both bots sink on Hole 2, but human is playing so hole stays open
+    session.commitBallState(
+      bot1.id,
+      { position: hole2Cup, atRest: true, sunk: true, strokeCount: 2, strokeId: 'b1-1-2' },
+      hole2Cup,
+      hole2Tee
+    );
+    expect(
+      session.commitBallState(
+        bot2.id,
+        { position: hole2Cup, atRest: true, sunk: true, strokeCount: 2, strokeId: 'b2-1-2' },
+        hole2Cup,
+        hole2Tee
+      )
+    ).toBe('playing');
+
+    // Switching back to Spectator when all other active players have finished immediately finishes the course!
+    const finalPhase = session.setLocalSpectating(true, hole2Cup, hole2Tee);
+    expect(finalPhase).toBe('course_complete');
+    expect(session.isNewPersonalBest).toBe(false);
   });
 });

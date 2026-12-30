@@ -566,7 +566,9 @@ export function canLocalPlayerPutt(params: {
   localStrokes: number;
   par: number;
   maxStrokesOverPar: number;
+  localSpectating?: boolean;
 }): boolean {
+  if (params.localSpectating) return false;
   if (params.phase === 'clubhouse') return !params.localSunk;
   if (params.phase !== 'playing') return false;
   if (params.localSunk) return false;
@@ -594,6 +596,7 @@ export class SoloMatchSession {
   readonly startTimeMs: number;
   mode: GameRoundMode;
   ballCollisions: boolean;
+  localSpectating: boolean;
 
   phase: MatchPhase = 'playing';
   holeIndex = 0;
@@ -620,6 +623,7 @@ export class SoloMatchSession {
       bots?: readonly BotPlayerSpec[];
       mode?: GameRoundMode;
       ballCollisions?: boolean;
+      spectator?: boolean;
     }
   ) {
     this.course = course;
@@ -628,6 +632,7 @@ export class SoloMatchSession {
     this.startTimeMs = startTimeMs;
     this.mode = options?.mode ?? 'simultaneous';
     this.ballCollisions = Boolean(options?.ballCollisions);
+    this.localSpectating = Boolean(options?.spectator);
     this.bots = assignBotAliases(options?.bots ?? []);
     this.scoresByPlayer[this.playerId] = this.scores;
     for (const bot of this.bots) {
@@ -645,7 +650,68 @@ export class SoloMatchSession {
   }
 
   getAllPlayerIds(): string[] {
-    return [this.playerId, ...this.bots.map((b) => b.id)];
+    return this.localSpectating
+      ? this.bots.map((b) => b.id)
+      : [this.playerId, ...this.bots.map((b) => b.id)];
+  }
+
+  setLocalSpectating(
+    spectating: boolean,
+    cupPosition: Vec3Tuple,
+    teePosition: Vec3Tuple,
+    storage?: StorageLike | null
+  ): MatchPhase {
+    if (this.localSpectating === spectating) return this.phase;
+    this.localSpectating = spectating;
+    if (spectating) {
+      delete this.committedBalls[this.playerId];
+      this.turnOrder = this.turnOrder.filter((id) => id !== this.playerId);
+      if (this.phase === 'playing') {
+        if (
+          this.mode === 'turn_based' &&
+          this.activeTurnClientId === this.playerId
+        ) {
+          this.activeTurnClientId = pickNextTurnPlayer(
+            this.turnOrder,
+            this.holeIndex,
+            this.getCurrentHole().par,
+            this.maxStrokesOverPar,
+            cupPosition,
+            teePosition,
+            this.scoresByPlayer,
+            this.committedBalls,
+            null
+          );
+        }
+        return this.checkAndFinalizeHoleIfComplete(storage);
+      }
+      return this.phase;
+    }
+
+    // Switching back from spectator to playing mid-hole
+    if (!this.turnOrder.includes(this.playerId)) {
+      this.turnOrder.push(this.playerId);
+    }
+    if (this.phase === 'playing' && !this.committedBalls[this.playerId]) {
+      const priorStrokes = this.scores.strokesByHole[this.holeIndex] ?? 0;
+      const priorSunk = Boolean(this.scores.sunkByHole[this.holeIndex]);
+      this.committedBalls[this.playerId] = {
+        holeIndex: this.holeIndex,
+        position: [
+          teePosition[0],
+          teePosition[1] + BALL_RADIUS + 0.001,
+          teePosition[2],
+        ],
+        atRest: true,
+        sunk: priorSunk,
+        strokeCount: priorStrokes,
+        lastStrokeId: null,
+      };
+      if (this.mode === 'turn_based' && !this.activeTurnClientId && !priorSunk) {
+        this.activeTurnClientId = this.playerId;
+      }
+    }
+    return this.phase;
   }
 
   private initHoleState(holeIdx: number): void {
@@ -874,19 +940,26 @@ export class SoloMatchSession {
 
     if (this.holeIndex >= this.course.holes.length - 1) {
       this.phase = 'course_complete';
-      const totalStrokes = this.course.holes.reduce(
-        (sum, _, i) => sum + (this.scores.strokesByHole[i] ?? 0),
-        0
-      );
-      const totalPar = this.course.holes.reduce((sum, h) => sum + h.par, 0);
-      const res = recordPersonalBest(
-        this.course.id,
-        totalStrokes,
-        totalPar,
-        storage
-      );
-      this.isNewPersonalBest = res.isNewBest;
-      this.personalBest = res.best;
+      const playerFinishedAllHoles =
+        !this.localSpectating &&
+        this.course.holes.every((_, i) => Boolean(this.scores.sunkByHole[i]));
+      if (playerFinishedAllHoles) {
+        const totalStrokes = this.course.holes.reduce(
+          (sum, _, i) => sum + (this.scores.strokesByHole[i] ?? 0),
+          0
+        );
+        const totalPar = this.course.holes.reduce((sum, h) => sum + h.par, 0);
+        const res = recordPersonalBest(
+          this.course.id,
+          totalStrokes,
+          totalPar,
+          storage
+        );
+        this.isNewPersonalBest = res.isNewBest;
+        this.personalBest = res.best;
+      } else {
+        this.isNewPersonalBest = false;
+      }
     } else {
       this.phase = 'hole_summary';
     }

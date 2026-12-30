@@ -325,6 +325,8 @@ export interface AppUiState {
   soloBots: BotPlayerSpec[];
   soloMode: GameRoundMode;
   soloBallCollisions: boolean;
+  /** Session-only spectator mode: player has no ball on course and watches others putt. */
+  spectating: boolean;
   settings: UserSettings;
   putting: PuttingHudState;
   match: MatchHudState;
@@ -364,6 +366,7 @@ export interface UiActionHandlers {
     mode?: GameRoundMode;
     ballCollisions?: boolean;
   }): void;
+  setSpectating(spectating: boolean): void;
   replayLastShot(): void;
   skipReplay(): void;
   toggleReplayPause(): void;
@@ -711,6 +714,7 @@ export class AppStore {
       soloBots: [],
       soloMode: 'simultaneous',
       soloBallCollisions: false,
+      spectating: false,
       settings: initialSettings,
       putting: {
         active: false,
@@ -951,6 +955,11 @@ export class AppStore {
         players,
       },
     });
+  }
+
+  setSpectating(spectating: boolean): void {
+    if (this.state.spectating === spectating) return;
+    this.setState({ spectating });
   }
 
   setVoiceSnapshot(voice: SpatialVoiceSnapshot): void {

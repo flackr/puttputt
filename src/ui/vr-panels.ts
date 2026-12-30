@@ -669,6 +669,18 @@ export class ClubhouseVrBoard {
       );
       const curPatOpt = BALL_PATTERN_OPTIONS[curPatIdx];
       list.push({
+        id: 'btn-home-spectate',
+        label: state.spectating ? '👀 Spectating' : '👀 Spectate',
+        x: 940,
+        y: 520,
+        w: 146,
+        h: 32,
+        isTab: true,
+        selected: state.spectating,
+        accent: '#38bdf8',
+        onClick: () => handlers.setSpectating?.(!state.spectating),
+      });
+      list.push({
         id: 'btn-ball-pattern-cycle',
         label: curPatOpt.shortLabel,
         x: 1094,
@@ -1256,6 +1268,19 @@ export class ClubhouseVrBoard {
         });
       });
 
+      list.push({
+        id: 'btn-settings-spectate',
+        label: state.spectating ? '👀 Spectating' : '👀 Spectate',
+        x: 1060,
+        y: 380,
+        w: 162,
+        h: 44,
+        isTab: true,
+        selected: state.spectating,
+        accent: '#38bdf8',
+        onClick: () => handlers.setSpectating?.(!state.spectating),
+      });
+
       const activeBallColor = state.settings.ballColor.toLowerCase();
       BALL_COLOR_PRESETS.forEach((preset, idx) => {
         list.push({
@@ -1349,13 +1374,14 @@ export class ClubhouseVrBoard {
       state.settings.ballColor,
       state.settings.ballPattern,
       state.settings.ballSecondaryColor,
+      state.spectating ? '1' : '0',
       r?.name ?? '',
       r?.code ?? '',
       r?.isHost ? '1' : '0',
       r?.players
         .map(
           (p) =>
-            `${p.clientId}:${p.alias}:${p.ballColor}:${p.ballPattern ?? 'solid'}:${p.ballSecondaryColor ?? ''}`
+            `${p.clientId}:${p.alias}:${p.spectator ? '1' : '0'}:${p.ballColor}:${p.ballPattern ?? 'solid'}:${p.ballSecondaryColor ?? ''}`
         )
         .join(',') ?? '',
       r?.config.hostClientId ?? '',
@@ -1596,7 +1622,7 @@ export class ClubhouseVrBoard {
         ctx.fillStyle = '#e2e8f0';
         ctx.font = '18px system-ui, sans-serif';
         const isHost = p.clientId === room.config.hostClientId;
-        const label = `${isHost ? '👑 ' : p.isBot ? '🤖 ' : ''}${p.alias}${p.clientId === room.localClientId ? ' (You)' : ''}`;
+        const label = `${isHost ? '👑 ' : p.isBot ? '🤖 ' : ''}${p.spectator ? '👀 ' : ''}${p.alias}${p.clientId === room.localClientId ? ' (You)' : ''}`;
         ctx.fillText(truncateText(ctx, label, 186), px + 22, py);
       });
     } else {

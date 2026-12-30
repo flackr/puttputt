@@ -167,6 +167,7 @@ export class RemoteBallManager {
 
     for (const [cid, profile] of Object.entries(params.players)) {
       if (cid === params.localClientId) continue;
+      if (profile.spectator) continue;
 
       const sim = params.simulatedBalls.get(cid);
       const committed = params.committedBalls[cid];

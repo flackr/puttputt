@@ -1007,6 +1007,7 @@ async function boot(): Promise<void> {
             ? !physics.hasMovingBalls()
             : localBall.atRest && !localBall.sunk;
           const allowedNow =
+            !stNow.spectating &&
             !puttSim.isTurnBasedPlaybackActive() &&
             !(isTurnBasedNow && committingLocalShot) &&
             pendingLocalCommit === null &&
@@ -1193,6 +1194,7 @@ async function boot(): Promise<void> {
 
     for (const cid of candidateIds) {
       if (cid === localId) continue;
+      if (useRoom && latestRoomSnapshot!.players[cid]?.spectator) continue;
       const existing = physics.getBall(cid);
       const committed = committedMap[cid];
       const sim = simBalls.get(cid);
@@ -2206,25 +2208,27 @@ async function boot(): Promise<void> {
       const strokeId = `${cmd.botId}-${activeHoleIndex}-${soloBotPuttSeq}-${Math.round(nowMs)}`;
       const otherBalls: PuttEventBallSnapshot[] = [];
       if (soloSession.mode === 'turn_based' && soloSession.ballCollisions) {
-        otherBalls.push({
-          clientId: soloSession.playerId,
-          position: [
-            localBall.position[0],
-            localBall.position[1],
-            localBall.position[2],
-          ],
-          sunk: localBall.sunk,
-          ...(localBall.ridingOwnerId
-            ? {
-                ridingOwnerId: localBall.ridingOwnerId,
-                ridingLocalPos: [
-                  localBall.ridingLocalPos[0],
-                  localBall.ridingLocalPos[1],
-                  localBall.ridingLocalPos[2],
-                ] as Vec3Tuple,
-              }
-            : {}),
-        });
+        if (!soloSession.localSpectating && localBall.inPlay) {
+          otherBalls.push({
+            clientId: soloSession.playerId,
+            position: [
+              localBall.position[0],
+              localBall.position[1],
+              localBall.position[2],
+            ],
+            sunk: localBall.sunk,
+            ...(localBall.ridingOwnerId
+              ? {
+                  ridingOwnerId: localBall.ridingOwnerId,
+                  ridingLocalPos: [
+                    localBall.ridingLocalPos[0],
+                    localBall.ridingLocalPos[1],
+                    localBall.ridingLocalPos[2],
+                  ] as Vec3Tuple,
+                }
+              : {}),
+          });
+        }
         for (const otherBot of soloSession.bots) {
           if (otherBot.id === cmd.botId) continue;
           const b = physics.getBall(otherBot.id);
@@ -2293,8 +2297,13 @@ async function boot(): Promise<void> {
       avatarColor: st.settings.avatarColor,
       isLocal: true,
     };
+    const playerHasSoloScores = Object.keys(
+      soloSession.scores.strokesByHole
+    ).some((k) => (soloSession!.scores.strokesByHole[Number(k)] ?? 0) > 0);
     const allPlayers: ScorecardPlayerInfo[] = [
-      soloPlayer,
+      ...(!soloSession.localSpectating || playerHasSoloScores
+        ? [soloPlayer]
+        : []),
       ...soloSession.bots.map((b) => ({
         clientId: b.id,
         alias: b.alias,
@@ -2313,8 +2322,9 @@ async function boot(): Promise<void> {
     );
     const cap = soloSession.getCurrentStrokeCap();
     const callout =
-      soloSession.phase === 'hole_summary' ||
-      soloSession.phase === 'course_complete'
+      !soloSession.localSpectating &&
+      (soloSession.phase === 'hole_summary' ||
+        soloSession.phase === 'course_complete')
         ? getScoreCallout(
             soloSession.scores.strokesByHole[soloSession.holeIndex] ??
               localBall.strokes,
@@ -2327,13 +2337,21 @@ async function boot(): Promise<void> {
 
     const activeTurnId =
       soloSession.mode === 'turn_based'
-        ? (soloSession.activeTurnClientId ?? soloSession.playerId)
-        : soloSession.playerId;
+        ? (soloSession.activeTurnClientId ??
+            (soloSession.localSpectating
+              ? (soloSession.bots[0]?.id ?? null)
+              : soloSession.playerId))
+        : soloSession.localSpectating
+          ? null
+          : soloSession.playerId;
     const activeTurnAlias =
       allPlayers.find((p) => p.clientId === activeTurnId)?.alias ??
+      soloSession.bots.find((b) => b.id === activeTurnId)?.alias ??
       soloPlayer.alias;
     const isLocalTurn =
-      soloSession.mode !== 'turn_based' || activeTurnId === soloSession.playerId;
+      !soloSession.localSpectating &&
+      (soloSession.mode !== 'turn_based' ||
+        activeTurnId === soloSession.playerId);
     const canPutt = canLocalPlayerPutt({
       phase: soloSession.phase,
       mode: soloSession.mode,
@@ -2343,6 +2361,7 @@ async function boot(): Promise<void> {
       localStrokes: localBall.strokes,
       par: hole.par,
       maxStrokesOverPar: soloSession.maxStrokesOverPar,
+      localSpectating: soloSession.localSpectating,
     });
 
     const session = soloSession;
@@ -3625,7 +3644,9 @@ async function boot(): Promise<void> {
     const shouldSpectate =
       m.phase === 'playing' &&
       m.unfinishedPlayers.length > 0 &&
-      (localBall.sunk || (m.mode === 'turn_based' && !m.isLocalTurn));
+      (st.spectating ||
+        localBall.sunk ||
+        (m.mode === 'turn_based' && !m.isLocalTurn));
     if (shouldSpectate) {
       const preferredId =
         m.mode === 'turn_based' &&
@@ -3653,7 +3674,9 @@ async function boot(): Promise<void> {
     const shouldSpectate =
       m.phase === 'playing' &&
       m.unfinishedPlayers.length > 0 &&
-      (localBall.sunk || (m.mode === 'turn_based' && !m.isLocalTurn));
+      (st.spectating ||
+        localBall.sunk ||
+        (m.mode === 'turn_based' && !m.isLocalTurn));
     if (shouldSpectate) {
       const preferredId =
         m.mode === 'turn_based' &&
@@ -5643,8 +5666,21 @@ async function boot(): Promise<void> {
 
     const holeDef = course.holes[holeIdx];
     const holePars = course.holes.map((h) => h.par);
-    const playersInfo: ScorecardPlayerInfo[] = Object.values(snap.players).map(
-      (pl) => ({
+    const localSpectatingNow =
+      store.getState().spectating ||
+      Boolean(snap.players[snap.localClientId]?.spectator);
+    const playersInfo: ScorecardPlayerInfo[] = Object.values(snap.players)
+      .filter((pl) => {
+        if (!pl.spectator) return true;
+        const sc = snap.scores[pl.clientId];
+        return Boolean(
+          sc &&
+            Object.values(sc.strokesByHole ?? {}).some(
+              (v) => typeof v === 'number' && v > 0
+            )
+        );
+      })
+      .map((pl) => ({
         clientId: pl.clientId,
         alias: pl.alias,
         ballColor: pl.ballColor,
@@ -5652,8 +5688,7 @@ async function boot(): Promise<void> {
         ballSecondaryColor: pl.ballSecondaryColor,
         avatarColor: pl.avatarColor,
         isLocal: pl.clientId === snap.localClientId,
-      })
-    );
+      }));
     const rows = buildScorecardRows(
       playersInfo,
       snap.scores,
@@ -5674,6 +5709,7 @@ async function boot(): Promise<void> {
       localStrokes: localBall.strokes,
       par: holeDef.par,
       maxStrokesOverPar: snap.config.maxStrokesOverPar,
+      localSpectating: localSpectatingNow,
     });
 
     const unfinishedPlayers =
@@ -5682,6 +5718,7 @@ async function boot(): Promise<void> {
             .filter(
               (pl) =>
                 pl.clientId !== snap.localClientId &&
+                !pl.spectator &&
                 !isPlayerFinishedOnHole(
                   pl.clientId,
                   holeIdx,
@@ -5713,13 +5750,16 @@ async function boot(): Promise<void> {
       activeTurnStartedAtMs = stateSync ? stateSync.getRoomNowMs() : Date.now();
     }
     const isLocalTurnNow =
-      snap.config.mode !== 'turn_based' ||
-      (matchPhase !== 'playing' && activeTurnId === null) ||
-      activeTurnId === snap.localClientId;
+      !localSpectatingNow &&
+      (snap.config.mode !== 'turn_based' ||
+        (matchPhase !== 'playing' && activeTurnId === null) ||
+        activeTurnId === snap.localClientId);
 
     // In Turn-Based mode, notify the player (chime + VR haptics + VR 3D banner + 2D toast)
     // whenever their turn begins — including when they are first on a new or restarted hole!
-    const becameLocalTurn = shouldNotifyLocalTurnStart({
+    const becameLocalTurn =
+      !localSpectatingNow &&
+      shouldNotifyLocalTurnStart({
       mode: snap.config.mode,
       phase: matchPhase,
       holeIndex: holeIdx,
@@ -5884,10 +5924,13 @@ async function boot(): Promise<void> {
     // - Reassigns turn immediately if the active turn holder left in Turn-Based mode
     if (snap.isBroadcaster && matchPhase === 'playing') {
       const cupPos = activeHole.cups[0]?.position ?? activeHole.tee.position;
+      const activeNonSpectators = Object.values(snap.players)
+        .filter((p) => !p.spectator)
+        .map((p) => p.clientId);
       const progress = reconcileMatchProgress({
         mode: snap.config.mode,
         turnOrder: snap.match.turnOrder,
-        presentPlayerIds: Object.keys(snap.players),
+        presentPlayerIds: activeNonSpectators,
         activeTurnClientId: snap.match.activeTurnClientId,
         holeIndex: holeIdx,
         par: holeDef.par,
@@ -6146,6 +6189,7 @@ async function boot(): Promise<void> {
       platform: st.platform,
       ready: false,
       voiceJoined: false,
+      ...(st.spectating ? { spectator: true } : {}),
     });
 
     // Only publish default Clubhouse ball if the room is still in the Clubhouse
@@ -6335,6 +6379,16 @@ async function boot(): Promise<void> {
       if (!stateSync) return;
       const snap = stateSync.getSnapshot();
       if (!snap.isHost) return;
+      const activePlayers = Object.values(snap.players).filter(
+        (p) => !p.spectator
+      );
+      if (activePlayers.length === 0) {
+        store.setStatusBanner({
+          kind: 'info',
+          text: 'At least one non-spectating player or AI bot is needed to start a round.',
+        });
+        return;
+      }
       const targetAlias = snap.players[targetClientId]?.alias ?? 'Player';
       const ok = await stateSync.transferHost(targetClientId);
       if (ok) {
@@ -6447,6 +6501,13 @@ async function boot(): Promise<void> {
       soloCourseSource = source;
       soloCourseKey = makeCourseSelectionKey(source, course.id);
       const stSolo = store.getState();
+      if (stSolo.spectating && stSolo.soloBots.length === 0) {
+        store.setStatusBanner({
+          kind: 'info',
+          text: 'Add at least one AI bot to spectate a solo round, or disable Spectate to play.',
+        });
+        return;
+      }
       const { bots: reconciledBots, changed: botsRecolored } =
         reconcileBotBallColors(stSolo.soloBots, [stSolo.settings.ballColor]);
       if (botsRecolored) {
@@ -6456,6 +6517,7 @@ async function boot(): Promise<void> {
         bots: reconciledBots,
         mode: stSolo.soloMode,
         ballCollisions: stSolo.soloBallCollisions,
+        spectator: stSolo.spectating,
       });
       activeMatchStartTimeMs = soloSession.startTimeMs;
       activeBotHoleKey = '';
@@ -6500,6 +6562,16 @@ async function boot(): Promise<void> {
       }
       const snap = stateSync.getSnapshot();
       if (!snap.isHost) return;
+      const activePlayers = Object.values(snap.players).filter(
+        (p) => !p.spectator
+      );
+      if (activePlayers.length === 0) {
+        store.setStatusBanner({
+          kind: 'info',
+          text: 'At least one non-spectating player or AI bot is needed to start a round.',
+        });
+        return;
+      }
       const selectedId = snap.course?.courseId ?? BUILTIN_COURSES[0].id;
       const course =
         snap.course?.customPayload ??
@@ -6588,6 +6660,10 @@ async function boot(): Promise<void> {
       if (soloSession) {
         const cupPos = activeHole.cups[0]?.position ?? activeHole.tee.position;
         soloSession.removeBotMidMatch(botId, cupPos, activeHole.tee.position);
+        if (soloSession.localSpectating && !soloSession.hasBots()) {
+          store.getHandlers().setSpectating?.(false);
+          return;
+        }
         refreshSoloMatchHud();
       }
     },
@@ -6599,7 +6675,10 @@ async function boot(): Promise<void> {
           soloSession.mode = partial.mode;
           soloSession.activeTurnClientId =
             partial.mode === 'turn_based'
-              ? (soloSession.activeTurnClientId ?? soloSession.playerId)
+              ? (soloSession.activeTurnClientId ??
+                  (soloSession.localSpectating
+                    ? (soloSession.bots[0]?.id ?? null)
+                    : soloSession.playerId))
               : null;
         }
         if (partial.ballCollisions !== undefined) {
@@ -6611,6 +6690,114 @@ async function boot(): Promise<void> {
           soloSession.playerId
         );
         refreshSoloMatchHud();
+      }
+    },
+
+    setSpectating(spectating) {
+      const prev = store.getState().spectating;
+      if (prev === spectating) return;
+      if (
+        spectating &&
+        soloSession &&
+        soloSession.phase === 'playing' &&
+        !soloSession.hasBots()
+      ) {
+        store.setStatusBanner({
+          kind: 'info',
+          text: 'Add at least one AI bot before switching to Spectator mode in a solo round.',
+        });
+        return;
+      }
+      store.setSpectating(spectating);
+      if (stateSync) {
+        stateSync.patchLocalPlayer({ spectator: spectating });
+      }
+      if (spectating) {
+        mouseSwing.cancelActiveInteraction();
+        touchSwing.notifyBallStruck();
+        motionSwing.notifyBallStruck();
+        if (store.getState().putting.walkPutting) {
+          exitWalkPuttingStance();
+        }
+        store.updatePutting({
+          placingBall: false,
+          armed: false,
+          rotating: false,
+        });
+        localBall.inPlay = false;
+        ballVisual.group.visible = false;
+        if (soloSession) {
+          const cupPos =
+            activeHole.cups[0]?.position ?? activeHole.tee.position;
+          soloSession.setLocalSpectating(
+            true,
+            cupPos,
+            activeHole.tee.position
+          );
+          refreshSoloMatchHud();
+        }
+        store.setStatusBanner({
+          kind: 'info',
+          text: '👀 Spectator mode enabled — watching active players (no ball on course).',
+        });
+      } else {
+        if (soloSession) {
+          const cupPos =
+            activeHole.cups[0]?.position ?? activeHole.tee.position;
+          soloSession.setLocalSpectating(
+            false,
+            cupPos,
+            activeHole.tee.position
+          );
+          if (
+            soloSession.phase === 'playing' &&
+            localBall.strokes === 0 &&
+            !localBall.sunk
+          ) {
+            physics.setBallRestingState(
+              LOCAL_BALL_ID,
+              [
+                activeHole.tee.position[0],
+                activeHole.tee.position[1] + BALL_RADIUS + 0.001,
+                activeHole.tee.position[2],
+              ],
+              false,
+              0
+            );
+            alignAimToTee();
+          }
+          refreshSoloMatchHud();
+        } else if (
+          activeHoleIndex >= 0 &&
+          localBall.strokes === 0 &&
+          !localBall.sunk
+        ) {
+          physics.setBallRestingState(
+            LOCAL_BALL_ID,
+            [
+              activeHole.tee.position[0],
+              activeHole.tee.position[1] + BALL_RADIUS + 0.001,
+              activeHole.tee.position[2],
+            ],
+            false,
+            0
+          );
+          alignAimToTee();
+        }
+        localBall.inPlay = !localBall.sunk;
+        ballVisual.group.visible = !localBall.sunk;
+        store.updatePutting({
+          ballAtRest: localBall.atRest,
+          sunk: localBall.sunk,
+          strokes: localBall.strokes,
+          canResetBall: physics.canResetBallToLastSafe(LOCAL_BALL_ID),
+          resetIsFree: physics.isNextResetFree(LOCAL_BALL_ID),
+        });
+        syncPuttingDrivers(store.getState().putting.active);
+        store.setStatusBanner({
+          kind: 'info',
+          text: '⛳ Switched back to Playing — your ball is on the course.',
+        });
       }
     },
 
@@ -8722,6 +8909,7 @@ async function boot(): Promise<void> {
       ? !physics.hasMovingBalls()
       : localBall.atRest && !localBall.sunk;
     const canPuttRightNow =
+      !currentState.spectating &&
       !puttSim.isTurnBasedPlaybackActive() &&
       !(isTurnBased && committingLocalShot) &&
       pendingLocalCommit === null &&
@@ -8830,6 +9018,9 @@ async function boot(): Promise<void> {
       }
       if (!canPuttRightNow) {
         putterState.active = false;
+        if (currentState.spectating) {
+          putterState.visible = false;
+        }
       }
       shaftLengthMeters = xrPutter.getShaftLength();
       if (xrRes.snapToBall && !replayPlayer.isActive()) {
@@ -9159,7 +9350,8 @@ async function boot(): Promise<void> {
       localBall.oobOffCourse &&
       (puttSim.isTurnBasedPlaybackActive() || physics.hasMovingBalls());
     const showLocalBall =
-      designerAiPlaying || (localBallPlaced && !localBallWaitingOnShot);
+      designerAiPlaying ||
+      (!currentState.spectating && localBallPlaced && !localBallWaitingOnShot);
     if (
       showLocalBall &&
       localBall.oobOffCourse &&
@@ -9192,6 +9384,10 @@ async function boot(): Promise<void> {
       activeHole.cups,
       sampleGround
     );
+    if (currentState.spectating) {
+      putterState.active = false;
+      putterState.visible = false;
+    }
     // Show full shaft + grip in VR (held in hand); show clean unobstructed putter head only on flat screens
     putterVisual.sync(putterState, shaftLengthMeters, !presenting);
 
@@ -9201,7 +9397,8 @@ async function boot(): Promise<void> {
       currentState.match.phase === 'playing' &&
       (turnPlaybackActive ||
         (currentState.match.unfinishedPlayers.length > 0 &&
-          (localBall.sunk ||
+          (currentState.spectating ||
+            localBall.sunk ||
             (currentState.match.mode === 'turn_based' &&
               !currentState.match.isLocalTurn))));
 
@@ -9747,7 +9944,9 @@ async function boot(): Promise<void> {
           !localBall.atRest ||
           physics.hasMovingBalls());
       const teeBusyByHuman =
-        localBall.strokes === 0 && (putterState.active || !localBall.atRest);
+        !currentState.spectating &&
+        localBall.strokes === 0 &&
+        (putterState.active || !localBall.atRest);
       const botNowMs = mpHostBots ? stateSync!.getRoomNowMs() : Date.now();
       const cupPos = activeHole.cups[0]?.position ?? activeHole.tee.position;
 

@@ -884,6 +884,35 @@ select optgroup {
   gap: 8px;
 }
 
+.ball-picker-header-right {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.ball-spectate-btn {
+  padding: 4px 10px;
+  font-size: 11px;
+}
+
+.ball-spectate-note {
+  margin: 2px 0 0;
+  line-height: 1.4;
+}
+
+.spectator-swatch {
+  width: 22px;
+  height: 22px;
+  border-radius: 50%;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  font-size: 13px;
+  background: rgba(56, 189, 248, 0.16);
+  border: 1px solid rgba(56, 189, 248, 0.45);
+  flex-shrink: 0;
+}
+
 .ball-design-preview {
   width: 26px;
   height: 26px;

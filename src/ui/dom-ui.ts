@@ -997,8 +997,9 @@ export class DomUiController {
 
     const spectatingOthers =
       onCourse &&
-      ((m.unfinishedPlayers.length > 0 &&
-        (p.sunk || (m.mode === 'turn_based' && !m.isLocalTurn))) ||
+      (state.spectating ||
+        (m.unfinishedPlayers.length > 0 &&
+          (p.sunk || (m.mode === 'turn_based' && !m.isLocalTurn))) ||
         waitingOnOtherTurn);
 
     if (spectatingOthers) {
@@ -1007,15 +1008,19 @@ export class DomUiController {
           (u) => u.clientId === m.spectateTargetClientId
         ) ?? m.unfinishedPlayers[0];
       const watchingName =
-        target?.alias ?? m.activeTurnAlias ?? 'Next Player';
+        target?.alias ??
+        m.activeTurnAlias ??
+        (state.spectating ? 'Active Players' : 'Next Player');
       const watchingStrokes =
         target !== undefined ? ` (${target.strokes} str)` : '';
       const hasMultiple = m.unfinishedPlayers.length > 1;
       const viewLabel =
         m.spectateView === 'overview' ? '📷 Follow Ball' : '🗺 Hole View';
-      const statusBadge = p.sunk
-        ? `${m.lastHoleCallout === 'Stroke Limit' ? '⛔' : '⛳'} ${escapeHtml(m.lastHoleCallout ?? 'Finished')} (${p.strokes})`
-        : `Strokes: ${p.strokes}/${m.strokeCap}`;
+      const statusBadge = state.spectating
+        ? '👀 Spectator'
+        : p.sunk
+          ? `${m.lastHoleCallout === 'Stroke Limit' ? '⛔' : '⛳'} ${escapeHtml(m.lastHoleCallout ?? 'Finished')} (${p.strokes})`
+          : `Strokes: ${p.strokes}/${m.strokeCap}`;
       const skipBtn =
         !m.isLocalTurn &&
         m.mode === 'turn_based' &&
@@ -1034,6 +1039,9 @@ export class DomUiController {
                   : 'Playing…'
             }</button>`
           : '';
+      const joinPlayBtn = state.spectating
+        ? `<button class="chip-btn" data-action="toggle-spectate" title="Spawn your ball and join play">⛳ Join Play</button>`
+        : '';
       return `
         <div class="spectate-bar" data-key="spectate-bar">
           <span class="stroke-badge">${statusBadge}</span>
@@ -1042,6 +1050,7 @@ export class DomUiController {
             <span class="spectate-label">👀 Watching <strong>${escapeHtml(watchingName)}</strong>${watchingStrokes}</span>
             ${hasMultiple ? '<button class="chip-btn" data-action="spectate-next" aria-label="Next player">▶</button>' : ''}
           </div>
+          ${joinPlayBtn}
           ${skipBtn}
           ${replayShotBtn}
           <button class="chip-btn" data-action="spectate-view">${viewLabel}</button>
@@ -1236,7 +1245,10 @@ export class DomUiController {
     `;
   }
 
-  private renderBallColorPicker(settings: UserSettings): string {
+  private renderBallColorPicker(
+    settings: UserSettings,
+    spectating: boolean
+  ): string {
     const primaryHex = settings.ballColor;
     const secondaryHex = settings.ballSecondaryColor;
     const activePattern = settings.ballPattern;
@@ -1247,6 +1259,34 @@ export class DomUiController {
       pattern: activePattern,
       secondaryColor: secondaryHex,
     });
+
+    const spectateToggleBtn = `<button
+      type="button"
+      class="chip-btn ball-spectate-btn ${spectating ? 'chip-live' : ''}"
+      data-action="toggle-spectate"
+      aria-pressed="${spectating ? 'true' : 'false'}"
+      title="${
+        spectating
+          ? 'Return to playing with your ball'
+          : 'Watch others putt without a ball on the course'
+      }"
+    >${spectating ? '👀 Spectating' : '👀 Spectate'}</button>`;
+
+    if (spectating) {
+      return `
+      <div class="ball-color-picker spectating">
+        <div class="ball-picker-header">
+          <span class="ball-color-label">Ball Design</span>
+          <div class="ball-picker-header-right">
+            ${spectateToggleBtn}
+          </div>
+        </div>
+        <p class="muted small ball-spectate-note">
+          Spectator mode active — no ball on course; holes finish once active players complete them. Click <strong>Spectating</strong> to rejoin play.
+        </p>
+      </div>
+    `;
+    }
 
     const patternBtns = BALL_PATTERN_OPTIONS.map((opt) => {
       const active = opt.id === activePattern;
@@ -1307,7 +1347,10 @@ export class DomUiController {
       <div class="ball-color-picker">
         <div class="ball-picker-header">
           <span class="ball-color-label">Ball Design</span>
-          <span class="ball-design-preview" style="background:${escapeHtml(currentPreview)}" title="Current ball design"></span>
+          <div class="ball-picker-header-right">
+            ${spectateToggleBtn}
+            <span class="ball-design-preview" style="background:${escapeHtml(currentPreview)}" title="Current ball design"></span>
+          </div>
         </div>
         <div class="ball-pattern-row" role="group" aria-label="Ball pattern">
           ${patternBtns}
@@ -1350,7 +1393,7 @@ export class DomUiController {
         `
             : ''
         }
-        ${this.renderBallColorPicker(state.settings)}
+        ${this.renderBallColorPicker(state.settings, state.spectating)}
         <div class="card-grid">
           <button class="action-card accent-green" data-action="goto-solo">
             <strong>Play Solo</strong>
@@ -1429,7 +1472,7 @@ export class DomUiController {
     return `
       <div class="section">
         <h2 class="panel-subtitle">Solo Play (Offline Ready)</h2>
-        ${this.renderBallColorPicker(state.settings)}
+        ${this.renderBallColorPicker(state.settings, state.spectating)}
         <h3 class="section-heading">Select Course</h3>
         <div class="course-picker-row">
           <button type="button" class="icon-btn course-picker-nav" data-action="solo-course-prev" aria-label="Previous course" ${state.courses.length <= 1 ? 'disabled' : ''}>◀</button>
@@ -1495,7 +1538,11 @@ export class DomUiController {
         ${this.renderBotAddBar(state.soloBots.length + 1 >= MAX_PLAYERS_WITH_BOTS)}
 
         <div class="modal-actions" style="margin-top:10px;">
-          <button class="primary-btn" data-action="start-solo">Launch Selected Course</button>
+          <button
+            class="primary-btn"
+            data-action="start-solo"
+            ${state.spectating && state.soloBots.length === 0 ? 'disabled title="Add at least one AI bot above to spectate a solo round"' : ''}
+          >${state.spectating ? (state.soloBots.length === 0 ? 'Add a Bot to Spectate' : '👀 Spectate Selected Course') : 'Launch Selected Course'}</button>
           <button class="secondary-btn" data-action="watch-replay">🎬 Watch Replay</button>
         </div>
         <input id="replay-file-input" type="file" accept=".json,.puttputt-replay.json" style="display:none" />
@@ -1629,15 +1676,20 @@ export class DomUiController {
           (isSelf ? voice.speaking : Boolean(vp?.speaking));
         const volPct = Math.round((vp?.volume ?? 1) * 100);
         const isBot = Boolean(p.isBot);
+        const isSpectator = Boolean(p.spectator);
         const skillText =
           isBot && p.botSkill ? `🤖 AI • ${getBotSkillLabel(p.botSkill)}` : null;
         return `
           <div class="player-row ${speaking ? 'speaking' : ''}" data-key="player-${escapeHtml(p.clientId)}" data-player-row="${escapeHtml(p.clientId)}">
             <div class="player-info">
-              <span class="swatch" style="background:${escapeHtml(renderBallSwatchCss(normalizeBallDesign(p)))}" title="Ball design"></span>
+              ${
+                isSpectator
+                  ? `<span class="spectator-swatch" title="Spectator">👀</span>`
+                  : `<span class="swatch" style="background:${escapeHtml(renderBallSwatchCss(normalizeBallDesign(p)))}" title="Ball design"></span>`
+              }
               <div>
                 <strong>${escapeHtml(p.alias)}${isSelf ? ' (You)' : ''}</strong>
-                <div class="muted small">${skillText ? escapeHtml(skillText) : `${escapeHtml(p.platform.toUpperCase())}${p.clientId === room.config.hostClientId ? ' • 👑 Host' : ''}`}</div>
+                <div class="muted small">${skillText ? escapeHtml(skillText) : `${escapeHtml(p.platform.toUpperCase())}${p.clientId === room.config.hostClientId ? ' • 👑 Host' : ''}${isSpectator ? ' • 👀 Spectator' : ''}`}</div>
               </div>
             </div>
             <div class="peer-audio-controls">
@@ -1766,7 +1818,7 @@ export class DomUiController {
 
         <div class="divider"></div>
 
-        ${this.renderBallColorPicker(state.settings)}
+        ${this.renderBallColorPicker(state.settings, state.spectating)}
 
         <div class="divider"></div>
 
@@ -1780,7 +1832,13 @@ export class DomUiController {
 
         <div class="divider"></div>
         <div class="two-col">
-          <button class="primary-btn" data-action="start-room-match" ${room.isHost ? '' : 'disabled title="Only the room host can start a round"'}>${room.isHost ? 'Start Round' : 'Waiting for Host…'}</button>
+          ${(() => {
+            const activePlayerCount = room.players.filter(
+              (p) => !p.spectator
+            ).length;
+            const noActivePlayers = room.isHost && activePlayerCount === 0;
+            return `<button class="primary-btn" data-action="start-room-match" ${!room.isHost || noActivePlayers ? `disabled title="${!room.isHost ? 'Only the room host can start a round' : 'At least one non-spectating player or AI bot is needed to start'}"` : ''}>${!room.isHost ? 'Waiting for Host…' : noActivePlayers ? 'No Active Players' : 'Start Round'}</button>`;
+          })()}
           <button class="secondary-btn" data-action="des-join-collab">
             ${room.designer?.active ? '🤝 Join Build' : '🛠 Build Together'}
           </button>
@@ -1940,7 +1998,7 @@ export class DomUiController {
 
         <h2 class="panel-subtitle">Player Customization</h2>
 
-        ${this.renderBallColorPicker(s)}
+        ${this.renderBallColorPicker(s, state.spectating)}
 
         <label class="field-row">
           <span>Avatar Color</span>
@@ -2372,6 +2430,9 @@ export class DomUiController {
         return;
       case 'spectate-view':
         handlers.toggleSpectateView?.();
+        return;
+      case 'toggle-spectate':
+        handlers.setSpectating?.(!state.spectating);
         return;
       case 'flip-motion-side':
         handlers.flipMotionSide?.();

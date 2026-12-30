@@ -727,14 +727,22 @@ function isShotTimingSensitive(
   return false;
 }
 
-export function solveRecoveryShot(
+export interface RecoveryShotResult {
+  shot: AiShotSpec;
+  outcome: AiShotOutcome | null;
+  startGeodesicDist: number;
+  /** True if the recovery shot sinks or makes meaningful non-OOB progress toward the cup. */
+  madeSolidProgress: boolean;
+}
+
+export function solveRecoveryShotWithOutcome(
   sim: HoleSimulator,
   pos: Vec3Tuple,
   ridingOwnerId: string | null,
   timeSec: number,
   targetHint?: Vec3Tuple,
   maxTimeMs?: number
-): AiShotSpec {
+): RecoveryShotResult {
   const tStart = maxTimeMs !== undefined ? performance.now() : 0;
   const isOutOfTime = (): boolean =>
     maxTimeMs !== undefined && performance.now() - tStart >= maxTimeMs;
@@ -904,11 +912,47 @@ export function solveRecoveryShot(
     return false;
   };
 
+  const buildResult = (
+    shot: AiShotSpec,
+    out: AiShotOutcome | null
+  ): RecoveryShotResult => {
+    const finalized = finalizeShot(shot, out);
+    let madeSolidProgress = false;
+    if (out) {
+      if (out.sunk) {
+        madeSolidProgress = true;
+      } else if (!out.wentOob) {
+        const moved = Math.hypot(
+          out.endPos[0] - pos[0],
+          out.endPos[1] - pos[1],
+          out.endPos[2] - pos[2]
+        );
+        const geoGain = startGeo - out.endGeodesicDist;
+        if (directDist <= 0.75) {
+          madeSolidProgress =
+            out.endGeodesicDist < Math.min(0.25, startGeo * 0.5);
+        } else {
+          const minGain = Math.min(0.45, startGeo * 0.25);
+          madeSolidProgress =
+            moved >= 0.35 &&
+            geoGain >= minGain &&
+            (out.bounces === 0 || geoGain >= 0.25);
+        }
+      }
+    }
+    return {
+      shot: finalized,
+      outcome: out,
+      startGeodesicDist: startGeo,
+      madeSolidProgress,
+    };
+  };
+
   const primaryCount = speedMults.length;
   for (let i = 0; i < candidates.length; i++) {
     if (i >= primaryCount && isOutOfTime()) break;
     if (evalRecoveryCandidate(candidates[i])) {
-      return finalizeShot(bestShot, bestOut);
+      return buildResult(bestShot, bestOut);
     }
   }
 
@@ -950,7 +994,7 @@ export function solveRecoveryShot(
       };
       const prevScore = bestScore;
       if (evalRecoveryCandidate(corrected)) {
-        return finalizeShot(bestShot, bestOut);
+        return buildResult(bestShot, bestOut);
       }
       if (bestScore >= prevScore - 1e-4) break;
     }
@@ -1007,7 +1051,7 @@ export function solveRecoveryShot(
           timingPeriodSec: specificPeriod,
         };
         if (evalRecoveryCandidate(phased)) {
-          return finalizeShot(bestShot, bestOut);
+          return buildResult(bestShot, bestOut);
         }
       }
       const afterPhase = bestOut as AiShotOutcome | null;
@@ -1036,7 +1080,7 @@ export function solveRecoveryShot(
               releaseTimeSec: timeSec,
             })
           ) {
-            return finalizeShot(bestShot, bestOut);
+            return buildResult(bestShot, bestOut);
           }
         }
       }
@@ -1055,38 +1099,78 @@ export function solveRecoveryShot(
             releaseTimeSec: timeSec,
           })
         ) {
-          return finalizeShot(bestShot, bestOut);
+          return buildResult(bestShot, bestOut);
         }
       }
     }
   }
 
-  return finalizeShot(bestShot, bestOut);
+  return buildResult(bestShot, bestOut);
+}
+
+export function solveRecoveryShot(
+  sim: HoleSimulator,
+  pos: Vec3Tuple,
+  ridingOwnerId: string | null,
+  timeSec: number,
+  targetHint?: Vec3Tuple,
+  maxTimeMs?: number
+): AiShotSpec {
+  return solveRecoveryShotWithOutcome(
+    sim,
+    pos,
+    ridingOwnerId,
+    timeSec,
+    targetHint,
+    maxTimeMs
+  ).shot;
+}
+
+export interface LocalSearchStart {
+  pos: Vec3Tuple;
+  ridingOwnerId: string | null;
+  timeSec: number;
+  stopOnFirstSolution?: boolean;
+  returnBestProgressFallback?: boolean;
+  maxWallMs?: number;
 }
 
 function* runBeamSearchPassStepwise(
   sim: HoleSimulator,
   budget: SolverBudget,
   onProgress?: (fraction: number, stage: string) => void,
-  sliceMs = 0
+  sliceMs = 0,
+  start?: LocalSearchStart
 ): Generator<void, DiscoveredSolution[], void> {
   const solutions: DiscoveredSolution[] = [];
+  const searchStartMs =
+    start?.maxWallMs !== undefined ? performance.now() : 0;
   let sliceStart = sliceMs > 0 ? performance.now() : 0;
 
-  const teeGeo = sim.geodesic.sampleDistance(sim.teeBallPos);
-  const teeDirect = sim.geodesic.sampleDirectDistance(sim.teeBallPos);
-  const cupPos = sim.geodesic.getNearestCupPosition(sim.teeBallPos);
+  const isWallTimedOut = (): boolean =>
+    start?.maxWallMs !== undefined &&
+    performance.now() - searchStartMs >= start.maxWallMs;
+
+  const startPos: Vec3Tuple = start
+    ? [start.pos[0], start.pos[1], start.pos[2]]
+    : [...sim.teeBallPos];
+  const startRiding = start ? start.ridingOwnerId : null;
+  const startTime = start ? start.timeSec : 0;
+
+  const startGeo = sim.geodesic.sampleDistance(startPos);
+  const startDirect = sim.geodesic.sampleDirectDistance(startPos);
+  const cupPos = sim.geodesic.getNearestCupPosition(startPos);
   const expandedCells = new Set<string>();
   const cellKeyOf = (p: Vec3Tuple): string =>
     `${Math.round(p[0] / 0.7)},${Math.round(p[1] / 0.55)},${Math.round(p[2] / 0.7)}`;
 
   let frontier: BeamState[] = [
     {
-      pos: [...sim.teeBallPos],
-      ridingOwnerId: null,
-      timeSec: 0,
-      geodesicDist: teeGeo,
-      directDist: teeDirect,
+      pos: [...startPos],
+      ridingOwnerId: startRiding,
+      timeSec: startTime,
+      geodesicDist: startGeo,
+      directDist: startDirect,
       shots: [],
       segments: [],
       bounces: 0,
@@ -1095,17 +1179,40 @@ function* runBeamSearchPassStepwise(
     },
   ];
 
-  const tryRecordVerifiedSolution = (
+  let bestProgressState: BeamState | null = null;
+  const considerProgressFallback = (st: BeamState): void => {
+    if (!start?.returnBestProgressFallback || st.shots.length === 0) return;
+    const gain = startGeo - st.geodesicDist;
+    const moved = Math.hypot(
+      st.pos[0] - startPos[0],
+      st.pos[1] - startPos[1],
+      st.pos[2] - startPos[2]
+    );
+    if (moved < 0.45 && gain < 0.4) return;
+    if (
+      !bestProgressState ||
+      st.geodesicDist + st.shots.length * 0.25 <
+        bestProgressState.geodesicDist + bestProgressState.shots.length * 0.25
+    ) {
+      bestProgressState = st;
+    }
+  };
+
+  const buildVerifiedSolution = (
     shots: AiShotSpec[],
-    usesMovingTiming: boolean
-  ): boolean => {
-    const verified = sim.simulateSequence(shots, 240);
-    if (!verified.sunk) return false;
+    usesMovingTiming: boolean,
+    requireSunk: boolean
+  ): DiscoveredSolution | null => {
+    const verified = sim.simulateSequence(shots, 240, startPos, startRiding);
+    if (requireSunk && !verified.sunk) return null;
+    if (!requireSunk && (verified.wentOob || verified.outcomes.length === 0)) {
+      return null;
+    }
     const segments = verified.outcomes.map((o) => o.trail);
     const resampledPath = resampleTrajectory(segments, 20);
     const annotatedShots: AiShotSpec[] = [];
     let anyStrokeTimed = false;
-    let curRiding: string | null = null;
+    let curRiding: string | null = startRiding;
     for (let i = 0; i < verified.strokes; i++) {
       const s = shots[i];
       const out = verified.outcomes[i];
@@ -1133,7 +1240,7 @@ function* runBeamSearchPassStepwise(
       });
       curRiding = out?.endRidingOwnerId ?? null;
     }
-    solutions.push({
+    return {
       strokes: verified.strokes,
       shots: annotatedShots,
       segments,
@@ -1141,7 +1248,16 @@ function* runBeamSearchPassStepwise(
       usedJump: verified.usedJump,
       usesMovingTiming: usesMovingTiming || anyStrokeTimed,
       resampledPath,
-    });
+    };
+  };
+
+  const tryRecordVerifiedSolution = (
+    shots: AiShotSpec[],
+    usesMovingTiming: boolean
+  ): boolean => {
+    const sol = buildVerifiedSolution(shots, usesMovingTiming, true);
+    if (!sol) return false;
+    solutions.push(sol);
     return true;
   };
 
@@ -1150,6 +1266,8 @@ function* runBeamSearchPassStepwise(
   for (let depth = 0; depth < budget.maxStrokes; depth++) {
     // Once we have verified solutions, explore at most +1 stroke deeper (to catch
     // safer layup / alternate routes), while NEVER aborting an unsolved hole early!
+    if (start?.stopOnFirstSolution && solutions.length > 0) break;
+    if (isWallTimedOut()) break;
     if (depth >= bestStrokeFound + 1) break;
     if (frontier.length === 0) break;
 
@@ -1166,6 +1284,8 @@ function* runBeamSearchPassStepwise(
     }> = [];
 
     for (let fi = 0; fi < frontier.length; fi++) {
+      if (start?.stopOnFirstSolution && solutions.length > 0) break;
+      if (isWallTimedOut()) break;
       const parent = frontier[fi];
       expandedCells.add(cellKeyOf(parent.pos));
 
@@ -1244,6 +1364,8 @@ function* runBeamSearchPassStepwise(
         [];
 
       for (let si = 0; si < shots.length; si++) {
+        if (start?.stopOnFirstSolution && solutions.length > 0) break;
+        if (isWallTimedOut()) break;
         if (sliceMs > 0 && performance.now() - sliceStart >= sliceMs) {
           yield;
           sliceStart = performance.now();
@@ -1325,20 +1447,22 @@ function* runBeamSearchPassStepwise(
           out.bounces * 0.14;
         const score = out.endGeodesicDist + stallPenalty;
 
+        const nextState: BeamState = {
+          pos: out.endPos,
+          ridingOwnerId: out.endRidingOwnerId,
+          timeSec: out.endTimeSec + 0.1,
+          geodesicDist: out.endGeodesicDist,
+          directDist: endDirect,
+          shots: nextShots,
+          segments: nextSegments,
+          bounces: nextBounces,
+          usedJump: nextJump,
+          usesMovingTiming: parent.usesMovingTiming,
+        };
+        considerProgressFallback(nextState);
         nextCandidates.push({
           score,
-          state: {
-            pos: out.endPos,
-            ridingOwnerId: out.endRidingOwnerId,
-            timeSec: out.endTimeSec + 0.1,
-            geodesicDist: out.endGeodesicDist,
-            directDist: endDirect,
-            shots: nextShots,
-            segments: nextSegments,
-            bounces: nextBounces,
-            usedJump: nextJump,
-            usesMovingTiming: parent.usesMovingTiming,
-          },
+          state: nextState,
         });
       }
 
@@ -1406,6 +1530,8 @@ function* runBeamSearchPassStepwise(
     nearMisses.sort((a, b) => a.dist - b.dist);
     const maxRefines = depth === 0 ? 4 : 4;
     for (let ri = 0; ri < Math.min(maxRefines, nearMisses.length); ri++) {
+      if (start?.stopOnFirstSolution && solutions.length > 0) break;
+      if (isWallTimedOut()) break;
       if (sliceMs > 0 && performance.now() - sliceStart >= sliceMs) {
         yield;
         sliceStart = performance.now();
@@ -1488,9 +1614,9 @@ function* runBeamSearchPassStepwise(
           if (md < minMidDist) minMidDist = md;
         }
         const elevGainTowardCup =
-          cupPos[1] > sim.teeBallPos[1] + 0.5
-            ? Math.max(0, c.state.pos[1] - sim.teeBallPos[1]) * 1.4
-            : Math.max(0, c.state.pos[1] - sim.teeBallPos[1]) * 1.8;
+          cupPos[1] > startPos[1] + 0.5
+            ? Math.max(0, c.state.pos[1] - startPos[1]) * 1.4
+            : Math.max(0, c.state.pos[1] - startPos[1]) * 1.8;
         const unexpandedBonus = expandedCells.has(cellKeyOf(c.state.pos))
           ? -4
           : 2;
@@ -1515,11 +1641,13 @@ function* runBeamSearchPassStepwise(
     // depth's Short-Putt Finisher and local refinement aim from true 240 Hz ball positions!
     const exactFrontier: BeamState[] = [];
     for (const st of nextFrontier) {
+      if (start?.stopOnFirstSolution && solutions.length > 0) break;
+      if (isWallTimedOut()) break;
       if (sliceMs > 0 && performance.now() - sliceStart >= sliceMs) {
         yield;
         sliceStart = performance.now();
       }
-      const seq = sim.simulateSequence(st.shots, 240);
+      const seq = sim.simulateSequence(st.shots, 240, startPos, startRiding);
       if (seq.sunk) {
         if (tryRecordVerifiedSolution(st.shots, st.usesMovingTiming)) {
           bestStrokeFound = Math.min(bestStrokeFound, seq.strokes);
@@ -1528,7 +1656,7 @@ function* runBeamSearchPassStepwise(
       }
       if (seq.wentOob || seq.outcomes.length === 0) continue;
       const last = seq.outcomes[seq.outcomes.length - 1];
-      exactFrontier.push({
+      const nextSt: BeamState = {
         ...st,
         pos: last.endPos,
         ridingOwnerId: last.endRidingOwnerId,
@@ -1538,13 +1666,74 @@ function* runBeamSearchPassStepwise(
         segments: seq.outcomes.map((o) => o.trail),
         bounces: seq.totalBounces,
         usedJump: seq.usedJump,
-      });
+      };
+      considerProgressFallback(nextSt);
+      exactFrontier.push(nextSt);
     }
 
     frontier = exactFrontier;
   }
 
+  if (
+    solutions.length === 0 &&
+    start?.returnBestProgressFallback &&
+    bestProgressState
+  ) {
+    const bp = bestProgressState as BeamState;
+    const fallbackSol = buildVerifiedSolution(
+      bp.shots,
+      bp.usesMovingTiming,
+      false
+    );
+    if (fallbackSol) {
+      solutions.push(fallbackSol);
+    }
+  }
+
   return solutions;
+}
+
+/**
+ * Time-sliced multi-stroke route discovery starting from an arbitrary off-route
+ * ball position (e.g., when a bot is knocked behind a wall or into a pocket
+ * where 1-stroke greedy recovery stalls). Stops as soon as a verified route to
+ * the cup is found, or returns the best multi-stroke escape sequence if the
+ * cup is farther than `maxStrokes` away.
+ */
+export function* discoverLocalSolutionsStepwise(
+  sim: HoleSimulator,
+  pos: Vec3Tuple,
+  ridingOwnerId: string | null,
+  timeSec: number,
+  options: {
+    sliceMs?: number;
+    maxStrokes?: number;
+    maxWallMs?: number;
+  } = {}
+): Generator<void, DiscoveredSolution[], void> {
+  const budget: SolverBudget = {
+    beamWidth: 4,
+    maxStrokes: options.maxStrokes ?? 4,
+    radialDirsTee: 10,
+    radialDirsMid: 4,
+    refineBudget: 8,
+    timingPhases: 2,
+    compactFans: true,
+  };
+  return yield* runBeamSearchPassStepwise(
+    sim,
+    budget,
+    undefined,
+    options.sliceMs ?? 25,
+    {
+      pos,
+      ridingOwnerId,
+      timeSec,
+      stopOnFirstSolution: true,
+      returnBestProgressFallback: true,
+      maxWallMs: options.maxWallMs ?? 1400,
+    }
+  );
 }
 
 /**

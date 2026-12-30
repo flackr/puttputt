@@ -770,4 +770,142 @@ describe('Phase 3 Playable AI Bots', () => {
     );
     expect(ctrl3.getBotPhase(bot.id)).toBe('surveying');
   });
+
+  test('BotHolePlanner discovers and caches local escape routes when a bot is knocked into a trapped off-route pocket', () => {
+    // Build a hole with a walled dead-end side alcove off the fairway where
+    // straight/direct shots toward the cup hit the inner divider wall!
+    const trappedCourse: CourseDefinition = {
+      schemaVersion: 1,
+      id: 'test-trapped-alcove',
+      name: 'Trapped Alcove Course',
+      author: 'Test',
+      description: 'Test hole with walled side alcove',
+      environment: {
+        skyTopColor: '#7dd3fc',
+        skyBottomColor: '#e0f2fe',
+        fogColor: '#cfe8f8',
+        fogDensity: 0.004,
+        sunDirection: [0.4, 0.85, 0.3],
+        sunColor: '#fffbeb',
+        sunIntensity: 1.4,
+        ambientIntensity: 0.65,
+        terrainColor: '#6aa84f',
+        groundColor: '#528b3b',
+      },
+      holes: [
+        {
+          id: 'alcove-h1',
+          name: 'Alcove Escape',
+          par: 3,
+          tee: { position: [0, 0, 2.2], yawDeg: 0 },
+          cups: [{ id: 'cup-1', position: [0, 0, -4.4], label: 'Cup' }],
+          oobMinY: -4,
+          pieces: [],
+          splines: [],
+          polygons: [
+            {
+              id: 'alcove-poly',
+              position: [0, 0, 0],
+              surface: 'fairway',
+              vertices: [
+                { x: -1.0, z: 3.0, bumperToNext: true },
+                { x: 1.0, z: 3.0, bumperToNext: true },
+                { x: 1.0, z: 1.6, bumperToNext: true },
+                { x: 3.6, z: 1.6, bumperToNext: true },
+                { x: 3.6, z: -4.5, bumperToNext: true },
+                { x: 2.2, z: -4.5, bumperToNext: true },
+                { x: 2.2, z: 0.2, bumperToNext: true },
+                { x: 1.0, z: 0.2, bumperToNext: true },
+                { x: 1.0, z: -5.0, bumperToNext: true },
+                { x: -1.0, z: -5.0, bumperToNext: true },
+              ],
+            },
+          ],
+          obstacles: [],
+          props: [],
+        },
+      ],
+    };
+
+    const holeKey = 'test-trapped-alcove:0:alcove-h1';
+    const planner = new BotHolePlanner();
+    planner.prepareHole(holeKey, trappedCourse, 0);
+    expect(planner.getCachedLocalRouteCount(holeKey)).toBe(0);
+
+    // Place a bot deep at the dead-end of the walled pocket (2.9, 0.022, -3.8):
+    // Cup is at (0, 0, -4.4) directly through a solid wall, so escaping requires
+    // shooting BACK toward +Z (z = +0.9), turning left (-X) onto the fairway, then -Z to cup!
+    const trappedPos: [number, number, number] = [2.9, 0.022, -3.8];
+
+    // Fast check detects the bot is far off all discovered routes with no LOS to the cup
+    // and requests local route discovery from this spot!
+    const fast1 = planner.tryPlanShotFast({
+      holeKey,
+      skill: 'pro',
+      position: trappedPos,
+      ridingOwnerId: null,
+      obstacleTimeSec: 10,
+      strokeIndex: 2,
+      seed: 42,
+    });
+    expect(fast1.needsLocalDiscovery).toBe(true);
+    const started = planner.startLocalDiscovery(
+      holeKey,
+      fast1.bucketKey,
+      trappedPos,
+      null,
+      10,
+      20
+    );
+    expect(started).toBe(true);
+
+    let localBaseShot: ReturnType<
+      typeof planner.stepLocalDiscovery
+    >['baseShot'] = null;
+    for (let i = 0; i < 200; i++) {
+      const step = planner.stepLocalDiscovery(holeKey, fast1.bucketKey);
+      if (step.done) {
+        localBaseShot = step.baseShot;
+        break;
+      }
+    }
+
+    expect(localBaseShot).not.toBeNull();
+    expect(planner.getCachedLocalRouteCount(holeKey)).toBe(1);
+
+    // Verify the discovered first shot actually exits the dead-end pocket toward +Z!
+    const sim = new HoleSimulator(trappedCourse, 0);
+    const out = sim.simulateShot(trappedPos, localBaseShot!, {
+      simHz: 240,
+      recordTrail: false,
+    });
+    expect(out.wentOob).toBe(false);
+    expect(out.endPos[2]).toBeGreaterThan(-1.5);
+
+    // A SECOND bot landing nearby (~25 cm away in the same pocket) gets an
+    // immediate cache hit without needing local route discovery again!
+    const nearbyPos: [number, number, number] = [2.75, 0.022, -3.6];
+    const fast2 = planner.tryPlanShotFast({
+      holeKey,
+      skill: 'average',
+      position: nearbyPos,
+      ridingOwnerId: null,
+      obstacleTimeSec: 14,
+      strokeIndex: 3,
+      seed: 99,
+    });
+    expect(fast2.needsLocalDiscovery).toBe(false);
+    expect(planner.getCachedLocalRouteCount(holeKey)).toBe(1);
+
+    // And the second bot's cached shot aims along the same escape direction (+Z)!
+    const sim2 = new HoleSimulator(trappedCourse, 0);
+    const out2 = sim2.simulateShot(nearbyPos, fast2.fallbackBaseShot, {
+      simHz: 240,
+      recordTrail: false,
+    });
+    expect(out2.wentOob).toBe(false);
+    expect(out2.endPos[2]).toBeGreaterThan(-1.5);
+
+    planner.dispose();
+  });
 });

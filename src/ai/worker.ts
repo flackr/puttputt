@@ -1,7 +1,11 @@
 import type { Vec3Tuple } from '../core/types.ts';
 import type { CourseDefinition } from '../course/schema.ts';
 import { analyzeHole } from './analyzer.ts';
-import { BotHolePlanner, type BotPreparedHoleInfo } from './bot-planner.ts';
+import {
+  BotHolePlanner,
+  type BotPlanShotParams,
+  type BotPreparedHoleInfo,
+} from './bot-planner.ts';
 import type { BotSkillTier } from './bot-roster.ts';
 import type { AiHoleAnalysis, AiShotSpec } from './types.ts';
 
@@ -91,28 +95,107 @@ interface DedicatedWorkerScopeLike {
 const workerScope = globalThis as unknown as DedicatedWorkerScopeLike;
 const botPlanner = new BotHolePlanner();
 
+interface PendingLocalDiscoveryJob {
+  holeKey: string;
+  bucketKey: string;
+  waiters: Array<{
+    jobId: number;
+    botId: string;
+    params: BotPlanShotParams;
+    fallbackShot: AiShotSpec;
+  }>;
+}
+
 let activeSolveKey: string | null = null;
 let prewarmPending: {
   holeKey: string;
   course: CourseDefinition;
   holeIndex: number;
 } | null = null;
+const pendingLocalDiscoveries = new Map<string, PendingLocalDiscoveryJob>();
 let solveTimer: ReturnType<typeof setTimeout> | null = null;
+
+function flushLocalDiscoveriesWithFallback(): void {
+  for (const job of pendingLocalDiscoveries.values()) {
+    for (const w of job.waiters) {
+      workerScope.postMessage({
+        type: 'bot_shot_plan',
+        jobId: w.jobId,
+        botId: w.botId,
+        holeKey: job.holeKey,
+        shot: w.fallbackShot,
+      });
+    }
+  }
+  pendingLocalDiscoveries.clear();
+}
 
 function stopBackgroundSolve(): void {
   if (solveTimer !== null) {
     clearTimeout(solveTimer);
     solveTimer = null;
   }
+  flushLocalDiscoveriesWithFallback();
   activeSolveKey = null;
   prewarmPending = null;
 }
 
 function scheduleSolveTick(): void {
   if (solveTimer !== null) return;
-  if (!activeSolveKey && !prewarmPending) return;
+  if (
+    pendingLocalDiscoveries.size === 0 &&
+    !activeSolveKey &&
+    !prewarmPending
+  ) {
+    return;
+  }
   solveTimer = setTimeout(() => {
     solveTimer = null;
+    // Priority 1: Advance on-demand local route discovery for a bot stuck off-route!
+    if (pendingLocalDiscoveries.size > 0) {
+      const firstEntry = pendingLocalDiscoveries.entries().next().value as
+        | [string, PendingLocalDiscoveryJob]
+        | undefined;
+      if (firstEntry) {
+        const [mapKey, job] = firstEntry;
+        try {
+          const res = botPlanner.stepLocalDiscovery(
+            job.holeKey,
+            job.bucketKey
+          );
+          if (!res.done) {
+            scheduleSolveTick();
+            return;
+          }
+          pendingLocalDiscoveries.delete(mapKey);
+          for (const w of job.waiters) {
+            const shot = res.baseShot
+              ? botPlanner.finalizeShotWithNoise(res.baseShot, w.params)
+              : w.fallbackShot;
+            workerScope.postMessage({
+              type: 'bot_shot_plan',
+              jobId: w.jobId,
+              botId: w.botId,
+              holeKey: job.holeKey,
+              shot,
+            });
+          }
+        } catch {
+          pendingLocalDiscoveries.delete(mapKey);
+          for (const w of job.waiters) {
+            workerScope.postMessage({
+              type: 'bot_shot_plan',
+              jobId: w.jobId,
+              botId: w.botId,
+              holeKey: job.holeKey,
+              shot: w.fallbackShot,
+            });
+          }
+        }
+        scheduleSolveTick();
+        return;
+      }
+    }
     if (activeSolveKey) {
       try {
         const done = botPlanner.stepPendingSolve(activeSolveKey);
@@ -204,7 +287,7 @@ workerScope.onmessage = (ev: MessageEvent<AiWorkerRequest>) => {
 
   if (msg.type === 'plan_bot_shot') {
     try {
-      const shot = botPlanner.planShot({
+      const params: BotPlanShotParams = {
         holeKey: msg.holeKey,
         skill: msg.skill,
         position: msg.position,
@@ -212,13 +295,44 @@ workerScope.onmessage = (ev: MessageEvent<AiWorkerRequest>) => {
         obstacleTimeSec: msg.obstacleTimeSec,
         strokeIndex: msg.strokeIndex,
         seed: msg.seed,
-      });
+      };
+      const fast = botPlanner.tryPlanShotFast(params);
+      if (fast.needsLocalDiscovery) {
+        const started = botPlanner.startLocalDiscovery(
+          msg.holeKey,
+          fast.bucketKey,
+          msg.position,
+          msg.ridingOwnerId,
+          msg.obstacleTimeSec,
+          25
+        );
+        if (started) {
+          const mapKey = `${msg.holeKey}|${fast.bucketKey}`;
+          let job = pendingLocalDiscoveries.get(mapKey);
+          if (!job) {
+            job = {
+              holeKey: msg.holeKey,
+              bucketKey: fast.bucketKey,
+              waiters: [],
+            };
+            pendingLocalDiscoveries.set(mapKey, job);
+          }
+          job.waiters.push({
+            jobId: msg.jobId,
+            botId: msg.botId,
+            params,
+            fallbackShot: fast.shot,
+          });
+          scheduleSolveTick();
+          return;
+        }
+      }
       workerScope.postMessage({
         type: 'bot_shot_plan',
         jobId: msg.jobId,
         botId: msg.botId,
         holeKey: msg.holeKey,
-        shot,
+        shot: fast.shot,
       });
     } catch (err) {
       workerScope.postMessage({

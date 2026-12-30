@@ -591,12 +591,15 @@ export class HoleSimulator {
   }
 
   /**
-   * Simulates an entire multi-stroke sequence from the tee at the requested Hz
-   * (default exact 240 Hz) and returns all per-stroke outcomes.
+   * Simulates an entire multi-stroke sequence from `startPos` (defaults to the
+   * hole tee) at the requested Hz (default exact 240 Hz) and returns all
+   * per-stroke outcomes.
    */
   simulateSequence(
     shots: readonly AiShotSpec[],
-    simHz = 240
+    simHz = 240,
+    startPos?: Vec3Tuple,
+    startRidingOwnerId: string | null = null
   ): {
     sunk: boolean;
     wentOob: boolean;
@@ -605,8 +608,10 @@ export class HoleSimulator {
     totalBounces: number;
     usedJump: boolean;
   } {
-    let curPos: Vec3Tuple = [...this.teeBallPos];
-    let curRiding: string | null = null;
+    let curPos: Vec3Tuple = startPos
+      ? [startPos[0], startPos[1], startPos[2]]
+      : [...this.teeBallPos];
+    let curRiding: string | null = startRidingOwnerId;
     let curTimeSec = shots[0]?.releaseTimeSec ?? 0;
     const outcomes: AiShotOutcome[] = [];
     let totalBounces = 0;

@@ -1340,4 +1340,172 @@ describe('Deterministic local multiplayer putt simulation (Turn-Based rollback &
       disturbances[0].strokeId
     );
   });
+
+  it('pins hole-start and per-putt checkpoints and replays arbitrarily delayed multi-putt lists deterministically', () => {
+    const tris = makeFlatGreenWithBackWall();
+    const world = new PhysicsWorld({
+      triangles: tris,
+      cups: [],
+      oobMinY: -4,
+      ballCollisions: true,
+    });
+    const localBall = world.spawnBall('local-player', [0, 0, 2.0]);
+    const loop = new FixedStepLoop(FIXED_PHYSICS_DT, 24, 0.1);
+    const sim = new MultiplayerPuttSimulator();
+    sim.configureHole({
+      mainPhysics: world,
+      localBallId: 'local-player',
+      holeIndex: 0,
+      cups: [],
+      oobMinY: -4,
+      obstacleSampler: null,
+      updateVisualObstacles: () => {},
+      onRemotePhysicsEvent: () => {},
+    });
+    sim.setMatchConfig('simultaneous', true, 'alice');
+
+    // Hole-start checkpoint at tick 0 is pinned immediately!
+    expect(sim.getUnifiedCheckpointStats().earliestTick).toBe(0);
+    expect(sim.getUnifiedCheckpointStats().pinned).toBeGreaterThanOrEqual(1);
+
+    // Local player (Alice) takes a putt at t = 2.0s and lets it roll + settle
+    let t = 2.0;
+    sim.step(1 / 60, t, loop);
+    sim.saveUnifiedPreStrikeCheckpoint(t);
+    const aliceEv: PuttEvent = {
+      strokeId: 'alice-0-1',
+      seq: 1,
+      clientId: 'alice',
+      holeIndex: 0,
+      kind: 'putt',
+      hitTimeMs: 12000,
+      obstacleTimeSec: sim.getUnifiedSimTick(t) * FIXED_PHYSICS_DT,
+      position: [0, BALL_RADIUS + 0.001, 2.0],
+      velocity: [0, 0, -2.0],
+      lastSafePosition: [0, BALL_RADIUS + 0.001, 2.0],
+      impactSpeed: 2.0,
+      sweetSpot: 1,
+      strokeCount: 1,
+    };
+    world.launchBallFromEvent('local-player', {
+      position: aliceEv.position,
+      velocity: aliceEv.velocity,
+      lastSafePosition: aliceEv.lastSafePosition,
+      strokeCount: 1,
+    });
+    sim.notifyLocalShotStarted(aliceEv.obstacleTimeSec, loop, aliceEv.strokeId, aliceEv);
+
+    // Advance 14 seconds (well beyond the old 4.8s rolling checkpoint cap and 10s stale threshold!)
+    for (let f = 0; f < 840; f++) {
+      t += 1 / 60;
+      sim.step(1 / 60, t, loop);
+    }
+    expect(localBall.atRest).toBe(true);
+    const aliceZBeforeLateBob = localBall.position[2];
+
+    // Hole-start (tick 0) AND Alice's pre-putt checkpoint are STILL pinned!
+    const stats = sim.getUnifiedCheckpointStats();
+    expect(stats.earliestTick).toBe(0);
+    expect(stats.pinned).toBeGreaterThanOrEqual(2);
+
+    // Pre-compute Charlie's exact resting lie after shot 1 on a clear side lane (x = 0.8)
+    // so Charlie's follow-up shot 2 starts from the true physical rest position.
+    const refWorld = new PhysicsWorld({
+      triangles: tris,
+      cups: [],
+      oobMinY: -4,
+      ballCollisions: true,
+    });
+    const refCharlie = refWorld.spawnBall('charlie', [0.8, 0, 2.0]);
+    refWorld.launchBallFromEvent('charlie', {
+      position: [0.8, BALL_RADIUS + 0.001, 2.0],
+      velocity: [0, 0, -1.2],
+      lastSafePosition: [0.8, BALL_RADIUS + 0.001, 2.0],
+      strokeCount: 1,
+    });
+    for (let s = 0; s < 1200 && !refCharlie.atRest; s++) {
+      refWorld.step(FIXED_PHYSICS_DT);
+    }
+    expect(refCharlie.atRest).toBe(true);
+    const charlieAfterShot1: [number, number, number] = [
+      refCharlie.position[0],
+      refCharlie.position[1],
+      refCharlie.position[2],
+    ];
+
+    // Now Bob's and Charlie's FULL per-hole putt lists arrive 15 seconds late:
+    //  - Bob shot 1 at t = 1.0s (BEFORE Alice putted at t = 2.0s!), rolling directly into Alice's path
+    //  - Charlie shot 1 at t = 1.2s + shot 2 at t = 8.0s (multi-putt list for a single player)
+    const bobShot1: PuttEvent = {
+      strokeId: 'bob-0-1',
+      seq: 1,
+      clientId: 'bob',
+      holeIndex: 0,
+      kind: 'putt',
+      hitTimeMs: 11000,
+      obstacleTimeSec: 1.0,
+      position: [0, BALL_RADIUS + 0.001, 2.0],
+      velocity: [0, 0, -1.6],
+      lastSafePosition: [0, BALL_RADIUS + 0.001, 2.0],
+      impactSpeed: 1.6,
+      sweetSpot: 1,
+      strokeCount: 1,
+    };
+    const charlieShot1: PuttEvent = {
+      strokeId: 'charlie-0-1',
+      seq: 1,
+      clientId: 'charlie',
+      holeIndex: 0,
+      kind: 'putt',
+      hitTimeMs: 11200,
+      obstacleTimeSec: 1.2,
+      position: [0.8, BALL_RADIUS + 0.001, 2.0],
+      velocity: [0, 0, -1.2],
+      lastSafePosition: [0.8, BALL_RADIUS + 0.001, 2.0],
+      impactSpeed: 1.2,
+      sweetSpot: 1,
+      strokeCount: 1,
+    };
+    const charlieShot2: PuttEvent = {
+      strokeId: 'charlie-0-2',
+      seq: 2,
+      clientId: 'charlie',
+      holeIndex: 0,
+      kind: 'putt',
+      hitTimeMs: 18000,
+      obstacleTimeSec: 8.0,
+      position: charlieAfterShot1,
+      velocity: [0, 0, -1.5],
+      lastSafePosition: charlieAfterShot1,
+      impactSpeed: 1.5,
+      sweetSpot: 1,
+      strokeCount: 2,
+    };
+
+    sim.ingestPuttEvents(
+      { bob: [bobShot1], charlie: [charlieShot1, charlieShot2] },
+      10000 + t * 1000,
+      t,
+      loop
+    );
+
+    // All delayed shots were ingested (not dropped as >10s stale!), rollback replayed
+    // from pinned tick 0 cleanly, Alice's ball collided with Bob's earlier shot (changing Alice's final lie),
+    // and both of Charlie's shots in his per-hole list executed in chronological order!
+    const bobSnap = sim.getSimulatedBalls().get('bob')!;
+    const charlieSnap = sim.getSimulatedBalls().get('charlie')!;
+    expect(bobSnap).toBeDefined();
+    expect(bobSnap.strokeId).toBe('bob-0-1');
+    expect(charlieSnap).toBeDefined();
+    expect(charlieSnap.strokeId).toBe('charlie-0-2');
+    expect(charlieSnap.position[2]).toBeLessThan(charlieAfterShot1[2] - 0.5);
+    expect(charlieSnap.moving).toBe(false);
+    expect(Math.abs(localBall.position[2] - aliceZBeforeLateBob)).toBeGreaterThan(
+      0.05
+    );
+    expect(localBall.atRest).toBe(true);
+    // Pinned checkpoints now include tick 0 + pre-putts for Bob #1, Charlie #1, Alice #1, and Charlie #2
+    expect(sim.getUnifiedCheckpointStats().earliestTick).toBe(0);
+    expect(sim.getUnifiedCheckpointStats().pinned).toBeGreaterThanOrEqual(5);
+  });
 });

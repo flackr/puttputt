@@ -170,13 +170,13 @@ const STALE_EVENT_AGE_MS = 10_000;
 const SIMULTANEOUS_LAG_SKIP_THRESHOLD_SEC = 1.5;
 const SIMULTANEOUS_MAX_FASTFORWARD_SUBSTEPS = 1200;
 const UNIFIED_CHECKPOINT_INTERVAL_TICKS = 12; // 50 ms at 240 Hz
-const UNIFIED_MAX_CHECKPOINTS = 96; // 4.8 s of rollback history (covers 3.0 s window + pre-strike checkpoints)
-const UNIFIED_MAX_ROLLBACK_TICKS = 720; // 3.0 s max catch-up window
+const UNIFIED_MAX_ROLLING_CHECKPOINTS = 96; // 4.8 s of unpinned periodic checkpoints (pinned hole-start & pre-putt checkpoints are retained for the full hole)
 const UNIFIED_MAX_FUTURE_SKEW_TICKS = 120; // 0.5 s future tick queue cap
 
 interface UnifiedCheckpoint {
   tick: number;
   snapshot: PhysicsWorldSnapshot;
+  pinned: boolean;
 }
 
 interface UnifiedEventEntry {
@@ -303,6 +303,9 @@ export class MultiplayerPuttSimulator {
     if (localBall && this.localClientId) {
       localBall.ownerId = this.localClientId;
     }
+    if (this.isUnifiedSimCollisionsActive()) {
+      this.ensureUnifiedHoleStartCheckpoint();
+    }
   }
 
   setMatchConfig(
@@ -326,6 +329,9 @@ export class MultiplayerPuttSimulator {
       this.unifiedRemoteStrokeIds.clear();
       this.unifiedActiveEvents.clear();
       this.unifiedRemoteTracks.clear();
+      if (this.isUnifiedSimCollisionsActive() && this.mainPhysics) {
+        this.ensureUnifiedHoleStartCheckpoint();
+      }
     }
   }
 
@@ -349,12 +355,13 @@ export class MultiplayerPuttSimulator {
   }
 
   /**
-   * Saves a checkpoint right before a local putter strike in Unified Simultaneous +
-   * Collisions mode so a slightly-earlier remote shot arriving mid-swing can roll
-   * back to pre-strike state and deterministically replay both shots in tick order!
+   * Saves a pinned checkpoint right before a local putter strike in Unified
+   * Simultaneous + Collisions mode so any earlier-timestamped remote shot can
+   * roll back to pre-strike state and deterministically replay all putts in tick order.
    */
   saveUnifiedPreStrikeCheckpoint(liveObstacleSec: number): void {
     if (!this.isUnifiedSimCollisionsActive()) return;
+    this.ensureUnifiedHoleStartCheckpoint();
     if (!this.unifiedInitialized) {
       this.unifiedSimTick = Math.max(
         0,
@@ -362,7 +369,26 @@ export class MultiplayerPuttSimulator {
       );
       this.unifiedInitialized = true;
     }
-    this.saveUnifiedCheckpoint(this.unifiedSimTick);
+    this.saveUnifiedCheckpoint(this.unifiedSimTick, true);
+  }
+
+  getUnifiedCheckpointStats(): {
+    total: number;
+    pinned: number;
+    earliestTick: number | null;
+  } {
+    let pinned = 0;
+    for (let i = 0; i < this.unifiedCheckpoints.length; i++) {
+      if (this.unifiedCheckpoints[i].pinned) pinned++;
+    }
+    return {
+      total: this.unifiedCheckpoints.length,
+      pinned,
+      earliestTick:
+        this.unifiedCheckpoints.length > 0
+          ? this.unifiedCheckpoints[0].tick
+          : null,
+    };
   }
 
   getClockMode(): ObstacleClockMode {
@@ -408,14 +434,44 @@ export class MultiplayerPuttSimulator {
     }
   }
 
+  private flattenAndSortPuttEvents(
+    events: Readonly<Record<string, PuttEvent | readonly PuttEvent[]>>
+  ): PuttEvent[] {
+    const flat: PuttEvent[] = [];
+    for (const val of Object.values(events)) {
+      if (!val) continue;
+      if (Array.isArray(val)) {
+        for (let i = 0; i < val.length; i++) {
+          if (val[i]) flat.push(val[i]);
+        }
+      } else {
+        flat.push(val as PuttEvent);
+      }
+    }
+    if (flat.length > 1) {
+      flat.sort((a, b) => {
+        if (a.obstacleTimeSec !== b.obstacleTimeSec) {
+          return a.obstacleTimeSec - b.obstacleTimeSec;
+        }
+        if (a.hitTimeMs !== b.hitTimeMs) return a.hitTimeMs - b.hitTimeMs;
+        if (a.seq !== b.seq) return a.seq - b.seq;
+        return a.clientId.localeCompare(b.clientId);
+      });
+    }
+    return flat;
+  }
+
   /**
    * Marks existing room putt events as already seen when joining mid-match so
    * old strokes from earlier in the hole are not replayed on join.
    */
-  seedConsumedEvents(events: Readonly<Record<string, PuttEvent>>): void {
-    for (const ev of Object.values(events)) {
-      if (ev?.strokeId) {
-        this.consumedStrokeIds.add(ev.strokeId);
+  seedConsumedEvents(
+    events: Readonly<Record<string, PuttEvent | readonly PuttEvent[]>>
+  ): void {
+    const flat = this.flattenAndSortPuttEvents(events);
+    for (let i = 0; i < flat.length; i++) {
+      if (flat[i]?.strokeId) {
+        this.consumedStrokeIds.add(flat[i].strokeId);
       }
     }
   }
@@ -498,16 +554,21 @@ export class MultiplayerPuttSimulator {
   }
 
   /**
-   * Ingests room `puttEvents` (idempotent per `strokeId`), launching either a
-   * Turn-Based rollback playback or an isolated Simultaneous remote simulation.
+   * Ingests room `puttEvents` (per-player lists or single events, idempotent
+   * per `strokeId`), launching Turn-Based rollback playback, Unified
+   * Simultaneous + Collisions rollback/replay, or isolated Simultaneous sim.
    */
   ingestPuttEvents(
-    events: Readonly<Record<string, PuttEvent>>,
+    events: Readonly<Record<string, PuttEvent | readonly PuttEvent[]>>,
     roomNowMs: number,
     liveObstacleSec: number,
     mainFixedLoop: FixedStepLoop
   ): void {
-    for (const ev of Object.values(events)) {
+    const flat = this.flattenAndSortPuttEvents(events);
+    const unifiedCourseHole =
+      this.isUnifiedSimCollisionsActive() && this.holeIndex >= 0;
+    for (let i = 0; i < flat.length; i++) {
+      const ev = flat[i];
       if (!ev || !ev.strokeId) continue;
       if (ev.clientId === this.localClientId) {
         this.consumedStrokeIds.add(ev.strokeId);
@@ -518,8 +579,11 @@ export class MultiplayerPuttSimulator {
 
       this.consumedStrokeIds.add(ev.strokeId);
 
-      // Ignore ancient stale events (e.g. lingering from long before we mounted)
+      // Ignore ancient stale events in Clubhouse or non-unified modes; in
+      // Unified Simultaneous + Collisions on a course hole we keep full-hole
+      // pinned checkpoints + event history so delayed putts reconstruct cleanly!
       if (
+        !unifiedCourseHole &&
         ev.kind !== 'reset' &&
         ev.hitTimeMs > 0 &&
         roomNowMs - ev.hitTimeMs > STALE_EVENT_AGE_MS
@@ -989,23 +1053,54 @@ export class MultiplayerPuttSimulator {
     }
   }
 
-  private saveUnifiedCheckpoint(tick: number): void {
+  /**
+   * Ensures a pinned hole-start checkpoint at tick 0 always exists while in
+   * Unified Simultaneous + Collisions mode so rollback can never run out of
+   * history on the active hole.
+   */
+  private ensureUnifiedHoleStartCheckpoint(): void {
+    if (!this.mainPhysics) return;
+    if (
+      this.unifiedCheckpoints.length > 0 &&
+      this.unifiedCheckpoints[0].tick === 0 &&
+      this.unifiedCheckpoints[0].pinned
+    ) {
+      return;
+    }
+    this.saveUnifiedCheckpoint(0, true);
+  }
+
+  private saveUnifiedCheckpoint(tick: number, pinned = false): void {
     const snap = this.mainPhysics.captureSnapshot();
-    // Replace existing checkpoint at the same tick, or keep sorted ascending
+    // Replace existing checkpoint at the same tick, preserving pinned status
     const existingIdx = this.unifiedCheckpoints.findIndex((c) => c.tick === tick);
     if (existingIdx >= 0) {
       this.unifiedCheckpoints[existingIdx].snapshot = snap;
+      if (pinned) {
+        this.unifiedCheckpoints[existingIdx].pinned = true;
+      }
       return;
     }
-    this.unifiedCheckpoints.push({ tick, snapshot: snap });
+    this.unifiedCheckpoints.push({ tick, snapshot: snap, pinned });
     if (
       this.unifiedCheckpoints.length > 1 &&
       this.unifiedCheckpoints[this.unifiedCheckpoints.length - 2].tick > tick
     ) {
       this.unifiedCheckpoints.sort((a, b) => a.tick - b.tick);
     }
-    while (this.unifiedCheckpoints.length > UNIFIED_MAX_CHECKPOINTS) {
-      this.unifiedCheckpoints.shift();
+    // Prune ONLY unpinned periodic rolling checkpoints; pinned hole-start and
+    // per-putt checkpoints are retained for the entire active hole!
+    let unpinnedCount = 0;
+    for (let i = 0; i < this.unifiedCheckpoints.length; i++) {
+      if (!this.unifiedCheckpoints[i].pinned) unpinnedCount++;
+    }
+    while (unpinnedCount > UNIFIED_MAX_ROLLING_CHECKPOINTS) {
+      const oldestUnpinnedIdx = this.unifiedCheckpoints.findIndex(
+        (c) => !c.pinned
+      );
+      if (oldestUnpinnedIdx < 0) break;
+      this.unifiedCheckpoints.splice(oldestUnpinnedIdx, 1);
+      unpinnedCount--;
     }
   }
 
@@ -1022,13 +1117,6 @@ export class MultiplayerPuttSimulator {
       if (a.hitTick !== b.hitTick) return a.hitTick - b.hitTick;
       return a.event.clientId.localeCompare(b.event.clientId);
     });
-    const minKeepTick = this.unifiedSimTick - 1440; // keep last 6 seconds
-    while (
-      this.unifiedEventLog.length > 0 &&
-      this.unifiedEventLog[0].hitTick < minKeepTick
-    ) {
-      this.unifiedEventLog.shift();
-    }
   }
 
   /**
@@ -1296,6 +1384,7 @@ export class MultiplayerPuttSimulator {
     ev: PuttEvent,
     liveObstacleSec: number
   ): void {
+    this.ensureUnifiedHoleStartCheckpoint();
     if (!this.unifiedInitialized) {
       this.unifiedSimTick = Math.max(
         0,
@@ -1305,6 +1394,7 @@ export class MultiplayerPuttSimulator {
     }
 
     if (ev.kind === 'reset') {
+      this.saveUnifiedCheckpoint(this.unifiedSimTick, true);
       this.applyUnifiedEventToMainPhysics(ev, true);
       this.syncAllUnifiedRemoteSnapshots();
       return;
@@ -1325,10 +1415,6 @@ export class MultiplayerPuttSimulator {
         return;
       }
       evTick = this.unifiedSimTick;
-    }
-
-    if (this.unifiedSimTick - evTick > UNIFIED_MAX_ROLLBACK_TICKS) {
-      evTick = this.unifiedSimTick - UNIFIED_MAX_ROLLBACK_TICKS;
     }
 
     const hadConcurrentActivity =
@@ -1389,7 +1475,8 @@ export class MultiplayerPuttSimulator {
     try {
       if (rollbackCkpt) {
         this.mainPhysics.restoreSnapshot(rollbackCkpt.snapshot);
-        // Drop invalidated checkpoints newer than rollbackCkpt.tick
+        // Drop invalidated checkpoints strictly newer than rollbackCkpt.tick;
+        // newer pre-putt pinned checkpoints will be re-captured below as events replay!
         while (
           this.unifiedCheckpoints.length > 0 &&
           this.unifiedCheckpoints[this.unifiedCheckpoints.length - 1].tick >
@@ -1398,16 +1485,70 @@ export class MultiplayerPuttSimulator {
           this.unifiedCheckpoints.pop();
         }
 
-        for (let t = rollbackCkpt.tick; t < this.unifiedSimTick; t++) {
-          if (
+        let t = rollbackCkpt.tick;
+        while (t < this.unifiedSimTick) {
+          let hasEventAtTick = false;
+          for (let i = 0; i < this.unifiedEventLog.length; i++) {
+            if (this.unifiedEventLog[i].hitTick === t) {
+              hasEventAtTick = true;
+              break;
+            }
+          }
+          if (hasEventAtTick) {
+            // Pin pre-putt state right before replaying events at tick `t`
+            this.saveUnifiedCheckpoint(t, true);
+            for (let i = 0; i < this.unifiedEventLog.length; i++) {
+              const entry = this.unifiedEventLog[i];
+              if (entry.hitTick === t) {
+                const applied = this.applyUnifiedEventToMainPhysics(
+                  entry.event,
+                  false
+                );
+                if (!applied && entry.event.clientId === this.localClientId) {
+                  cancelledLocalShot = true;
+                }
+              }
+            }
+          } else if (
             t > rollbackCkpt.tick &&
             t % UNIFIED_CHECKPOINT_INTERVAL_TICKS === 0
           ) {
-            this.saveUnifiedCheckpoint(t);
+            this.saveUnifiedCheckpoint(t, false);
           }
+
+          if (!this.mainPhysics.hasMovingBalls()) {
+            // Skip idle gaps directly to the next scheduled event (or unifiedSimTick)
+            let nextTick = this.unifiedSimTick;
+            for (let i = 0; i < this.unifiedEventLog.length; i++) {
+              const ht = this.unifiedEventLog[i].hitTick;
+              if (ht > t && ht < nextTick) {
+                nextTick = ht;
+                break;
+              }
+            }
+            t = nextTick;
+            this.updateVisualObstacles(t * FIXED_PHYSICS_DT);
+            continue;
+          }
+
+          this.updateVisualObstacles(t * FIXED_PHYSICS_DT);
+          this.mainPhysics.step(FIXED_PHYSICS_DT);
+          t++;
+        }
+
+        // Inject any events scheduled right on the current tick
+        let hasEventAtCurrent = false;
+        for (let i = 0; i < this.unifiedEventLog.length; i++) {
+          if (this.unifiedEventLog[i].hitTick === this.unifiedSimTick) {
+            hasEventAtCurrent = true;
+            break;
+          }
+        }
+        if (hasEventAtCurrent) {
+          this.saveUnifiedCheckpoint(this.unifiedSimTick, true);
           for (let i = 0; i < this.unifiedEventLog.length; i++) {
             const entry = this.unifiedEventLog[i];
-            if (entry.hitTick === t) {
+            if (entry.hitTick === this.unifiedSimTick) {
               const applied = this.applyUnifiedEventToMainPhysics(
                 entry.event,
                 false
@@ -1417,35 +1558,23 @@ export class MultiplayerPuttSimulator {
               }
             }
           }
-          this.updateVisualObstacles(t * FIXED_PHYSICS_DT);
-          this.mainPhysics.step(FIXED_PHYSICS_DT);
-        }
-
-        // Inject any events scheduled right on the current tick
-        for (let i = 0; i < this.unifiedEventLog.length; i++) {
-          const entry = this.unifiedEventLog[i];
-          if (entry.hitTick === this.unifiedSimTick) {
-            const applied = this.applyUnifiedEventToMainPhysics(
-              entry.event,
-              false
-            );
-            if (!applied && entry.event.clientId === this.localClientId) {
-              cancelledLocalShot = true;
-            }
-          }
         }
       } else if (hadConcurrentActivity) {
-        // Other balls are active and no rollback checkpoint exists at all:
-        // inject the remote event at the live tick without double-stepping other balls!
+        // Fallback if somehow no checkpoint existed at all
+        this.saveUnifiedCheckpoint(this.unifiedSimTick, true);
         this.applyUnifiedEventToMainPhysics(ev, false);
       } else {
         // Fast-forward path: no other balls moved during `[evTick, unifiedSimTick]`.
-        // Save a checkpoint at `evTick` first so a subsequent slightly-later shot can still roll back!
-        this.saveUnifiedCheckpoint(evTick);
+        // Pin a pre-putt checkpoint at `evTick` so any future rollback lands right here!
+        this.saveUnifiedCheckpoint(evTick, true);
         this.applyUnifiedEventToMainPhysics(ev, false);
         for (let t = evTick; t < this.unifiedSimTick; t++) {
+          if (!this.mainPhysics.hasMovingBalls()) {
+            this.updateVisualObstacles(this.unifiedSimTick * FIXED_PHYSICS_DT);
+            break;
+          }
           if (t > evTick && t % UNIFIED_CHECKPOINT_INTERVAL_TICKS === 0) {
-            this.saveUnifiedCheckpoint(t);
+            this.saveUnifiedCheckpoint(t, false);
           }
           this.updateVisualObstacles(t * FIXED_PHYSICS_DT);
           this.mainPhysics.step(FIXED_PHYSICS_DT);
@@ -1498,6 +1627,7 @@ export class MultiplayerPuttSimulator {
     // 0. Unified-Clock Simultaneous + Ball Collisions mode:
     //    All live balls (local + remote) share a single 240 Hz integer tick timeline!
     if (this.isUnifiedSimCollisionsActive()) {
+      this.ensureUnifiedHoleStartCheckpoint();
       const targetTick = Math.max(
         0,
         Math.floor(liveObstacleSec / FIXED_PHYSICS_DT)
@@ -1505,7 +1635,7 @@ export class MultiplayerPuttSimulator {
       if (!this.unifiedInitialized) {
         this.unifiedSimTick = targetTick;
         this.unifiedInitialized = true;
-        this.saveUnifiedCheckpoint(this.unifiedSimTick);
+        this.saveUnifiedCheckpoint(this.unifiedSimTick, false);
       }
 
       const deltaTicks = targetTick - this.unifiedSimTick;
@@ -1521,22 +1651,28 @@ export class MultiplayerPuttSimulator {
             this.unifiedSimTick - lastCkpt.tick >=
               UNIFIED_CHECKPOINT_INTERVAL_TICKS
           ) {
-            this.saveUnifiedCheckpoint(this.unifiedSimTick);
+            this.saveUnifiedCheckpoint(this.unifiedSimTick, false);
           }
         } else {
           // Run up to 24 ticks per frame (or fast-forward larger tab-background gaps up to 240 ticks)
           const stepBudget = deltaTicks > 48 ? Math.min(deltaTicks, 240) : Math.min(deltaTicks, 24);
           for (let i = 0; i < stepBudget; i++) {
             const t = this.unifiedSimTick;
-            if (t % UNIFIED_CHECKPOINT_INTERVAL_TICKS === 0) {
-              this.saveUnifiedCheckpoint(t);
-            }
-            while (
+            const hasDueEvent =
               this.unifiedPendingFutureEvents.length > 0 &&
-              this.unifiedPendingFutureEvents[0].hitTick <= t
-            ) {
-              const due = this.unifiedPendingFutureEvents.shift()!;
-              this.applyUnifiedEventToMainPhysics(due.event, true);
+              this.unifiedPendingFutureEvents[0].hitTick <= t;
+            if (hasDueEvent) {
+              // Pin pre-putt state right before applying queued events at tick `t`
+              this.saveUnifiedCheckpoint(t, true);
+              while (
+                this.unifiedPendingFutureEvents.length > 0 &&
+                this.unifiedPendingFutureEvents[0].hitTick <= t
+              ) {
+                const due = this.unifiedPendingFutureEvents.shift()!;
+                this.applyUnifiedEventToMainPhysics(due.event, true);
+              }
+            } else if (t % UNIFIED_CHECKPOINT_INTERVAL_TICKS === 0) {
+              this.saveUnifiedCheckpoint(t, false);
             }
             this.updateVisualObstacles(t * FIXED_PHYSICS_DT);
             this.mainPhysics.step(FIXED_PHYSICS_DT);

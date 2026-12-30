@@ -176,7 +176,11 @@ export interface SyncedRoomSnapshot {
   designer: SharedDesignerState | null;
   scores: Record<string, PlayerHoleScores>;
   committedBalls: Record<string, CommittedBallState>;
-  puttEvents: Record<string, PuttEvent>;
+  /**
+   * Per-player list of deterministic putt/drop/reset events for that player on
+   * the current hole (keyed by shooter `clientId`, ordered chronologically).
+   */
+  puttEvents: Record<string, PuttEvent[]>;
   players: Record<string, RoomPlayerProfile>;
   bots: BotPlayerSpec[];
   poses: Record<string, TransientAvatarPose>;
@@ -246,7 +250,7 @@ export class RoomStateSync {
   private readonly unsubs: Array<() => void> = [];
   private readonly listeners = new Set<(snap: SyncedRoomSnapshot) => void>();
   private readonly puttEventListeners = new Set<
-    (events: Record<string, PuttEvent>) => void
+    (events: Record<string, PuttEvent[]>) => void
   >();
   private readonly shotReplayListeners = new Set<
     (broadcast: ShotReplayBroadcast) => void
@@ -453,7 +457,7 @@ export class RoomStateSync {
    * triggering unnecessary UI snapshots.
    */
   onPuttEvents(
-    listener: (events: Record<string, PuttEvent>) => void
+    listener: (events: Record<string, PuttEvent[]>) => void
   ): () => void {
     this.puttEventListeners.add(listener);
     return () => {
@@ -522,118 +526,149 @@ export class RoomStateSync {
     }
   }
 
+  private normalizePuttEvent(
+    cid: string,
+    ev: Partial<PuttEvent> | null | undefined,
+    activeMatchId: string
+  ): PuttEvent | null {
+    if (
+      !ev ||
+      typeof ev !== 'object' ||
+      typeof ev.strokeId !== 'string' ||
+      !Array.isArray(ev.position) ||
+      !Array.isArray(ev.velocity)
+    ) {
+      return null;
+    }
+    const holeIndex = typeof ev.holeIndex === 'number' ? ev.holeIndex : -1;
+    const evMatchId =
+      typeof ev.matchId === 'string' && ev.matchId ? ev.matchId : undefined;
+    if (
+      holeIndex >= 0 &&
+      activeMatchId &&
+      evMatchId &&
+      evMatchId !== activeMatchId
+    ) {
+      return null;
+    }
+    const lastSafe = Array.isArray(ev.lastSafePosition)
+      ? ev.lastSafePosition
+      : ev.position;
+    const otherBalls: PuttEventBallSnapshot[] | undefined = Array.isArray(
+      ev.otherBalls
+    )
+      ? ev.otherBalls
+          .filter(
+            (b): b is PuttEventBallSnapshot =>
+              Boolean(b) &&
+              typeof b.clientId === 'string' &&
+              Array.isArray(b.position)
+          )
+          .map((b) => ({
+            clientId: b.clientId,
+            position: [
+              Number(b.position[0]) || 0,
+              Number(b.position[1]) || 0,
+              Number(b.position[2]) || 0,
+            ],
+            sunk: Boolean(b.sunk),
+            ...(typeof b.ridingOwnerId === 'string' &&
+            b.ridingOwnerId.length > 0 &&
+            Array.isArray(b.ridingLocalPos) &&
+            b.ridingLocalPos.length === 3
+              ? {
+                  ridingOwnerId: b.ridingOwnerId,
+                  ridingLocalPos: [
+                    Number(b.ridingLocalPos[0]) || 0,
+                    Number(b.ridingLocalPos[1]) || 0,
+                    Number(b.ridingLocalPos[2]) || 0,
+                  ] as Vec3Tuple,
+                }
+              : {}),
+          }))
+      : undefined;
+
+    return {
+      strokeId: ev.strokeId,
+      seq: typeof ev.seq === 'number' ? ev.seq : 0,
+      clientId: typeof ev.clientId === 'string' ? ev.clientId : cid,
+      holeIndex,
+      ...(evMatchId ? { matchId: evMatchId } : {}),
+      kind: ev.kind === 'drop' || ev.kind === 'reset' ? ev.kind : 'putt',
+      hitTimeMs: typeof ev.hitTimeMs === 'number' ? ev.hitTimeMs : 0,
+      obstacleTimeSec:
+        typeof ev.obstacleTimeSec === 'number' ? ev.obstacleTimeSec : 0,
+      position: [
+        Number(ev.position[0]) || 0,
+        Number(ev.position[1]) || 0,
+        Number(ev.position[2]) || 0,
+      ],
+      velocity: [
+        Number(ev.velocity[0]) || 0,
+        Number(ev.velocity[1]) || 0,
+        Number(ev.velocity[2]) || 0,
+      ],
+      lastSafePosition: [
+        Number(lastSafe[0]) || 0,
+        Number(lastSafe[1]) || 0,
+        Number(lastSafe[2]) || 0,
+      ],
+      impactSpeed: typeof ev.impactSpeed === 'number' ? ev.impactSpeed : 0,
+      sweetSpot: typeof ev.sweetSpot === 'number' ? ev.sweetSpot : 1,
+      strokeCount: typeof ev.strokeCount === 'number' ? ev.strokeCount : 0,
+      ...(otherBalls ? { otherBalls } : {}),
+    };
+  }
+
   /**
-   * Reads the latest deterministic putt events keyed by shooter `clientId`.
+   * Reads each player's chronological list of deterministic putt events for
+   * their current hole, keyed by shooter `clientId`. Accepts both the list
+   * format (`PuttEvent[]`) and legacy single-event objects for backwards compatibility.
    */
-  getPuttEvents(): Record<string, PuttEvent> {
+  getPuttEvents(): Record<string, PuttEvent[]> {
     const rawMatch =
       (this.state.at<Partial<RoomMatchState>>('match').get() ??
         {}) as Partial<RoomMatchState>;
     const activeMatchId =
       typeof rawMatch.matchId === 'string' ? rawMatch.matchId : '';
     const raw =
-      (this.state.at<Record<string, Partial<PuttEvent>>>('puttEvents').get() ??
-        {}) as Record<string, Partial<PuttEvent>>;
-    const out: Record<string, PuttEvent> = {};
-    for (const [cid, ev] of Object.entries(raw)) {
-      if (
-        !ev ||
-        typeof ev !== 'object' ||
-        typeof ev.strokeId !== 'string' ||
-        !Array.isArray(ev.position) ||
-        !Array.isArray(ev.velocity)
-      ) {
-        continue;
+      (this.state
+        .at<Record<string, Partial<PuttEvent> | Partial<PuttEvent>[]>>('puttEvents')
+        .get() ?? {}) as Record<
+        string,
+        Partial<PuttEvent> | Partial<PuttEvent>[]
+      >;
+    const out: Record<string, PuttEvent[]> = {};
+    for (const [cid, entry] of Object.entries(raw)) {
+      if (!entry || typeof entry !== 'object') continue;
+      const items = Array.isArray(entry) ? entry : [entry];
+      const seen = new Set<string>();
+      const list: PuttEvent[] = [];
+      for (let i = 0; i < items.length; i++) {
+        const normalized = this.normalizePuttEvent(cid, items[i], activeMatchId);
+        if (!normalized || seen.has(normalized.strokeId)) continue;
+        seen.add(normalized.strokeId);
+        list.push(normalized);
       }
-      const holeIndex = typeof ev.holeIndex === 'number' ? ev.holeIndex : -1;
-      const evMatchId =
-        typeof ev.matchId === 'string' && ev.matchId ? ev.matchId : undefined;
-      if (
-        holeIndex >= 0 &&
-        activeMatchId &&
-        evMatchId &&
-        evMatchId !== activeMatchId
-      ) {
-        continue;
+      if (list.length > 0) {
+        list.sort((a, b) => {
+          if (a.obstacleTimeSec !== b.obstacleTimeSec) {
+            return a.obstacleTimeSec - b.obstacleTimeSec;
+          }
+          if (a.seq !== b.seq) return a.seq - b.seq;
+          return a.strokeId.localeCompare(b.strokeId);
+        });
+        out[cid] = list;
       }
-      const lastSafe = Array.isArray(ev.lastSafePosition)
-        ? ev.lastSafePosition
-        : ev.position;
-      const otherBalls: PuttEventBallSnapshot[] | undefined = Array.isArray(
-        ev.otherBalls
-      )
-        ? ev.otherBalls
-            .filter(
-              (b): b is PuttEventBallSnapshot =>
-                Boolean(b) &&
-                typeof b.clientId === 'string' &&
-                Array.isArray(b.position)
-            )
-            .map((b) => ({
-              clientId: b.clientId,
-              position: [
-                Number(b.position[0]) || 0,
-                Number(b.position[1]) || 0,
-                Number(b.position[2]) || 0,
-              ],
-              sunk: Boolean(b.sunk),
-              ...(typeof b.ridingOwnerId === 'string' &&
-              b.ridingOwnerId.length > 0 &&
-              Array.isArray(b.ridingLocalPos) &&
-              b.ridingLocalPos.length === 3
-                ? {
-                    ridingOwnerId: b.ridingOwnerId,
-                    ridingLocalPos: [
-                      Number(b.ridingLocalPos[0]) || 0,
-                      Number(b.ridingLocalPos[1]) || 0,
-                      Number(b.ridingLocalPos[2]) || 0,
-                    ] as Vec3Tuple,
-                  }
-                : {}),
-            }))
-        : undefined;
-
-      out[cid] = {
-        strokeId: ev.strokeId,
-        seq: typeof ev.seq === 'number' ? ev.seq : 0,
-        clientId: typeof ev.clientId === 'string' ? ev.clientId : cid,
-        holeIndex,
-        ...(evMatchId ? { matchId: evMatchId } : {}),
-        kind:
-          ev.kind === 'drop' || ev.kind === 'reset' ? ev.kind : 'putt',
-        hitTimeMs: typeof ev.hitTimeMs === 'number' ? ev.hitTimeMs : 0,
-        obstacleTimeSec:
-          typeof ev.obstacleTimeSec === 'number' ? ev.obstacleTimeSec : 0,
-        position: [
-          Number(ev.position[0]) || 0,
-          Number(ev.position[1]) || 0,
-          Number(ev.position[2]) || 0,
-        ],
-        velocity: [
-          Number(ev.velocity[0]) || 0,
-          Number(ev.velocity[1]) || 0,
-          Number(ev.velocity[2]) || 0,
-        ],
-        lastSafePosition: [
-          Number(lastSafe[0]) || 0,
-          Number(lastSafe[1]) || 0,
-          Number(lastSafe[2]) || 0,
-        ],
-        impactSpeed: typeof ev.impactSpeed === 'number' ? ev.impactSpeed : 0,
-        sweetSpot: typeof ev.sweetSpot === 'number' ? ev.sweetSpot : 1,
-        strokeCount: typeof ev.strokeCount === 'number' ? ev.strokeCount : 0,
-        ...(otherBalls ? { otherBalls } : {}),
-      };
     }
     return out;
   }
 
   /**
-   * Eventual tier: emits a deterministic putt/drop/reset event directly over P2P
-   * (skipping ordered broadcaster round-trips to minimize rollback jumps in
-   * Simultaneous + Ball Collisions) containing exact hit timestamp, obstacle clock,
-   * initial ball state, and optional other-ball snapshot so every peer simulates
-   * the shot and generates all sounds locally at 240 Hz!
+   * Eventual tier: appends a deterministic putt/drop/reset event to the
+   * player's per-hole list (`state.eventual.puttEvents[clientId]`) directly
+   * over P2P so every peer (even after packet drops, lag spikes, or mid-hole
+   * reconnects) has the full sequence of putts for that hole!
    */
   publishPuttEvent(params: {
     clientId?: string;
@@ -706,7 +741,42 @@ export class RoomStateSync {
           }
         : {}),
     };
-    void this.state.eventual.at('puttEvents').at(cid).set(payload);
+    const existingRaw = this.state
+      .at('puttEvents')
+      .at<Partial<PuttEvent> | Partial<PuttEvent>[]>(cid)
+      .get();
+    const existingItems = Array.isArray(existingRaw)
+      ? existingRaw
+      : existingRaw && typeof existingRaw === 'object'
+        ? [existingRaw]
+        : [];
+    const nextList: PuttEvent[] = [];
+    for (let i = 0; i < existingItems.length; i++) {
+      const prev = this.normalizePuttEvent(
+        cid,
+        existingItems[i],
+        activeMatchId ?? ''
+      );
+      if (!prev) continue;
+      if (prev.holeIndex !== params.holeIndex) continue;
+      if (
+        params.holeIndex >= 0 &&
+        activeMatchId &&
+        prev.matchId &&
+        prev.matchId !== activeMatchId
+      ) {
+        continue;
+      }
+      if (prev.strokeId === payload.strokeId) continue;
+      nextList.push(prev);
+    }
+    nextList.push(payload);
+    // Bound infinite Clubhouse practice green history while retaining every
+    // putt on actual course holes (where stroke caps bound length naturally).
+    if (params.holeIndex < 0 && nextList.length > 32) {
+      nextList.splice(0, nextList.length - 32);
+    }
+    void this.state.eventual.at('puttEvents').at(cid).set(nextList);
     return payload;
   }
 

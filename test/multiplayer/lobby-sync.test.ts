@@ -471,7 +471,10 @@ describe('Lobby client, room state sync & 3D spatial voice', () => {
     expect(puttWriteTiers).toEqual(['eventual']);
     expect(uiNotifies).toBe(beforePutt);
     expect(puttEventCalls).toBe(1);
-    const stored = sync.getPuttEvents()['client-alice'];
+    const storedList = sync.getPuttEvents()['client-alice'];
+    expect(Array.isArray(storedList)).toBe(true);
+    expect(storedList.length).toBe(1);
+    const stored = storedList[0];
     expect(stored.strokeId).toBe(emitted.strokeId);
     expect(stored.matchId).toBe(sync.getSnapshot().match.matchId);
     expect(stored.hitTimeMs).toBe(12345);
@@ -479,13 +482,52 @@ describe('Lobby client, room state sync & 3D spatial voice', () => {
     expect(stored.velocity).toEqual([0, 0, -2.5]);
     expect(stored.otherBalls?.[0].clientId).toBe('client-bob');
 
-    // Stale eventual puttEvents from a previous matchId are ignored cleanly
-    await room.state.eventual.at('puttEvents').at('client-bob').set({
-      ...stored,
-      strokeId: 'stale-bob-stroke',
-      clientId: 'client-bob',
-      matchId: 'old-match-id',
+    // A second putt on the same hole appends to the player's per-hole list rather than overwriting stroke 1
+    const emitted2 = sync.publishPuttEvent({
+      holeIndex: 0,
+      kind: 'putt',
+      hitTimeMs: 14500,
+      obstacleTimeSec: 4.5,
+      position: [0, 0.022, 0.5],
+      velocity: [0, 0, -1.2],
+      lastSafePosition: [0, 0.022, 0.5],
+      impactSpeed: 1.2,
+      sweetSpot: 0.98,
+      strokeCount: 2,
     });
+    const storedAfter2 = sync.getPuttEvents()['client-alice'];
+    expect(storedAfter2.map((e) => e.strokeId)).toEqual([
+      emitted.strokeId,
+      emitted2.strokeId,
+    ]);
+
+    // Emitting a putt on the next hole starts a fresh per-hole list for that player
+    const emittedNextHole = sync.publishPuttEvent({
+      holeIndex: 1,
+      kind: 'putt',
+      hitTimeMs: 25000,
+      obstacleTimeSec: 1.0,
+      position: [0, 0.022, 2.0],
+      velocity: [0, 0, -2.0],
+      lastSafePosition: [0, 0.022, 2.0],
+      impactSpeed: 2.0,
+      sweetSpot: 1,
+      strokeCount: 1,
+    });
+    const storedNextHole = sync.getPuttEvents()['client-alice'];
+    expect(storedNextHole.map((e) => e.strokeId)).toEqual([
+      emittedNextHole.strokeId,
+    ]);
+
+    // Stale eventual puttEvents from a previous matchId are ignored cleanly (both array and legacy object shapes)
+    await room.state.eventual.at('puttEvents').at('client-bob').set([
+      {
+        ...stored,
+        strokeId: 'stale-bob-stroke',
+        clientId: 'client-bob',
+        matchId: 'old-match-id',
+      },
+    ]);
     expect(sync.getPuttEvents()['client-bob']).toBeUndefined();
     unsubTier();
 

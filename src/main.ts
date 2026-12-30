@@ -6311,22 +6311,25 @@ async function boot(): Promise<void> {
       if (!stateSync) return;
       const localId = stateSync.getSnapshot().localClientId;
       const fallbackBalls = collectCurrentHoleBallStates();
-      for (const ev of Object.values(events)) {
-        if (ev.holeIndex >= 0 && ev.clientId !== localId) {
-          replayRecorder.recordShot({
-            id: ev.strokeId,
-            holeIndex: ev.holeIndex,
-            shooterClientId: ev.clientId,
-            hitTimeSec: ev.obstacleTimeSec,
-            kind: ev.kind,
-            position: ev.position,
-            velocity: ev.velocity,
-            lastSafePosition: ev.lastSafePosition,
-            impactSpeed: ev.impactSpeed,
-            sweetSpot: ev.sweetSpot,
-            strokeCount: ev.strokeCount,
-            fallbackPreShotBalls: fallbackBalls,
-          });
+      for (const evList of Object.values(events)) {
+        for (let i = 0; i < evList.length; i++) {
+          const ev = evList[i];
+          if (ev.holeIndex >= 0 && ev.clientId !== localId) {
+            replayRecorder.recordShot({
+              id: ev.strokeId,
+              holeIndex: ev.holeIndex,
+              shooterClientId: ev.clientId,
+              hitTimeSec: ev.obstacleTimeSec,
+              kind: ev.kind,
+              position: ev.position,
+              velocity: ev.velocity,
+              lastSafePosition: ev.lastSafePosition,
+              impactSpeed: ev.impactSpeed,
+              sweetSpot: ev.sweetSpot,
+              strokeCount: ev.strokeCount,
+              fallbackPreShotBalls: fallbackBalls,
+            });
+          }
         }
       }
       syncReplayAvailability();

@@ -120,8 +120,8 @@ export interface SharedRoomState {
     }
   >;
   puttEvents: Record<
-    string, // clientId (owner-written for lowest P2P latency)
-    {
+    string, // clientId (owner-written list of all putts by that player on the current hole)
+    Array<{
       strokeId: string;
       seq: number;
       clientId: string;
@@ -143,7 +143,7 @@ export interface SharedRoomState {
         ridingOwnerId?: string | null;
         ridingLocalPos?: [number, number, number];
       }>;
-    }
+    }>
   >;
 
   // --- TRANSIENT TIER (unreliable WebRTC channel, ~20 Hz, never persisted) ---
@@ -172,7 +172,7 @@ export interface SharedRoomState {
 
 ## 4. Deterministic Local Putt Simulation & Collision Rules
 
-Instead of streaming 25 Hz ball positions or sound events over the network, the striking player emits a single deterministic `PuttEvent` (`state.eventual.puttEvents[clientId]`) containing the exact `hitTimeMs`, `obstacleTimeSec`, post-impact ball `position`/`velocity`/`lastSafePosition`, and (in Turn-Based + Collisions mode) a snapshot of `otherBalls`. Every peer simulates the putt locally at 240 Hz (`MultiplayerPuttSimulator`) and generates all putt, bounce, rim rattle, cup drop, splash, and ball-hit SFX locally for buttery-smooth 60–90+ fps visuals and audio!
+Instead of streaming 25 Hz ball positions or sound events over the network, the striking player appends a deterministic `PuttEvent` to their per-hole list (`state.eventual.puttEvents[clientId]`) containing the exact `hitTimeMs`, `obstacleTimeSec`, post-impact ball `position`/`velocity`/`lastSafePosition`, and (in Turn-Based + Collisions mode) a snapshot of `otherBalls`. Every peer simulates the putts locally at 240 Hz (`MultiplayerPuttSimulator`), keeps pinned checkpoints at hole start (`tick = 0`) and immediately before every putt (skipping idle spans on rollback), and generates all putt, bounce, rim rattle, cup drop, splash, and ball-hit SFX locally for buttery-smooth 60–90+ fps visuals and audio!
 
 ### Mode A: Turn-Based Mode (Optional `ballCollisions: true | false`)
 - **Shooter (Zero Input Lag):** Immediately simulates their own putt locally in real time, advancing moving obstacles by exact `1/240 s` substeps from `obstacleTimeSec`.

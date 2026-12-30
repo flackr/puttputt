@@ -3,6 +3,17 @@ import type { CompiledCup } from '../course/compiler.ts';
 import { BALL_RADIUS } from '../physics/constants.ts';
 import type { BallState } from '../physics/world.ts';
 import {
+  createBallDecorationMaterial,
+  createBallRollingState,
+  normalizeBallDesign,
+  resetBallRollingState,
+  stepBallRollingQuaternion,
+  updateBallDecorationMaterial,
+  type BallDesign,
+  type BallRollingState,
+  type DecoratedBallMaterial,
+} from './ball-decoration.ts';
+import {
   VR_BALL_XRAY_RENDER_ORDER,
   createBallOcclusionXrayMaterial,
 } from './xray-materials.ts';
@@ -21,7 +32,8 @@ export class BallVisual {
   readonly group = new THREE.Group();
   readonly ballMesh: THREE.Mesh;
   readonly xrayMesh: THREE.Mesh;
-  private readonly ballMat: THREE.MeshPhongMaterial;
+  private readonly ballMat: DecoratedBallMaterial;
+  private design: BallDesign;
   private readonly xrayMat: THREE.ShaderMaterial;
   private readonly shadowMesh: THREE.Mesh;
   private readonly trailLine: THREE.Line;
@@ -33,19 +45,19 @@ export class BallVisual {
   private readonly aimGuide: THREE.Line;
   private readonly aimPositions: Float32Array;
 
-  // Reusable scratch vectors (zero per-frame allocations)
-  private readonly prevPos = new THREE.Vector3();
+  // Reusable scratch vectors & rolling spin state (zero per-frame allocations)
+  private readonly rollingState: BallRollingState = createBallRollingState();
   private readonly scratchAxis = new THREE.Vector3();
   private readonly scratchQuat = new THREE.Quaternion();
 
-  constructor(colorHex = '#ffffff') {
+  constructor(initial: string | BallDesign = '#ffffff') {
     this.group.name = 'golf-ball-visual';
+    this.design =
+      typeof initial === 'string'
+        ? normalizeBallDesign({ color: initial })
+        : normalizeBallDesign(initial);
 
-    this.ballMat = new THREE.MeshPhongMaterial({
-      color: colorHex,
-      shininess: 48,
-      specular: 0x666666,
-    });
+    this.ballMat = createBallDecorationMaterial(this.design);
     this.ballMesh = new THREE.Mesh(
       new THREE.IcosahedronGeometry(BALL_RADIUS, 2),
       this.ballMat
@@ -118,7 +130,17 @@ export class BallVisual {
   }
 
   setColor(colorHex: string): void {
-    this.ballMat.color.set(colorHex);
+    this.design = { ...this.design, color: colorHex };
+    updateBallDecorationMaterial(this.ballMat, this.design);
+  }
+
+  setDesign(design: BallDesign): void {
+    this.design = normalizeBallDesign(design);
+    updateBallDecorationMaterial(this.ballMat, this.design);
+  }
+
+  resetOrientation(): void {
+    resetBallRollingState(this.rollingState, this.ballMesh.quaternion);
   }
 
   /**
@@ -147,19 +169,24 @@ export class BallVisual {
     const by = ball.position[1];
     const bz = ball.position[2];
 
-    // Visual rolling rotation proportional to displacement
-    const dx = bx - this.prevPos.x;
-    const dz = bz - this.prevPos.z;
-    const moveDist = Math.hypot(dx, dz);
-    if (moveDist > 1e-5 && moveDist < 0.8) {
-      this.scratchAxis.set(dz / moveDist, 0, -dx / moveDist);
-      this.scratchQuat.setFromAxisAngle(
-        this.scratchAxis,
-        moveDist / BALL_RADIUS
-      );
-      this.ballMesh.quaternion.premultiply(this.scratchQuat);
-    }
-    this.prevPos.set(bx, by, bz);
+    // Physically accurate 3D rolling & airborne spin from full physics state
+    stepBallRollingQuaternion(
+      this.rollingState,
+      this.ballMesh.quaternion,
+      {
+        position: ball.position,
+        velocity: ball.velocity,
+        grounded: ball.grounded,
+        groundNormal: ball.groundNormal,
+        groundMaterial: ball.groundMaterial,
+        atRest: ball.atRest,
+        ridingPlatform: Boolean(ball.ridingOwnerId),
+        inWater: Boolean(ball.inWater || ball.sinkingLiquid),
+        dt,
+      },
+      this.scratchAxis,
+      this.scratchQuat
+    );
 
     this.ballMesh.position.set(bx, by, bz);
 

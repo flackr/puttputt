@@ -748,7 +748,13 @@ export class SoloMatchSession {
       this.bots.map((b) => {
         const next = byId.get(b.id);
         return next
-          ? { ...b, ballColor: next.ballColor, avatarColor: next.avatarColor }
+          ? {
+              ...b,
+              ballColor: next.ballColor,
+              ballPattern: next.ballPattern,
+              ballSecondaryColor: next.ballSecondaryColor,
+              avatarColor: next.avatarColor,
+            }
           : b;
       })
     );

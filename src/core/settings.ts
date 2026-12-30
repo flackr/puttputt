@@ -9,6 +9,36 @@ import type {
 export type ShadowQuality = 'off' | 'low' | 'high';
 export type VoiceInputModeSetting = 'voice-activity' | 'open';
 export type VoiceVadModeSetting = 'auto' | 'manual';
+export type BallPattern =
+  | 'solid'
+  | 'stripe'
+  | 'half'
+  | 'gradient'
+  | 'pentagons';
+
+export interface BallPatternOption {
+  id: BallPattern;
+  label: string;
+  shortLabel: string;
+}
+
+export const BALL_PATTERN_OPTIONS: readonly BallPatternOption[] = [
+  { id: 'solid', label: 'Solid', shortLabel: 'Solid' },
+  { id: 'stripe', label: 'Stripe', shortLabel: 'Stripe' },
+  { id: 'half', label: 'Half & Half', shortLabel: 'Half' },
+  { id: 'gradient', label: 'Gradient', shortLabel: 'Grad' },
+  { id: 'pentagons', label: 'Pentagon Spots', shortLabel: 'Spots' },
+];
+
+export function isValidBallPattern(value: unknown): value is BallPattern {
+  return (
+    value === 'solid' ||
+    value === 'stripe' ||
+    value === 'half' ||
+    value === 'gradient' ||
+    value === 'pentagons'
+  );
+}
 
 export const MIN_VAD_RMS = 0.001;
 export const MAX_VAD_RMS = 0.35;
@@ -57,6 +87,8 @@ export interface UserSettings {
   voiceNoiseSuppression: boolean;
   voiceAutoGainControl: boolean;
   ballColor: string;
+  ballPattern: BallPattern;
+  ballSecondaryColor: string;
   avatarColor: string;
 }
 
@@ -108,6 +140,8 @@ export const DEFAULT_SETTINGS: UserSettings = {
   voiceNoiseSuppression: true,
   voiceAutoGainControl: true,
   ballColor: '#ffffff',
+  ballPattern: 'solid',
+  ballSecondaryColor: '#ef4444',
   avatarColor: '#38bdf8',
 };
 
@@ -241,6 +275,14 @@ export function sanitizeSettings(raw: unknown): UserSettings {
       typeof obj.ballColor === 'string' && /^#[0-9a-fA-F]{6}$/.test(obj.ballColor)
         ? obj.ballColor
         : DEFAULT_SETTINGS.ballColor,
+    ballPattern: isValidBallPattern(obj.ballPattern)
+      ? obj.ballPattern
+      : DEFAULT_SETTINGS.ballPattern,
+    ballSecondaryColor:
+      typeof obj.ballSecondaryColor === 'string' &&
+      /^#[0-9a-fA-F]{6}$/.test(obj.ballSecondaryColor)
+        ? obj.ballSecondaryColor
+        : DEFAULT_SETTINGS.ballSecondaryColor,
     avatarColor:
       typeof obj.avatarColor === 'string' &&
       /^#[0-9a-fA-F]{6}$/.test(obj.avatarColor)

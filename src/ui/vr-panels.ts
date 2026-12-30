@@ -1,6 +1,13 @@
 import * as THREE from 'three';
 import { MAX_PLAYERS_WITH_BOTS } from '../ai/bot-roster.ts';
-import { BALL_COLOR_PRESETS } from '../core/settings.ts';
+import {
+  BALL_COLOR_PRESETS,
+  BALL_PATTERN_OPTIONS,
+} from '../core/settings.ts';
+import {
+  drawBallDesignIcon2D,
+  normalizeBallDesign,
+} from '../scene/ball-decoration.ts';
 import {
   findCatalogCourse,
   findCatalogCourseIndex,
@@ -654,6 +661,29 @@ export class ClubhouseVrBoard {
           onClick: () => handlers.updateSettings?.({ ballColor: preset.hex }),
         });
       });
+      const curPatIdx = Math.max(
+        0,
+        BALL_PATTERN_OPTIONS.findIndex(
+          (o) => o.id === state.settings.ballPattern
+        )
+      );
+      const curPatOpt = BALL_PATTERN_OPTIONS[curPatIdx];
+      list.push({
+        id: 'btn-ball-pattern-cycle',
+        label: curPatOpt.shortLabel,
+        x: 1094,
+        y: 520,
+        w: 126,
+        h: 32,
+        isTab: true,
+        selected: state.settings.ballPattern !== 'solid',
+        accent: '#38bdf8',
+        onClick: () => {
+          const next =
+            BALL_PATTERN_OPTIONS[(curPatIdx + 1) % BALL_PATTERN_OPTIONS.length];
+          handlers.updateSettings?.({ ballPattern: next.id });
+        },
+      });
     } else if (this.boardTab === 'multiplayer' && !inRoom) {
       if (!state.authUser) {
         list.push({
@@ -1106,9 +1136,9 @@ export class ClubhouseVrBoard {
               : 'Move: Teleport Arc',
           sublabel: 'Left thumbstick VR locomotion',
           x: 44,
-          y: 164,
+          y: 156,
           w: 584,
-          h: 108,
+          h: 92,
           accent: '#a855f7',
           onClick: () =>
             handlers.updateSettings?.({
@@ -1131,9 +1161,9 @@ export class ClubhouseVrBoard {
               ? 'Stick sides walk sideways'
               : 'Right thumbstick turning mode',
           x: 652,
-          y: 164,
+          y: 156,
           w: 586,
-          h: 108,
+          h: 92,
           accent: '#f59e0b',
           onClick: () =>
             handlers.updateSettings?.({
@@ -1154,9 +1184,9 @@ export class ClubhouseVrBoard {
             ? 'Hold grip button while swinging to hit the ball'
             : 'Putter head always collides with the ball',
           x: 44,
-          y: 290,
+          y: 262,
           w: 584,
-          h: 108,
+          h: 92,
           accent: state.settings.gripToPutt ? '#22c55e' : '#06b6d4',
           onClick: () =>
             handlers.updateSettings?.({
@@ -1174,9 +1204,9 @@ export class ClubhouseVrBoard {
               ? 'Voices attenuate and pan by 3D player position'
               : 'Hear all players equally regardless of distance',
           x: 652,
-          y: 290,
+          y: 262,
           w: 586,
-          h: 108,
+          h: 92,
           accent: '#0ea5e9',
           onClick: () =>
             handlers.updateSettings?.({
@@ -1191,9 +1221,9 @@ export class ClubhouseVrBoard {
           label: 'Reset Practice Ball',
           sublabel: 'Return ball to Clubhouse tee',
           x: 44,
-          y: 534,
+          y: 566,
           w: 584,
-          h: 84,
+          h: 76,
           accent: '#38bdf8',
           onClick: () => handlers.resetBallToTee?.(),
         },
@@ -1202,28 +1232,62 @@ export class ClubhouseVrBoard {
           label: 'Course Designer',
           sublabel: 'Build & edit custom courses (best in 2D)',
           x: 652,
-          y: 534,
+          y: 566,
           w: 586,
-          h: 84,
+          h: 76,
           accent: '#f59e0b',
           onClick: () => handlers.enterCourseDesigner?.(),
         }
       );
+
+      // Pattern selector pills
+      BALL_PATTERN_OPTIONS.forEach((opt, idx) => {
+        list.push({
+          id: `btn-ball-pattern-${opt.id}`,
+          label: opt.shortLabel,
+          x: 332 + idx * 144,
+          y: 380,
+          w: 134,
+          h: 44,
+          isTab: true,
+          selected: state.settings.ballPattern === opt.id,
+          accent: '#22c55e',
+          onClick: () => handlers.updateSettings?.({ ballPattern: opt.id }),
+        });
+      });
 
       const activeBallColor = state.settings.ballColor.toLowerCase();
       BALL_COLOR_PRESETS.forEach((preset, idx) => {
         list.push({
           id: `btn-ball-color-${idx}`,
           label: '',
-          x: 246 + idx * 72,
-          y: 444,
-          w: 56,
-          h: 56,
+          x: 332 + idx * 66,
+          y: 438,
+          w: 48,
+          h: 48,
           swatchColor: preset.hex,
           selected: preset.hex.toLowerCase() === activeBallColor,
           onClick: () => handlers.updateSettings?.({ ballColor: preset.hex }),
         });
       });
+
+      if (state.settings.ballPattern !== 'solid') {
+        const activeSecondary = state.settings.ballSecondaryColor.toLowerCase();
+        BALL_COLOR_PRESETS.forEach((preset, idx) => {
+          list.push({
+            id: `btn-ball-secondary-${idx}`,
+            label: '',
+            x: 332 + idx * 66,
+            y: 496,
+            w: 48,
+            h: 48,
+            swatchColor: preset.hex,
+            selected: preset.hex.toLowerCase() === activeSecondary,
+            onClick: () =>
+              handlers.updateSettings?.({ ballSecondaryColor: preset.hex }),
+          });
+        });
+      }
     }
 
     return list;
@@ -1283,10 +1347,17 @@ export class ClubhouseVrBoard {
       state.settings.locomotionMode,
       state.settings.turnMode,
       state.settings.ballColor,
+      state.settings.ballPattern,
+      state.settings.ballSecondaryColor,
       r?.name ?? '',
       r?.code ?? '',
       r?.isHost ? '1' : '0',
-      r?.players.map((p) => `${p.clientId}:${p.alias}:${p.ballColor}`).join(',') ?? '',
+      r?.players
+        .map(
+          (p) =>
+            `${p.clientId}:${p.alias}:${p.ballColor}:${p.ballPattern ?? 'solid'}:${p.ballSecondaryColor ?? ''}`
+        )
+        .join(',') ?? '',
       r?.config.hostClientId ?? '',
       r?.course?.source ?? '',
       r?.course?.courseId ?? '',
@@ -1402,7 +1473,14 @@ export class ClubhouseVrBoard {
 
       ctx.fillStyle = '#94d3b8';
       ctx.font = 'bold 17px system-ui, sans-serif';
-      ctx.fillText('BALL COLOR', 804, 534);
+      ctx.fillText('BALL DESIGN', 804, 534);
+      drawBallDesignIcon2D(
+        ctx,
+        1066,
+        536,
+        15,
+        normalizeBallDesign(state.settings)
+      );
     } else if (this.boardTab === 'multiplayer' && !state.activeRoom) {
       if (!state.authUser) {
         ctx.fillStyle = 'rgba(99, 102, 241, 0.14)';
@@ -1514,10 +1592,7 @@ export class ClubhouseVrBoard {
         const row = Math.floor(idx / 2);
         const px = 808 + col * 212;
         const py = 204 + row * 28;
-        ctx.beginPath();
-        ctx.arc(px + 7, py + 9, 7, 0, Math.PI * 2);
-        ctx.fillStyle = p.ballColor || '#ffffff';
-        ctx.fill();
+        drawBallDesignIcon2D(ctx, px + 7, py + 9, 8, normalizeBallDesign(p));
         ctx.fillStyle = '#e2e8f0';
         ctx.font = '18px system-ui, sans-serif';
         const isHost = p.clientId === room.config.hostClientId;
@@ -1525,19 +1600,48 @@ export class ClubhouseVrBoard {
         ctx.fillText(truncateText(ctx, label, 186), px + 22, py);
       });
     } else {
-      // Settings view Ball Color container
+      // Settings view Ball Design container
       ctx.fillStyle = 'rgba(255, 255, 255, 0.05)';
-      drawRoundRectPath(ctx, 44, 420, 1194, 98, 14);
+      drawRoundRectPath(ctx, 44, 368, 1194, 184, 14);
       ctx.fill();
       ctx.strokeStyle = 'rgba(255, 255, 255, 0.14)';
       ctx.lineWidth = 2;
       ctx.stroke();
 
+      drawBallDesignIcon2D(
+        ctx,
+        110,
+        460,
+        40,
+        normalizeBallDesign(state.settings)
+      );
+      ctx.strokeStyle = 'rgba(255, 255, 255, 0.4)';
+      ctx.lineWidth = 2.5;
+      ctx.beginPath();
+      ctx.arc(110, 460, 40, 0, Math.PI * 2);
+      ctx.stroke();
+
       ctx.fillStyle = '#94d3b8';
-      ctx.font = 'bold 22px system-ui, sans-serif';
+      ctx.font = 'bold 20px system-ui, sans-serif';
       ctx.textAlign = 'left';
       ctx.textBaseline = 'middle';
-      ctx.fillText('BALL COLOR:', 70, 472);
+      ctx.fillText('PATTERN:', 180, 402);
+      ctx.fillText(
+        state.settings.ballPattern === 'solid' ? 'COLOR:' : 'BASE COLOR:',
+        180,
+        462
+      );
+      if (state.settings.ballPattern !== 'solid') {
+        ctx.fillText('PATTERN CLR:', 180, 520);
+      } else {
+        ctx.fillStyle = 'rgba(148, 163, 184, 0.72)';
+        ctx.font = '18px system-ui, sans-serif';
+        ctx.fillText(
+          'Select Stripe, Half, Grad, or Spots above to choose a second color',
+          332,
+          520
+        );
+      }
     }
 
     // --- DRAW ALL INTERACTIVE BUTTONS ---

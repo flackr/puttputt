@@ -1,4 +1,5 @@
 import { FixedStepLoop } from '../core/loop.ts';
+import { isValidBallPattern, type BallPattern } from '../core/settings.ts';
 import type {
   GameRoundMode,
   PlatformKind,
@@ -45,6 +46,8 @@ export interface ReplayPlayerInfo {
   clientId: string;
   alias: string;
   ballColor: string;
+  ballPattern?: BallPattern;
+  ballSecondaryColor?: string;
   avatarColor: string;
 }
 
@@ -234,6 +237,13 @@ export function parseReplayFile(jsonText: string): ReplayParseResult {
         typeof po.ballColor === 'string' && po.ballColor
           ? po.ballColor
           : '#ffffff',
+      ...(isValidBallPattern(po.ballPattern)
+        ? { ballPattern: po.ballPattern }
+        : {}),
+      ...(typeof po.ballSecondaryColor === 'string' &&
+      /^#[0-9a-fA-F]{6}$/.test(po.ballSecondaryColor)
+        ? { ballSecondaryColor: po.ballSecondaryColor }
+        : {}),
       avatarColor:
         typeof po.avatarColor === 'string' && po.avatarColor
           ? po.avatarColor

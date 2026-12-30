@@ -1,4 +1,4 @@
-import type { StorageLike } from '../core/settings.ts';
+import type { BallPattern, StorageLike } from '../core/settings.ts';
 import type { ScoringMode } from '../core/types.ts';
 import type { PlayerHoleScores } from '../multiplayer/state-sync.ts';
 
@@ -6,6 +6,8 @@ export interface ScorecardPlayerInfo {
   clientId: string;
   alias: string;
   ballColor: string;
+  ballPattern?: BallPattern;
+  ballSecondaryColor?: string;
   avatarColor: string;
   isLocal: boolean;
 }
@@ -15,6 +17,8 @@ export interface ScorecardRow {
   clientId: string;
   alias: string;
   ballColor: string;
+  ballPattern?: BallPattern;
+  ballSecondaryColor?: string;
   avatarColor: string;
   isLocal: boolean;
   /** Actual putts taken on each hole (used for Par comparison in all modes) */
@@ -123,6 +127,10 @@ export function buildScorecardRows(
       clientId: p.clientId,
       alias: p.alias,
       ballColor: p.ballColor,
+      ...(p.ballPattern ? { ballPattern: p.ballPattern } : {}),
+      ...(p.ballSecondaryColor
+        ? { ballSecondaryColor: p.ballSecondaryColor }
+        : {}),
       avatarColor: p.avatarColor,
       isLocal: p.isLocal,
       strokesByHole,

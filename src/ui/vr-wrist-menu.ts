@@ -1,4 +1,8 @@
 import * as THREE from 'three';
+import {
+  drawBallDesignIcon2D,
+  normalizeBallDesign,
+} from '../scene/ball-decoration.ts';
 import type { XrControllerTracker } from '../input/xr-controllers.ts';
 import {
   willReturnToClubhouseLeaveRoom,
@@ -2112,10 +2116,7 @@ export class VrWristMenu {
           ctx.fillStyle = 'rgba(56, 189, 248, 0.16)';
           ctx.fillRect(18, ry, WRIST_CANVAS_W - 36, 36);
         }
-        ctx.beginPath();
-        ctx.arc(34, ry + 18, 7, 0, Math.PI * 2);
-        ctx.fillStyle = row.ballColor || '#ffffff';
-        ctx.fill();
+        drawBallDesignIcon2D(ctx, 34, ry + 18, 8, normalizeBallDesign(row));
 
         ctx.fillStyle = '#f8fafc';
         ctx.font = row.isLocal

@@ -1,5 +1,9 @@
 import * as THREE from 'three';
 import {
+  drawBallDesignIcon2D,
+  normalizeBallDesign,
+} from '../scene/ball-decoration.ts';
+import {
   getRoomCourseSaveStatus,
   willReturnToClubhouseLeaveRoom,
   type AppStore,
@@ -664,10 +668,13 @@ export class VrScorecardPanel {
       ctx.textAlign = 'left';
       ctx.fillText(`#${row.rank}`, tableX + 10, ry + rowH * 0.5);
 
-      ctx.fillStyle = row.ballColor || '#ffffff';
-      ctx.beginPath();
-      ctx.arc(tableX + 54, ry + rowH * 0.5, 8, 0, Math.PI * 2);
-      ctx.fill();
+      drawBallDesignIcon2D(
+        ctx,
+        tableX + 54,
+        ry + rowH * 0.5,
+        9,
+        normalizeBallDesign(row)
+      );
 
       ctx.fillStyle = '#f8fafc';
       ctx.font = '20px system-ui, sans-serif';

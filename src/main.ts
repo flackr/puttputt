@@ -361,7 +361,11 @@ async function boot(): Promise<void> {
   const LOCAL_BALL_ID = 'local-player';
   const fixedLoop = new FixedStepLoop(FIXED_PHYSICS_DT, 24, 0.1);
 
-  const ballVisual = new BallVisual(initialSettings.ballColor);
+  const ballVisual = new BallVisual({
+    color: initialSettings.ballColor,
+    pattern: initialSettings.ballPattern,
+    secondaryColor: initialSettings.ballSecondaryColor,
+  });
   sceneRenderer.scene.add(ballVisual.group);
 
   const waterEffects = new WaterEffectsManager();
@@ -2130,6 +2134,8 @@ async function boot(): Promise<void> {
       clientId: soloSession.playerId,
       alias: st.authUser?.alias ?? 'You',
       ballColor: st.settings.ballColor,
+      ballPattern: st.settings.ballPattern,
+      ballSecondaryColor: st.settings.ballSecondaryColor,
       avatarColor: st.settings.avatarColor,
       isLocal: true,
     };
@@ -2139,6 +2145,8 @@ async function boot(): Promise<void> {
         clientId: b.id,
         alias: b.alias,
         ballColor: b.ballColor,
+        ballPattern: b.ballPattern,
+        ballSecondaryColor: b.ballSecondaryColor,
         avatarColor: b.avatarColor,
         isLocal: false,
       })),
@@ -2948,6 +2956,7 @@ async function boot(): Promise<void> {
       );
     }
     ballVisual.clearTrail();
+    ballVisual.resetOrientation();
     resetCameraOcclusion();
     alignAimToTee();
     snapShotViewerToBall();
@@ -4670,6 +4679,9 @@ async function boot(): Promise<void> {
       clientId: cid,
       alias: roomPlayer?.alias ?? st.authUser?.alias ?? 'You',
       ballColor: roomPlayer?.ballColor ?? st.settings.ballColor,
+      ballPattern: roomPlayer?.ballPattern ?? st.settings.ballPattern,
+      ballSecondaryColor:
+        roomPlayer?.ballSecondaryColor ?? st.settings.ballSecondaryColor,
       avatarColor: roomPlayer?.avatarColor ?? st.settings.avatarColor,
     };
   };
@@ -4964,6 +4976,8 @@ async function boot(): Promise<void> {
           clientId: p.clientId,
           alias: p.alias,
           ballColor: p.ballColor,
+          ballPattern: p.ballPattern,
+          ballSecondaryColor: p.ballSecondaryColor,
           avatarColor: p.avatarColor,
         });
       }
@@ -5304,6 +5318,8 @@ async function boot(): Promise<void> {
         clientId: p.clientId,
         alias: p.alias,
         ballColor: p.ballColor,
+        ballPattern: p.ballPattern,
+        ballSecondaryColor: p.ballSecondaryColor,
         avatarColor: p.avatarColor,
       });
     }
@@ -5447,6 +5463,8 @@ async function boot(): Promise<void> {
         clientId: pl.clientId,
         alias: pl.alias,
         ballColor: pl.ballColor,
+        ballPattern: pl.ballPattern,
+        ballSecondaryColor: pl.ballSecondaryColor,
         avatarColor: pl.avatarColor,
         isLocal: pl.clientId === snap.localClientId,
       })
@@ -5936,6 +5954,8 @@ async function boot(): Promise<void> {
     stateSync.publishLocalPlayer({
       alias: localAlias,
       ballColor: st.settings.ballColor,
+      ballPattern: st.settings.ballPattern,
+      ballSecondaryColor: st.settings.ballSecondaryColor,
       avatarColor: st.settings.avatarColor,
       handedness: st.settings.handedness,
       platform: st.platform,
@@ -6270,6 +6290,8 @@ async function boot(): Promise<void> {
           clientId: bot.id,
           alias: bot.alias,
           ballColor: bot.ballColor,
+          ballPattern: bot.ballPattern,
+          ballSecondaryColor: bot.ballSecondaryColor,
           avatarColor: bot.avatarColor,
         });
       }
@@ -6341,6 +6363,8 @@ async function boot(): Promise<void> {
           clientId: assigned.id,
           alias: assigned.alias,
           ballColor: assigned.ballColor,
+          ballPattern: assigned.ballPattern,
+          ballSecondaryColor: assigned.ballSecondaryColor,
           avatarColor: assigned.avatarColor,
         });
         puttSim.setMatchConfig(
@@ -8137,7 +8161,11 @@ async function boot(): Promise<void> {
       sfx.setVolume(next.sfxVolume);
       soundscape.setAmbientVolume(next.ambientVolume);
       soundscape.setMusicVolume(next.musicVolume);
-      ballVisual.setColor(next.ballColor);
+      ballVisual.setDesign({
+        color: next.ballColor,
+        pattern: next.ballPattern,
+        secondaryColor: next.ballSecondaryColor,
+      });
       spatialVoice?.setMasterVolume(next.voiceMasterVolume);
       spatialVoice?.setSpatialMode(next.spatialVoiceMode);
       if (partial.voiceMode !== undefined) {
@@ -8177,6 +8205,8 @@ async function boot(): Promise<void> {
       stateSync?.patchLocalPlayer({
         avatarColor: next.avatarColor,
         ballColor: next.ballColor,
+        ballPattern: next.ballPattern,
+        ballSecondaryColor: next.ballSecondaryColor,
         handedness: next.handedness,
       });
       if (partial.ballColor !== undefined) {
@@ -9652,6 +9682,8 @@ async function boot(): Promise<void> {
             userId: 0,
             alias: bot.alias,
             ballColor: bot.ballColor,
+            ballPattern: bot.ballPattern,
+            ballSecondaryColor: bot.ballSecondaryColor,
             avatarColor: bot.avatarColor,
             handedness: 'right',
             platform: 'desktop',
@@ -9858,6 +9890,8 @@ async function boot(): Promise<void> {
             userId: 0,
             alias: info.alias,
             ballColor: info.ballColor,
+            ballPattern: info.ballPattern,
+            ballSecondaryColor: info.ballSecondaryColor,
             avatarColor: info.avatarColor,
             handedness: 'right',
             platform: 'desktop',

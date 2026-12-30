@@ -16,6 +16,7 @@ import type {
   SpatialVoiceMode,
   Vec3Tuple,
 } from '../core/types.ts';
+import { isValidBallPattern, type BallPattern } from '../core/settings.ts';
 import type { CourseDefinition } from '../course/schema.ts';
 import {
   computeHoleTurnOrder,
@@ -130,6 +131,8 @@ export interface RoomPlayerProfile {
   userId: number;
   alias: string;
   ballColor: string;
+  ballPattern?: BallPattern;
+  ballSecondaryColor?: string;
   avatarColor: string;
   handedness: Handedness;
   platform: PlatformKind;
@@ -905,6 +908,13 @@ export class RoomStateSync {
               alias: typeof b.alias === 'string' ? b.alias : 'Bot',
               ballColor:
                 typeof b.ballColor === 'string' ? b.ballColor : '#38bdf8',
+              ...(isValidBallPattern(b.ballPattern)
+                ? { ballPattern: b.ballPattern }
+                : {}),
+              ...(typeof b.ballSecondaryColor === 'string' &&
+              /^#[0-9a-fA-F]{6}$/.test(b.ballSecondaryColor)
+                ? { ballSecondaryColor: b.ballSecondaryColor }
+                : {}),
               avatarColor:
                 typeof b.avatarColor === 'string' ? b.avatarColor : '#38bdf8',
             }))
@@ -924,6 +934,14 @@ export class RoomStateSync {
             : 'Player',
         ballColor:
           typeof entry.ballColor === 'string' ? entry.ballColor : '#ffffff',
+        ballPattern: isValidBallPattern(entry.ballPattern)
+          ? entry.ballPattern
+          : 'solid',
+        ballSecondaryColor:
+          typeof entry.ballSecondaryColor === 'string' &&
+          /^#[0-9a-fA-F]{6}$/.test(entry.ballSecondaryColor)
+            ? entry.ballSecondaryColor
+            : '#ef4444',
         avatarColor:
           typeof entry.avatarColor === 'string' ? entry.avatarColor : '#38bdf8',
         handedness: entry.handedness === 'left' ? 'left' : 'right',
@@ -947,6 +965,8 @@ export class RoomStateSync {
         userId: 0,
         alias: bot.alias,
         ballColor: bot.ballColor,
+        ballPattern: bot.ballPattern ?? 'solid',
+        ballSecondaryColor: bot.ballSecondaryColor ?? '#ffffff',
         avatarColor: bot.avatarColor,
         handedness: 'right',
         platform: 'desktop',

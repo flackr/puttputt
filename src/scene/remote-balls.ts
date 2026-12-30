@@ -12,21 +12,32 @@ import type {
 } from '../multiplayer/state-sync.ts';
 import { BALL_RADIUS } from '../physics/constants.ts';
 import { resolveRidingWorldPosition } from '../physics/moving-obstacles.ts';
+import {
+  createBallDecorationMaterial,
+  createBallRollingState,
+  normalizeBallDesign,
+  stepBallRollingQuaternion,
+  updateBallDecorationMaterial,
+  type BallDesign,
+  type BallRollingState,
+  type DecoratedBallMaterial,
+} from './ball-decoration.ts';
 
 interface RemoteBallVisual {
   clientId: string;
   group: THREE.Group;
   ballMesh: THREE.Mesh;
-  ballMat: THREE.MeshPhongMaterial;
+  ballMat: DecoratedBallMaterial;
   shadowMesh: THREE.Mesh;
   ringMesh: THREE.Mesh;
   ringMat: THREE.MeshBasicMaterial;
   currentPos: THREE.Vector3;
   targetPos: THREE.Vector3;
   targetVel: THREE.Vector3;
+  rollingState: BallRollingState;
   moving: boolean;
   sunk: boolean;
-  colorHex: string;
+  designKey: string;
 }
 
 /**
@@ -47,7 +58,8 @@ export class RemoteBallManager {
 
   private readonly scratchAxis = new THREE.Vector3();
   private readonly scratchQuat = new THREE.Quaternion();
-  private readonly scratchPrev = new THREE.Vector3();
+  private readonly scratchPosTuple: Vec3Tuple = [0, 0, 0];
+  private readonly scratchVelTuple: Vec3Tuple = [0, 0, 0];
   private readonly scratchRidingPos: Vec3Tuple = [0, 0, 0];
   private readonly activeIds = new Set<string>();
 
@@ -72,15 +84,16 @@ export class RemoteBallManager {
 
   private getOrCreate(
     clientId: string,
-    colorHex: string,
+    design: BallDesign,
     initialPos: Vec3Tuple
   ): RemoteBallVisual {
+    const designKey = `${design.color}|${design.pattern}|${design.secondaryColor}`;
     const existing = this.visuals.get(clientId);
     if (existing) {
-      if (existing.colorHex !== colorHex) {
-        existing.colorHex = colorHex;
-        existing.ballMat.color.set(colorHex);
-        existing.ringMat.color.set(colorHex);
+      if (existing.designKey !== designKey) {
+        existing.designKey = designKey;
+        updateBallDecorationMaterial(existing.ballMat, design);
+        existing.ringMat.color.set(design.color);
       }
       return existing;
     }
@@ -88,11 +101,7 @@ export class RemoteBallManager {
     const g = new THREE.Group();
     g.name = `remote-ball:${clientId}`;
 
-    const ballMat = new THREE.MeshPhongMaterial({
-      color: colorHex,
-      shininess: 48,
-      specular: 0x666666,
-    });
+    const ballMat = createBallDecorationMaterial(design);
     const ballMesh = new THREE.Mesh(this.sharedBallGeo, ballMat);
     ballMesh.castShadow = true;
     ballMesh.receiveShadow = true;
@@ -106,7 +115,7 @@ export class RemoteBallManager {
 
     // Subtle colored ground ring highlights remote peer balls (and pulses when it's their turn!)
     const ringMat = new THREE.MeshBasicMaterial({
-      color: colorHex,
+      color: design.color,
       transparent: true,
       opacity: 0.45,
       depthWrite: false,
@@ -127,9 +136,10 @@ export class RemoteBallManager {
       currentPos: new THREE.Vector3(initialPos[0], initialPos[1], initialPos[2]),
       targetPos: new THREE.Vector3(initialPos[0], initialPos[1], initialPos[2]),
       targetVel: new THREE.Vector3(0, 0, 0),
+      rollingState: createBallRollingState(),
       moving: false,
       sunk: false,
-      colorHex,
+      designKey,
     };
     this.visuals.set(clientId, visual);
     return visual;
@@ -239,17 +249,20 @@ export class RemoteBallManager {
       const vel: Vec3Tuple = useSim ? sim!.velocity : [0, 0, 0];
       const moving = useSim ? sim!.moving : false;
       const sunk = useSim ? sim!.sunk : committed!.sunk;
-      const color = profile.ballColor || profile.avatarColor || '#38bdf8';
+      const design = normalizeBallDesign({
+        ballColor: profile.ballColor || profile.avatarColor || '#38bdf8',
+        ballPattern: profile.ballPattern,
+        ballSecondaryColor: profile.ballSecondaryColor,
+      });
 
       this.activeIds.add(cid);
-      const vis = this.getOrCreate(cid, color, pos);
+      const vis = this.getOrCreate(cid, design, pos);
 
       vis.targetPos.set(pos[0], pos[1], pos[2]);
       vis.targetVel.set(vel[0], vel[1], vel[2]);
       vis.moving = moving;
       vis.sunk = sunk;
 
-      this.scratchPrev.copy(vis.currentPos);
       if (moving || isRidingPlatform) {
         // Direct 1:1 tracking of local 240 Hz physics or rigid moving-platform ride (zero lag!)
         vis.currentPos.copy(vis.targetPos);
@@ -262,20 +275,27 @@ export class RemoteBallManager {
         }
       }
 
-      // Visual rolling spin proportional to horizontal motion (skip when resting rigidly on a moving platform)
-      if (!isRidingPlatform) {
-        const dx = vis.currentPos.x - this.scratchPrev.x;
-        const dz = vis.currentPos.z - this.scratchPrev.z;
-        const moveDist = Math.hypot(dx, dz);
-        if (moveDist > 1e-5 && moveDist < 0.8) {
-          this.scratchAxis.set(dz / moveDist, 0, -dx / moveDist);
-          this.scratchQuat.setFromAxisAngle(
-            this.scratchAxis,
-            moveDist / BALL_RADIUS
-          );
-          vis.ballMesh.quaternion.premultiply(this.scratchQuat);
-        }
-      }
+      // Accurate 3D rolling spin (zero false spin while resting rigidly on a moving platform)
+      this.scratchPosTuple[0] = vis.currentPos.x;
+      this.scratchPosTuple[1] = vis.currentPos.y;
+      this.scratchPosTuple[2] = vis.currentPos.z;
+      this.scratchVelTuple[0] = vel[0];
+      this.scratchVelTuple[1] = vel[1];
+      this.scratchVelTuple[2] = vel[2];
+      stepBallRollingQuaternion(
+        vis.rollingState,
+        vis.ballMesh.quaternion,
+        {
+          position: this.scratchPosTuple,
+          velocity: moving ? this.scratchVelTuple : null,
+          grounded: true,
+          atRest: !moving,
+          ridingPlatform: isRidingPlatform,
+          dt: params.dt,
+        },
+        this.scratchAxis,
+        this.scratchQuat
+      );
 
       vis.ballMesh.position.copy(vis.currentPos);
       vis.shadowMesh.visible = !sunk;

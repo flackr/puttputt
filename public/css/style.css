@@ -877,6 +877,69 @@ select optgroup {
   border: 1px solid rgba(255, 255, 255, 0.1);
 }
 
+.ball-picker-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.ball-design-preview {
+  width: 26px;
+  height: 26px;
+  border-radius: 50%;
+  border: 2px solid rgba(255, 255, 255, 0.45);
+  box-shadow: inset -4px -4px 7px rgba(0, 0, 0, 0.32), inset 2px 2px 4px rgba(255, 255, 255, 0.28);
+  flex-shrink: 0;
+}
+
+.ball-sub-label {
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--text-muted);
+}
+
+.ball-pattern-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 5px;
+}
+
+.ball-pattern-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 4px 8px;
+  border-radius: 999px;
+  border: 1px solid rgba(255, 255, 255, 0.16);
+  background: rgba(255, 255, 255, 0.05);
+  color: var(--text-main);
+  font-size: 11px;
+  font-weight: 600;
+  cursor: pointer;
+  transition: background 0.12s ease, border-color 0.12s ease;
+}
+
+.ball-pattern-btn:hover {
+  background: rgba(255, 255, 255, 0.12);
+  border-color: rgba(255, 255, 255, 0.35);
+}
+
+.ball-pattern-btn.selected {
+  background: rgba(34, 197, 94, 0.22);
+  border-color: #22c55e;
+  color: #ffffff;
+}
+
+.ball-pattern-icon {
+  width: 14px;
+  height: 14px;
+  border-radius: 50%;
+  border: 1px solid rgba(255, 255, 255, 0.4);
+  box-shadow: inset -2px -2px 3px rgba(0, 0, 0, 0.3);
+  flex-shrink: 0;
+}
+
 .ball-color-label {
   font-size: 12px;
   font-weight: 700;

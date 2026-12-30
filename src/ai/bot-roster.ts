@@ -1,4 +1,7 @@
-import { BALL_COLOR_PRESETS } from '../core/settings.ts';
+import {
+  BALL_COLOR_PRESETS,
+  type BallPattern,
+} from '../core/settings.ts';
 import type { AiSkillTierId } from './types.ts';
 
 export type BotSkillTier = AiSkillTierId;
@@ -8,6 +11,8 @@ export interface BotPlayerSpec {
   skill: BotSkillTier;
   alias: string;
   ballColor: string;
+  ballPattern?: BallPattern;
+  ballSecondaryColor?: string;
   avatarColor: string;
 }
 

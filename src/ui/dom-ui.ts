@@ -20,10 +20,17 @@ import {
 } from '../ai/bot-roster.ts';
 import {
   BALL_COLOR_PRESETS,
+  BALL_PATTERN_OPTIONS,
+  isValidBallPattern,
   meterPercentToRms,
   rmsToMeterPercent,
+  type UserSettings,
   type VoiceInputModeSetting,
 } from '../core/settings.ts';
+import {
+  normalizeBallDesign,
+  renderBallSwatchCss,
+} from '../scene/ball-decoration.ts';
 import {
   attachDesignerEvents,
   renderDesignerLibraryTab,
@@ -655,7 +662,7 @@ export class DomUiController {
           <tr class="${row.isLocal ? 'sc-local-row' : ''}" data-key="sc-${escapeHtml(row.clientId)}">
             <td class="sc-player-cell">
               <span class="sc-rank">#${row.rank}</span>
-              <span class="avatar-dot" style="background:${escapeHtml(row.ballColor)}"></span>
+              <span class="avatar-dot" style="background:${escapeHtml(renderBallSwatchCss(normalizeBallDesign(row)))}"></span>
               <span>${escapeHtml(row.alias)}</span>
             </td>
             ${cells}
@@ -1229,29 +1236,90 @@ export class DomUiController {
     `;
   }
 
-  private renderBallColorPicker(selectedHex: string): string {
-    const normalized = selectedHex.toLowerCase();
-    const swatches = BALL_COLOR_PRESETS.map((preset) => {
-      const active = preset.hex.toLowerCase() === normalized;
+  private renderBallColorPicker(settings: UserSettings): string {
+    const primaryHex = settings.ballColor;
+    const secondaryHex = settings.ballSecondaryColor;
+    const activePattern = settings.ballPattern;
+    const normPrimary = primaryHex.toLowerCase();
+    const normSecondary = secondaryHex.toLowerCase();
+    const currentPreview = renderBallSwatchCss({
+      color: primaryHex,
+      pattern: activePattern,
+      secondaryColor: secondaryHex,
+    });
+
+    const patternBtns = BALL_PATTERN_OPTIONS.map((opt) => {
+      const active = opt.id === activePattern;
+      const iconBg = renderBallSwatchCss({
+        color: primaryHex,
+        pattern: opt.id,
+        secondaryColor: secondaryHex,
+      });
+      return `<button
+        type="button"
+        class="ball-pattern-btn ${active ? 'selected' : ''}"
+        data-ball-pattern="${escapeHtml(opt.id)}"
+        title="${escapeHtml(opt.label)}"
+        aria-pressed="${active ? 'true' : 'false'}"
+      >
+        <span class="ball-pattern-icon" style="background:${escapeHtml(iconBg)}"></span>
+        <span>${escapeHtml(opt.shortLabel)}</span>
+      </button>`;
+    }).join('');
+
+    const primarySwatches = BALL_COLOR_PRESETS.map((preset) => {
+      const active = preset.hex.toLowerCase() === normPrimary;
       return `<button
         type="button"
         class="ball-swatch ${active ? 'selected' : ''}"
         style="background:${escapeHtml(preset.hex)}"
         data-ball-color="${escapeHtml(preset.hex)}"
         title="${escapeHtml(preset.name)}"
-        aria-label="Ball color ${escapeHtml(preset.name)}"
+        aria-label="Ball primary color ${escapeHtml(preset.name)}"
         aria-pressed="${active ? 'true' : 'false'}"
       ></button>`;
     }).join('');
+
+    const secondarySection =
+      activePattern !== 'solid'
+        ? `
+        <span class="ball-sub-label">Pattern Color</span>
+        <div class="ball-swatch-row">
+          ${BALL_COLOR_PRESETS.map((preset) => {
+            const active = preset.hex.toLowerCase() === normSecondary;
+            return `<button
+              type="button"
+              class="ball-swatch ${active ? 'selected' : ''}"
+              style="background:${escapeHtml(preset.hex)}"
+              data-ball-secondary="${escapeHtml(preset.hex)}"
+              title="${escapeHtml(preset.name)}"
+              aria-label="Ball pattern color ${escapeHtml(preset.name)}"
+              aria-pressed="${active ? 'true' : 'false'}"
+            ></button>`;
+          }).join('')}
+          <label class="ball-custom-wrap" title="Custom pattern color">
+            <input type="color" class="ball-custom-input" data-custom-ball-secondary="1" value="${escapeHtml(secondaryHex)}" aria-label="Custom ball pattern color" />
+          </label>
+        </div>`
+        : '';
+
     return `
       <div class="ball-color-picker">
-        <span class="ball-color-label">Ball Color</span>
+        <div class="ball-picker-header">
+          <span class="ball-color-label">Ball Design</span>
+          <span class="ball-design-preview" style="background:${escapeHtml(currentPreview)}" title="Current ball design"></span>
+        </div>
+        <div class="ball-pattern-row" role="group" aria-label="Ball pattern">
+          ${patternBtns}
+        </div>
+        <span class="ball-sub-label">${activePattern === 'solid' ? 'Color' : 'Base Color'}</span>
         <div class="ball-swatch-row">
-          ${swatches}
-          <label class="ball-custom-wrap" title="Custom ball color">
-            <input type="color" class="ball-custom-input" data-custom-ball-color="1" value="${escapeHtml(selectedHex)}" aria-label="Custom ball color" />
+          ${primarySwatches}
+          <label class="ball-custom-wrap" title="Custom base color">
+            <input type="color" class="ball-custom-input" data-custom-ball-color="1" value="${escapeHtml(primaryHex)}" aria-label="Custom ball color" />
           </label>
         </div>
+        ${secondarySection}
       </div>
     `;
   }
@@ -1282,7 +1350,7 @@ export class DomUiController {
         `
             : ''
         }
-        ${this.renderBallColorPicker(state.settings.ballColor)}
+        ${this.renderBallColorPicker(state.settings)}
         <div class="card-grid">
           <button class="action-card accent-green" data-action="goto-solo">
             <strong>Play Solo</strong>
@@ -1361,7 +1429,7 @@ export class DomUiController {
     return `
       <div class="section">
         <h2 class="panel-subtitle">Solo Play (Offline Ready)</h2>
-        ${this.renderBallColorPicker(state.settings.ballColor)}
+        ${this.renderBallColorPicker(state.settings)}
         <h3 class="section-heading">Select Course</h3>
         <div class="course-picker-row">
           <button type="button" class="icon-btn course-picker-nav" data-action="solo-course-prev" aria-label="Previous course" ${state.courses.length <= 1 ? 'disabled' : ''}>◀</button>
@@ -1399,7 +1467,7 @@ export class DomUiController {
                 (bot) => `
               <div class="player-row" data-key="solo-bot-${escapeHtml(bot.id)}">
                 <div class="player-info">
-                  <span class="swatch" style="background:${escapeHtml(bot.ballColor)}" title="Bot ball color"></span>
+                  <span class="swatch" style="background:${escapeHtml(renderBallSwatchCss(normalizeBallDesign(bot)))}" title="Bot ball design"></span>
                   <div>
                     <strong>${escapeHtml(bot.alias)}</strong>
                     <div class="muted small">🤖 AI • ${escapeHtml(getBotSkillLabel(bot.skill))}</div>
@@ -1566,7 +1634,7 @@ export class DomUiController {
         return `
           <div class="player-row ${speaking ? 'speaking' : ''}" data-key="player-${escapeHtml(p.clientId)}" data-player-row="${escapeHtml(p.clientId)}">
             <div class="player-info">
-              <span class="swatch" style="background:${escapeHtml(p.ballColor)}" title="Ball color"></span>
+              <span class="swatch" style="background:${escapeHtml(renderBallSwatchCss(normalizeBallDesign(p)))}" title="Ball design"></span>
               <div>
                 <strong>${escapeHtml(p.alias)}${isSelf ? ' (You)' : ''}</strong>
                 <div class="muted small">${skillText ? escapeHtml(skillText) : `${escapeHtml(p.platform.toUpperCase())}${p.clientId === room.config.hostClientId ? ' • 👑 Host' : ''}`}</div>
@@ -1698,7 +1766,7 @@ export class DomUiController {
 
         <div class="divider"></div>
 
-        ${this.renderBallColorPicker(state.settings.ballColor)}
+        ${this.renderBallColorPicker(state.settings)}
 
         <div class="divider"></div>
 
@@ -1872,7 +1940,7 @@ export class DomUiController {
 
         <h2 class="panel-subtitle">Player Customization</h2>
 
-        ${this.renderBallColorPicker(s.ballColor)}
+        ${this.renderBallColorPicker(s)}
 
         <label class="field-row">
           <span>Avatar Color</span>
@@ -2105,6 +2173,27 @@ export class DomUiController {
     const ballSwatchBtn = target.closest<HTMLElement>('[data-ball-color]');
     if (ballSwatchBtn?.dataset.ballColor) {
       handlers.updateSettings?.({ ballColor: ballSwatchBtn.dataset.ballColor });
+      return;
+    }
+
+    const ballSecondaryBtn = target.closest<HTMLElement>(
+      '[data-ball-secondary]'
+    );
+    if (ballSecondaryBtn?.dataset.ballSecondary) {
+      handlers.updateSettings?.({
+        ballSecondaryColor: ballSecondaryBtn.dataset.ballSecondary,
+      });
+      return;
+    }
+
+    const ballPatternBtn = target.closest<HTMLElement>('[data-ball-pattern]');
+    if (
+      ballPatternBtn?.dataset.ballPattern &&
+      isValidBallPattern(ballPatternBtn.dataset.ballPattern)
+    ) {
+      handlers.updateSettings?.({
+        ballPattern: ballPatternBtn.dataset.ballPattern,
+      });
       return;
     }
 
@@ -2462,6 +2551,16 @@ export class DomUiController {
     if (!el) return;
     const handlers = this.store.getHandlers();
 
+    if (el.dataset.customBallColor === '1') {
+      handlers.updateSettings?.({ ballColor: (el as HTMLInputElement).value });
+      return;
+    }
+    if (el.dataset.customBallSecondary === '1') {
+      handlers.updateSettings?.({
+        ballSecondaryColor: (el as HTMLInputElement).value,
+      });
+      return;
+    }
     if (el.id === 'join-code-input') {
       this.joinCodeDraft = (el as HTMLInputElement).value.toUpperCase();
       return;
@@ -2544,6 +2643,12 @@ export class DomUiController {
 
     if (el.dataset.customBallColor === '1') {
       handlers.updateSettings?.({ ballColor: (el as HTMLInputElement).value });
+      return;
+    }
+    if (el.dataset.customBallSecondary === '1') {
+      handlers.updateSettings?.({
+        ballSecondaryColor: (el as HTMLInputElement).value,
+      });
       return;
     }
 

@@ -8,9 +8,11 @@ import {
   type AppUiState,
   type SettingsSubTab,
 } from './store.ts';
-import type {
-  RoomVisibility,
-  VoicePeerState,
+import {
+  LOBBY_SERVER_URL,
+  normalizeHexColor,
+  type RoomVisibility,
+  type VoicePeerState,
 } from '../multiplayer/lobby-types.ts';
 import type { GameRoundMode, ScoringMode } from '../core/types.ts';
 import {
@@ -2014,10 +2016,38 @@ export class DomUiController {
 
         ${this.renderBallColorPicker(s, state.spectating)}
 
+        ${
+          state.authUser
+            ? `
+        ${
+          normalizeHexColor(state.authUser.preferred_color) &&
+          s.ballColorCustomized
+            ? `
+        <div class="field-row">
+          <span>Lobby Preferred Color</span>
+          <button
+            type="button"
+            class="btn btn-sm"
+            data-action="use-lobby-ball-color"
+          >Use for Ball</button>
+        </div>`
+            : ''
+        }
+        <div class="field-row">
+          <span>3D Avatar</span>
+          <a
+            class="btn btn-sm"
+            href="${escapeHtml(`${LOBBY_SERVER_URL}/avatar`)}"
+            target="_blank"
+            rel="noopener noreferrer"
+          >Edit on Lobby ↗</a>
+        </div>`
+            : `
         <label class="field-row">
           <span>Avatar Color</span>
           <input id="setting-avatar-color" type="color" value="${escapeHtml(s.avatarColor)}" title="Avatar Color" />
-        </label>
+        </label>`
+        }
       </div>
     `;
   }
@@ -2448,6 +2478,16 @@ export class DomUiController {
       case 'toggle-spectate':
         handlers.setSpectating?.(!state.spectating);
         return;
+      case 'use-lobby-ball-color': {
+        const preferred = normalizeHexColor(state.authUser?.preferred_color);
+        if (preferred) {
+          handlers.updateSettings?.({
+            ballColor: preferred,
+            ballColorCustomized: false,
+          });
+        }
+        return;
+      }
       case 'flip-motion-side':
         handlers.flipMotionSide?.();
         return;

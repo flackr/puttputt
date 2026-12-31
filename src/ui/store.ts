@@ -1,6 +1,7 @@
 import type { BotPlayerSpec, BotSkillTier } from '../ai/bot-roster.ts';
 import type { AiHoleAnalysis } from '../ai/types.ts';
 import {
+  applyLobbyProfileDefaultsToSettings,
   DEFAULT_SETTINGS,
   sanitizeSettings,
   saveSettings,
@@ -16,6 +17,7 @@ import type {
 } from '../core/types.ts';
 import type {
   AuthUser,
+  RoomConnectionStatus,
   RoomSummary,
   RoomVisibility,
 } from '../multiplayer/lobby-types.ts';
@@ -217,6 +219,7 @@ export interface ActiveRoomUiState {
   isBroadcaster: boolean;
   isHost: boolean;
   localClientId: string;
+  connectionStatus?: RoomConnectionStatus;
   config: RoomMatchConfig;
   course: RoomSelectedCourse | null;
   match: RoomMatchState;
@@ -879,7 +882,16 @@ export class AppStore {
   }
 
   setAuthUser(authUser: AuthUser | null, authLoading = false): void {
-    this.setState({ authUser, authLoading });
+    const applied = applyLobbyProfileDefaultsToSettings(
+      this.state.settings,
+      authUser
+    );
+    if (applied.changed) {
+      saveSettings(applied.settings, this.storage);
+      this.setState({ authUser, authLoading, settings: applied.settings });
+    } else {
+      this.setState({ authUser, authLoading });
+    }
   }
 
   setRooms(rooms: RoomSummary[], roomsLoading = false): void {
@@ -920,6 +932,7 @@ export class AppStore {
       activeRoom: {
         ...meta,
         isHost,
+        connectionStatus: 'connected',
         config: {
           ...DEFAULT_ROOM_CONFIG,
           hostClientId: isHost ? meta.localClientId : '',
@@ -950,6 +963,7 @@ export class AppStore {
         isBroadcaster: snapshot.isBroadcaster,
         isHost,
         localClientId: snapshot.localClientId,
+        connectionStatus: snapshot.connectionStatus ?? 'connected',
         config: snapshot.config,
         course: snapshot.course,
         match: snapshot.match,
@@ -1308,7 +1322,17 @@ export class AppStore {
   }
 
   updateSettings(partial: Partial<UserSettings>): UserSettings {
-    const next = sanitizeSettings({ ...this.state.settings, ...partial });
+    const merged: Partial<UserSettings> = {
+      ...this.state.settings,
+      ...partial,
+    };
+    if (
+      partial.ballColor !== undefined &&
+      partial.ballColorCustomized === undefined
+    ) {
+      merged.ballColorCustomized = true;
+    }
+    const next = sanitizeSettings(merged);
     saveSettings(next, this.storage);
     this.setState({ settings: next });
     return next;

@@ -24,10 +24,62 @@ export type RoomConnectionStatus =
   | 'reconnecting'
   | 'disconnected';
 
+export type LobbyAvatarConfig = Record<string, unknown> & {
+  type: 'parametric';
+  version: 1;
+};
+
+export interface LobbyAvatarExpression {
+  mouthOpen?: number;
+  blink?: number;
+  lookX?: number;
+  lookY?: number;
+}
+
+export interface LobbyCreateThreeAvatarOptions {
+  preferredColor?: string | null;
+  expression?: LobbyAvatarExpression;
+  lowPowerMaterial?: boolean;
+  scale?: number;
+  opacity?: number;
+}
+
+export interface LobbyThreeAvatarController<TGroup = unknown> {
+  group: TGroup;
+  headGroup: TGroup;
+  bodyGroup: TGroup;
+  update(avatar?: LobbyAvatarConfig | null, preferredColor?: string | null): void;
+  setExpression(expression: LobbyAvatarExpression): void;
+  setAudioLevel(level: number): void;
+  setOpacity?(opacity: number): void;
+  dispose(): void;
+}
+
+export interface RoomMemberEntry {
+  userId: number;
+  username: string;
+  alias: string;
+  preferredColor?: string | null;
+  avatar?: LobbyAvatarConfig | null;
+  joinedAt?: string;
+  leftAt?: string | null;
+  active?: boolean;
+  connected?: boolean;
+  clientIds?: string[];
+}
+
 export interface AuthUser {
   id: number;
   username: string;
   alias: string;
+  preferred_color?: string | null;
+  avatar?: LobbyAvatarConfig | null;
+}
+
+export function normalizeHexColor(value: unknown): string | null {
+  if (typeof value !== 'string') return null;
+  const trimmed = value.trim();
+  return /^#[0-9a-fA-F]{6}$/.test(trimmed) ? trimmed.toLowerCase() : null;
 }
 
 export interface AuthTokenResponse {
@@ -199,10 +251,55 @@ export interface StateNodeLike<T = unknown> {
 export interface RoomSharedStateLike extends StateNodeLike<Record<string, unknown>> {
   readonly ready: Promise<void>;
   readonly ordered: StateNodeLike<Record<string, unknown>> & {
-    transaction?: (fn: (tx: StateNodeLike<Record<string, unknown>>) => void) => Promise<void>;
+    transaction?: (
+      fn: (tx: StateNodeLike<Record<string, unknown>>) => void
+    ) => Promise<void>;
   };
   readonly eventual: StateNodeLike<Record<string, unknown>>;
   readonly transient: StateNodeLike<Record<string, unknown>>;
+  transaction?: (
+    fn: (tx: StateNodeLike<Record<string, unknown>>) => void
+  ) => Promise<void>;
+}
+
+/**
+ * Returns true when an error is an expected Lobby state-write rejection:
+ * - `RoomDisconnectedError` (disconnect / `room.leave()` / destroyed room)
+ * - `StateConflictError` (`{ ifUnmodified: true }` mismatch, replaced parent
+ *   object on hole change, superseded eventual write, or state divergence)
+ */
+export function isExpectedLobbyWriteError(err: unknown): boolean {
+  if (!err || typeof err !== 'object') return false;
+  const e = err as { name?: unknown; code?: unknown };
+  return (
+    e.name === 'RoomDisconnectedError' ||
+    e.name === 'StateConflictError' ||
+    e.code === 'ROOM_DISCONNECTED' ||
+    e.code === 'ROOM_LEFT' ||
+    e.code === 'ROOM_DESTROYED' ||
+    e.code === 'VERSION_CONFLICT' ||
+    e.code === 'ANCESTOR_MODIFIED' ||
+    e.code === 'ORDERED_SUPERSEDED' ||
+    e.code === 'STATE_DIVERGED'
+  );
+}
+
+/**
+ * Attaches a rejection handler to fire-and-forget Lobby `eventual`/`ordered`
+ * writes so expected disconnects or concurrent hole-change conflicts never
+ * produce unhandled Promise rejections.
+ */
+export function swallowExpectedLobbyWriteError(
+  result: Promise<unknown> | void,
+  context: string
+): void {
+  if (result && typeof (result as Promise<unknown>).catch === 'function') {
+    void (result as Promise<unknown>).catch((err: unknown) => {
+      if (!isExpectedLobbyWriteError(err)) {
+        console.warn(`[PuttPutt] Lobby write failed (${context}):`, err);
+      }
+    });
+  }
 }
 
 export interface RoomConnectionEvent {
@@ -227,7 +324,16 @@ export interface LobbyRoomLike {
     onPeerLeft?(listener: (clientId: string) => void): () => void;
     onPeerDisconnected?(listener: (clientId: string) => void): () => void;
   };
-  getPeers?(): Array<{ clientId: string }>;
+  getPeers?(): Array<{
+    clientId: string;
+    userId?: number;
+    alias?: string;
+    preferredColor?: string | null;
+    avatar?: LobbyAvatarConfig | null;
+  }>;
+  getMember?(userId: number): RoomMemberEntry | undefined;
+  getMembers?(options?: { includeLeft?: boolean }): RoomMemberEntry[];
+  onMembersChange?(listener: (members: RoomMemberEntry[]) => void): () => void;
   defineState?(defaults: Record<string, unknown>): RoomSharedStateLike;
   now?(): number;
   onConnectionChange?(
@@ -269,6 +375,12 @@ export interface LobbyGlobal {
     persistSession?: boolean;
     logLevel?: 'silent' | 'error' | 'warn' | 'info' | 'debug';
   }) => LobbyClientLike;
+  DEFAULT_PREFERRED_COLOR?: string;
+  createThreeAvatar?: <TGroup = unknown>(
+    THREE: unknown,
+    avatar?: LobbyAvatarConfig | null,
+    options?: LobbyCreateThreeAvatarOptions
+  ) => LobbyThreeAvatarController<TGroup>;
 }
 
 declare global {

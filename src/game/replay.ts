@@ -12,6 +12,7 @@ import {
   type CourseDefinition,
 } from '../course/schema.ts';
 import type { SimulatedBallSnapshot } from '../multiplayer/putt-simulator.ts';
+import type { LobbyAvatarConfig } from '../multiplayer/lobby-types.ts';
 import type { PuttEventKind } from '../multiplayer/state-sync.ts';
 import { BALL_RADIUS, FIXED_PHYSICS_DT } from '../physics/constants.ts';
 import type { TriangleBVH } from '../physics/bvh.ts';
@@ -49,6 +50,7 @@ export interface ReplayPlayerInfo {
   ballPattern?: BallPattern;
   ballSecondaryColor?: string;
   avatarColor: string;
+  avatar?: LobbyAvatarConfig | null;
 }
 
 export interface ReplayBallState {
@@ -248,6 +250,11 @@ export function parseReplayFile(jsonText: string): ReplayParseResult {
         typeof po.avatarColor === 'string' && po.avatarColor
           ? po.avatarColor
           : '#38bdf8',
+      ...(po.avatar &&
+      typeof po.avatar === 'object' &&
+      (po.avatar as { type?: unknown }).type === 'parametric'
+        ? { avatar: po.avatar as LobbyAvatarConfig }
+        : {}),
     });
   }
   if (players.length === 0) {

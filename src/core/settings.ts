@@ -87,6 +87,8 @@ export interface UserSettings {
   voiceNoiseSuppression: boolean;
   voiceAutoGainControl: boolean;
   ballColor: string;
+  /** True once the player explicitly chose a ball color in PuttPutt (overrides Lobby preferred_color default). */
+  ballColorCustomized: boolean;
   ballPattern: BallPattern;
   ballSecondaryColor: string;
   avatarColor: string;
@@ -140,6 +142,7 @@ export const DEFAULT_SETTINGS: UserSettings = {
   voiceNoiseSuppression: true,
   voiceAutoGainControl: true,
   ballColor: '#ffffff',
+  ballColorCustomized: false,
   ballPattern: 'solid',
   ballSecondaryColor: '#ef4444',
   avatarColor: '#38bdf8',
@@ -275,6 +278,13 @@ export function sanitizeSettings(raw: unknown): UserSettings {
       typeof obj.ballColor === 'string' && /^#[0-9a-fA-F]{6}$/.test(obj.ballColor)
         ? obj.ballColor
         : DEFAULT_SETTINGS.ballColor,
+    ballColorCustomized:
+      typeof obj.ballColorCustomized === 'boolean'
+        ? obj.ballColorCustomized
+        : typeof obj.ballColor === 'string' &&
+            /^#[0-9a-fA-F]{6}$/.test(obj.ballColor) &&
+            obj.ballColor.toLowerCase() !==
+              DEFAULT_SETTINGS.ballColor.toLowerCase(),
     ballPattern: isValidBallPattern(obj.ballPattern)
       ? obj.ballPattern
       : DEFAULT_SETTINGS.ballPattern,
@@ -288,6 +298,38 @@ export function sanitizeSettings(raw: unknown): UserSettings {
       /^#[0-9a-fA-F]{6}$/.test(obj.avatarColor)
         ? obj.avatarColor
         : DEFAULT_SETTINGS.avatarColor,
+  };
+}
+
+export function applyLobbyProfileDefaultsToSettings(
+  settings: UserSettings,
+  user: { preferred_color?: string | null } | null | undefined
+): { settings: UserSettings; changed: boolean } {
+  const raw =
+    typeof user?.preferred_color === 'string'
+      ? user.preferred_color.trim()
+      : '';
+  if (!/^#[0-9a-fA-F]{6}$/.test(raw)) {
+    return { settings, changed: false };
+  }
+  const preferred = raw.toLowerCase();
+  const nextAvatarColor = preferred;
+  const nextBallColor = settings.ballColorCustomized
+    ? settings.ballColor
+    : preferred;
+  if (
+    nextAvatarColor === settings.avatarColor.toLowerCase() &&
+    nextBallColor.toLowerCase() === settings.ballColor.toLowerCase()
+  ) {
+    return { settings, changed: false };
+  }
+  return {
+    settings: {
+      ...settings,
+      avatarColor: nextAvatarColor,
+      ballColor: nextBallColor,
+    },
+    changed: true,
   };
 }
 

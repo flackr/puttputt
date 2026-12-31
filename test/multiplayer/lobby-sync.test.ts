@@ -7,16 +7,19 @@ import {
   LobbyAdapter,
   parseRoomCodeFromSearch,
 } from '../../src/multiplayer/lobby-client.ts';
-import type {
-  ListenerPositionInput,
-  LobbyRoomLike,
-  PeerPositionInput,
-  RoomSharedStateLike,
-  SpatialAudioConfig,
-  StateChangeDescriptor,
-  StateNodeLike,
-  VoiceChatLike,
-  VoicePeerState,
+import {
+  isExpectedLobbyWriteError,
+  type ListenerPositionInput,
+  type LobbyRoomLike,
+  type PeerPositionInput,
+  type RoomConnectionEvent,
+  type RoomConnectionStatus,
+  type RoomSharedStateLike,
+  type SpatialAudioConfig,
+  type StateChangeDescriptor,
+  type StateNodeLike,
+  type VoiceChatLike,
+  type VoicePeerState,
 } from '../../src/multiplayer/lobby-types.ts';
 import { SpatialVoiceController } from '../../src/multiplayer/spatial-voice.ts';
 import {
@@ -1238,5 +1241,324 @@ describe('Lobby client, room state sync & 3D spatial voice', () => {
 
     bobSync.dispose();
     aliceSync.dispose();
+  });
+
+  it('exposes live room.connectionStatus on SyncedRoomSnapshot across connection transitions', async () => {
+    const { room } = createMockRoom();
+    let currentStatus: RoomConnectionStatus = 'connected';
+    const connListeners: Array<(ev: RoomConnectionEvent) => void> = [];
+    const trackedRoom: LobbyRoomLike = {
+      ...room,
+      get connectionStatus() {
+        return currentStatus;
+      },
+      onConnectionChange: (cb) => {
+        connListeners.push(cb);
+        return () => {};
+      },
+    };
+    const sync = new RoomStateSync(trackedRoom);
+    await sync.waitUntilReady();
+
+    const seenStatuses: RoomConnectionStatus[] = [];
+    sync.subscribe((snap) => {
+      seenStatuses.push(snap.connectionStatus);
+    });
+    expect(sync.getSnapshot().connectionStatus).toBe('connected');
+
+    const transition = (status: RoomConnectionStatus) => {
+      currentStatus = status;
+      for (const cb of connListeners) {
+        cb({
+          status,
+          broadcasterClientId: 'client-alice',
+          epoch: 1,
+          attempt: status === 'reconnecting' ? 1 : 0,
+        });
+      }
+    };
+
+    transition('reconnecting');
+    expect(sync.getSnapshot().connectionStatus).toBe('reconnecting');
+    transition('disconnected');
+    expect(sync.getSnapshot().connectionStatus).toBe('disconnected');
+    transition('connected');
+    expect(sync.getSnapshot().connectionStatus).toBe('connected');
+
+    expect(seenStatuses).toEqual([
+      'connected',
+      'reconnecting',
+      'disconnected',
+      'connected',
+    ]);
+    sync.dispose();
+  });
+
+  it('batches setMatchPhase and commitBallAndScore via ordered.transaction with ifUnmodified on match updates', async () => {
+    const { room } = createMockRoom();
+    const txBatches: Array<
+      Array<{ op: string; path: string[]; opts?: { ifUnmodified?: boolean } }>
+    > = [];
+    const directMatchOpts: Array<{ ifUnmodified?: boolean } | undefined> = [];
+
+    const origOrdered = room.state.ordered;
+    const wrapTxNode = (
+      base: StateNodeLike,
+      path: string[],
+      log: Array<{ op: string; path: string[]; opts?: { ifUnmodified?: boolean } }>
+    ): StateNodeLike => ({
+      ...base,
+      set: (value: unknown, opts?: { ifUnmodified?: boolean }) => {
+        log.push({ op: 'set', path, opts });
+        return base.set(value, opts);
+      },
+      delete: (opts?: { ifUnmodified?: boolean }) => {
+        log.push({ op: 'delete', path, opts });
+        return base.delete(opts);
+      },
+      at: <V = unknown>(key: string) =>
+        wrapTxNode(base.at(key), [...path, key], log) as StateNodeLike<V>,
+    });
+
+    const origMatchAt = origOrdered.at.bind(origOrdered);
+    origOrdered.at = <V = unknown>(key: string): StateNodeLike<V> => {
+      const node = origMatchAt<V>(key);
+      if (key === 'match') {
+        const origSet = node.set.bind(node);
+        return {
+          ...node,
+          set: (value: V, opts?: { ifUnmodified?: boolean }) => {
+            directMatchOpts.push(opts);
+            return origSet(value, opts);
+          },
+        };
+      }
+      return node;
+    };
+
+    origOrdered.transaction = async (fn) => {
+      const log: Array<{
+        op: string;
+        path: string[];
+        opts?: { ifUnmodified?: boolean };
+      }> = [];
+      fn(wrapTxNode(origOrdered, [], log) as StateNodeLike<Record<string, unknown>>);
+      txBatches.push(log);
+    };
+
+    const sync = new RoomStateSync(room);
+    await sync.waitUntilReady();
+    await sync.updateConfig({ mode: 'turn_based', ballCollisions: true });
+    sync.publishLocalPlayer({
+      alias: 'Alice',
+      ballColor: '#ef4444',
+      avatarColor: '#38bdf8',
+      handedness: 'right',
+      platform: 'desktop',
+      ready: true,
+      voiceJoined: false,
+    });
+
+    txBatches.length = 0;
+    await sync.setMatchPhase('playing', 0, {
+      resetScores: true,
+      teePosition: [0, 0, 2],
+    });
+    expect(txBatches).toHaveLength(1);
+    const phasePaths = txBatches[0].map((e) => e.path.join('.'));
+    expect(phasePaths).toContain('scores');
+    expect(phasePaths).toContain('committedBalls');
+    expect(phasePaths).toContain('puttEvents');
+    expect(phasePaths).toContain('match');
+
+    txBatches.length = 0;
+    await sync.commitBallAndScore({
+      holeIndex: 0,
+      position: [0.2, 0.022, 0.5],
+      atRest: true,
+      sunk: false,
+      strokeCount: 1,
+      strokeId: 'alice-0-1',
+      recordScore: true,
+      nextTurnClientId: 'client-alice',
+    });
+    expect(txBatches).toHaveLength(1);
+    const commitBatch = txBatches[0];
+    expect(commitBatch.map((e) => e.path.join('.'))).toEqual([
+      'committedBalls.client-alice',
+      'scores.client-alice',
+      'match',
+    ]);
+    expect(commitBatch[2].opts).toEqual({ ifUnmodified: true });
+
+    directMatchOpts.length = 0;
+    await sync.setActiveTurn('client-alice');
+    expect(directMatchOpts).toEqual([{ ifUnmodified: true }]);
+
+    sync.dispose();
+  });
+
+  it('swallows expected RoomDisconnectedError and StateConflictError rejections on fire-and-forget eventual writes', async () => {
+    const { room } = createMockRoom();
+    const makeLobbyError = (name: string, code: string) => {
+      const err = new Error(`${name}: ${code}`) as Error & { code: string };
+      err.name = name;
+      err.code = code;
+      return err;
+    };
+
+    expect(
+      isExpectedLobbyWriteError(
+        makeLobbyError('RoomDisconnectedError', 'ROOM_DISCONNECTED')
+      )
+    ).toBe(true);
+    expect(
+      isExpectedLobbyWriteError(
+        makeLobbyError('StateConflictError', 'ANCESTOR_MODIFIED')
+      )
+    ).toBe(true);
+    expect(isExpectedLobbyWriteError(new Error('unexpected'))).toBe(false);
+
+    let nextRejection: Error = makeLobbyError(
+      'StateConflictError',
+      'ANCESTOR_MODIFIED'
+    );
+    const wrapRejectingNode = (base: StateNodeLike): StateNodeLike => ({
+      ...base,
+      set: () => Promise.reject(nextRejection),
+      patch: () => Promise.reject(nextRejection),
+      delete: () => Promise.reject(nextRejection),
+      at: <V = unknown>(key: string) =>
+        wrapRejectingNode(base.at(key)) as StateNodeLike<V>,
+    });
+
+    const origEventualAt = room.state.eventual.at.bind(room.state.eventual);
+    room.state.eventual.at = <V = unknown>(key: string) =>
+      wrapRejectingNode(origEventualAt(key)) as StateNodeLike<V>;
+
+    const unhandled: unknown[] = [];
+    const onUnhandled = (reason: unknown) => {
+      unhandled.push(reason);
+    };
+    process.on('unhandledRejection', onUnhandled);
+    const warnSpy = jest.spyOn(console, 'warn').mockImplementation(() => {});
+
+    try {
+      const sync = new RoomStateSync(room);
+      await sync.waitUntilReady();
+
+      sync.publishLocalPlayer({
+        alias: 'Alice',
+        ballColor: '#ffffff',
+        avatarColor: '#38bdf8',
+        handedness: 'right',
+        platform: 'desktop',
+        ready: true,
+        voiceJoined: false,
+      });
+      sync.patchLocalPlayer({ ready: false });
+      sync.publishPuttEvent({
+        holeIndex: 0,
+        kind: 'putt',
+        hitTimeMs: 1000,
+        obstacleTimeSec: 1,
+        position: [0, 0.022, 0],
+        velocity: [0, 0, -2],
+        lastSafePosition: [0, 0.022, 0],
+        impactSpeed: 2,
+        sweetSpot: 1,
+        strokeCount: 1,
+      });
+
+      nextRejection = makeLobbyError('RoomDisconnectedError', 'ROOM_LEFT');
+      sync.dispose();
+
+      // Flush microtask & macrotask queues so any unhandled rejection would surface
+      await new Promise((resolve) => setTimeout(resolve, 10));
+      expect(unhandled).toEqual([]);
+      expect(warnSpy).not.toHaveBeenCalled();
+    } finally {
+      process.off('unhandledRejection', onUnhandled);
+      warnSpy.mockRestore();
+    }
+  });
+
+  it('resolves Lobby member avatar & preferredColor from room.getMember and refreshes on onMembersChange', async () => {
+    const { room } = createMockRoom();
+    const memberListeners: Array<() => void> = [];
+    const memberAvatar = {
+      type: 'parametric' as const,
+      version: 1 as const,
+      hat: 'crown',
+      glasses: 'sunglasses',
+    };
+    let memberEntry: {
+      userId: number;
+      username: string;
+      alias: string;
+      preferredColor: string | null;
+      avatar: typeof memberAvatar | null;
+    } | undefined = undefined;
+
+    const memberRoom: LobbyRoomLike = {
+      ...room,
+      userId: 101,
+      getMember: (uid) => (uid === 101 ? memberEntry : undefined),
+      onMembersChange: (cb) => {
+        memberListeners.push(() => cb([]));
+        return () => {};
+      },
+    };
+
+    const sync = new RoomStateSync(memberRoom);
+    await sync.waitUntilReady();
+    sync.publishLocalPlayer({
+      alias: 'Alice',
+      ballColor: '#ffffff',
+      avatarColor: '#38bdf8',
+      handedness: 'right',
+      platform: 'desktop',
+      ready: true,
+      voiceJoined: false,
+    });
+
+    expect(sync.getSnapshot().players['client-alice'].avatarColor).toBe('#38bdf8');
+    expect(sync.getSnapshot().players['client-alice'].avatar).toBeNull();
+
+    // Lobby delivers member profile with preferredColor & parametric avatar
+    let snapshotCount = 0;
+    sync.subscribe(() => {
+      snapshotCount++;
+    });
+    snapshotCount = 0;
+    memberEntry = {
+      userId: 101,
+      username: 'alice',
+      alias: 'Alice',
+      preferredColor: '#ef4444',
+      avatar: memberAvatar,
+    };
+    for (const cb of memberListeners) cb();
+
+    expect(snapshotCount).toBe(1);
+    expect(sync.getSnapshot().players['client-alice'].avatarColor).toBe('#ef4444');
+    expect(sync.getSnapshot().players['client-alice'].avatar).toEqual(
+      memberAvatar
+    );
+
+    // Bots also receive a Lobby parametric avatar config
+    await sync.addBot('pro', [0, 0, 0]);
+    const botPlayer = Object.values(sync.getSnapshot().players).find(
+      (p) => p.isBot
+    );
+    expect(botPlayer?.avatar).toEqual(
+      expect.objectContaining({
+        type: 'parametric',
+        version: 1,
+        glasses: 'sunglasses',
+      })
+    );
+
+    sync.dispose();
   });
 });

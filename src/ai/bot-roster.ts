@@ -2,6 +2,7 @@ import {
   BALL_COLOR_PRESETS,
   type BallPattern,
 } from '../core/settings.ts';
+import type { LobbyAvatarConfig } from '../multiplayer/lobby-types.ts';
 import type { AiSkillTierId } from './types.ts';
 
 export type BotSkillTier = AiSkillTierId;
@@ -52,6 +53,60 @@ export function getBotSkillLabel(skill: BotSkillTier): string {
 
 export function getBotBaseName(skill: BotSkillTier): string {
   return SKILL_BASE_NAME[skill];
+}
+
+/**
+ * Returns a stylized Lobby parametric 3D avatar config for each AI bot tier.
+ * Leaves `headColor: null` so each bot inherits its unique `avatarColor`.
+ */
+export function createBotLobbyAvatarConfig(
+  skill: BotSkillTier
+): LobbyAvatarConfig {
+  if (skill === 'beginner') {
+    return {
+      type: 'parametric',
+      version: 1,
+      headShape: 'square',
+      headColor: null,
+      eyes: 'wide',
+      mouth: 'smile',
+      eyebrows: 'raised',
+      glasses: 'none',
+      hat: 'beanie',
+      hatColor: '#f8fafc',
+      shoulders: 'hoodie',
+    };
+  }
+  if (skill === 'pro') {
+    return {
+      type: 'parametric',
+      version: 1,
+      headShape: 'square',
+      headColor: null,
+      eyes: 'dots',
+      mouth: 'smile',
+      eyebrows: 'flat',
+      glasses: 'sunglasses',
+      glassesColor: '#1f2937',
+      hat: 'cap',
+      hatColor: '#1f2937',
+      shoulders: 'collared',
+    };
+  }
+  return {
+    type: 'parametric',
+    version: 1,
+    headShape: 'square',
+    headColor: null,
+    eyes: 'dots',
+    mouth: 'simple',
+    eyebrows: 'arched',
+    glasses: 'round',
+    glassesColor: '#1f2937',
+    hat: 'cap',
+    hatColor: '#f8fafc',
+    shoulders: 'collared',
+  };
 }
 
 function normalizeHex(hex: string): string {

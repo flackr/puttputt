@@ -400,11 +400,13 @@ describe('Phase 3 Playable AI Bots', () => {
     expect(out.endGeodesicDist).toBeLessThan(1.5);
   });
 
-  test('nearby player avatars stay invisible within 1m and mostly transparent at 2m', () => {
-    expect(AVATAR_FADE_NEAR_M).toBeGreaterThanOrEqual(1.0);
-    expect(computeAvatarProximityAlpha(1.0)).toBe(0);
-    expect(computeAvatarProximityAlpha(2.0)).toBeLessThan(0.35);
-    expect(computeAvatarProximityAlpha(4.0)).toBe(1);
+  test('nearby player avatars fade close to the camera in putting mode and stay visible closer in walk/VR mode', () => {
+    expect(AVATAR_FADE_NEAR_M).toBeGreaterThanOrEqual(0.8);
+    expect(computeAvatarProximityAlpha(0.8, 'putting')).toBe(0);
+    expect(computeAvatarProximityAlpha(1.4, 'putting')).toBeLessThan(0.35);
+    expect(computeAvatarProximityAlpha(2.5, 'putting')).toBe(1);
+    expect(computeAvatarProximityAlpha(1.2, 'walk')).toBe(1);
+    expect(computeAvatarProximityAlpha(0.4, 'walk')).toBe(0);
   });
 
   test('BotMatchController does not wait on unrelated moving obstacles when needsTiming is false, and uses per-obstacle timingPeriodSec when true', () => {

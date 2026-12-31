@@ -56,6 +56,7 @@ export {
   BOT_ID_PREFIX,
   MAX_PLAYERS_WITH_BOTS,
   assignBotAliases,
+  createBotLobbyAvatarConfig,
   createBotPlayerSpec,
   getBotBaseName,
   getBotSkillLabel,

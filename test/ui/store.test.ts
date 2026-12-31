@@ -1,5 +1,5 @@
 import { describe, expect, it } from '@jest/globals';
-import type { StorageLike } from '../../src/core/settings.ts';
+import { loadSettings, type StorageLike } from '../../src/core/settings.ts';
 import {
   computeCourseHash,
   createNewCustomCourse,
@@ -109,6 +109,7 @@ describe('Shared AppStore for 2D DOM & 3D VR panels', () => {
       isBroadcaster: false,
       isHost: false,
       localClientId: 'alice',
+      connectionStatus: 'connected',
     });
 
     // Not yet in localStorage -> 'unsaved'
@@ -144,6 +145,7 @@ describe('Shared AppStore for 2D DOM & 3D VR panels', () => {
       isBroadcaster: false,
       isHost: false,
       localClientId: 'alice',
+      connectionStatus: 'connected',
     });
     expect(getRoomCourseSaveStatus(store.getState())).toBe('outdated');
   });
@@ -207,6 +209,7 @@ describe('Shared AppStore for 2D DOM & 3D VR panels', () => {
       isBroadcaster: true,
       isHost: false,
       localClientId: 'guest-1',
+      connectionStatus: 'connected',
     });
     store.updateMatch({ isMultiplayer: true, phase: 'playing' });
     expect(willReturnToClubhouseLeaveRoom(store.getState())).toBe(true);
@@ -225,6 +228,7 @@ describe('Shared AppStore for 2D DOM & 3D VR panels', () => {
       isBroadcaster: false,
       isHost: true,
       localClientId: 'host',
+      connectionStatus: 'connected',
     });
     expect(willReturnToClubhouseLeaveRoom(store.getState())).toBe(false);
   });
@@ -276,5 +280,82 @@ describe('Shared AppStore for 2D DOM & 3D VR panels', () => {
     expect(
       findCatalogCourse(courses, store.getState().selectedSoloCourseId)?.source
     ).toBe('custom');
+  });
+
+  it('uses Lobby preferred_color as the default ball & avatar color until the player customizes their ball color', () => {
+    const storage = createMemoryStorage();
+    const store = new AppStore({}, storage);
+
+    expect(store.getState().settings.ballColor).toBe('#ffffff');
+    expect(store.getState().settings.ballColorCustomized).toBe(false);
+
+    // Signing into Lobby applies preferred_color as default ballColor & avatarColor
+    store.setAuthUser(
+      {
+        id: 42,
+        username: 'alex',
+        alias: 'Alex',
+        preferred_color: '#22c55e',
+        avatar: { type: 'parametric', version: 1, hat: 'cap' },
+      },
+      false
+    );
+    expect(store.getState().settings.ballColor).toBe('#22c55e');
+    expect(store.getState().settings.avatarColor).toBe('#22c55e');
+    expect(store.getState().settings.ballColorCustomized).toBe(false);
+
+    // Changing preferred_color on Lobby updates ballColor while still uncustomized
+    store.setAuthUser(
+      {
+        id: 42,
+        username: 'alex',
+        alias: 'Alex',
+        preferred_color: '#f97316',
+        avatar: null,
+      },
+      false
+    );
+    expect(store.getState().settings.ballColor).toBe('#f97316');
+    expect(store.getState().settings.avatarColor).toBe('#f97316');
+
+    // Explicitly picking a ball color marks ballColorCustomized = true and preserves it across future auth refreshes
+    store.updateSettings({ ballColor: '#ec4899' });
+    expect(store.getState().settings.ballColor).toBe('#ec4899');
+    expect(store.getState().settings.ballColorCustomized).toBe(true);
+
+    store.setAuthUser(
+      {
+        id: 42,
+        username: 'alex',
+        alias: 'Alex',
+        preferred_color: '#6366f1',
+        avatar: null,
+      },
+      false
+    );
+    expect(store.getState().settings.ballColor).toBe('#ec4899');
+    expect(store.getState().settings.avatarColor).toBe('#6366f1');
+
+    // Legacy stored non-white ballColor migrates as ballColorCustomized = true
+    const legacyStorage = createMemoryStorage();
+    legacyStorage.setItem(
+      'puttputt:settings:v1',
+      JSON.stringify({ ballColor: '#a855f7' })
+    );
+    const legacyStore = new AppStore(
+      { settings: loadSettings(legacyStorage) },
+      legacyStorage
+    );
+    expect(legacyStore.getState().settings.ballColorCustomized).toBe(true);
+    legacyStore.setAuthUser(
+      {
+        id: 7,
+        username: 'sam',
+        alias: 'Sam',
+        preferred_color: '#14b8a6',
+      },
+      false
+    );
+    expect(legacyStore.getState().settings.ballColor).toBe('#a855f7');
   });
 });

@@ -1,44 +1,85 @@
 import * as THREE from 'three';
 import type { QuatTuple, Vec3Tuple } from '../core/types.ts';
+import type {
+  LobbyAvatarConfig,
+  LobbyCreateThreeAvatarOptions,
+  LobbyThreeAvatarController,
+} from '../multiplayer/lobby-types.ts';
+
+export type CreateThreeAvatarFn = (
+  threeNs: unknown,
+  avatar?: LobbyAvatarConfig | null,
+  options?: LobbyCreateThreeAvatarOptions
+) => LobbyThreeAvatarController<THREE.Group>;
+
+export interface AvatarManagerOptions {
+  /** Optional Lobby `createThreeAvatar` factory override (defaults to `window.lobby?.createThreeAvatar`). */
+  createThreeAvatar?: CreateThreeAvatarFn | null;
+}
 
 export interface RemoteAvatarInput {
   clientId: string;
   alias: string;
   avatarColor: string;
+  /** Lobby parametric 3D avatar config (`null` renders Lobby's neutral default in `avatarColor`). */
+  avatar?: LobbyAvatarConfig | null;
   headPos: Vec3Tuple;
   headQuat: QuatTuple;
   putterPos?: Vec3Tuple;
   putterQuat?: QuatTuple;
   speaking: boolean;
+  /** Optional live voice level in `[0, 1]` for mouth animation. */
+  audioLevel?: number;
 }
 
-export const AVATAR_FADE_NEAR_M = 1.05;
-export const AVATAR_FADE_FAR_M = 3.6;
+export type AvatarFadeMode = 'putting' | 'walk';
+
+/** Desktop putting / spectate fade distances (camera sits back behind the ball). */
+export const AVATAR_FADE_NEAR_M = 0.9;
+export const AVATAR_FADE_FAR_M = 2.4;
+/** Walk & VR fade distances (allows standing close together face-to-face without fading). */
+export const AVATAR_WALK_FADE_NEAR_M = 0.45;
+export const AVATAR_WALK_FADE_FAR_M = 1.15;
+/** Uniform world scale for Lobby's parametric 3D avatar (~0.164m head radius). */
+export const LOBBY_AVATAR_SCALE = 0.31;
+/** Head center Y in Lobby's unscaled parametric avatar coordinate space. */
+const LOBBY_HEAD_CENTER_Y = 0.2;
 
 /**
- * Smoothly fades nearby player avatars to opacity 0 within `AVATAR_FADE_NEAR_M`
- * and keeps them mostly transparent at near putting distances (`1.05 m .. 2.2 m`)
- * so players standing near tees or greens never block your view while putting.
+ * Smoothly fades nearby player avatars to opacity 0 when close to the viewer:
+ * - `'putting'` (default): fades across `0.9 m .. 2.4 m` so players standing near
+ *   your ball or tee stay out of the way while putting.
+ * - `'walk'` (Walk mode & VR): tighter `0.45 m .. 1.15 m` range so players can
+ *   stand comfortably close and see each other clearly without fading prematurely.
  */
-export function computeAvatarProximityAlpha(distanceMeters: number): number {
-  if (distanceMeters <= AVATAR_FADE_NEAR_M) return 0;
-  if (distanceMeters >= AVATAR_FADE_FAR_M) return 1;
-  const u =
-    (distanceMeters - AVATAR_FADE_NEAR_M) /
-    (AVATAR_FADE_FAR_M - AVATAR_FADE_NEAR_M);
+export function computeAvatarProximityAlpha(
+  distanceMeters: number,
+  mode: AvatarFadeMode = 'putting'
+): number {
+  const near = mode === 'walk' ? AVATAR_WALK_FADE_NEAR_M : AVATAR_FADE_NEAR_M;
+  const far = mode === 'walk' ? AVATAR_WALK_FADE_FAR_M : AVATAR_FADE_FAR_M;
+  if (distanceMeters <= near) return 0;
+  if (distanceMeters >= far) return 1;
+  const u = (distanceMeters - near) / (far - near);
   return u * u * (3 - 2 * u);
 }
 
 interface AvatarEntity {
   clientId: string;
   root: THREE.Group;
-  headGroup: THREE.Group;
-  bodyMesh: THREE.Mesh;
+  lobbyAvatar: LobbyThreeAvatarController<THREE.Group> | null;
+  avatarKey: string;
+  fallbackHeadGroup: THREE.Group | null;
+  fallbackBodyMesh: THREE.Mesh | null;
+  fallbackHeadMat: THREE.MeshLambertMaterial | null;
+  fallbackFadeMaterials: Array<THREE.Material & { opacity: number }>;
   putterGroup: THREE.Group;
+  putterMaterials: Array<THREE.Material & { opacity: number }>;
   speakingRing: THREE.Mesh;
   namePlate: THREE.Mesh;
-  headMat: THREE.MeshLambertMaterial;
-  fadeMaterials: Array<THREE.Material & { opacity: number }>;
+  headPos: THREE.Vector3;
+  headQuat: THREE.Quaternion;
+  bodyYaw: number;
   targetHeadPos: THREE.Vector3;
   targetHeadQuat: THREE.Quaternion;
   targetPutterPos: THREE.Vector3;
@@ -47,8 +88,78 @@ interface AvatarEntity {
   alias: string;
   color: string;
   speaking: boolean;
+  audioLevel: number | undefined;
+  speechPhase: number;
+  lastAudioUpdateSec: number;
+  lastAudioLevelSent: number;
   currentAlpha: number;
+  lastLobbyAlpha: number;
   fadingOut: boolean;
+}
+
+function buildAvatarKey(
+  avatar: LobbyAvatarConfig | null | undefined,
+  color: string
+): string {
+  const normColor = color.trim().toLowerCase();
+  if (!avatar) return normColor;
+  try {
+    return `${normColor}|${JSON.stringify(avatar)}`;
+  } catch {
+    return normColor;
+  }
+}
+
+function hashClientIdPhase(clientId: string): number {
+  let h = 0;
+  for (let i = 0; i < clientId.length; i++) {
+    h = (h * 31 + clientId.charCodeAt(i)) | 0;
+  }
+  return Math.abs(h % 628) * 0.01;
+}
+
+function configureLobbyAvatarShadows(
+  ctrl: LobbyThreeAvatarController<THREE.Group>
+): void {
+  const markShadows = (obj: THREE.Object3D): void => {
+    if (obj.name === 'lobby-avatar-face') return;
+    if (obj instanceof THREE.Mesh) {
+      obj.castShadow = true;
+    }
+    for (let i = 0; i < obj.children.length; i++) {
+      markShadows(obj.children[i]);
+    }
+  };
+  markShadows(ctrl.bodyGroup);
+  markShadows(ctrl.headGroup);
+}
+
+function applyLobbyAvatarAlpha(
+  ctrl: LobbyThreeAvatarController<THREE.Group>,
+  alpha: number
+): void {
+  const clamped = alpha >= 0.992 ? 1 : Math.max(0, alpha);
+  if (typeof ctrl.setOpacity === 'function') {
+    ctrl.setOpacity(clamped);
+    return;
+  }
+  const isFading = clamped < 0.999;
+  ctrl.group.traverse((obj) => {
+    if (!(obj instanceof THREE.Mesh)) return;
+    const mat = obj.material as THREE.Material & { opacity?: number };
+    if (!mat) return;
+    const transparentChanged = mat.transparent !== isFading;
+    if (typeof mat.opacity === 'number') {
+      mat.opacity = clamped;
+    }
+    mat.transparent = isFading;
+    // Keep depthWrite enabled while fading so background transparent water
+    // never slices across the avatar and internal geometry stays occluded.
+    mat.depthWrite = true;
+    if (transparentChanged) {
+      mat.needsUpdate = true;
+    }
+  });
 }
 
 function createNameplateTexture(alias: string): THREE.CanvasTexture | null {
@@ -199,19 +310,134 @@ export class LocalPlayerShadowCaster {
 }
 
 /**
- * Renders and smoothly interpolates stylized low-poly multiplayer avatars
- * (head/visor, torso, putter, nameplate, and spatial-voice speaking halo).
+ * Renders and smoothly interpolates multiplayer avatars using Lobby's parametric
+ * 3D Three.js avatar (`lobby.createThreeAvatar`) when available, falling back
+ * gracefully to stylized low-poly head/visor/torso geometry when offline.
  */
 export class AvatarManager {
   readonly group = new THREE.Group();
   private readonly entities = new Map<string, AvatarEntity>();
+  private readonly injectedCreateThreeAvatar?: CreateThreeAvatarFn | null;
 
-  constructor() {
+  // Reusable scratch math objects (zero per-frame heap allocations in update())
+  private readonly scratchForward = new THREE.Vector3();
+  private readonly scratchHeadOffset = new THREE.Vector3();
+  private readonly scratchBodyQuat = new THREE.Quaternion();
+  private readonly scratchWorldHeadQuat = new THREE.Quaternion();
+  private readonly scratchLocalHeadQuat = new THREE.Quaternion();
+  private readonly scratchUpAxis = new THREE.Vector3(0, 1, 0);
+  private readonly scratchFlipY = new THREE.Quaternion().setFromAxisAngle(
+    new THREE.Vector3(0, 1, 0),
+    Math.PI
+  );
+
+  constructor(options: AvatarManagerOptions = {}) {
     this.group.name = 'multiplayer-avatars';
+    this.injectedCreateThreeAvatar = options.createThreeAvatar;
+  }
+
+  private resolveCreateThreeAvatar(): CreateThreeAvatarFn | null {
+    if (this.injectedCreateThreeAvatar !== undefined) {
+      return this.injectedCreateThreeAvatar;
+    }
+    if (
+      typeof window !== 'undefined' &&
+      typeof window.lobby?.createThreeAvatar === 'function'
+    ) {
+      return window.lobby.createThreeAvatar as CreateThreeAvatarFn;
+    }
+    return null;
+  }
+
+  private applyPoseToEntity(entity: AvatarEntity): void {
+    const hx = entity.headPos.x;
+    const hy = entity.headPos.y;
+    const hz = entity.headPos.z;
+
+    if (entity.lobbyAvatar) {
+      this.scratchForward.set(0, 0, -1).applyQuaternion(entity.headQuat);
+      const horizLenSq =
+        this.scratchForward.x * this.scratchForward.x +
+        this.scratchForward.z * this.scratchForward.z;
+      if (horizLenSq > 1e-4) {
+        entity.bodyYaw = Math.atan2(
+          this.scratchForward.x,
+          this.scratchForward.z
+        );
+      }
+
+      this.scratchBodyQuat.setFromAxisAngle(this.scratchUpAxis, entity.bodyYaw);
+      entity.lobbyAvatar.group.quaternion.copy(this.scratchBodyQuat);
+
+      // Lobby avatars face +Z while PuttPutt head poses face -Z; rotate head by PI around Y.
+      this.scratchWorldHeadQuat
+        .copy(entity.headQuat)
+        .multiply(this.scratchFlipY);
+      this.scratchLocalHeadQuat
+        .copy(this.scratchBodyQuat)
+        .invert()
+        .multiply(this.scratchWorldHeadQuat);
+      entity.lobbyAvatar.headGroup.quaternion.copy(this.scratchLocalHeadQuat);
+
+      // Anchor Lobby's head center (y = 0.2 unscaled) accurately at headPos even when pitching.
+      const neckPivotY = entity.lobbyAvatar.headGroup.position.y;
+      const headOffsetY = LOBBY_HEAD_CENTER_Y - neckPivotY;
+      this.scratchHeadOffset
+        .set(0, headOffsetY * LOBBY_AVATAR_SCALE, 0)
+        .applyQuaternion(this.scratchWorldHeadQuat);
+      entity.lobbyAvatar.group.position.set(
+        hx - this.scratchHeadOffset.x,
+        hy - neckPivotY * LOBBY_AVATAR_SCALE - this.scratchHeadOffset.y,
+        hz - this.scratchHeadOffset.z
+      );
+
+      entity.speakingRing.position.set(hx, hy + 0.32, hz);
+      entity.namePlate.position.set(hx, hy + 0.48, hz);
+    } else if (entity.fallbackHeadGroup && entity.fallbackBodyMesh) {
+      entity.fallbackHeadGroup.position.copy(entity.headPos);
+      entity.fallbackHeadGroup.quaternion.copy(entity.headQuat);
+      entity.fallbackBodyMesh.position.set(hx, hy - 0.44, hz);
+      entity.speakingRing.position.set(hx, hy + 0.22, hz);
+      entity.namePlate.position.set(hx, hy + 0.38, hz);
+    }
+  }
+
+  private applyAlphaToEntity(
+    entity: AvatarEntity,
+    alpha: number,
+    forceLobby = false
+  ): void {
+    const writeDepth = alpha > 0.78;
+    const ringMat = entity.speakingRing.material as THREE.MeshBasicMaterial;
+    ringMat.opacity = alpha * 0.9;
+    ringMat.depthWrite = writeDepth;
+
+    const plateMat = entity.namePlate.material as THREE.MeshBasicMaterial;
+    plateMat.opacity = alpha;
+
+    for (let i = 0; i < entity.putterMaterials.length; i++) {
+      const mat = entity.putterMaterials[i];
+      mat.opacity = alpha;
+      mat.depthWrite = writeDepth;
+    }
+
+    if (entity.lobbyAvatar) {
+      if (forceLobby || Math.abs(alpha - entity.lastLobbyAlpha) > 0.008) {
+        applyLobbyAvatarAlpha(entity.lobbyAvatar, alpha);
+        entity.lastLobbyAlpha = alpha;
+      }
+    } else {
+      for (let i = 0; i < entity.fallbackFadeMaterials.length; i++) {
+        const mat = entity.fallbackFadeMaterials[i];
+        mat.opacity = alpha;
+        mat.depthWrite = writeDepth;
+      }
+    }
   }
 
   syncPeers(peers: RemoteAvatarInput[], immediate = false): void {
     const activeIds = new Set<string>();
+    const createThreeAvatar = this.resolveCreateThreeAvatar();
 
     for (const peer of peers) {
       activeIds.add(peer.clientId);
@@ -219,16 +445,39 @@ export class AvatarManager {
       let newlyCreated = false;
 
       if (!entity) {
-        entity = this.createEntity(peer);
+        entity = this.createEntity(peer, createThreeAvatar);
+        this.entities.set(peer.clientId, entity);
+        this.group.add(entity.root);
+        newlyCreated = true;
+      } else if (!entity.lobbyAvatar && createThreeAvatar) {
+        // Upgrade fallback entity to Lobby 3D avatar if SDK became available
+        this.group.remove(entity.root);
+        this.disposeEntity(entity);
+        entity = this.createEntity(peer, createThreeAvatar);
         this.entities.set(peer.clientId, entity);
         this.group.add(entity.root);
         newlyCreated = true;
       }
 
-      if (entity.color !== peer.avatarColor) {
+      const nextAvatarKey = buildAvatarKey(peer.avatar, peer.avatarColor);
+      if (entity.lobbyAvatar) {
+        if (entity.avatarKey !== nextAvatarKey) {
+          entity.avatarKey = nextAvatarKey;
+          entity.color = peer.avatarColor;
+          try {
+            entity.lobbyAvatar.update(peer.avatar ?? null, peer.avatarColor);
+            configureLobbyAvatarShadows(entity.lobbyAvatar);
+            this.applyAlphaToEntity(entity, entity.currentAlpha, true);
+          } catch (err) {
+            console.warn('[PuttPutt] Failed to update Lobby 3D avatar:', err);
+          }
+        }
+      } else if (entity.color !== peer.avatarColor) {
         entity.color = peer.avatarColor;
-        entity.headMat.color.set(peer.avatarColor);
+        entity.avatarKey = nextAvatarKey;
+        entity.fallbackHeadMat?.color.set(peer.avatarColor);
       }
+
       if (entity.alias !== peer.alias) {
         entity.alias = peer.alias;
         const tex = createNameplateTexture(peer.alias);
@@ -275,11 +524,13 @@ export class AvatarManager {
       }
 
       if (immediate || newlyCreated) {
-        entity.headGroup.position.copy(entity.targetHeadPos);
-        entity.headGroup.quaternion.copy(entity.targetHeadQuat);
+        entity.headPos.copy(entity.targetHeadPos);
+        entity.headQuat.copy(entity.targetHeadQuat);
+        this.applyPoseToEntity(entity);
       }
 
       entity.speaking = peer.speaking;
+      entity.audioLevel = peer.audioLevel;
       entity.fadingOut = false;
     }
 
@@ -293,34 +544,94 @@ export class AvatarManager {
           // Smoothly fade departed/finished avatars out instead of popping away abruptly
           entity.fadingOut = true;
           entity.speaking = false;
+          entity.audioLevel = 0;
         }
       }
     }
   }
 
-  private createEntity(peer: RemoteAvatarInput): AvatarEntity {
+  private createEntity(
+    peer: RemoteAvatarInput,
+    createThreeAvatar: CreateThreeAvatarFn | null
+  ): AvatarEntity {
     const root = new THREE.Group();
     root.name = `avatar:${peer.clientId}`;
 
-    const headGroup = new THREE.Group();
-    const headMat = new THREE.MeshLambertMaterial({
-      color: peer.avatarColor,
-      flatShading: true,
-      transparent: true,
-    });
-    const head = new THREE.Mesh(new THREE.IcosahedronGeometry(0.16, 1), headMat);
-    head.castShadow = true;
-    headGroup.add(head);
+    let lobbyAvatar: LobbyThreeAvatarController<THREE.Group> | null = null;
+    if (createThreeAvatar) {
+      try {
+        lobbyAvatar = createThreeAvatar(THREE, peer.avatar ?? null, {
+          preferredColor: peer.avatarColor,
+          lowPowerMaterial: true,
+          scale: LOBBY_AVATAR_SCALE,
+        });
+        configureLobbyAvatarShadows(lobbyAvatar);
+        applyLobbyAvatarAlpha(lobbyAvatar, 1);
+        root.add(lobbyAvatar.group);
+      } catch (err) {
+        console.warn(
+          '[PuttPutt] Falling back to low-poly avatar (Lobby createThreeAvatar failed):',
+          err
+        );
+        lobbyAvatar = null;
+      }
+    }
 
-    // Visor indicating look direction (-Z forward)
-    const visorMat = new THREE.MeshLambertMaterial({
-      color: 0x0f172a,
-      flatShading: true,
-      transparent: true,
-    });
-    const visor = new THREE.Mesh(new THREE.BoxGeometry(0.22, 0.08, 0.08), visorMat);
-    visor.position.set(0, 0.02, -0.13);
-    headGroup.add(visor);
+    let fallbackHeadGroup: THREE.Group | null = null;
+    let fallbackBodyMesh: THREE.Mesh | null = null;
+    let fallbackHeadMat: THREE.MeshLambertMaterial | null = null;
+    const fallbackFadeMaterials: Array<THREE.Material & { opacity: number }> =
+      [];
+
+    if (!lobbyAvatar) {
+      fallbackHeadGroup = new THREE.Group();
+      fallbackHeadMat = new THREE.MeshLambertMaterial({
+        color: peer.avatarColor,
+        flatShading: true,
+        transparent: true,
+      });
+      const head = new THREE.Mesh(
+        new THREE.IcosahedronGeometry(0.16, 1),
+        fallbackHeadMat
+      );
+      head.castShadow = true;
+      fallbackHeadGroup.add(head);
+
+      // Visor indicating look direction (-Z forward)
+      const visorMat = new THREE.MeshLambertMaterial({
+        color: 0x0f172a,
+        flatShading: true,
+        transparent: true,
+      });
+      const visor = new THREE.Mesh(
+        new THREE.BoxGeometry(0.22, 0.08, 0.08),
+        visorMat
+      );
+      visor.position.set(0, 0.02, -0.13);
+      fallbackHeadGroup.add(visor);
+
+      fallbackHeadGroup.position.set(
+        peer.headPos[0],
+        peer.headPos[1],
+        peer.headPos[2]
+      );
+      root.add(fallbackHeadGroup);
+
+      // Stylized floating torso directly below head
+      fallbackBodyMesh = new THREE.Mesh(
+        new THREE.ConeGeometry(0.22, 0.52, 7),
+        fallbackHeadMat
+      );
+      fallbackBodyMesh.position.set(
+        peer.headPos[0],
+        peer.headPos[1] - 0.44,
+        peer.headPos[2]
+      );
+      fallbackBodyMesh.castShadow = true;
+      root.add(fallbackBodyMesh);
+
+      fallbackFadeMaterials.push(fallbackHeadMat, visorMat);
+    }
 
     // Spatial-voice speaking halo (world-horizontal directly above head)
     const ringGeo = new THREE.RingGeometry(0.21, 0.27, 18);
@@ -332,7 +643,11 @@ export class AvatarManager {
       opacity: 0.9,
     });
     const speakingRing = new THREE.Mesh(ringGeo, ringMat);
-    speakingRing.position.set(peer.headPos[0], peer.headPos[1] + 0.22, peer.headPos[2]);
+    speakingRing.position.set(
+      peer.headPos[0],
+      peer.headPos[1] + (lobbyAvatar ? 0.32 : 0.22),
+      peer.headPos[2]
+    );
     speakingRing.visible = false;
     root.add(speakingRing);
 
@@ -348,49 +663,35 @@ export class AvatarManager {
       side: THREE.DoubleSide,
     });
     const namePlate = new THREE.Mesh(plateGeo, plateMat);
-    namePlate.position.set(peer.headPos[0], peer.headPos[1] + 0.38, peer.headPos[2]);
-    namePlate.renderOrder = 20;
-    root.add(namePlate);
-
-    headGroup.position.set(peer.headPos[0], peer.headPos[1], peer.headPos[2]);
-    root.add(headGroup);
-
-    // Stylized floating torso directly below head
-    const bodyMesh = new THREE.Mesh(
-      new THREE.ConeGeometry(0.22, 0.52, 7),
-      headMat
-    );
-    bodyMesh.position.set(
+    namePlate.position.set(
       peer.headPos[0],
-      peer.headPos[1] - 0.44,
+      peer.headPos[1] + (lobbyAvatar ? 0.48 : 0.38),
       peer.headPos[2]
     );
-    bodyMesh.castShadow = true;
-    root.add(bodyMesh);
+    namePlate.renderOrder = 20;
+    root.add(namePlate);
 
     const putterBuilt = createPutterMesh();
     const putterGroup = putterBuilt.group;
     putterGroup.visible = false;
     root.add(putterGroup);
 
-    const fadeMaterials: Array<THREE.Material & { opacity: number }> = [
-      headMat,
-      visorMat,
-      ringMat,
-      plateMat,
-      ...putterBuilt.materials,
-    ];
-
-    return {
+    const entity: AvatarEntity = {
       clientId: peer.clientId,
       root,
-      headGroup,
-      bodyMesh,
+      lobbyAvatar,
+      avatarKey: buildAvatarKey(peer.avatar, peer.avatarColor),
+      fallbackHeadGroup,
+      fallbackBodyMesh,
+      fallbackHeadMat,
+      fallbackFadeMaterials,
       putterGroup,
+      putterMaterials: putterBuilt.materials,
       speakingRing,
       namePlate,
-      headMat,
-      fadeMaterials,
+      headPos: new THREE.Vector3(...peer.headPos),
+      headQuat: new THREE.Quaternion(...peer.headQuat),
+      bodyYaw: Math.PI,
       targetHeadPos: new THREE.Vector3(...peer.headPos),
       targetHeadQuat: new THREE.Quaternion(...peer.headQuat),
       targetPutterPos: new THREE.Vector3(),
@@ -399,22 +700,44 @@ export class AvatarManager {
       alias: peer.alias,
       color: peer.avatarColor,
       speaking: peer.speaking,
+      audioLevel: peer.audioLevel,
+      speechPhase: hashClientIdPhase(peer.clientId),
+      lastAudioUpdateSec: -1,
+      lastAudioLevelSent: 0,
       currentAlpha: 1,
+      lastLobbyAlpha: 1,
       fadingOut: false,
     };
+
+    this.applyPoseToEntity(entity);
+    return entity;
   }
 
   private disposeEntity(entity: AvatarEntity): void {
     const plateMat = entity.namePlate.material as THREE.MeshBasicMaterial;
     plateMat.map?.dispose();
+    plateMat.dispose();
     entity.namePlate.geometry.dispose();
+    (entity.speakingRing.material as THREE.Material).dispose();
     entity.speakingRing.geometry.dispose();
-    for (const mat of entity.fadeMaterials) {
+    for (const mat of entity.putterMaterials) {
       mat.dispose();
+    }
+    if (entity.lobbyAvatar) {
+      entity.lobbyAvatar.dispose();
+    } else {
+      for (const mat of entity.fallbackFadeMaterials) {
+        mat.dispose();
+      }
     }
   }
 
-  update(dt: number, elapsedSec: number, localHeadPos?: Vec3Tuple): void {
+  update(
+    dt: number,
+    elapsedSec: number,
+    localHeadPos?: Vec3Tuple,
+    fadeMode: AvatarFadeMode = 'putting'
+  ): void {
     const lerpAlpha = 1 - Math.exp(-14 * dt);
 
     for (const [id, entity] of this.entities.entries()) {
@@ -427,28 +750,16 @@ export class AvatarManager {
           continue;
         }
         entity.root.visible = true;
-        for (const mat of entity.fadeMaterials) {
-          mat.opacity =
-            mat === entity.speakingRing.material
-              ? entity.currentAlpha * 0.9
-              : entity.currentAlpha;
-          if (mat !== entity.namePlate.material) {
-            mat.depthWrite = false;
-          }
-        }
+        this.applyAlphaToEntity(entity, entity.currentAlpha);
         continue;
       }
 
-      entity.headGroup.position.lerp(entity.targetHeadPos, lerpAlpha);
-      entity.headGroup.quaternion.slerp(entity.targetHeadQuat, lerpAlpha);
+      entity.headPos.lerp(entity.targetHeadPos, lerpAlpha);
+      entity.headQuat.slerp(entity.targetHeadQuat, lerpAlpha);
+      this.applyPoseToEntity(entity);
 
-      const hx = entity.headGroup.position.x;
-      const hy = entity.headGroup.position.y;
-      const hz = entity.headGroup.position.z;
-
-      entity.bodyMesh.position.set(hx, hy - 0.44, hz);
-      entity.speakingRing.position.set(hx, hy + 0.22, hz);
-      entity.namePlate.position.set(hx, hy + 0.38, hz);
+      const hx = entity.headPos.x;
+      const hz = entity.headPos.z;
 
       // Keep nameplate strictly vertical with respect to world +Y (pure yaw around Y axis)
       if (localHeadPos) {
@@ -471,13 +782,44 @@ export class AvatarManager {
         entity.speakingRing.scale.set(pulse, 1, pulse);
       }
 
+      // Drive voice-reactive mouth animation on Lobby 3D avatars (throttled ~10 Hz to avoid GC churn)
+      if (entity.lobbyAvatar) {
+        const targetVoiceLevel =
+          typeof entity.audioLevel === 'number'
+            ? Math.max(0, Math.min(1, entity.audioLevel))
+            : entity.speaking
+              ? 0.3 +
+                0.55 *
+                  (0.5 +
+                    0.5 *
+                      Math.sin(elapsedSec * 13.5 + entity.speechPhase) *
+                      Math.cos(elapsedSec * 8.2 + entity.speechPhase * 0.5))
+              : 0;
+        const shouldSendVoice =
+          targetVoiceLevel === 0
+            ? entity.lastAudioLevelSent > 0
+            : elapsedSec - entity.lastAudioUpdateSec >= 0.095 &&
+              Math.abs(targetVoiceLevel - entity.lastAudioLevelSent) >= 0.06;
+        if (shouldSendVoice) {
+          entity.lastAudioUpdateSec = elapsedSec;
+          entity.lastAudioLevelSent = targetVoiceLevel;
+          entity.lobbyAvatar.setAudioLevel(targetVoiceLevel);
+          if (
+            typeof entity.lobbyAvatar.setOpacity !== 'function' &&
+            entity.currentAlpha < 0.992
+          ) {
+            applyLobbyAvatarAlpha(entity.lobbyAvatar, entity.currentAlpha);
+          }
+        }
+      }
+
       // Smoothly fade avatar to opacity 0 when close to the viewer so players never block views
       let targetAlpha = 1;
       if (localHeadPos) {
         const dx = hx - localHeadPos[0];
         const dz = hz - localHeadPos[2];
         const horizDist = Math.hypot(dx, dz);
-        targetAlpha = computeAvatarProximityAlpha(horizDist);
+        targetAlpha = computeAvatarProximityAlpha(horizDist, fadeMode);
       }
       entity.currentAlpha +=
         (targetAlpha - entity.currentAlpha) * Math.min(1, dt * 16);
@@ -486,16 +828,7 @@ export class AvatarManager {
         entity.root.visible = false;
       } else {
         entity.root.visible = true;
-        const writeDepth = entity.currentAlpha > 0.78;
-        for (const mat of entity.fadeMaterials) {
-          mat.opacity =
-            mat === entity.speakingRing.material
-              ? entity.currentAlpha * 0.9
-              : entity.currentAlpha;
-          if (mat !== entity.namePlate.material) {
-            mat.depthWrite = writeDepth;
-          }
-        }
+        this.applyAlphaToEntity(entity, entity.currentAlpha);
       }
     }
   }
@@ -503,11 +836,7 @@ export class AvatarManager {
   getPeerHeadPosition(clientId: string): Vec3Tuple | null {
     const entity = this.entities.get(clientId);
     if (!entity) return null;
-    return [
-      entity.headGroup.position.x,
-      entity.headGroup.position.y,
-      entity.headGroup.position.z,
-    ];
+    return [entity.headPos.x, entity.headPos.y, entity.headPos.z];
   }
 
   dispose(): void {

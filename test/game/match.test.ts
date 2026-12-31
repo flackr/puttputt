@@ -290,6 +290,9 @@ describe('Scorecard, Solo round loop & Multiplayer match rules', () => {
     expect(computeAvatarProximityAlpha(mid)).toBeCloseTo(0.5, 4);
     expect(computeAvatarProximityAlpha(AVATAR_FADE_FAR_M)).toBe(1);
     expect(computeAvatarProximityAlpha(4.0)).toBe(1);
+    // Walk / VR uses a tighter fade range so players can stand closer face-to-face
+    expect(computeAvatarProximityAlpha(1.2, 'walk')).toBe(1);
+    expect(computeAvatarProximityAlpha(0.4, 'walk')).toBe(0);
   });
 
   it('prevents skipping an active player turn while shooting or recently aiming/moving near their ball', () => {

@@ -6,6 +6,7 @@ import {
   BotMatchController,
   MAX_PLAYERS_WITH_BOTS,
   assignBotAliases,
+  createBotLobbyAvatarConfig,
   createBotPlayerSpec,
   isBotClientId,
   reconcileBotBallColors,
@@ -117,7 +118,13 @@ import {
   LobbyAdapter,
   parseRoomCodeFromSearch,
 } from './multiplayer/lobby-client.ts';
-import type { LobbyRoomLike } from './multiplayer/lobby-types.ts';
+import {
+  isExpectedLobbyWriteError,
+  normalizeHexColor,
+  swallowExpectedLobbyWriteError,
+  type LobbyRoomLike,
+  type RoomConnectionStatus,
+} from './multiplayer/lobby-types.ts';
 import {
   MultiplayerPuttSimulator,
   evaluateSimulationDesync,
@@ -1966,22 +1973,29 @@ async function boot(): Promise<void> {
         );
       }
 
-      await stateSync.commitBallAndScore({
-        clientId: botId,
-        holeIndex: activeHoleIndex,
-        position: final.position,
-        atRest: true,
-        sunk: finished,
-        strokeCount: finalStrokes,
-        strokeId: audit.strokeId,
-        offCourseUntilTurn,
-        hitStrokeCap: hitCap,
-        ridingOwnerId: simBall?.ridingOwnerId ?? null,
-        ridingLocalPos: simBall?.ridingLocalPos,
-        recordScore: true,
-        ...(nextTurnClientId !== undefined ? { nextTurnClientId } : {}),
-        ...(disturbedBalls.length > 0 ? { disturbedBalls } : {}),
-      });
+      try {
+        await stateSync.commitBallAndScore({
+          clientId: botId,
+          holeIndex: activeHoleIndex,
+          position: final.position,
+          atRest: true,
+          sunk: finished,
+          strokeCount: finalStrokes,
+          strokeId: audit.strokeId,
+          offCourseUntilTurn,
+          hitStrokeCap: hitCap,
+          ridingOwnerId: simBall?.ridingOwnerId ?? null,
+          ridingLocalPos: simBall?.ridingLocalPos,
+          recordScore: true,
+          ...(nextTurnClientId !== undefined ? { nextTurnClientId } : {}),
+          ...(disturbedBalls.length > 0 ? { disturbedBalls } : {}),
+        });
+      } catch (err) {
+        if (!isExpectedLobbyWriteError(err)) {
+          console.warn('[PuttPutt] Bot shot commit failed:', err);
+        }
+        return;
+      }
       botController.notifyShotSettled(botId, finished, snap.config.mode);
       for (const d of disturbedBalls) {
         if (isBotClientId(d.clientId)) {
@@ -2185,19 +2199,26 @@ async function boot(): Promise<void> {
       const finished = dist.sunk || hitCap;
       const finalStrokes = hitCap ? strokeCap : resolvedStrokes;
 
-      await stateSync.commitBallAndScore({
-        clientId: botId,
-        holeIndex: activeHoleIndex,
-        position: dist.position,
-        atRest: true,
-        sunk: finished,
-        strokeCount: finalStrokes,
-        strokeId: dist.strokeId,
-        hitStrokeCap: hitCap,
-        ridingOwnerId: dist.ridingOwnerId ?? null,
-        ridingLocalPos: dist.ridingLocalPos,
-        recordScore: finished || dist.oobPenalized,
-      });
+      try {
+        await stateSync.commitBallAndScore({
+          clientId: botId,
+          holeIndex: activeHoleIndex,
+          position: dist.position,
+          atRest: true,
+          sunk: finished,
+          strokeCount: finalStrokes,
+          strokeId: dist.strokeId,
+          hitStrokeCap: hitCap,
+          ridingOwnerId: dist.ridingOwnerId ?? null,
+          ridingLocalPos: dist.ridingLocalPos,
+          recordScore: finished || dist.oobPenalized,
+        });
+      } catch (err) {
+        if (!isExpectedLobbyWriteError(err)) {
+          console.warn('[PuttPutt] Bot disturbance commit failed:', err);
+        }
+        return;
+      }
       botController.notifyShotSettled(botId, finished, snap.config.mode);
       return;
     }
@@ -2509,19 +2530,26 @@ async function boot(): Promise<void> {
         );
       }
 
-      await stateSync.commitBallAndScore({
-        clientId: cmd.botId,
-        holeIndex: activeHoleIndex,
-        position: cmd.targetPos,
-        atRest: true,
-        sunk: hitCap,
-        strokeCount: finalStrokes,
-        strokeId: ev.strokeId,
-        hitStrokeCap: hitCap,
-        ridingOwnerId: null,
-        recordScore: true,
-        ...(nextTurnClientId !== undefined ? { nextTurnClientId } : {}),
-      });
+      try {
+        await stateSync.commitBallAndScore({
+          clientId: cmd.botId,
+          holeIndex: activeHoleIndex,
+          position: cmd.targetPos,
+          atRest: true,
+          sunk: hitCap,
+          strokeCount: finalStrokes,
+          strokeId: ev.strokeId,
+          hitStrokeCap: hitCap,
+          ridingOwnerId: null,
+          recordScore: true,
+          ...(nextTurnClientId !== undefined ? { nextTurnClientId } : {}),
+        });
+      } catch (err) {
+        if (!isExpectedLobbyWriteError(err)) {
+          console.warn('[PuttPutt] Bot reset commit failed:', err);
+        }
+        return;
+      }
       store.setStatusBanner({
         kind: 'info',
         text: hitCap
@@ -2766,19 +2794,25 @@ async function boot(): Promise<void> {
     const cid = snap.localClientId;
 
     if (snap.match.phase !== 'playing' || activeHoleIndex < 0) {
-      await stateSync.commitBallAndScore({
-        holeIndex: -1,
-        position: localBall.position,
-        atRest: true,
-        sunk,
-        strokeCount: localBall.strokes,
-        strokeId: lastLocalStrokeId,
-        ridingOwnerId: localBall.ridingOwnerId,
-        ridingLocalPos: localBall.ridingOwnerId
-          ? localBall.ridingLocalPos
-          : undefined,
-        recordScore: false,
-      });
+      try {
+        await stateSync.commitBallAndScore({
+          holeIndex: -1,
+          position: localBall.position,
+          atRest: true,
+          sunk,
+          strokeCount: localBall.strokes,
+          strokeId: lastLocalStrokeId,
+          ridingOwnerId: localBall.ridingOwnerId,
+          ridingLocalPos: localBall.ridingOwnerId
+            ? localBall.ridingLocalPos
+            : undefined,
+          recordScore: false,
+        });
+      } catch (err) {
+        if (!isExpectedLobbyWriteError(err)) {
+          console.warn('[PuttPutt] Clubhouse ball commit failed:', err);
+        }
+      }
       return;
     }
 
@@ -3686,11 +3720,14 @@ async function boot(): Promise<void> {
       if (!stateSync || store.getState().mode !== 'designer') return;
       const snap = designerEngine.getSnapshot();
       const alias = store.getState().authUser?.alias ?? 'Builder';
-      void stateSync.publishDesignerDraft(
-        snap.course,
-        snap.activeHoleIndex,
-        snap.revision,
-        alias
+      swallowExpectedLobbyWriteError(
+        stateSync.publishDesignerDraft(
+          snap.course,
+          snap.activeHoleIndex,
+          snap.revision,
+          alias
+        ),
+        'publishDesignerDraft'
       );
     };
     if (immediate) {
@@ -5270,7 +5307,11 @@ async function boot(): Promise<void> {
       ballPattern: roomPlayer?.ballPattern ?? st.settings.ballPattern,
       ballSecondaryColor:
         roomPlayer?.ballSecondaryColor ?? st.settings.ballSecondaryColor,
-      avatarColor: roomPlayer?.avatarColor ?? st.settings.avatarColor,
+      avatarColor:
+        roomPlayer?.avatarColor ??
+        normalizeHexColor(st.authUser?.preferred_color) ??
+        st.settings.avatarColor,
+      avatar: roomPlayer?.avatar ?? st.authUser?.avatar ?? null,
     };
   };
 
@@ -5663,6 +5704,7 @@ async function boot(): Promise<void> {
           ballPattern: p.ballPattern,
           ballSecondaryColor: p.ballSecondaryColor,
           avatarColor: p.avatarColor,
+          avatar: p.avatar ?? null,
         });
       }
     } else {
@@ -5676,6 +5718,7 @@ async function boot(): Promise<void> {
             ballPattern: bot.ballPattern,
             ballSecondaryColor: bot.ballSecondaryColor,
             avatarColor: bot.avatarColor,
+            avatar: createBotLobbyAvatarConfig(bot.skill),
           });
         }
       }
@@ -5890,6 +5933,33 @@ async function boot(): Promise<void> {
   const applyMultiplayerSnapshot = (snap: SyncedRoomSnapshot): void => {
     latestRoomSnapshot = snap;
     store.applyRoomSnapshot(snap);
+    const nextConnStatus = snap.connectionStatus ?? 'connected';
+    if (nextConnStatus !== lastRoomConnectionStatus) {
+      const prevConnStatus = lastRoomConnectionStatus;
+      lastRoomConnectionStatus = nextConnStatus;
+      if (nextConnStatus === 'reconnecting') {
+        store.setStatusBanner({
+          kind: 'info',
+          text: 'Reconnecting to room…',
+        });
+        vrWristMenu.showNotification('RECONNECTING…', '#facc15', 3.4);
+      } else if (nextConnStatus === 'disconnected') {
+        store.setStatusBanner({
+          kind: 'error',
+          text: 'Disconnected from room — rejoin to continue.',
+        });
+        vrWristMenu.showNotification('DISCONNECTED', '#f87171', 4.5);
+      } else if (
+        nextConnStatus === 'connected' &&
+        (prevConnStatus === 'reconnecting' || prevConnStatus === 'disconnected')
+      ) {
+        store.setStatusBanner({
+          kind: 'success',
+          text: 'Reconnected to room.',
+        });
+        vrWristMenu.showNotification('RECONNECTED', '#4ade80', 3.0);
+      }
+    }
     // Notify everyone in the room whenever the session host changes (via Make Host or host departure)
     const nextHostId = snap.config.hostClientId;
     if (lastKnownHostClientId === null) {
@@ -6022,6 +6092,7 @@ async function boot(): Promise<void> {
         ballPattern: p.ballPattern,
         ballSecondaryColor: p.ballSecondaryColor,
         avatarColor: p.avatarColor,
+        avatar: p.avatar ?? null,
       });
     }
     syncReplayAvailability();
@@ -6440,9 +6511,15 @@ async function boot(): Promise<void> {
           holeIdx >= course.holes.length - 1
             ? 'course_complete'
             : 'hole_summary';
-        void stateSync?.setMatchPhase(nextPhase, holeIdx);
+        swallowExpectedLobbyWriteError(
+          stateSync?.setMatchPhase(nextPhase, holeIdx),
+          'autoAdvanceHole'
+        );
       } else if (progress.shouldAdvanceTurn) {
-        void stateSync?.setActiveTurn(progress.nextTurnClientId);
+        swallowExpectedLobbyWriteError(
+          stateSync?.setActiveTurn(progress.nextTurnClientId),
+          'autoAdvanceTurn'
+        );
       }
     }
   };
@@ -6456,6 +6533,7 @@ async function boot(): Promise<void> {
   let knownFinishedPeersKey = '';
   const knownFinishedPeersForHole = new Set<string>();
   let lastKnownHostClientId: string | null = null;
+  let lastRoomConnectionStatus: RoomConnectionStatus = 'connected';
   let trackedTurnClientId: string | null = null;
   let trackedTurnHoleIndex = -1;
   let activeTurnStartedAtMs = Date.now();
@@ -6497,6 +6575,7 @@ async function boot(): Promise<void> {
     lastSnapshotMatchId = '';
     lastSnapshotHoleStartedAtMs = 0;
     lastKnownHostClientId = null;
+    lastRoomConnectionStatus = 'connected';
     auditedDesyncKeys.clear();
     puttSim.resetAll();
     if (turnNotifyTimer !== null) {
@@ -6530,6 +6609,7 @@ async function boot(): Promise<void> {
       store.getState().settings.spatialVoiceMode
     );
 
+    lastRoomConnectionStatus = room.connectionStatus ?? 'connected';
     unsubSync = stateSync.subscribe((snap) => {
       applyMultiplayerSnapshot(snap);
     });
@@ -6683,7 +6763,10 @@ async function boot(): Promise<void> {
       ballColor: st.settings.ballColor,
       ballPattern: st.settings.ballPattern,
       ballSecondaryColor: st.settings.ballSecondaryColor,
-      avatarColor: st.settings.avatarColor,
+      avatarColor:
+        normalizeHexColor(st.authUser?.preferred_color) ??
+        st.settings.avatarColor,
+      avatar: st.authUser?.avatar ?? null,
       handedness: st.settings.handedness,
       platform: st.platform,
       ready: false,
@@ -6772,6 +6855,12 @@ async function boot(): Promise<void> {
         const auth = await lobby.signIn(false);
         if (auth) {
           store.setAuthUser(auth.user, false);
+          const nextSettings = store.getState().settings;
+          ballVisual.setDesign({
+            color: nextSettings.ballColor,
+            pattern: nextSettings.ballPattern,
+            secondaryColor: nextSettings.ballSecondaryColor,
+          });
           await store.getHandlers().refreshRooms?.();
         }
       } catch (err) {
@@ -7324,11 +7413,14 @@ async function boot(): Promise<void> {
         : undefined;
       if (stateSync) {
         const replayId = `${stateSync.getSnapshot().localClientId}-${shot.id}-${Math.round(stateSync.getRoomNowMs())}`;
-        void stateSync.broadcastShotReplay(
-          shot,
-          profile.alias,
-          replayId,
-          companionShots
+        swallowExpectedLobbyWriteError(
+          stateSync.broadcastShotReplay(
+            shot,
+            profile.alias,
+            replayId,
+            companionShots
+          ),
+          'broadcastShotReplay'
         );
         startInGameShotReplay(
           shot,
@@ -7623,7 +7715,13 @@ async function boot(): Promise<void> {
         snap.scores,
         snap.committedBalls
       );
-      await stateSync.setActiveTurn(next);
+      try {
+        await stateSync.setActiveTurn(next);
+      } catch (err) {
+        if (!isExpectedLobbyWriteError(err)) {
+          console.warn('[PuttPutt] Skip turn failed:', err);
+        }
+      }
     },
 
     async playAgain() {
@@ -8870,7 +8968,10 @@ async function boot(): Promise<void> {
         const snap = stateSync.getSnapshot();
         if (snap.match.phase !== 'clubhouse') {
           if (snap.isHost || Object.keys(snap.players).length <= 1) {
-            void stateSync.setMatchPhase('clubhouse', 0);
+            swallowExpectedLobbyWriteError(
+              stateSync.setMatchPhase('clubhouse', 0),
+              'returnToClubhouse'
+            );
           } else {
             // Non-host leaving an active multiplayer course exits the room cleanly
             // so the remaining players can continue their round uninterrupted!
@@ -9092,7 +9193,10 @@ async function boot(): Promise<void> {
       });
       if (partial.ballColor !== undefined) {
         if (stateSync && latestRoomSnapshot?.isHost) {
-          void stateSync.reconcileBotColors();
+          swallowExpectedLobbyWriteError(
+            stateSync.reconcileBotColors(),
+            'reconcileBotColors'
+          );
         }
         const curSoloBots = store.getState().soloBots;
         if (curSoloBots.length > 0) {
@@ -9181,6 +9285,14 @@ async function boot(): Promise<void> {
     store.setAuthUser(null, true);
     const auth = await lobby.initSession();
     store.setAuthUser(auth?.user ?? null, false);
+    if (auth?.user) {
+      const nextSettings = store.getState().settings;
+      ballVisual.setDesign({
+        color: nextSettings.ballColor,
+        pattern: nextSettings.ballPattern,
+        secondaryColor: nextSettings.ballSecondaryColor,
+      });
+    }
     if (auth && inviteCode) {
       store.setActiveTab('multiplayer');
       await store.getHandlers().joinRoom?.({ code: inviteCode });
@@ -10181,6 +10293,7 @@ async function boot(): Promise<void> {
     // Cast a real shadow for the local player's body in VR & first-person Walk
     // without rendering the body itself (invisible colorWrite/depthWrite shadow caster)
     const showLocalShadow = presenting || cameraRig.getMode() === 'free_walk';
+    const avatarFadeMode = showLocalShadow ? 'walk' : 'putting';
     localShadowCaster.update(
       listenerPose.position,
       listenerPose.quaternion,
@@ -10373,6 +10486,7 @@ async function boot(): Promise<void> {
             clientId: player.clientId,
             alias: player.alias,
             avatarColor: player.avatarColor,
+            avatar: player.avatar ?? null,
             headPos,
             headQuat,
             putterPos: pose?.putterPos,
@@ -10399,7 +10513,7 @@ async function boot(): Promise<void> {
       }
 
       if (!replayPlayer.isActive() && !designerAiPlaying) {
-        avatarManager.update(dt, elapsedSec, listenerPose.position);
+        avatarManager.update(dt, elapsedSec, listenerPose.position, avatarFadeMode);
       }
     }
 
@@ -10679,6 +10793,7 @@ async function boot(): Promise<void> {
               clientId: bot.id,
               alias: bot.alias,
               avatarColor: bot.avatarColor,
+              avatar: createBotLobbyAvatarConfig(bot.skill),
               headPos: poseRes.pose.headPos,
               headQuat: poseRes.pose.headQuat,
               putterPos: poseRes.pose.putterPos,
@@ -10702,7 +10817,7 @@ async function boot(): Promise<void> {
         });
         syncPlacedRemoteBallsIntoPhysics();
         avatarManager.syncPeers(soloBotAvatarInputs);
-        avatarManager.update(dt, elapsedSec, listenerPose.position);
+        avatarManager.update(dt, elapsedSec, listenerPose.position, avatarFadeMode);
       }
     } else if (
       !stateSync &&
@@ -10757,6 +10872,7 @@ async function boot(): Promise<void> {
             clientId: '__ai_golfer__',
             alias: 'AI Pro',
             avatarColor: '#38bdf8',
+            avatar: createBotLobbyAvatarConfig('pro'),
             headPos: pose.headPos,
             headQuat: pose.headQuat,
             putterPos: pose.putterPos,
@@ -10769,7 +10885,7 @@ async function boot(): Promise<void> {
       const aiShotChanged = aiShotKey !== lastAiAvatarShotKey;
       lastAiAvatarShotKey = aiShotKey;
       avatarManager.syncPeers(aiPlaybackAvatarInputsScratch, aiShotChanged);
-      avatarManager.update(dt, elapsedSec, listenerPose.position);
+      avatarManager.update(dt, elapsedSec, listenerPose.position, avatarFadeMode);
     }
 
     // Expire pending shared-replay toast automatically after 15s
@@ -10902,6 +11018,7 @@ async function boot(): Promise<void> {
             clientId: `replay-${avShot.shooterClientId}`,
             alias: shooterInfo?.alias ?? rStatus.focusAlias,
             avatarColor: shooterInfo?.avatarColor ?? '#38bdf8',
+            avatar: shooterInfo?.avatar ?? null,
             headPos: shooterPose.headPos,
             headQuat: shooterPose.headQuat,
             putterPos: shooterPose.putterPos,
@@ -10914,7 +11031,12 @@ async function boot(): Promise<void> {
         const avatarShotChanged = avatarShotKey !== lastReplayAvatarShotKey;
         lastReplayAvatarShotKey = avatarShotKey;
         avatarManager.syncPeers(replayAvatarInputsScratch, avatarShotChanged);
-        avatarManager.update(dt, elapsedSec, listenerPose.position);
+        const replayFadeMode =
+          presenting ||
+          (rStatus.viewMode === 'walk' && cameraRig.getMode() === 'free_walk')
+            ? 'walk'
+            : 'putting';
+        avatarManager.update(dt, elapsedSec, listenerPose.position, replayFadeMode);
 
         if (!presenting) {
           const replayWalking =

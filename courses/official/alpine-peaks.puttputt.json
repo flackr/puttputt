@@ -3139,7 +3139,7 @@
           ],
           "yawDeg": 180,
           "length": 8,
-          "width": 2,
+          "width": 2.7,
           "surface": "fairway",
           "bumperLeft": true,
           "bumperRight": true,
@@ -3412,11 +3412,18 @@
               "skirtHeightToNext": 0.45
             },
             {
-              "x": 1.6,
-              "z": 2.2,
+              "x": 2.8,
+              "z": 2.15,
               "wallHeightToNext": 0,
               "skirtHeightToNext": 0.45,
               "bumperToNext": false
+            },
+            {
+              "x": 2.8,
+              "z": 0.4,
+              "bumperToNext": false,
+              "wallHeightToNext": 0,
+              "skirtHeightToNext": 0.45
             },
             {
               "x": 1.6,
@@ -3493,7 +3500,41 @@
           "affectIsland": true
         }
       ],
-      "obstacles": [],
+      "obstacles": [
+        {
+          "id": "obs-bounce_rock-x1an7u",
+          "kind": "bounce_rock",
+          "position": [
+            1.75,
+            1.75,
+            2
+          ],
+          "yawDeg": -120,
+          "size": [
+            0.6,
+            0.11,
+            0.54
+          ],
+          "material": "stone",
+          "anchorId": "sp-0m73"
+        },
+        {
+          "id": "obs-bounce_rock-xunvt4",
+          "kind": "bounce_rock",
+          "position": [
+            5.5,
+            1.55,
+            1.25
+          ],
+          "yawDeg": -75,
+          "size": [
+            0.6,
+            0.11,
+            0.54
+          ],
+          "material": "stone"
+        }
+      ],
       "props": [
         {
           "id": "ap-h9-pav",
@@ -3566,9 +3607,32 @@
         ],
         "yawDeg": 60.7,
         "pitchDeg": -32.7
-      }
+      },
+      "bumpers": [
+        {
+          "id": "bm-line-ay3k",
+          "kind": "line",
+          "material": "wood_bumper",
+          "width": 0.11,
+          "height": 0.13,
+          "closed": false,
+          "points": [
+            [
+              3.5,
+              1.6,
+              1.25
+            ],
+            [
+              3.5,
+              1.55,
+              0.5
+            ]
+          ],
+          "anchorId": "sp-0m73"
+        }
+      ]
     }
   ],
-  "updatedAt": 1798519638457,
+  "updatedAt": 1798757868647,
   "featuredHoleIndex": 7
 }

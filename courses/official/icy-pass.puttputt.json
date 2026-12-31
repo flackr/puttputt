@@ -45,7 +45,7 @@
           "position": [
             2,
             0,
-            -0.5
+            -0.75
           ],
           "flagColor": "#ef4444",
           "anchorId": "pg-fairway_green-zays"
@@ -473,7 +473,8 @@
           "anchorId": "pc-straight-srvs",
           "deltaY": 0.6,
           "angleDeg": -90,
-          "bumperFront": false
+          "bumperFront": false,
+          "bankDeg": 6
         },
         {
           "id": "pc-straight-o2zt",
@@ -1370,7 +1371,24 @@
           "anchorId": "pg-cliff_mesa-m71k"
         }
       ],
-      "obstacles": [],
+      "obstacles": [
+        {
+          "id": "ob-bounce_rock-yt5p",
+          "kind": "bounce_rock",
+          "position": [
+            2.5,
+            0.4,
+            1.5
+          ],
+          "yawDeg": 0,
+          "size": [
+            0.6,
+            0.36,
+            0.54
+          ],
+          "material": "stone"
+        }
+      ],
       "props": [
         {
           "id": "h3-nom2-boulder",
@@ -1407,6 +1425,42 @@
           "yawDeg": 0,
           "scale": 1,
           "anchorId": "pg-cliff_mesa-ept8"
+        },
+        {
+          "id": "pr-boulder-rcha",
+          "kind": "boulder",
+          "position": [
+            2.998,
+            0.4,
+            1.13
+          ],
+          "yawDeg": -60,
+          "scale": 1,
+          "anchorId": "pg-cliff_mesa-m71k"
+        },
+        {
+          "id": "pr-boulder-j7pz",
+          "kind": "boulder",
+          "position": [
+            1,
+            1.4,
+            -3.75
+          ],
+          "yawDeg": 0,
+          "scale": 1,
+          "anchorId": "pg-cliff_mesa-ept8"
+        },
+        {
+          "id": "pr-bench-go5q",
+          "kind": "bench",
+          "position": [
+            3.75,
+            -0.06,
+            4.75
+          ],
+          "yawDeg": 90,
+          "scale": 1,
+          "anchorId": "h3-nom2-island"
         }
       ],
       "featuredView": {
@@ -1828,7 +1882,7 @@
             4.9,
             2.5
           ],
-          "yawDeg": 105,
+          "yawDeg": 0,
           "scale": 1,
           "anchorId": "pc-straight-7j6j"
         },
@@ -1852,7 +1906,7 @@
             4.9,
             0.25
           ],
-          "yawDeg": -30,
+          "yawDeg": 30,
           "scale": 1,
           "anchorId": "pc-straight-7j6j"
         },
@@ -2461,15 +2515,16 @@
           "length": 3.2,
           "width": 5,
           "surface": "fairway",
-          "bumperLeft": false,
+          "bumperLeft": true,
           "bumperRight": false,
           "bumperBack": false,
           "anchorId": "pc-straight-o0n5",
           "exitAngleDeg": -45,
           "color": "#ffffff",
-          "bumperLeftHeight": 0,
+          "bumperLeftHeight": 0.12,
           "bumperRightHeight": 0,
-          "bumperFront": false
+          "bumperFront": false,
+          "bumperMaterial": "wood_bumper"
         },
         {
           "id": "pc-straight-6od3",
@@ -2483,16 +2538,16 @@
           "length": 4.4,
           "width": 5,
           "surface": "fairway",
-          "bumperLeft": false,
+          "bumperLeft": true,
           "bumperRight": false,
           "entryAngleDeg": -45,
           "thickness": 0.22,
           "bumperBack": false,
           "anchorId": "pc-straight-45iw",
-          "color": "#ffffff",
-          "bumperLeftHeight": 0,
+          "bumperLeftHeight": 0.12,
           "bumperRightHeight": 0,
-          "bumperFront": false
+          "bumperFront": false,
+          "color": "#ffffff"
         },
         {
           "id": "pc-straight-ftr3",
@@ -2528,13 +2583,13 @@
           "length": 5,
           "width": 5,
           "surface": "fairway",
-          "bumperLeft": false,
+          "bumperLeft": true,
           "bumperRight": false,
           "bumperBack": false,
           "anchorId": "pc-straight-ftr3",
           "deltaY": -1.95,
           "color": "#ffffff",
-          "bumperLeftHeight": 0,
+          "bumperLeftHeight": 0.12,
           "bumperRightHeight": 0,
           "bumperFront": false
         },
@@ -2637,12 +2692,12 @@
             {
               "x": 5.5,
               "z": -1.75,
-              "y": 1.46
+              "y": 2.61
             },
             {
-              "x": 3.75,
-              "z": 0,
-              "y": 3.06
+              "x": 3.5,
+              "z": 0.25,
+              "y": 3.16
             },
             {
               "x": -4,
@@ -2660,29 +2715,84 @@
               "y": 1.5
             },
             {
-              "x": 8.75,
+              "x": 8.5,
               "z": -4,
-              "y": 0.81
+              "y": 1.06
             },
             {
-              "x": 10.75,
-              "z": -4,
+              "x": 10,
+              "z": -3.75,
               "y": 0.86
             },
             {
-              "x": 6.182,
-              "z": -3.684,
-              "y": 0.81
+              "x": 6,
+              "z": -3.75,
+              "y": 1.71
             },
             {
               "x": 3.25,
-              "z": -3,
-              "y": 2.093
+              "z": -3.5,
+              "y": 2.66
             },
             {
               "x": 11.5,
-              "z": -4,
+              "z": -4.75,
               "y": 0.81
+            },
+            {
+              "x": 7.25,
+              "z": -5.25,
+              "y": 0.66
+            },
+            {
+              "x": 5,
+              "z": -5.5,
+              "y": 1.46
+            },
+            {
+              "x": 3,
+              "z": -4.25,
+              "y": 2.51
+            },
+            {
+              "x": 5,
+              "z": -3.5,
+              "y": 2.51
+            },
+            {
+              "x": 9.25,
+              "z": -6,
+              "y": 0.51
+            },
+            {
+              "x": 10.25,
+              "z": -5,
+              "y": 0.748
+            },
+            {
+              "x": 11,
+              "z": -2.75,
+              "y": 1.21
+            },
+            {
+              "x": 10.5,
+              "z": -1.25,
+              "y": 1.579
+            },
+            {
+              "x": 2,
+              "z": -3.25,
+              "y": 2.51
+            },
+            {
+              "x": 1.25,
+              "z": -1,
+              "y": 2.81
+            },
+            {
+              "x": 2.25,
+              "z": -2.5,
+              "y": 2.56
             }
           ]
         },
@@ -3098,7 +3208,8 @@
           "bumperRight": true,
           "anchorId": "pg-cliff_mesa-9ihc",
           "bumperFront": false,
-          "bumperBack": false
+          "bumperBack": false,
+          "thickness": 0.15
         },
         {
           "id": "pc-straight-eabt",
@@ -3109,7 +3220,7 @@
             0.95
           ],
           "yawDeg": 180,
-          "length": 3.2,
+          "length": 5.184,
           "width": 1.5,
           "surface": "fairway",
           "bumperLeft": true,
@@ -3118,43 +3229,8 @@
           "anchorId": "pc-straight-qv2y",
           "angleDeg": 270,
           "bankDeg": 6,
-          "deltaY": -0.65,
+          "deltaY": -0.45,
           "bumperFront": false
-        },
-        {
-          "id": "pc-straight-1zoh",
-          "kind": "straight",
-          "position": [
-            -4.6,
-            4.26,
-            -0.15
-          ],
-          "yawDeg": -90,
-          "length": 2,
-          "width": 1.5,
-          "surface": "wood_bumper",
-          "bumperLeft": true,
-          "bumperRight": true,
-          "bumperBack": false,
-          "anchorId": "pc-straight-eabt",
-          "bumperFront": false
-        },
-        {
-          "id": "pc-straight-3uff",
-          "kind": "straight",
-          "position": [
-            -2.6,
-            4.26,
-            -0.15
-          ],
-          "yawDeg": -90,
-          "length": 8.6,
-          "width": 1.5,
-          "surface": "fairway",
-          "bumperLeft": true,
-          "bumperRight": true,
-          "bumperBack": false,
-          "anchorId": "pc-straight-1zoh"
         },
         {
           "id": "pc-straight-ua5p",
@@ -3206,6 +3282,42 @@
           "bumperMaterial": "wood_bumper",
           "walkwaySupports": true,
           "walkwayRailings": true
+        },
+        {
+          "id": "pc-straight-88hk",
+          "kind": "straight",
+          "position": [
+            -4.6001,
+            4.46,
+            -0.1501
+          ],
+          "yawDeg": -90,
+          "length": 2,
+          "width": 1.5,
+          "surface": "wood_bumper",
+          "bumperLeft": true,
+          "bumperRight": true,
+          "bumperBack": false,
+          "anchorId": "pc-straight-eabt",
+          "deltaY": -0.2,
+          "bumperFront": false
+        },
+        {
+          "id": "pc-straight-4qh5",
+          "kind": "straight",
+          "position": [
+            -2.6001,
+            4.26,
+            -0.1501
+          ],
+          "yawDeg": -90,
+          "length": 8.4,
+          "width": 1.5,
+          "surface": "fairway",
+          "bumperLeft": true,
+          "bumperRight": true,
+          "bumperBack": false,
+          "anchorId": "pc-straight-88hk"
         }
       ],
       "splines": [
@@ -3656,8 +3768,9 @@
               "z": 2.6
             },
             {
-              "x": 3.2,
-              "z": 2.6
+              "x": 3.75,
+              "z": 2,
+              "y": 0.06
             },
             {
               "x": 3.8,
@@ -3886,6 +3999,71 @@
           ],
           "yawDeg": 0,
           "scale": 1
+        },
+        {
+          "id": "pr-boulder-np4ii8",
+          "kind": "boulder",
+          "position": [
+            -2.5,
+            4.4,
+            -2.5
+          ],
+          "yawDeg": -45,
+          "scale": 1.1,
+          "anchorId": "pg-cliff_mesa-9ihc",
+          "rollDeg": -45
+        },
+        {
+          "id": "pr-boulder-o0jdly",
+          "kind": "boulder",
+          "position": [
+            -2.5,
+            4.45,
+            -3.5
+          ],
+          "yawDeg": 75,
+          "scale": 1.1,
+          "rollDeg": -35,
+          "anchorId": "pg-cliff_mesa-9ihc"
+        },
+        {
+          "id": "pr-boulder-of2ahl",
+          "kind": "boulder",
+          "position": [
+            -2.75,
+            4.45,
+            -5.5
+          ],
+          "yawDeg": -105,
+          "scale": 1.1,
+          "rollDeg": -35,
+          "anchorId": "pg-cliff_mesa-9ihc"
+        },
+        {
+          "id": "pr-boulder-ovhbbz",
+          "kind": "boulder",
+          "position": [
+            -3,
+            4.45,
+            -6.5
+          ],
+          "yawDeg": -150,
+          "scale": 1.1,
+          "rollDeg": -35,
+          "anchorId": "pg-cliff_mesa-9ihc"
+        },
+        {
+          "id": "pr-boulder-p5k0tm",
+          "kind": "boulder",
+          "position": [
+            -3,
+            4.45,
+            -7.5
+          ],
+          "yawDeg": 120,
+          "scale": 1.1,
+          "rollDeg": -35,
+          "anchorId": "pg-cliff_mesa-9ihc"
         }
       ],
       "featuredView": {
@@ -6013,7 +6191,7 @@
                   1,
                   1
                 ],
-                "durationSec": 1.25,
+                "durationSec": 2.5,
                 "delaySec": 0,
                 "easing": "linear"
               }
@@ -6344,7 +6522,7 @@
                   1,
                   1
                 ],
-                "durationSec": 1.25,
+                "durationSec": 2.5,
                 "delaySec": 0,
                 "easing": "linear"
               }
@@ -6675,7 +6853,7 @@
                   1,
                   1
                 ],
-                "durationSec": 1.25,
+                "durationSec": 2.5,
                 "delaySec": 0,
                 "easing": "linear"
               }
@@ -7006,7 +7184,7 @@
                   1,
                   1
                 ],
-                "durationSec": 1.25,
+                "durationSec": 2.5,
                 "delaySec": 0,
                 "easing": "linear"
               }
@@ -7337,7 +7515,7 @@
                   1,
                   1
                 ],
-                "durationSec": 1.25,
+                "durationSec": 2.5,
                 "delaySec": 0,
                 "easing": "linear"
               }
@@ -7668,7 +7846,7 @@
                   1,
                   1
                 ],
-                "durationSec": 1.25,
+                "durationSec": 2.5,
                 "delaySec": 0,
                 "easing": "linear"
               }
@@ -7984,8 +8162,8 @@
               "z": 10.186
             },
             {
-              "x": 1.321,
-              "z": 8.514
+              "x": 1.5,
+              "z": 8.25
             },
             {
               "x": 4,
@@ -8016,13 +8194,13 @@
               "z": 5.75
             },
             {
-              "x": 0.133,
-              "z": 10.371,
+              "x": 0.75,
+              "z": 9.5,
               "y": 0.26
             },
             {
-              "x": -0.75,
-              "z": 7.75,
+              "x": 0.25,
+              "z": 8,
               "y": 0.26
             },
             {
@@ -8036,8 +8214,8 @@
               "y": 0.26
             },
             {
-              "x": 6.75,
-              "z": 0.25,
+              "x": 7,
+              "z": 0.5,
               "y": 0.26
             },
             {
@@ -8061,8 +8239,8 @@
               "y": 0.26
             },
             {
-              "x": 1,
-              "z": -1.75,
+              "x": 0.25,
+              "z": -3.25,
               "y": 0.26
             },
             {
@@ -8123,16 +8301,16 @@
               "z": -5
             },
             {
-              "x": 3.75,
+              "x": 4,
+              "z": -4
+            },
+            {
+              "x": 2,
+              "z": -5.5
+            },
+            {
+              "x": -0.25,
               "z": -5
-            },
-            {
-              "x": 1.5,
-              "z": -6
-            },
-            {
-              "x": -2,
-              "z": -4.75
             },
             {
               "x": -3.5,
@@ -8216,7 +8394,7 @@
             {
               "x": 9.75,
               "z": 0.25,
-              "y": 0.03
+              "y": 0.06
             },
             {
               "x": 9.75,
@@ -8227,6 +8405,41 @@
               "x": 9.25,
               "z": 5.5,
               "y": 0.306
+            },
+            {
+              "x": 3.5,
+              "z": -3,
+              "y": 0.26
+            },
+            {
+              "x": 2,
+              "z": -3.25,
+              "y": 0.26
+            },
+            {
+              "x": -0.75,
+              "z": -2.5,
+              "y": 0.26
+            },
+            {
+              "x": 7.25,
+              "z": -0.25,
+              "y": 0.193
+            },
+            {
+              "x": 8,
+              "z": 0.75,
+              "y": 0.06
+            },
+            {
+              "x": 8,
+              "z": -1.25,
+              "y": 0.01
+            },
+            {
+              "x": 9.5,
+              "z": -0.75,
+              "y": 0.018
             }
           ],
           "constraintLines": [
@@ -8429,8 +8642,8 @@
             {
               "x": -13,
               "z": -2.75,
-              "bumperToNext": false,
-              "wallHeightToNext": 0
+              "bumperToNext": true,
+              "wallHeightToNext": 0.12
             },
             {
               "x": -11.75,
@@ -8781,27 +8994,6 @@
           "anchorId": "pg-draw-c22p"
         },
         {
-          "id": "bm-line-bycy",
-          "kind": "line",
-          "material": "wood_bumper",
-          "width": 0.11,
-          "height": 0.13,
-          "closed": false,
-          "points": [
-            [
-              -6.75,
-              0.02,
-              -3.25
-            ],
-            [
-              -8.25,
-              0.02,
-              -5.5
-            ]
-          ],
-          "anchorId": "pg-draw-c22p"
-        },
-        {
           "id": "bm-line-p9c2",
           "kind": "line",
           "material": "wood_bumper",
@@ -8842,48 +9034,6 @@
             ]
           ],
           "anchorId": "pg-draw-v6su"
-        },
-        {
-          "id": "bm-line-6hzo",
-          "kind": "line",
-          "material": "wood_bumper",
-          "width": 0.11,
-          "height": 0.13,
-          "closed": false,
-          "points": [
-            [
-              -1,
-              0.02,
-              -5.5
-            ],
-            [
-              -2.5,
-              0.02,
-              -3.5
-            ]
-          ],
-          "anchorId": "pg-draw-c22p"
-        },
-        {
-          "id": "bm-line-dhlh",
-          "kind": "line",
-          "material": "wood_bumper",
-          "width": 0.11,
-          "height": 0.13,
-          "closed": false,
-          "points": [
-            [
-              -6.5,
-              0.02,
-              -10.25
-            ],
-            [
-              -8,
-              0.02,
-              -8.75
-            ]
-          ],
-          "anchorId": "pg-draw-c22p"
         }
       ],
       "elevationNodes": [
@@ -8947,6 +9097,6 @@
       }
     }
   ],
-  "updatedAt": 1798597298886,
+  "updatedAt": 1798757353060,
   "featuredHoleIndex": 7
 }

@@ -1547,15 +1547,17 @@ export class RoomStateSync {
       (this.state.at<Record<string, unknown>>('puttEvents').get() ??
         {}) as Record<string, unknown>;
 
+    const writes: Array<void | Promise<void>> = [];
+
     if (phase === 'clubhouse') {
       for (const oldCid of Object.keys(rawScores)) {
-        await this.state.ordered.at('scores').at(oldCid).delete();
+        writes.push(this.state.ordered.at('scores').at(oldCid).delete());
       }
       for (const oldCid of Object.keys(rawCommitted)) {
-        await this.state.ordered.at('committedBalls').at(oldCid).delete();
+        writes.push(this.state.ordered.at('committedBalls').at(oldCid).delete());
       }
       for (const oldCid of Object.keys(rawPutts)) {
-        await this.state.ordered.at('puttEvents').at(oldCid).delete();
+        writes.push(this.state.ordered.at('puttEvents').at(oldCid).delete());
       }
     }
 
@@ -1565,7 +1567,7 @@ export class RoomStateSync {
       // from previous courses!) so Lobby CRDT map merges never resurrect old scores.
       for (const oldCid of Object.keys(rawScores)) {
         if (!turnOrderSet.has(oldCid)) {
-          await this.state.ordered.at('scores').at(oldCid).delete();
+          writes.push(this.state.ordered.at('scores').at(oldCid).delete());
         }
       }
       const emptyScores: Record<string, PlayerHoleScores> = {};
@@ -1579,23 +1581,30 @@ export class RoomStateSync {
           ...(pl?.alias ? { alias: pl.alias } : {}),
         };
       }
-      await this.state.ordered.at('scores').set(emptyScores);
+      writes.push(this.state.ordered.at('scores').set(emptyScores));
     }
 
     if (phase === 'playing') {
       const turnOrderSet = new Set(turnOrder);
-      for (const oldCid of Object.keys(rawScores)) {
-        if (rawScores[oldCid]?.matchId !== nextMatchId && !turnOrderSet.has(oldCid)) {
-          await this.state.ordered.at('scores').at(oldCid).delete();
+      if (!startingFresh) {
+        for (const oldCid of Object.keys(rawScores)) {
+          if (
+            rawScores[oldCid]?.matchId !== nextMatchId &&
+            !turnOrderSet.has(oldCid)
+          ) {
+            writes.push(this.state.ordered.at('scores').at(oldCid).delete());
+          }
         }
       }
       for (const oldCid of Object.keys(rawCommitted)) {
         if (!turnOrderSet.has(oldCid)) {
-          await this.state.ordered.at('committedBalls').at(oldCid).delete();
+          writes.push(
+            this.state.ordered.at('committedBalls').at(oldCid).delete()
+          );
         }
       }
       for (const oldCid of Object.keys(rawPutts)) {
-        await this.state.ordered.at('puttEvents').at(oldCid).delete();
+        writes.push(this.state.ordered.at('puttEvents').at(oldCid).delete());
       }
 
       const tee = options.teePosition ?? [0, 0, 0];
@@ -1615,12 +1624,13 @@ export class RoomStateSync {
           ...(pl?.alias ? { alias: pl.alias } : {}),
         };
       }
-      await this.state.ordered.at('committedBalls').set(nextCommitted);
-      await this.state.ordered.at('puttEvents').set({});
-      await this.state.ordered.at('shotReplay').set(null);
+      writes.push(this.state.ordered.at('committedBalls').set(nextCommitted));
+      writes.push(this.state.ordered.at('puttEvents').set({}));
+      writes.push(this.state.ordered.at('shotReplay').set(null));
     }
 
-    await this.state.ordered.at('match').set(nextMatch);
+    writes.push(this.state.ordered.at('match').set(nextMatch));
+    await Promise.all(writes);
   }
 
   /**
@@ -1664,6 +1674,14 @@ export class RoomStateSync {
       params.holeIndex >= 0 && preSnap.match.matchId
         ? preSnap.match.matchId
         : undefined;
+    const isStillSameHole = (snap: SyncedRoomSnapshot): boolean =>
+      params.holeIndex < 0 ||
+      (snap.match.phase === 'playing' &&
+        snap.match.holeIndex === params.holeIndex &&
+        (!activeMatchId || snap.match.matchId === activeMatchId));
+    if (!isStillSameHole(preSnap)) {
+      return;
+    }
     const playerMeta = preSnap.players[cid];
     const resolvedUserId =
       playerMeta?.userId ?? (cid === this.room.clientId ? this.room.userId : 0);
@@ -1697,6 +1715,7 @@ export class RoomStateSync {
       ...(resolvedAlias ? { alias: resolvedAlias } : {}),
     };
 
+    const writes: Array<void | Promise<void>> = [];
     const useEventualBallCommit =
       !(params.disturbedBalls && params.disturbedBalls.length > 0) &&
       (params.holeIndex < 0 ||
@@ -1705,14 +1724,13 @@ export class RoomStateSync {
     const ballTier = useEventualBallCommit
       ? this.state.eventual
       : this.state.ordered;
-    await ballTier.at('committedBalls').at(cid).set(committed);
+    writes.push(ballTier.at('committedBalls').at(cid).set(committed));
 
     if (params.disturbedBalls && params.disturbedBalls.length > 0) {
-      const snap = this.getSnapshot();
       for (const other of params.disturbedBalls) {
-        const prev = snap.committedBalls[other.clientId];
-        const otherMeta = snap.players[other.clientId];
-        const prevOtherScore = snap.scores[other.clientId] ?? {
+        const prev = preSnap.committedBalls[other.clientId];
+        const otherMeta = preSnap.players[other.clientId];
+        const prevOtherScore = preSnap.scores[other.clientId] ?? {
           strokesByHole: {},
           sunkByHole: {},
         };
@@ -1723,43 +1741,49 @@ export class RoomStateSync {
               prevOtherScore.strokesByHole[params.holeIndex] ??
               0);
         const otherOffCourse = Boolean(other.oobPenalized && !other.sunk);
-        await this.state.ordered
-          .at('committedBalls')
-          .at(other.clientId)
-          .set({
-            holeIndex: params.holeIndex,
-            position: [other.position[0], other.position[1], other.position[2]],
-            atRest: true,
-            sunk: other.sunk,
-            strokeCount: resolvedStrokes,
-            lastStrokeId: committed.lastStrokeId,
-            ...(activeMatchId ? { matchId: activeMatchId } : {}),
-            ...(otherOffCourse ? { offCourseUntilTurn: true } : {}),
-            ...(other.hitStrokeCap ? { hitStrokeCap: true } : {}),
-            ...(!other.sunk &&
-            !otherOffCourse &&
-            other.ridingOwnerId &&
-            other.ridingLocalPos
-              ? {
-                  ridingOwnerId: other.ridingOwnerId,
-                  ridingLocalPos: [
-                    other.ridingLocalPos[0],
-                    other.ridingLocalPos[1],
-                    other.ridingLocalPos[2],
-                  ] as Vec3Tuple,
-                }
-              : {}),
-            ...(otherMeta?.userId
-              ? { userId: otherMeta.userId }
-              : prev?.userId
-                ? { userId: prev.userId }
+        writes.push(
+          this.state.ordered
+            .at('committedBalls')
+            .at(other.clientId)
+            .set({
+              holeIndex: params.holeIndex,
+              position: [
+                other.position[0],
+                other.position[1],
+                other.position[2],
+              ],
+              atRest: true,
+              sunk: other.sunk,
+              strokeCount: resolvedStrokes,
+              lastStrokeId: committed.lastStrokeId,
+              ...(activeMatchId ? { matchId: activeMatchId } : {}),
+              ...(otherOffCourse ? { offCourseUntilTurn: true } : {}),
+              ...(other.hitStrokeCap ? { hitStrokeCap: true } : {}),
+              ...(!other.sunk &&
+              !otherOffCourse &&
+              other.ridingOwnerId &&
+              other.ridingLocalPos
+                ? {
+                    ridingOwnerId: other.ridingOwnerId,
+                    ridingLocalPos: [
+                      other.ridingLocalPos[0],
+                      other.ridingLocalPos[1],
+                      other.ridingLocalPos[2],
+                    ] as Vec3Tuple,
+                  }
                 : {}),
-            ...(otherMeta?.alias
-              ? { alias: otherMeta.alias }
-              : prev?.alias
-                ? { alias: prev.alias }
-                : {}),
-          });
+              ...(otherMeta?.userId
+                ? { userId: otherMeta.userId }
+                : prev?.userId
+                  ? { userId: prev.userId }
+                  : {}),
+              ...(otherMeta?.alias
+                ? { alias: otherMeta.alias }
+                : prev?.alias
+                  ? { alias: prev.alias }
+                  : {}),
+            })
+        );
 
         // If a collision knocked another player's ball into the cup OR out-of-bounds (+1 penalty),
         // record their authoritative hole score & sunk/finished state!
@@ -1771,39 +1795,40 @@ export class RoomStateSync {
           const scoreStrokes = other.sunk
             ? Math.max(1, resolvedStrokes)
             : resolvedStrokes;
-          await this.state.ordered
-            .at('scores')
-            .at(other.clientId)
-            .set({
-              strokesByHole: {
-                ...prevOtherScore.strokesByHole,
-                [params.holeIndex]: scoreStrokes,
-              },
-              sunkByHole: {
-                ...prevOtherScore.sunkByHole,
-                [params.holeIndex]: Boolean(
-                  other.sunk || prevOtherScore.sunkByHole[params.holeIndex]
-                ),
-              },
-              ...(activeMatchId ? { matchId: activeMatchId } : {}),
-              ...(otherMeta?.userId
-                ? { userId: otherMeta.userId }
-                : prevOtherScore.userId
-                  ? { userId: prevOtherScore.userId }
-                  : {}),
-              ...(otherMeta?.alias
-                ? { alias: otherMeta.alias }
-                : prevOtherScore.alias
-                  ? { alias: prevOtherScore.alias }
-                  : {}),
-            });
+          writes.push(
+            this.state.ordered
+              .at('scores')
+              .at(other.clientId)
+              .set({
+                strokesByHole: {
+                  ...prevOtherScore.strokesByHole,
+                  [params.holeIndex]: scoreStrokes,
+                },
+                sunkByHole: {
+                  ...prevOtherScore.sunkByHole,
+                  [params.holeIndex]: Boolean(
+                    other.sunk || prevOtherScore.sunkByHole[params.holeIndex]
+                  ),
+                },
+                ...(activeMatchId ? { matchId: activeMatchId } : {}),
+                ...(otherMeta?.userId
+                  ? { userId: otherMeta.userId }
+                  : prevOtherScore.userId
+                    ? { userId: prevOtherScore.userId }
+                    : {}),
+                ...(otherMeta?.alias
+                  ? { alias: otherMeta.alias }
+                  : prevOtherScore.alias
+                    ? { alias: prevOtherScore.alias }
+                    : {}),
+              })
+          );
         }
       }
     }
 
     if (params.recordScore && params.holeIndex >= 0) {
-      const snap = this.getSnapshot();
-      const existing = snap.scores[cid] ?? {
+      const existing = preSnap.scores[cid] ?? {
         strokesByHole: {},
         sunkByHole: {},
       };
@@ -1828,18 +1853,23 @@ export class RoomStateSync {
             ? { alias: existing.alias }
             : {}),
       };
-      await this.state.ordered.at('scores').at(cid).set(nextScore);
+      writes.push(this.state.ordered.at('scores').at(cid).set(nextScore));
     }
 
-    if (params.nextTurnClientId !== undefined) {
-      const snap = this.getSnapshot();
-      if (snap.match.phase === 'playing') {
-        await this.state.ordered.at('match').set({
-          ...snap.match,
+    if (
+      params.nextTurnClientId !== undefined &&
+      (preSnap.match.activeTurnClientId === cid ||
+        preSnap.match.activeTurnClientId === null)
+    ) {
+      writes.push(
+        this.state.ordered.at('match').set({
+          ...preSnap.match,
           activeTurnClientId: params.nextTurnClientId,
-        });
-      }
+        })
+      );
     }
+
+    await Promise.all(writes);
   }
 
   /**

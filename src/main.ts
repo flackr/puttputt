@@ -573,6 +573,8 @@ async function boot(): Promise<void> {
   let pendingLocalCommit: { sunk: boolean; hitCap: boolean } | null = null;
   let localShotWentOob = false;
   let committingLocalShot = false;
+  let lastMobileTouchDriverState: { enabled: boolean; aimOnly: boolean } | null =
+    null;
   let pendingTurnNotifyAfterPlayback = false;
   const auditedDesyncKeys = new Set<string>();
   let latestRoomSnapshot: SyncedRoomSnapshot | null = null;
@@ -2813,6 +2815,19 @@ async function boot(): Promise<void> {
         const otherStrokes = Math.min(cap, Math.max(prevStrokes, b.strokes));
         const otherHitCap = !b.sunk && otherStrokes >= cap;
         const otherSunk = b.sunk || otherHitCap;
+        const moved =
+          !prevOther ||
+          prevOther.holeIndex !== activeHoleIndex ||
+          Math.hypot(
+            b.position[0] - prevOther.position[0],
+            b.position[1] - prevOther.position[1],
+            b.position[2] - prevOther.position[2]
+          ) > 0.002 ||
+          otherSunk !== Boolean(prevOther.sunk) ||
+          oobPenalized ||
+          Boolean(b.oobOffCourse) !== Boolean(prevOther.offCourseUntilTurn) ||
+          (b.ridingOwnerId ?? null) !== (prevOther.ridingOwnerId ?? null);
+        if (!moved) continue;
         disturbedBalls.push({
           clientId: b.id,
           position: [b.position[0], b.position[1], b.position[2]],
@@ -2935,6 +2950,8 @@ async function boot(): Promise<void> {
     }
 
     committingLocalShot = true;
+    store.updatePutting({ syncingShot: true });
+    let commitSucceeded = false;
     try {
       await stateSync.commitBallAndScore({
         holeIndex: activeHoleIndex,
@@ -2953,9 +2970,17 @@ async function boot(): Promise<void> {
         nextTurnClientId,
         disturbedBalls,
       });
+      commitSucceeded = true;
+    } catch (err) {
+      console.warn(
+        '[PuttPutt] Shot commit aborted (hole/state changed or disconnected):',
+        err
+      );
     } finally {
       committingLocalShot = false;
+      store.updatePutting({ syncingShot: pendingLocalCommit !== null });
     }
+    if (!commitSucceeded) return;
 
     // In Turn-Based mode, if it is STILL our turn after our putt (e.g. we are
     // still farthest from the cup, or went OOB/reset), announce our turn again!
@@ -3488,6 +3513,8 @@ async function boot(): Promise<void> {
     lastLocalStrokeId = undefined;
     pendingLocalCommit = null;
     committingLocalShot = false;
+    lastMobileTouchDriverState = null;
+    store.updatePutting({ syncingShot: false });
     pendingTurnNotifyAfterPlayback = false;
     lastMountedMatchId = '';
     lastMountedHoleStartedAtMs = 0;
@@ -5825,6 +5852,8 @@ async function boot(): Promise<void> {
     pendingLocalCommit = null;
     localShotWentOob = false;
     committingLocalShot = false;
+    lastMobileTouchDriverState = null;
+    store.updatePutting({ syncingShot: false });
     pendingTurnNotifyAfterPlayback = false;
     lastMountedMatchId = '';
     lastMountedHoleStartedAtMs = 0;
@@ -6460,6 +6489,8 @@ async function boot(): Promise<void> {
     pendingLocalCommit = null;
     localShotWentOob = false;
     committingLocalShot = false;
+    lastMobileTouchDriverState = null;
+    store.updatePutting({ syncingShot: false });
     pendingTurnNotifyAfterPlayback = false;
     lastMountedMatchId = '';
     lastMountedHoleStartedAtMs = 0;
@@ -6702,6 +6733,7 @@ async function boot(): Promise<void> {
       useFlatDrivers && (isMobile || !st.putting.walkMode),
       isMotion
     );
+    lastMobileTouchDriverState = null;
     motionSwing.setEnabled(useFlatDrivers && isMobile && isMotion);
 
     if (
@@ -9380,6 +9412,11 @@ async function boot(): Promise<void> {
       useMagic && !followBallSetting ? shotViewerPos : localBall.position;
 
     const isTurnBased = currentState.match.mode === 'turn_based';
+    const syncingShotNow =
+      committingLocalShot || pendingLocalCommit !== null;
+    if (syncingShotNow !== currentState.putting.syncingShot) {
+      store.updatePutting({ syncingShot: syncingShotNow });
+    }
     const ballReadyToPutt = isTurnBased
       ? !physics.hasMovingBalls()
       : localBall.atRest && !localBall.sunk;
@@ -9916,6 +9953,25 @@ async function boot(): Promise<void> {
       mouseSwing.setTouchpadFriendly(currentState.settings.touchpadFriendly);
       mouseSwing.setEnabled(wantClassicMousePutt || wantWalkMousePutt);
       touchSwing.setEnabled(wantClassicMousePutt, false);
+      lastMobileTouchDriverState = null;
+    } else if (!presenting && currentState.platform === 'mobile') {
+      const wantMobileTouch =
+        !replayPlayer.isActive() &&
+        currentState.putting.active &&
+        !currentState.putting.placingBall;
+      const wantMobileAimOnly =
+        currentState.settings.mobileSwingMode === 'motion';
+      if (
+        !lastMobileTouchDriverState ||
+        lastMobileTouchDriverState.enabled !== wantMobileTouch ||
+        lastMobileTouchDriverState.aimOnly !== wantMobileAimOnly
+      ) {
+        lastMobileTouchDriverState = {
+          enabled: wantMobileTouch,
+          aimOnly: wantMobileAimOnly,
+        };
+        touchSwing.setEnabled(wantMobileTouch, wantMobileAimOnly);
+      }
     }
 
     if (spectatingActive && !replayPlayer.isActive()) {

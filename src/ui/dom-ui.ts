@@ -1070,7 +1070,10 @@ export class DomUiController {
     }
 
     const desktopCanPuttNow =
-      p.ballAtRest && !p.sunk && (m.phase === 'clubhouse' || m.canPutt);
+      p.ballAtRest &&
+      !p.sunk &&
+      !p.syncingShot &&
+      (m.phase === 'clubhouse' || m.canPutt);
     const touchpadFriendly = state.settings.touchpadFriendly;
     const showDesktopPuttBtn = touchpadFriendly || p.lastInputTouch;
     const desktopIdleLabel =
@@ -1087,7 +1090,9 @@ export class DomUiController {
                      ? '⛳ SWING TO PUTT • CLICK OR ESC TO CANCEL'
                      : desktopCanPuttNow
                        ? desktopIdleLabel
-                       : 'BALL ROLLING…'
+                       : p.syncingShot
+                         ? 'SYNCING SHOT…'
+                         : 'BALL ROLLING…'
                  }
                </div>`
             : ''
@@ -1129,16 +1134,25 @@ export class DomUiController {
     // Swipe pad sits ABOVE the control buttons (with a healthy bottom margin) so users
     // never accidentally trigger native OS swipe-up-from-bottom gestures!
     const mobileIdleLabel = '⛳ SWIPE UP TO PUTT • SPEED & ANGLE CONTROL SHOT';
+    const mobileCanPuttNow =
+      p.ballAtRest &&
+      !p.sunk &&
+      !p.syncingShot &&
+      (m.phase === 'clubhouse' || m.canPutt);
     const mobileTouchControls = `
       <div class="mobile-putt-hud" data-key="mobile-putt-hud">
         ${
           p.placingBall
             ? `<div class="roam-hint">Tap anywhere on the green to place your ball</div>`
-            : `<div id="touch-putt-pad" class="touch-putt-pad ${p.armed ? 'armed' : ''} ${p.ballAtRest || p.armed ? '' : 'disabled'}" data-idle-label="${mobileIdleLabel}" role="button" aria-label="Putt">
+            : `<div id="touch-putt-pad" class="touch-putt-pad ${p.armed ? 'armed' : ''} ${mobileCanPuttNow || p.armed ? '' : 'disabled'}" data-idle-label="${mobileIdleLabel}" role="button" aria-label="Putt">
                  ${
-                   p.ballAtRest
+                   mobileCanPuttNow
                      ? mobileIdleLabel
-                     : 'BALL ROLLING…'
+                     : p.syncingShot
+                       ? 'SYNCING SHOT…'
+                       : p.ballAtRest
+                         ? 'WAITING…'
+                         : 'BALL ROLLING…'
                  }
                </div>`
         }

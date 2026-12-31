@@ -1174,4 +1174,69 @@ describe('Lobby client, room state sync & 3D spatial voice', () => {
     bobSync.dispose();
     aliceSync.dispose();
   });
+
+  it('does not clobber activeTurnClientId in commitBallAndScore if the turn already moved on', async () => {
+    const { room: aliceRoom } = createMockRoom();
+    const aliceSync = new RoomStateSync(aliceRoom);
+    await aliceSync.waitUntilReady();
+    const bobRoom: LobbyRoomLike = {
+      ...aliceRoom,
+      clientId: 'client-bob',
+      userId: 2,
+      isBroadcaster: false,
+      defineState: undefined,
+    };
+    const bobSync = new RoomStateSync(bobRoom);
+    await bobSync.waitUntilReady();
+    bobSync.publishLocalPlayer({
+      alias: 'Bob',
+      ballColor: '#ef4444',
+      avatarColor: '#f59e0b',
+      handedness: 'right',
+      platform: 'desktop',
+      ready: true,
+      voiceJoined: false,
+    });
+
+    await aliceSync.updateConfig({ mode: 'turn_based', ballCollisions: true });
+    await aliceSync.setMatchPhase('playing', 6, {
+      resetScores: true,
+      teePosition: [0, 0, 3.9],
+    });
+    await aliceSync.setActiveTurn('client-alice');
+    expect(aliceSync.getSnapshot().match.activeTurnClientId).toBe('client-alice');
+
+    await bobSync.commitBallAndScore({
+      holeIndex: 6,
+      position: [-0.13, 0.0214, -1.06],
+      atRest: true,
+      sunk: false,
+      strokeCount: 1,
+      strokeId: 'bob-6-1',
+      recordScore: true,
+      nextTurnClientId: 'client-bob', // stale turn target
+    });
+    expect(aliceSync.getSnapshot().match.activeTurnClientId).toBe('client-alice');
+    expect(aliceSync.getSnapshot().committedBalls['client-bob']?.lastStrokeId).toBe(
+      'bob-6-1'
+    );
+
+    // If the hole has already advanced, a stale commit for the previous hole is ignored
+    await aliceSync.setMatchPhase('playing', 7, { teePosition: [0, 0, 3.9] });
+    await bobSync.commitBallAndScore({
+      holeIndex: 6,
+      position: [-0.5, 0.0214, -2.0],
+      atRest: true,
+      sunk: false,
+      strokeCount: 2,
+      strokeId: 'bob-6-stale',
+      recordScore: true,
+      nextTurnClientId: 'client-bob',
+    });
+    expect(aliceSync.getSnapshot().committedBalls['client-bob']?.holeIndex).toBe(7);
+    expect(aliceSync.getSnapshot().committedBalls['client-bob']?.lastStrokeId).toBeNull();
+
+    bobSync.dispose();
+    aliceSync.dispose();
+  });
 });

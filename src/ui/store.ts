@@ -79,6 +79,7 @@ export interface PuttingHudState {
   active: boolean;
   strokes: number;
   ballAtRest: boolean;
+  syncingShot: boolean;
   canResetBall: boolean;
   resetIsFree: boolean;
   sunk: boolean;
@@ -720,6 +721,7 @@ export class AppStore {
         active: false,
         strokes: 0,
         ballAtRest: true,
+        syncingShot: false,
         canResetBall: false,
         resetIsFree: false,
         sunk: false,

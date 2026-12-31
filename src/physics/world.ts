@@ -1504,7 +1504,7 @@ export class PhysicsWorld {
 
   hasMovingBalls(): boolean {
     for (const ball of this.balls.values()) {
-      if (!ball.atRest && !ball.sunk) {
+      if (ball.inPlay && !ball.atRest && !ball.sunk) {
         return true;
       }
     }

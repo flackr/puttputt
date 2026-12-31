@@ -1608,4 +1608,22 @@ describe('Deterministic 240 Hz mini-golf physics & cup cutouts', () => {
     // After 0.25s of freefall (0.5 * 9.81 * 0.25^2 ~= 0.306 m), ball must drop well below 0.55 m
     expect(ball.position[1]).toBeLessThan(0.5);
   });
+
+  it('ignores out-of-play balls in hasMovingBalls()', () => {
+    const world = new PhysicsWorld({
+      triangles: makeFlatGreen(12),
+      cups: [],
+      oobMinY: -2,
+    });
+    const active = world.spawnBall('active', [0, 0, 0]);
+    const hidden = world.spawnBall('hidden', [1, 0, 0]);
+    hidden.atRest = false;
+    hidden.inPlay = false;
+
+    expect(active.atRest).toBe(true);
+    expect(world.hasMovingBalls()).toBe(false);
+
+    hidden.inPlay = true;
+    expect(world.hasMovingBalls()).toBe(true);
+  });
 });

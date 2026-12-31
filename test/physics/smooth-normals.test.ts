@@ -1,5 +1,6 @@
 import { describe, expect, it } from '@jest/globals';
 import type { PhysicsTriangle, Vec3Tuple } from '../../src/core/types.ts';
+import { getBuiltinCourseById } from '../../src/course/builtin/catalog.ts';
 import { compileHole } from '../../src/course/compiler.ts';
 import { pushQuad } from '../../src/course/modular-pieces.ts';
 import type { HoleDefinition, MotionPath } from '../../src/course/schema.ts';
@@ -100,13 +101,13 @@ function makeContinuousHillHole(): HoleDefinition {
 }
 
 describe('Analytical & smooth vertex normals for curved hills and bumper walls', () => {
-  it('computes crease-respecting smooth vertex normals and leaves flat planes & 90° edges crisp', () => {
+  it('computes crease-respecting smooth vertex normals within a smoothGroup and leaves flat/distinct groups crisp', () => {
     const tris: PhysicsTriangle[] = [];
-    // Two tilted hill quads meeting at a 15° valley crease at z = 0 (smoothSeam = true)
-    pushQuad(tris, [-1, 0.25, 1], [1, 0.25, 1], [1, 0, 0], [-1, 0, 0], 'fairway', true);
-    pushQuad(tris, [-1, 0, 0], [1, 0, 0], [1, 0.25, -1], [-1, 0.25, -1], 'fairway', true);
+    // Two tilted hill quads meeting at a 15° valley crease at z = 0 in the same smoothGroup
+    pushQuad(tris, [-1, 0.25, 1], [1, 0.25, 1], [1, 0, 0], [-1, 0, 0], 'fairway', true, 'hill-1');
+    pushQuad(tris, [-1, 0, 0], [1, 0, 0], [1, 0.25, -1], [-1, 0.25, -1], 'fairway', true, 'hill-1');
     // Sharp 90° vertical wall along x = 1 sharing vertices with the floor
-    pushQuad(tris, [1, 0, 0], [1, 0.2, 0], [1, 0.45, -1], [1, 0.25, -1], 'wood_bumper', true);
+    pushQuad(tris, [1, 0, 0], [1, 0.2, 0], [1, 0.45, -1], [1, 0.25, -1], 'wood_bumper', true, 'hill-1');
 
     computeSmoothVertexNormals(tris);
 
@@ -121,6 +122,24 @@ describe('Analytical & smooth vertex normals for curved hills and bumper walls',
     // Meanwhile the 90° vertical wall must NOT blend with the floor (stays flat -> no smoothNormals)
     expect(tris[4].smoothNormals).toBeUndefined();
     expect(tris[5].smoothNormals).toBeUndefined();
+
+    // Two faceted polygons sharing an edge (smoothSeam = true, no smoothGroup) must NEVER blend
+    const faceted: PhysicsTriangle[] = [];
+    pushQuad(faceted, [-1, 0.5, 2], [1, 0.5, 2], [1, 0.5, 0], [-1, 0.5, 0], 'fairway', true);
+    pushQuad(faceted, [-1, 0.5, 0], [1, 0.5, 0], [1, 0, -2], [-1, 0, -2], 'fairway', true);
+    computeSmoothVertexNormals(faceted);
+    for (const t of faceted) {
+      expect(t.smoothNormals).toBeUndefined();
+    }
+
+    // Two triangles in DIFFERENT smoothGroups sharing a vertex must NEVER bleed normals into each other
+    const separateGroups: PhysicsTriangle[] = [];
+    pushQuad(separateGroups, [-1, 0.5, 2], [1, 0.5, 2], [1, 0.5, 0], [-1, 0.5, 0], 'fairway', true, 'group-a');
+    pushQuad(separateGroups, [-1, 0.5, 0], [1, 0.5, 0], [1, 0, -2], [-1, 0, -2], 'fairway', true, 'group-b');
+    computeSmoothVertexNormals(separateGroups);
+    for (const t of separateGroups) {
+      expect(t.smoothNormals).toBeUndefined();
+    }
   });
 
   it('eliminates mini-bumps when sweeping along a curved bumper wall while preserving crisp bank shots', () => {
@@ -237,8 +256,8 @@ describe('Analytical & smooth vertex normals for curved hills and bumper walls',
   it('transforms smoothNormals cleanly on rotating MovingObstaclePhysics assemblies', () => {
     const localTris: PhysicsTriangle[] = [];
     // Two tilted hill quads meeting along z = 0 (smooth seam normal at z = 0 is +Y, tilted on outer edges)
-    pushQuad(localTris, [-1, 0.3, 1], [1, 0.3, 1], [1, 0, 0], [-1, 0, 0], 'fairway', true);
-    pushQuad(localTris, [-1, 0, 0], [1, 0, 0], [1, 0.3, -1], [-1, 0.3, -1], 'fairway', true);
+    pushQuad(localTris, [-1, 0.3, 1], [1, 0.3, 1], [1, 0, 0], [-1, 0, 0], 'fairway', true, 'moving-hill');
+    pushQuad(localTris, [-1, 0, 0], [1, 0, 0], [1, 0.3, -1], [-1, 0.3, -1], 'fairway', true, 'moving-hill');
 
     const motion: MotionPath = {
       alternate: false,
@@ -271,5 +290,132 @@ describe('Analytical & smooth vertex normals for curved hills and bumper walls',
     expect(nAfter[0]).toBeLessThan(-0.1);
     expect(Math.abs(nAfter[2])).toBeLessThan(0.02);
     expect(nAfter[1]).toBeCloseTo(nBefore[1], 3);
+  });
+
+  it('keeps flat plateau tops on Icy Pass Hole 3 completely level with zero fake slope roll-back', () => {
+    const icyPass = getBuiltinCourseById('icy-pass');
+    expect(icyPass).toBeDefined();
+    const hole3 = icyPass!.holes[2];
+    const compiled = compileHole(hole3);
+
+    // Every flat fairway triangle on Hole 3 must remain unpolluted by adjacent sharp ramps
+    const pollutedFlat = compiled.staticTriangles.filter(
+      (t) => t.material === 'fairway' && t.normal[1] > 0.9995 && Boolean(t.smoothNormals)
+    );
+    expect(pollutedFlat).toHaveLength(0);
+
+    // Balls placed on the flat tops right next to the sharp ramps must come to rest without rolling downhill
+    const world = new PhysicsWorld({
+      triangles: compiled.staticTriangles,
+      cups: compiled.cups,
+      oobMinY: hole3.oobMinY,
+    });
+    const plateauPoints: Vec3Tuple[] = [
+      [-3.37, 1.46, -1.42],
+      [-3.33, 1.15, 0.5],
+      [1.5, 0.45, 0.5],
+    ];
+    for (let i = 0; i < plateauPoints.length; i++) {
+      world.spawnBall(`p${i}`, plateauPoints[i]);
+      world.applyBallImpulse(`p${i}`, [0.001, 0, 0], true);
+    }
+    const dt = 1 / 240;
+    for (let step = 0; step < 720; step++) {
+      world.step(dt);
+    }
+    for (let i = 0; i < plateauPoints.length; i++) {
+      const ball = world.getBall(`p${i}`)!;
+      const drift = Math.hypot(
+        ball.position[0] - plateauPoints[i][0],
+        ball.position[2] - plateauPoints[i][2]
+      );
+      expect(ball.atRest).toBe(true);
+      expect(drift).toBeLessThan(0.01);
+    }
+    compiled.dispose();
+  });
+
+  it('rolls cleanly up a sharp faceted polygon ramp onto a flat top without snagging or rolling back on the flat top', () => {
+    const hole: HoleDefinition = {
+      id: 'sharp-ramp-test',
+      name: 'Sharp Ramp Test',
+      par: 2,
+      oobMinY: -3,
+      tee: { position: [0, 0, 3.0], yawDeg: 0 },
+      cups: [{ id: 'cup-top', position: [0, 0.5, -3.5], flagColor: '#ef4444' }],
+      pieces: [],
+      splines: [],
+      polygons: [
+        {
+          id: 'lower-flat',
+          position: [0, 0, 0],
+          surface: 'fairway',
+          vertices: [
+            { x: -1.5, z: 4.0, bumperToNext: true },
+            { x: 1.5, z: 4.0, bumperToNext: true },
+            { x: 1.5, z: 1.0, bumperToNext: false, wallHeightToNext: 0 },
+            { x: -1.5, z: 1.0, bumperToNext: true },
+          ],
+        },
+        {
+          id: 'sharp-ramp',
+          position: [0, 0, 0],
+          surface: 'fairway',
+          vertices: [
+            { x: -1.5, z: 1.0, y: 0, bumperToNext: false, wallHeightToNext: 0 },
+            { x: 1.5, z: 1.0, y: 0, bumperToNext: true },
+            { x: 1.5, z: -1.0, y: 0.5, bumperToNext: false, wallHeightToNext: 0 },
+            { x: -1.5, z: -1.0, y: 0.5, bumperToNext: true },
+          ],
+        },
+        {
+          id: 'upper-flat',
+          position: [0, 0.5, 0],
+          surface: 'fairway',
+          vertices: [
+            { x: -1.5, z: -1.0, bumperToNext: false, wallHeightToNext: 0 },
+            { x: 1.5, z: -1.0, bumperToNext: true },
+            { x: 1.5, z: -4.0, bumperToNext: true },
+            { x: -1.5, z: -4.0, bumperToNext: true },
+          ],
+        },
+      ],
+      obstacles: [],
+      props: [],
+    };
+    const compiled = compileHole(hole);
+
+    // None of the three faceted polygons should have smoothed normals bleeding across seams
+    const smoothedFairway = compiled.staticTriangles.filter(
+      (t) => t.material === 'fairway' && Boolean(t.smoothNormals)
+    );
+    expect(smoothedFairway).toHaveLength(0);
+
+    const world = new PhysicsWorld({
+      triangles: compiled.staticTriangles,
+      cups: compiled.cups,
+      oobMinY: hole.oobMinY,
+    });
+    // 1. Putt from lower flat up the 14° sharp ramp onto the upper flat plateau
+    const climber = world.spawnBall('climber', [0, 0, 2.5]);
+    world.applyBallImpulse('climber', [0, 0, -5.2], true);
+    const dt = 1 / 240;
+    for (let i = 0; i < 1800 && !climber.atRest; i++) {
+      world.step(dt);
+    }
+    expect(climber.atRest).toBe(true);
+    expect(climber.position[1]).toBeGreaterThan(0.5);
+    expect(climber.position[2]).toBeLessThan(-1.2);
+
+    // 2. A ball gently resting just 0.25m behind the crest on the flat upper plateau must stay put!
+    const rester = world.spawnBall('rester', [0, 0.5, -1.25]);
+    world.applyBallImpulse('rester', [0, 0, 0.001], true);
+    for (let i = 0; i < 720; i++) {
+      world.step(dt);
+    }
+    expect(rester.atRest).toBe(true);
+    expect(rester.position[2]).toBeCloseTo(-1.25, 2);
+
+    compiled.dispose();
   });
 });

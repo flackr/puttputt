@@ -2540,12 +2540,13 @@ export function buildSplineTrack(
               : bumperMat
             : surf;
 
+        const pipeSmoothGroup = `spline:${track.id}`;
         if (((i + c) & 1) === 0) {
-          pushTri(surfaceTriangles, inA[c], inA[c + 1], inB[c + 1], innerMat, true);
-          pushTri(surfaceTriangles, inA[c], inB[c + 1], inB[c], innerMat, true);
+          pushTri(surfaceTriangles, inA[c], inA[c + 1], inB[c + 1], innerMat, true, pipeSmoothGroup);
+          pushTri(surfaceTriangles, inA[c], inB[c + 1], inB[c], innerMat, true, pipeSmoothGroup);
         } else {
-          pushTri(surfaceTriangles, inA[c], inA[c + 1], inB[c], innerMat, true);
-          pushTri(surfaceTriangles, inA[c + 1], inB[c + 1], inB[c], innerMat, true);
+          pushTri(surfaceTriangles, inA[c], inA[c + 1], inB[c], innerMat, true, pipeSmoothGroup);
+          pushTri(surfaceTriangles, inA[c + 1], inB[c + 1], inB[c], innerMat, true, pipeSmoothGroup);
         }
 
         // Outward-facing exterior pipe shell (reversed winding)
@@ -2816,16 +2817,17 @@ export function buildSplineTrack(
       const degenLeft = detHypot(a0[0] - b0[0], a0[2] - b0[2]) < 1e-4;
       const degenRight = detHypot(a1[0] - b1[0], a1[2] - b1[2]) < 1e-4;
       if (degenLeft && degenRight) continue;
+      const splineSmoothGroup = `spline:${track.id}`;
       if (degenLeft) {
-        pushTri(surfaceTriangles, a0, a1, b1, f.surface, true);
+        pushTri(surfaceTriangles, a0, a1, b1, f.surface, true, splineSmoothGroup);
       } else if (degenRight) {
-        pushTri(surfaceTriangles, a0, a1, b0, f.surface, true);
+        pushTri(surfaceTriangles, a0, a1, b0, f.surface, true, splineSmoothGroup);
       } else if (((i + c) & 1) === 0) {
-        pushTri(surfaceTriangles, a0, a1, b1, f.surface, true);
-        pushTri(surfaceTriangles, a0, b1, b0, f.surface, true);
+        pushTri(surfaceTriangles, a0, a1, b1, f.surface, true, splineSmoothGroup);
+        pushTri(surfaceTriangles, a0, b1, b0, f.surface, true, splineSmoothGroup);
       } else {
-        pushTri(surfaceTriangles, a0, a1, b0, f.surface, true);
-        pushTri(surfaceTriangles, a1, b1, b0, f.surface, true);
+        pushTri(surfaceTriangles, a0, a1, b0, f.surface, true, splineSmoothGroup);
+        pushTri(surfaceTriangles, a1, b1, b0, f.surface, true, splineSmoothGroup);
       }
     }
 
@@ -3255,7 +3257,8 @@ function pushUpwardGridTri(
   c: Vec3Tuple,
   material: SurfaceMaterialId,
   smoothSeam: boolean,
-  boostDirection?: Vec3Tuple
+  boostDirection?: Vec3Tuple,
+  smoothGroup?: string
 ): void {
   // cross(b - a, c - a).y = (b.z - a.z)*(c.x - a.x) - (b.x - a.x)*(c.z - a.z)
   const crossY =
@@ -3263,9 +3266,9 @@ function pushUpwardGridTri(
   if (Math.abs(crossY) < 1e-7) return;
   const idx = out.length;
   if (crossY > 0) {
-    pushTri(out, a, b, c, material, smoothSeam);
+    pushTri(out, a, b, c, material, smoothSeam, smoothGroup);
   } else {
-    pushTri(out, a, c, b, material, smoothSeam);
+    pushTri(out, a, c, b, material, smoothSeam, smoothGroup);
   }
   if (boostDirection && out[idx]) {
     out[idx].boostDirection = boostDirection;
@@ -3454,6 +3457,7 @@ export function remeshPolygonOnRegularGrid<
     spacing: number;
     maxCells: number;
     smoothSeam: boolean;
+    smoothGroup?: string;
     boostDirection?: Vec3Tuple;
     forcedBasePlane?: { ax: number; az: number; c: number };
   }
@@ -3573,7 +3577,7 @@ export function remeshPolygonOnRegularGrid<
   };
 
   const out: PhysicsTriangle[] = [];
-  const { smoothSeam, boostDirection } = options;
+  const { smoothSeam, smoothGroup, boostDirection } = options;
 
   for (let iz = 0; iz < nz; iz++) {
     const z0 = gz0 + iz * h;
@@ -3595,11 +3599,11 @@ export function remeshPolygonOnRegularGrid<
         const p11 = getGridCorner(ix + 1, iz + 1);
         const p01 = getGridCorner(ix, iz + 1);
         if (((ix + iz) & 1) === 0) {
-          pushUpwardGridTri(out, p00, p10, p11, material, smoothSeam, boostDirection);
-          pushUpwardGridTri(out, p00, p11, p01, material, smoothSeam, boostDirection);
+          pushUpwardGridTri(out, p00, p10, p11, material, smoothSeam, boostDirection, smoothGroup);
+          pushUpwardGridTri(out, p00, p11, p01, material, smoothSeam, boostDirection, smoothGroup);
         } else {
-          pushUpwardGridTri(out, p00, p10, p01, material, smoothSeam, boostDirection);
-          pushUpwardGridTri(out, p10, p11, p01, material, smoothSeam, boostDirection);
+          pushUpwardGridTri(out, p00, p10, p01, material, smoothSeam, boostDirection, smoothGroup);
+          pushUpwardGridTri(out, p10, p11, p01, material, smoothSeam, boostDirection, smoothGroup);
         }
         continue;
       }
@@ -3653,7 +3657,8 @@ export function remeshPolygonOnRegularGrid<
             verts3D[ic],
             material,
             smoothSeam,
-            boostDirection
+            boostDirection,
+            smoothGroup
           );
         }
       } else {
@@ -3696,7 +3701,8 @@ export function remeshPolygonOnRegularGrid<
               sub3D[k + 1],
               material,
               smoothSeam,
-              boostDirection
+              boostDirection,
+              smoothGroup
             );
           }
         }
@@ -4990,6 +4996,9 @@ export function buildPolygonSurface(
         spacing: targetSpacing,
         maxCells: isBackdrop ? 1400 : 1800,
         smoothSeam: true,
+        ...(nodes.length > 0 || heightModel?.hasAnySmooth
+          ? { smoothGroup: `poly:${poly.id}` }
+          : {}),
       }
     );
     surfaceTriangles.push(...remeshed.triangles);
@@ -5029,10 +5038,27 @@ export function buildPolygonSurface(
           const p00 = grid[r][k];
           const p10 = grid[r][k + 1];
           const p01 = grid[r + 1][k];
-          pushTri(surfaceTriangles, p00, p01, p10, poly.surface, triHasSmooth);
+          const polySmoothGroup = triHasSmooth ? `poly:${poly.id}` : undefined;
+          pushTri(
+            surfaceTriangles,
+            p00,
+            p01,
+            p10,
+            poly.surface,
+            triHasSmooth,
+            polySmoothGroup
+          );
           if (k + 1 < cols) {
             const p11 = grid[r + 1][k + 1];
-            pushTri(surfaceTriangles, p10, p01, p11, poly.surface, triHasSmooth);
+            pushTri(
+              surfaceTriangles,
+              p10,
+              p01,
+              p11,
+              poly.surface,
+              triHasSmooth,
+              polySmoothGroup
+            );
           }
         }
       }
@@ -5457,7 +5483,8 @@ export function applyPolygonBasinFill(
           above[k + 1],
           t.material,
           Boolean(t.smoothSeam),
-          t.boostDirection
+          t.boostDirection,
+          t.smoothGroup
         );
       }
     }
@@ -5579,6 +5606,7 @@ export function applyHoleElevationSculpt(
           spacing: isRoughOwner ? 0.52 : spacing,
           maxCells: isRoughOwner ? 1200 : 1800,
           smoothSeam: true,
+          smoothGroup: `elev:${ownerId}`,
           boostDirection: planar.boostDirection,
           forcedBasePlane: planar.plane,
         }
@@ -5636,7 +5664,15 @@ export function applyHoleElevationSculpt(
           t.c[1] + evalDeltaForTri(t.c[0], t.c[2]),
           t.c[2],
         ];
-        pushTri(out, na, nb, nc, t.material, Boolean(t.smoothSeam));
+        pushTri(
+          out,
+          na,
+          nb,
+          nc,
+          t.material,
+          Boolean(t.smoothSeam),
+          t.smoothGroup ?? `elev:${ownerId}`
+        );
         if (t.boostDirection) {
           out[out.length - 1].boostDirection = t.boostDirection;
         }

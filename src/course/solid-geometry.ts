@@ -420,6 +420,7 @@ function pushSolidTri(
     playable: boolean;
     walkable: boolean;
     smoothSeam?: boolean;
+    smoothGroup?: string;
   }
 ): void {
   const abx = b[0] - a[0];
@@ -443,6 +444,7 @@ function pushSolidTri(
     customRestitution: meta.restitution,
     customFriction: meta.friction,
     ...(meta.smoothSeam ? { smoothSeam: true } : {}),
+    ...(meta.smoothGroup ? { smoothGroup: meta.smoothGroup } : {}),
     ...(!meta.playable ? { offCourse: true } : {}),
     ...(!meta.walkable ? { nonWalkable: true } : {}),
   });
@@ -462,6 +464,7 @@ function pushSolidQuad(
     playable: boolean;
     walkable: boolean;
     smoothSeam?: boolean;
+    smoothGroup?: string;
   }
 ): void {
   pushSolidTri(out, a, b, c, meta);
@@ -552,6 +555,7 @@ export function buildSolidTriangles(solid: SolidPrimitive): PhysicsTriangle[] {
         botRing.push(xf([x, 0, z]));
         topRing.push(xf([x, 1, z]));
       }
+      const solidSmoothGroup = `solid:${solid.id}`;
       for (let i = 0; i < segs; i++) {
         const next = (i + 1) % segs;
         pushSolidQuad(
@@ -560,7 +564,7 @@ export function buildSolidTriangles(solid: SolidPrimitive): PhysicsTriangle[] {
           botRing[next],
           topRing[next],
           topRing[i],
-          { ...meta, smoothSeam: true }
+          { ...meta, smoothSeam: true, smoothGroup: solidSmoothGroup }
         );
         pushSolidTri(out, topCenter, topRing[i], topRing[next], meta);
         pushSolidTri(out, botCenter, botRing[next], botRing[i], meta);
@@ -579,11 +583,13 @@ export function buildSolidTriangles(solid: SolidPrimitive): PhysicsTriangle[] {
         const z = -detSin(a) * 0.5;
         botRing.push(xf([x, 0, z]));
       }
+      const coneSmoothGroup = `solid:${solid.id}`;
       for (let i = 0; i < segs; i++) {
         const next = (i + 1) % segs;
         pushSolidTri(out, botRing[i], botRing[next], apex, {
           ...meta,
           smoothSeam: true,
+          smoothGroup: coneSmoothGroup,
         });
         pushSolidTri(out, botCenter, botRing[next], botRing[i], meta);
       }
@@ -607,12 +613,14 @@ export function buildSolidTriangles(solid: SolidPrimitive): PhysicsTriangle[] {
         }
         rows.push(row);
       }
+      const sphereSmoothGroup = `solid:${solid.id}`;
       // North cap (outward normal points +Y)
       for (let s = 0; s < segs; s++) {
         const next = (s + 1) % segs;
         pushSolidTri(out, north, rows[0][s], rows[0][next], {
           ...meta,
           smoothSeam: true,
+          smoothGroup: sphereSmoothGroup,
         });
       }
       // Middle bands
@@ -624,6 +632,7 @@ export function buildSolidTriangles(solid: SolidPrimitive): PhysicsTriangle[] {
           pushSolidQuad(out, lower[s], lower[next], upper[next], upper[s], {
             ...meta,
             smoothSeam: true,
+            smoothGroup: sphereSmoothGroup,
           });
         }
       }
@@ -634,6 +643,7 @@ export function buildSolidTriangles(solid: SolidPrimitive): PhysicsTriangle[] {
         pushSolidTri(out, south, lastRow[next], lastRow[s], {
           ...meta,
           smoothSeam: true,
+          smoothGroup: sphereSmoothGroup,
         });
       }
       break;
@@ -704,11 +714,13 @@ export function buildSolidTriangles(solid: SolidPrimitive): PhysicsTriangle[] {
         pushSolidQuad(out, bOut0, fOut0, fOut1, bOut1, {
           ...meta,
           smoothSeam: true,
+          smoothGroup: `solid:${solid.id}:outer`,
         });
         // Inner tunnel lining
         pushSolidQuad(out, fIn0, bIn0, bIn1, fIn1, {
           ...meta,
           smoothSeam: true,
+          smoothGroup: `solid:${solid.id}:inner`,
         });
       }
 
@@ -765,6 +777,7 @@ export function buildSolidTriangles(solid: SolidPrimitive): PhysicsTriangle[] {
         }
         rings.push(ring);
       }
+      const torusSmoothGroup = `solid:${solid.id}`;
       for (let i = 0; i < majorSegs; i++) {
         const nextI = (i + 1) % majorSegs;
         for (let j = 0; j < minorSegs; j++) {
@@ -775,7 +788,7 @@ export function buildSolidTriangles(solid: SolidPrimitive): PhysicsTriangle[] {
             rings[nextI][j],
             rings[nextI][nextJ],
             rings[i][nextJ],
-            { ...meta, smoothSeam: true }
+            { ...meta, smoothSeam: true, smoothGroup: torusSmoothGroup }
           );
         }
       }

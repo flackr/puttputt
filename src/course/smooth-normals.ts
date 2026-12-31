@@ -30,17 +30,20 @@ interface IncidentCorner {
 
 /**
  * Computes triangulation-invariant, angle-weighted, crease-respecting per-vertex
- * smooth normals (`tri.smoothNormals`) across adjacent `smoothSeam` triangles
- * (continuous hills, banked spline decks, half-pipes, loops, polygon mounds,
- * bowls, and curved solids).
+ * smooth normals (`tri.smoothNormals`) across adjacent triangles sharing the
+ * same `smoothGroup` (continuous hills, banked spline decks, half-pipes, loops,
+ * smooth polygon patches, elevation-sculpted grids, and curved solids).
  *
+ * - Decoupled from `tri.smoothSeam` (which suppresses contact seam snags across
+ *   all playable seams): flat/faceted polygons without a `smoothGroup` keep
+ *   their exact flat face normal and never bleed tilt from adjacent ramps.
  * - Uses interior corner-angle weighting (Thürmer & Wüthrich) so quad diagonal
  *   split direction NEVER biases symmetric hills, bowls, or ramps.
  * - Preserves any explicit analytical `smoothNormals` already attached by a
  *   geometry builder (e.g. curved bumper walls in `buildContinuousCurb`).
- * - Only blends incident triangles whose dihedral cosine is `>= minCreaseDot`
- *   (default `0.72`, ~44°) so sharp 90° edges (wall/floor, bumper tops) never
- *   bleed normals.
+ * - Only blends incident triangles in the same `smoothGroup` whose dihedral
+ *   cosine is `>= minCreaseDot` (default `0.72`, ~44°) so sharp edges (e.g.
+ *   cylinder caps or 90° walls) never bleed normals.
  * - Leaves completely flat triangles with `smoothNormals = undefined` so flat
  *   planes pay zero extra runtime cost in `PhysicsWorld`.
  */
@@ -66,8 +69,9 @@ export function computeSmoothVertexNormals(
 
   for (let i = 0; i < n; i++) {
     const tri = triangles[i];
+    const group = tri.smoothGroup;
     if (
-      !tri.smoothSeam ||
+      !group ||
       tri.material === 'water' ||
       tri.material === 'lava'
     ) {
@@ -78,9 +82,9 @@ export function computeSmoothVertexNormals(
     const angC = cornerAngleRad(tri.c, tri.a, tri.b);
     if (angA + angB + angC <= 1e-6) continue;
 
-    addIncident(vertexKey(tri.a), i, angA);
-    addIncident(vertexKey(tri.b), i, angB);
-    addIncident(vertexKey(tri.c), i, angC);
+    addIncident(`${group}|${vertexKey(tri.a)}`, i, angA);
+    addIncident(`${group}|${vertexKey(tri.b)}`, i, angB);
+    addIncident(`${group}|${vertexKey(tri.c)}`, i, angC);
 
     if (!tri.smoothNormals) {
       eligibleIndices.push(i);
@@ -93,7 +97,7 @@ export function computeSmoothVertexNormals(
     tri: PhysicsTriangle,
     v: Vec3Tuple
   ): Vec3Tuple => {
-    const bucket = vertexBuckets.get(vertexKey(v));
+    const bucket = vertexBuckets.get(`${tri.smoothGroup}|${vertexKey(v)}`);
     if (!bucket || bucket.length <= 1) {
       return [tri.normal[0], tri.normal[1], tri.normal[2]];
     }

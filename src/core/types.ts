@@ -82,6 +82,13 @@ export interface PhysicsTriangle {
   normal: Vec3Tuple;
   /** Optional per-vertex analytical/smooth normals `[nA, nB, nC]` for curved hills, bumpers, half-pipes & solids */
   smoothNormals?: [Vec3Tuple, Vec3Tuple, Vec3Tuple];
+  /**
+   * Optional smoothing-group ID for `computeSmoothVertexNormals`.
+   * Only triangles sharing the same `smoothGroup` (within the crease angle)
+   * blend per-vertex smooth physics normals. Plain faceted/flat polygons omit
+   * `smoothGroup` while keeping `smoothSeam: true` for ghost-edge suppression.
+   */
+  smoothGroup?: string;
   material: SurfaceMaterialId;
   smoothSeam?: boolean;
   /** True for bumper tops/sides/railings so standing foot-height sampling ignores them */

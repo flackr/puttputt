@@ -1718,6 +1718,7 @@ function emitClipPolyTriangles(
         normal,
         material,
         smoothSeam,
+        ...(src?.smoothGroup ? { smoothGroup: src.smoothGroup } : {}),
         ...(src?.nonWalkable ? { nonWalkable: true } : {}),
         ...(src?.walkableBase ? { walkableBase: true } : {}),
         ...(src?.offCourse ? { offCourse: true } : {}),
@@ -2067,6 +2068,7 @@ export function cutCupHoleFromTriangles(
               normal: tri.normal,
               material: tri.material,
               smoothSeam: tri.smoothSeam,
+              ...(tri.smoothGroup ? { smoothGroup: tri.smoothGroup } : {}),
               ...(tri.boostDirection
                 ? { boostDirection: tri.boostDirection }
                 : {}),
@@ -2556,6 +2558,7 @@ function cutTubePortalsFromSkirts(
             normal: [...tri.normal],
             material: tri.material,
             smoothSeam: tri.smoothSeam,
+            ...(tri.smoothGroup ? { smoothGroup: tri.smoothGroup } : {}),
             ...(tri.boostDirection
               ? { boostDirection: tri.boostDirection }
               : {}),

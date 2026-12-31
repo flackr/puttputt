@@ -175,15 +175,16 @@ function pushOrientedTri(
   c: Vec3Tuple,
   refNormal: Vec3Tuple,
   material: SurfaceMaterialId,
-  smoothSeam: boolean
+  smoothSeam: boolean,
+  smoothGroup?: string
 ): void {
   const n = computeNormal(a, b, c);
   const dot = n[0] * refNormal[0] + n[1] * refNormal[1] + n[2] * refNormal[2];
   if (detHypot(n[0], n[1], n[2]) < 1e-6) return;
   if (dot >= 0) {
-    pushTri(list, a, b, c, material, smoothSeam);
+    pushTri(list, a, b, c, material, smoothSeam, smoothGroup);
   } else {
-    pushTri(list, a, c, b, material, smoothSeam);
+    pushTri(list, a, c, b, material, smoothSeam, smoothGroup);
   }
 }
 
@@ -1929,20 +1930,37 @@ export function applyHeightBlendsToOwner(
         grid.push(row);
       }
 
+      const blendSmoothGroup = tri.smoothGroup ?? `blend:${blend.ownerId}`;
       for (let rowIdx = 0; rowIdx < steps; rowIdx++) {
         for (let colIdx = 0; colIdx < steps - rowIdx; colIdx++) {
           const p00 = grid[rowIdx][colIdx];
           const p10 = grid[rowIdx + 1][colIdx];
           const p01 = grid[rowIdx][colIdx + 1];
           const idx1 = nextSurface.length;
-          pushTri(nextSurface, p00, p10, p01, tri.material, Boolean(tri.smoothSeam));
+          pushTri(
+            nextSurface,
+            p00,
+            p10,
+            p01,
+            tri.material,
+            Boolean(tri.smoothSeam),
+            blendSmoothGroup
+          );
           if (tri.boostDirection && nextSurface[idx1]) {
             nextSurface[idx1].boostDirection = tri.boostDirection;
           }
           if (colIdx + 1 < steps - rowIdx) {
             const p11 = grid[rowIdx + 1][colIdx + 1];
             const idx2 = nextSurface.length;
-            pushTri(nextSurface, p10, p11, p01, tri.material, Boolean(tri.smoothSeam));
+            pushTri(
+              nextSurface,
+              p10,
+              p11,
+              p01,
+              tri.material,
+              Boolean(tri.smoothSeam),
+              blendSmoothGroup
+            );
             if (tri.boostDirection && nextSurface[idx2]) {
               nextSurface[idx2].boostDirection = tri.boostDirection;
             }
@@ -2661,7 +2679,8 @@ function clipTriangleByHalfPlane(
       kept[k + 1],
       tri.normal,
       tri.material,
-      Boolean(tri.smoothSeam)
+      Boolean(tri.smoothSeam),
+      tri.smoothGroup
     );
   }
 }
@@ -2735,7 +2754,8 @@ function clipTriangleOutsideConvexPlanes(
           rem[k + 1],
           tri.normal,
           tri.material,
-          Boolean(tri.smoothSeam)
+          Boolean(tri.smoothSeam),
+          tri.smoothGroup
         );
       }
       return;
@@ -2758,7 +2778,8 @@ function clipTriangleOutsideConvexPlanes(
         outside[k + 1],
         tri.normal,
         tri.material,
-        Boolean(tri.smoothSeam)
+        Boolean(tri.smoothSeam),
+        tri.smoothGroup
       );
     }
     rem = inside;

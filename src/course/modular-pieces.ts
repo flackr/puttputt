@@ -182,7 +182,8 @@ export function pushTri(
   b: Vec3Tuple,
   c: Vec3Tuple,
   material: SurfaceMaterialId,
-  smoothSeam = false
+  smoothSeam = false,
+  smoothGroup?: string
 ): void {
   const abx = b[0] - a[0];
   const aby = b[1] - a[1];
@@ -204,6 +205,7 @@ export function pushTri(
     normal: [nx / len, ny / len, nz / len],
     material,
     smoothSeam,
+    ...(smoothGroup ? { smoothGroup } : {}),
   });
 }
 
@@ -214,10 +216,11 @@ export function pushQuad(
   v2: Vec3Tuple,
   v3: Vec3Tuple,
   material: SurfaceMaterialId,
-  smoothSeam = true
+  smoothSeam = true,
+  smoothGroup?: string
 ): void {
-  pushTri(list, v0, v1, v2, material, smoothSeam);
-  pushTri(list, v0, v2, v3, material, smoothSeam);
+  pushTri(list, v0, v1, v2, material, smoothSeam, smoothGroup);
+  pushTri(list, v0, v2, v3, material, smoothSeam, smoothGroup);
 }
 
 function toWorld(
@@ -1084,7 +1087,7 @@ export function buildModularPiece(
     const backingMat: SurfaceMaterialId = bumperMat;
 
     for (let i = 0; i < segments; i++) {
-      // Smooth curved playable/loop deck (smoothSeam = true for silky centripetal loop riding!)
+      // Smooth curved playable/loop deck (smoothSeam + smoothGroup for silky centripetal loop riding!)
       pushQuad(
         surfaceTriangles,
         leftTop[i],
@@ -1092,7 +1095,8 @@ export function buildModularPiece(
         rightTop[i + 1],
         leftTop[i + 1],
         surface,
-        true
+        true,
+        `piece:${piece.id}`
       );
       if (hasBacking) {
         // Left & right solid deck thickness sides
@@ -1355,6 +1359,10 @@ export function buildModularPiece(
     const hasSkirt = thickness > 0.001;
     const emitBottomCap = hasSkirt && piece.bottomCap !== false;
 
+    const straightSmoothGroup =
+      segments > 1 && (piece.slopeProfile ?? 'smooth') !== 'linear'
+        ? `piece:${piece.id}`
+        : undefined;
     for (let i = 0; i < segments; i++) {
       pushQuad(
         surfaceTriangles,
@@ -1363,7 +1371,8 @@ export function buildModularPiece(
         rightPts[i + 1],
         leftPts[i + 1],
         surface,
-        true
+        true,
+        straightSmoothGroup
       );
       const ldx = leftPts[i + 1][0] - leftPts[i][0];
       const ldz = leftPts[i + 1][2] - leftPts[i][2];
@@ -1613,6 +1622,10 @@ export function buildModularPiece(
     const hasSkirt = thickness > 0.001;
     const emitBottomCap = hasSkirt && piece.bottomCap !== false;
 
+    const curveSmoothGroup =
+      segments > 1 && (piece.slopeProfile ?? 'smooth') !== 'linear'
+        ? `piece:${piece.id}`
+        : undefined;
     for (let i = 0; i < segments; i++) {
       pushQuad(
         surfaceTriangles,
@@ -1621,7 +1634,8 @@ export function buildModularPiece(
         rightPts[i + 1],
         leftPts[i + 1],
         surface,
-        true
+        true,
+        curveSmoothGroup
       );
       const midTheta = ((i + 0.5) / segments) * absRad;
       const rx = -sign * detCos(midTheta);

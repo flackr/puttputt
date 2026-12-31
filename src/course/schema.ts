@@ -162,6 +162,8 @@ export interface ModularPieceInstance {
   walkable?: boolean;
   /** Optional custom CSS hex color override for this piece's surface (preserves fairway checkerboard) */
   color?: string;
+  /** Optional local-space pivot offset [px, py, pz] in meters (handle & rotation pivot) */
+  pivot?: Vec3Tuple;
   /** When true, ignored by normal selection in the Course Designer unless holding Ctrl */
   locked?: boolean;
 }
@@ -238,6 +240,8 @@ export interface SplineTrack {
   walkable?: boolean;
   /** Optional custom CSS hex color override for this spline's surface (preserves fairway checkerboard) */
   color?: string;
+  /** Optional custom world-space pivot/handle point [x, y, z] for rotations & motion paths */
+  pivot?: Vec3Tuple;
   /** When true, ignored by normal selection in the Course Designer unless holding Ctrl */
   locked?: boolean;
 }
@@ -452,6 +456,8 @@ export interface PolygonSurface {
   walkable?: boolean;
   /** Optional custom CSS hex color override for this shape's surface (preserves fairway checkerboard) */
   color?: string;
+  /** Optional local-space pivot offset [px, py, pz] from `position` (handle & rotation pivot) */
+  pivot?: Vec3Tuple;
   /** When true, ignored by normal selection in the Course Designer unless holding Ctrl */
   locked?: boolean;
 }
@@ -501,6 +507,8 @@ export interface ObstacleInstance {
   walkable?: boolean;
   /** Optional custom CSS hex color override for this obstacle's surface */
   color?: string;
+  /** Optional local-space pivot offset [px, py, pz] in meters (handle & rotation pivot) */
+  pivot?: Vec3Tuple;
   /** When true, ignored by normal selection in the Course Designer unless holding Ctrl */
   locked?: boolean;
 }
@@ -601,6 +609,8 @@ export interface PropInstance {
   motion?: MotionPath;
   /** Whether players can walk/stand on this prop's collider (default: true; set false to prevent walking on it) */
   walkable?: boolean;
+  /** Optional local-space pivot offset [px, py, pz] in meters (handle & rotation pivot) */
+  pivot?: Vec3Tuple;
   /** When true, ignored by normal selection in the Course Designer unless holding Ctrl */
   locked?: boolean;
 }
@@ -622,6 +632,8 @@ export interface BumperPath {
   walkable?: boolean;
   /** Optional custom CSS hex color override for this bumper wall */
   color?: string;
+  /** Optional custom world-space pivot/handle point [x, y, z] for rotations & motion paths */
+  pivot?: Vec3Tuple;
   /** When true, ignored by normal selection in the Course Designer unless holding Ctrl */
   locked?: boolean;
 }
@@ -702,6 +714,8 @@ export interface SolidPrimitive {
   anchorId?: string;
   /** Optional keyframe motion path animating this solid */
   motion?: MotionPath;
+  /** Optional local-space pivot offset [px, py, pz] in meters (handle & rotation pivot) */
+  pivot?: Vec3Tuple;
   /** When true, ignored by normal selection in the Course Designer unless holding Ctrl */
   locked?: boolean;
 }

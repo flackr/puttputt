@@ -1,5 +1,9 @@
 import { detHypot } from '../core/det-math.ts';
-import type { PhysicsTriangle, Vec3Tuple } from '../core/types.ts';
+import type {
+  PhysicsTriangle,
+  SurfaceMaterialId,
+  Vec3Tuple,
+} from '../core/types.ts';
 import type { CompiledHole } from '../course/compiler.ts';
 import {
   buildPolygonSurface,
@@ -16,12 +20,24 @@ import {
   type SplineTrack,
 } from '../course/schema.ts';
 import { estimateCoursePayloadBytes } from '../course/storage.ts';
+import { TriangleBVH } from '../physics/bvh.ts';
+import { computeMotionCycleDuration } from '../physics/motion-path.ts';
+import { WalkableCollider } from '../physics/walkable.ts';
 import { holeElevationNodeId } from './anchors.ts';
 import type { DesignerSelection } from './editor-state.ts';
+import { getEntitySelectionById } from './grouping.ts';
+import {
+  collectMotionAssemblyMemberIds,
+  findMotionOwnerInHole,
+  listAllMotionOwnersInHole,
+} from './motion-tools.ts';
 import { createPieceFromPreset } from './piece-palette.ts';
 
 export type HoleQualityIssueKind =
   | 'pinched_turf'
+  | 'subtle_slope'
+  | 'walkable_moving_hazard'
+  | 'unreachable_playable_area'
   | 'missing_geometry'
   | 'invalid_spline'
   | 'invalid_polygon'
@@ -435,6 +451,41 @@ export function buildQualityReport(
       );
       issues.push(...attributedIssues);
     }
+
+    // 4. Subtle hard-to-read slope detection on large playable fairway/ice areas
+    const subtleSlopeIssues = diagnoseSubtleSlopeIssues(
+      activeHole,
+      activeHoleIndex,
+      compiled.staticTriangles
+    );
+    for (const iss of subtleSlopeIssues) {
+      warnings.push(iss.message);
+      issues.push(iss);
+    }
+
+    // 5. Short walkable animated obstacles sweeping over playable greens &
+    //    6. Playable rest areas unreachable by standing VR players (blocked within 0.3 m)
+    const staticBvh = new TriangleBVH(compiled.staticTriangles);
+    const movingHazardIssues = diagnoseWalkableMovingHazards(
+      activeHole,
+      activeHoleIndex,
+      compiled,
+      staticBvh
+    );
+    for (const iss of movingHazardIssues) {
+      warnings.push(iss.message);
+      issues.push(iss);
+    }
+
+    const unreachableIssues = diagnoseUnreachablePlayableAreas(
+      activeHoleIndex,
+      compiled.staticTriangles,
+      staticBvh
+    );
+    for (const iss of unreachableIssues) {
+      warnings.push(iss.message);
+      issues.push(iss);
+    }
   }
 
   // Fallback for any schema error not matched above (e.g. blank course name / schemaVersion)
@@ -666,6 +717,614 @@ function diagnosePinchedTurfIssues(
       entityId: bestEntityId,
     },
   ];
+}
+
+function triangleArea3D(t: PhysicsTriangle): number {
+  const abx = t.b[0] - t.a[0];
+  const aby = t.b[1] - t.a[1];
+  const abz = t.b[2] - t.a[2];
+  const acx = t.c[0] - t.a[0];
+  const acy = t.c[1] - t.a[1];
+  const acz = t.c[2] - t.a[2];
+  const cx = aby * acz - abz * acy;
+  const cy = abz * acx - abx * acz;
+  const cz = abx * acy - aby * acx;
+  return 0.5 * detHypot(cx, cy, cz);
+}
+
+/**
+ * Flags large playable fairway/ice areas whose dominant slope falls into the
+ * subtle "hard-to-spot" range (~0.8°–4.5° on fairway, ~0.4°–3.0° on ice) where
+ * balls noticeably roll/break even though the surface looks nearly flat.
+ */
+function diagnoseSubtleSlopeIssues(
+  _hole: HoleDefinition,
+  holeIndex: number,
+  triangles: readonly PhysicsTriangle[]
+): HoleQualityIssue[] {
+  interface OwnerSlopeStats {
+    kind: NonNullable<PhysicsTriangle['ownerRef']>['kind'];
+    id: string;
+    material: 'fairway' | 'ice';
+    totalArea: number;
+    subtleArea: number;
+    weightedSlopeDeg: number;
+    maxSlopeDeg: number;
+    subtleTris: PhysicsTriangle[];
+  }
+  const byOwner = new Map<string, OwnerSlopeStats>();
+
+  for (let i = 0; i < triangles.length; i++) {
+    const tri = triangles[i];
+    if (tri.offCourse || tri.nonWalkable) continue;
+    if (tri.material !== 'fairway' && tri.material !== 'ice') continue;
+    if (tri.normal[1] <= 0.7) continue;
+    const ref = tri.ownerRef;
+    if (
+      !ref ||
+      (ref.kind !== 'polygon' &&
+        ref.kind !== 'piece' &&
+        ref.kind !== 'spline' &&
+        ref.kind !== 'solid')
+    ) {
+      continue;
+    }
+
+    const area = triangleArea3D(tri);
+    if (area < 1e-4) continue;
+
+    const slopeDeg =
+      (Math.acos(Math.max(-1, Math.min(1, tri.normal[1]))) * 180) / Math.PI;
+    const minSubtle = tri.material === 'ice' ? 0.4 : 0.8;
+    const maxSubtle = tri.material === 'ice' ? 3.0 : 4.5;
+
+    const key = `${ref.kind}:${ref.id}:${tri.material}`;
+    let stats = byOwner.get(key);
+    if (!stats) {
+      stats = {
+        kind: ref.kind,
+        id: ref.id,
+        material: tri.material,
+        totalArea: 0,
+        subtleArea: 0,
+        weightedSlopeDeg: 0,
+        maxSlopeDeg: 0,
+        subtleTris: [],
+      };
+      byOwner.set(key, stats);
+    }
+    stats.totalArea += area;
+    if (slopeDeg > stats.maxSlopeDeg) stats.maxSlopeDeg = slopeDeg;
+    if (slopeDeg >= minSubtle && slopeDeg <= maxSubtle) {
+      stats.subtleArea += area;
+      stats.weightedSlopeDeg += slopeDeg * area;
+      stats.subtleTris.push(tri);
+    }
+  }
+
+  const found: HoleQualityIssue[] = [];
+  for (const stats of byOwner.values()) {
+    if (stats.subtleArea < 1.5) continue;
+    if (stats.subtleArea / Math.max(1e-5, stats.totalArea) < 0.45) continue;
+    if (stats.maxSlopeDeg > 6.0) continue;
+
+    const avgDeg = stats.weightedSlopeDeg / stats.subtleArea;
+    const kindLabel =
+      stats.kind === 'polygon'
+        ? 'shape'
+        : stats.kind === 'piece'
+          ? 'track piece'
+          : stats.kind === 'spline'
+            ? 'spline'
+            : 'solid';
+    const pos = computeTriListCentroid(stats.subtleTris);
+    found.push({
+      id: `warn-subtle-slope-${stats.kind}-${stats.id}-${stats.material}`,
+      severity: 'warning',
+      kind: 'subtle_slope',
+      message: `Subtle ${stats.material} slope (~${avgDeg.toFixed(1)}° over ${stats.subtleArea.toFixed(1)} m²) on ${kindLabel} "${stats.id}" may be hard for players to read.`,
+      holeIndex,
+      position: pos,
+      highlightTriangles: toHighlightTris(stats.subtleTris),
+      selection: { kind: stats.kind, id: stats.id } as DesignerSelection,
+      canFix: false,
+      entityId: stats.id,
+    });
+  }
+  return found;
+}
+
+function isPlayableGreenMaterial(material: SurfaceMaterialId): boolean {
+  return (
+    material === 'fairway' ||
+    material === 'sand' ||
+    material === 'ice' ||
+    material === 'boost'
+  );
+}
+
+function isBallRestablePlayableMaterial(material: SurfaceMaterialId): boolean {
+  return material === 'fairway' || material === 'sand' || material === 'ice';
+}
+
+function samplePointInTriXZ(
+  tri: PhysicsTriangle,
+  x: number,
+  z: number
+): number | null {
+  const ax = tri.a[0];
+  const az = tri.a[2];
+  const bx = tri.b[0];
+  const bz = tri.b[2];
+  const cx = tri.c[0];
+  const cz = tri.c[2];
+  const denom = (bz - cz) * (ax - cx) + (cx - bx) * (az - cz);
+  if (Math.abs(denom) < 1e-8) return null;
+  const w1 = ((bz - cz) * (x - cx) + (cx - bx) * (z - cz)) / denom;
+  const w2 = ((cz - az) * (x - cx) + (ax - cx) * (z - cz)) / denom;
+  const w3 = 1 - w1 - w2;
+  if (w1 >= -1e-4 && w2 >= -1e-4 && w3 >= -1e-4) {
+    return w1 * tri.a[1] + w2 * tri.b[1] + w3 * tri.c[1];
+  }
+  return null;
+}
+
+/**
+ * Warns about short walkable animated objects (obstacles, solids, props, groups)
+ * that move over playable greens within player step-up height (<= 0.60 m above the green).
+ * Stepping onto sudden moving geometry can startle or whisk away walking / VR players,
+ * so authors should consider unchecking `Walkable`.
+ */
+function diagnoseWalkableMovingHazards(
+  hole: HoleDefinition,
+  holeIndex: number,
+  compiled: CompiledHole,
+  staticBvh: TriangleBVH
+): HoleQualityIssue[] {
+  if (!compiled.movingObstacles.hasObstacles()) return [];
+
+  const sampler = compiled.movingObstacles.createPhysicsSampler();
+  const staticTris = compiled.staticTriangles;
+  const scratchIndices: number[] = [];
+
+  // Build representative sample times covering every active animation cycle
+  const timeSet = new Set<number>([0]);
+  const motionOwners = listAllMotionOwnersInHole(hole);
+  let maxCycle = 0;
+  for (const owner of motionOwners) {
+    const m = owner.getMotion();
+    if (!m || m.enabled === false || m.keyframes.length === 0) continue;
+    const cycle = computeMotionCycleDuration(m);
+    if (cycle > maxCycle) maxCycle = cycle;
+    for (let k = 1; k <= 4; k++) {
+      timeSet.add(Number(((cycle * k) / 4).toFixed(3)));
+    }
+  }
+  const hasBuiltInAnimated = hole.obstacles.some(
+    (o) =>
+      o.kind === 'rotating_windmill' ||
+      o.kind === 'sliding_gate' ||
+      o.kind === 'pendulum_blocker' ||
+      o.kind === 'rotating_sweeper'
+  );
+  const horizon = Math.max(maxCycle, hasBuiltInAnimated ? 4.0 : 0);
+  if (horizon > 0) {
+    for (let k = 1; k < 8; k++) {
+      timeSet.add(Number(((horizon * k) / 8).toFixed(3)));
+    }
+  }
+  const sampleTimes = Array.from(timeSet)
+    .sort((a, b) => a - b)
+    .slice(0, 16);
+
+  const MAX_STEP_HAZARD_HEIGHT = 0.6;
+  interface OffendingMovingOwner {
+    ownerId: string;
+    maxHeightAboveGreen: number;
+    moved: boolean;
+    firstPos: Vec3Tuple | null;
+    tris: PhysicsTriangle[];
+  }
+  const hits = new Map<string, OffendingMovingOwner>();
+  const ownerMoved = new Set<string>();
+  const initialCentroidByOwner = new Map<string, Vec3Tuple>();
+
+  const findPlayableGreenBelow = (
+    x: number,
+    y: number,
+    z: number
+  ): number | null => {
+    scratchIndices.length = 0;
+    staticBvh.queryAABB(
+      x - 0.04,
+      y - MAX_STEP_HAZARD_HEIGHT - 0.05,
+      z - 0.04,
+      x + 0.04,
+      y + 0.08,
+      z + 0.04,
+      scratchIndices
+    );
+    let bestY = -Infinity;
+    let found = false;
+    for (let k = 0; k < scratchIndices.length; k++) {
+      const st = staticTris[scratchIndices[k]];
+      if (st.offCourse || !isPlayableGreenMaterial(st.material)) continue;
+      if (st.normal[1] < 0.45) continue;
+      const gy = samplePointInTriXZ(st, x, z);
+      if (
+        gy !== null &&
+        y >= gy - 0.05 &&
+        y <= gy + MAX_STEP_HAZARD_HEIGHT &&
+        gy > bestY
+      ) {
+        bestY = gy;
+        found = true;
+      }
+    }
+    return found ? bestY : null;
+  };
+
+  for (let ti = 0; ti < sampleTimes.length; ti++) {
+    sampler.update(sampleTimes[ti]);
+    const dynTris = sampler.dynamicTriangles;
+    for (let i = 0; i < dynTris.length; i++) {
+      const tri = dynTris[i];
+      const m = tri.motion;
+      const ownerId = m?.ownerId;
+      if (!ownerId) continue;
+
+      const cx = (tri.a[0] + tri.b[0] + tri.c[0]) / 3;
+      const cy = (tri.a[1] + tri.b[1] + tri.c[1]) / 3;
+      const cz = (tri.a[2] + tri.b[2] + tri.c[2]) / 3;
+
+      if (!ownerMoved.has(ownerId)) {
+        const speed =
+          detHypot(m.linearVel[0], m.linearVel[1], m.linearVel[2]) +
+          detHypot(m.angularVel[0], m.angularVel[1], m.angularVel[2]);
+        if (speed > 0.015) {
+          ownerMoved.add(ownerId);
+        } else {
+          const prev = initialCentroidByOwner.get(ownerId);
+          if (!prev) {
+            initialCentroidByOwner.set(ownerId, [cx, cy, cz]);
+          } else if (
+            detHypot(cx - prev[0], cy - prev[1], cz - prev[2]) > 0.015
+          ) {
+            ownerMoved.add(ownerId);
+          }
+        }
+      }
+
+      // Skip already non-walkable triangles, non-walkable steep sides, and
+      // intentionally playable moving platforms/gondolas.
+      if (tri.nonWalkable) continue;
+      if (tri.normal[1] < 0.45) continue;
+      if (!tri.offCourse && isPlayableGreenMaterial(tri.material)) continue;
+
+      // Test centroid and vertices against static playable green beneath
+      let greenY = findPlayableGreenBelow(cx, cy, cz);
+      if (greenY === null) {
+        for (const v of [tri.a, tri.b, tri.c]) {
+          greenY = findPlayableGreenBelow(v[0], v[1], v[2]);
+          if (greenY !== null) break;
+        }
+      }
+      if (greenY === null) continue;
+
+      const heightAbove = Math.max(0, cy - greenY);
+      let entry = hits.get(ownerId);
+      if (!entry) {
+        entry = {
+          ownerId,
+          maxHeightAboveGreen: heightAbove,
+          moved: ownerMoved.has(ownerId),
+          firstPos: [cx, cy, cz],
+          tris: [],
+        };
+        hits.set(ownerId, entry);
+      }
+      if (heightAbove > entry.maxHeightAboveGreen) {
+        entry.maxHeightAboveGreen = heightAbove;
+      }
+      if (entry.tris.length < 48) {
+        entry.tris.push({
+          ...tri,
+          a: [tri.a[0], tri.a[1], tri.a[2]],
+          b: [tri.b[0], tri.b[1], tri.b[2]],
+          c: [tri.c[0], tri.c[1], tri.c[2]],
+          normal: [tri.normal[0], tri.normal[1], tri.normal[2]],
+        });
+      }
+    }
+  }
+
+  const found: HoleQualityIssue[] = [];
+  for (const entry of hits.values()) {
+    if (!ownerMoved.has(entry.ownerId)) continue;
+
+    const owner = findMotionOwnerInHole(hole, entry.ownerId);
+    const builtInObs = hole.obstacles.find((o) => o.id === entry.ownerId);
+    const selection: DesignerSelection | undefined =
+      getEntitySelectionById(hole, entry.ownerId) ??
+      (builtInObs ? { kind: 'obstacle', id: builtInObs.id } : undefined);
+    const label = owner?.label ?? (builtInObs ? `${builtInObs.kind} "${builtInObs.id}"` : entry.ownerId);
+    const heightCm = Math.max(1, Math.round(entry.maxHeightAboveGreen * 100));
+    const pos =
+      entry.tris.length > 0
+        ? computeTriListCentroid(entry.tris)
+        : (entry.firstPos ?? [0, 0, 0]);
+
+    found.push({
+      id: `warn-walkable-moving-${entry.ownerId}`,
+      severity: 'warning',
+      kind: 'walkable_moving_hazard',
+      message: `Short animated ${label} (~${heightCm} cm above green) moves over the playable area while Walkable — consider unchecking Walkable so sudden motion does not startle walking players.`,
+      holeIndex,
+      position: pos,
+      highlightTriangles: toHighlightTris(entry.tris),
+      selection,
+      canFix: true,
+      fixLabel: 'Set Walkable = false on this animated object (undoable)',
+      entityId: entry.ownerId,
+    });
+  }
+  return found;
+}
+
+const VR_REACH_OFFSETS: ReadonlyArray<readonly [number, number]> = [
+  [0.3, 0],
+  [-0.3, 0],
+  [0, 0.3],
+  [0, -0.3],
+  [0.212, 0.212],
+  [-0.212, 0.212],
+  [0.212, -0.212],
+  [-0.212, -0.212],
+  [0.18, 0],
+  [-0.18, 0],
+  [0, 0.18],
+  [0, -0.18],
+];
+
+/**
+ * Warns about playable rest areas (`fairway`, `sand`, `ice`) where a standing
+ * VR player cannot stand unobstructed anywhere within 0.3 m (for example under
+ * a low roof, bridge, rock overhang, or enclosed tube). Suggests removing
+ * overhead obstacles or switching the floor to `wood_bumper` or another OOB
+ * surface so balls cannot come to rest there.
+ */
+function diagnoseUnreachablePlayableAreas(
+  holeIndex: number,
+  staticTriangles: readonly PhysicsTriangle[],
+  staticBvh: TriangleBVH
+): HoleQualityIssue[] {
+  const walkable = new WalkableCollider(staticTriangles, staticBvh);
+  const scratchIndices: number[] = [];
+  const PLAYER_RADIUS = 0.18;
+  const BODY_HEIGHT = 1.65;
+  const GRID_STEP = 0.35;
+
+  const hasLowOverheadAt = (
+    cx: number,
+    footY: number,
+    cz: number
+  ): boolean => {
+    const minOverY = footY + 0.12;
+    const maxOverY = footY + BODY_HEIGHT;
+    scratchIndices.length = 0;
+    staticBvh.queryAABB(
+      cx - 0.03,
+      minOverY,
+      cz - 0.03,
+      cx + 0.03,
+      maxOverY,
+      cz + 0.03,
+      scratchIndices
+    );
+    for (let k = 0; k < scratchIndices.length; k++) {
+      const st = staticTriangles[scratchIndices[k]];
+      const hitY = samplePointInTriXZ(st, cx, cz);
+      if (hitY !== null && hitY > minOverY && hitY <= maxOverY) {
+        return true;
+      }
+    }
+    return false;
+  };
+
+  const isStandingSpotClear = (
+    px: number,
+    py: number,
+    pz: number,
+    cx: number,
+    cz: number,
+    isDirect: boolean
+  ): boolean => {
+    let footY = py;
+    if (!isDirect) {
+      const gy = walkable.sampleGroundHeight(cx, cz, py, 0.52);
+      if (gy !== null && gy >= py - 0.55 && gy <= py + 0.52) {
+        footY = gy;
+      }
+    }
+    if (walkable.isBodyObstructed(cx, footY, cz, PLAYER_RADIUS, BODY_HEIGHT)) {
+      return false;
+    }
+    if (hasLowOverheadAt(cx, footY, cz)) {
+      return false;
+    }
+    if (
+      !isDirect &&
+      walkable.isSegmentBlockedBySolid(
+        px,
+        py + 0.2,
+        pz,
+        cx,
+        footY + 0.45,
+        cz
+      )
+    ) {
+      return false;
+    }
+    return true;
+  };
+
+  const isPlayablePointReachable = (
+    px: number,
+    py: number,
+    pz: number
+  ): boolean => {
+    if (isStandingSpotClear(px, py, pz, px, pz, true)) {
+      return true;
+    }
+    for (let i = 0; i < VR_REACH_OFFSETS.length; i++) {
+      const [ox, oz] = VR_REACH_OFFSETS[i];
+      if (isStandingSpotClear(px, py, pz, px + ox, pz + oz, false)) {
+        return true;
+      }
+    }
+    return false;
+  };
+
+  interface UnreachableOwnerStats {
+    kind: NonNullable<PhysicsTriangle['ownerRef']>['kind'];
+    id: string;
+    material: SurfaceMaterialId;
+    unreachableSamples: number;
+    sumX: number;
+    sumY: number;
+    sumZ: number;
+    tris: PhysicsTriangle[];
+    triSet: Set<PhysicsTriangle>;
+  }
+  const byOwner = new Map<string, UnreachableOwnerStats>();
+  const testedGridKeys = new Set<string>();
+
+  const recordUnreachable = (
+    tri: PhysicsTriangle,
+    px: number,
+    py: number,
+    pz: number
+  ): void => {
+    const ref = tri.ownerRef;
+    const kind = ref?.kind ?? 'polygon';
+    const id = ref?.id ?? 'unknown';
+    const key = `${kind}:${id}`;
+    let stats = byOwner.get(key);
+    if (!stats) {
+      stats = {
+        kind,
+        id,
+        material: tri.material,
+        unreachableSamples: 0,
+        sumX: 0,
+        sumY: 0,
+        sumZ: 0,
+        tris: [],
+        triSet: new Set<PhysicsTriangle>(),
+      };
+      byOwner.set(key, stats);
+    }
+    stats.unreachableSamples++;
+    stats.sumX += px;
+    stats.sumY += py;
+    stats.sumZ += pz;
+    if (!stats.triSet.has(tri)) {
+      stats.triSet.add(tri);
+      if (stats.tris.length < 64) {
+        stats.tris.push(tri);
+      }
+    }
+  };
+
+  for (let i = 0; i < staticTriangles.length; i++) {
+    const tri = staticTriangles[i];
+    if (tri.offCourse || tri.nonWalkable) continue;
+    if (!isBallRestablePlayableMaterial(tri.material)) continue;
+    if (tri.normal[1] < 0.7) continue;
+
+    const minX = Math.min(tri.a[0], tri.b[0], tri.c[0]);
+    const maxX = Math.max(tri.a[0], tri.b[0], tri.c[0]);
+    const minZ = Math.min(tri.a[2], tri.b[2], tri.c[2]);
+    const maxZ = Math.max(tri.a[2], tri.b[2], tri.c[2]);
+
+    const ix0 = Math.ceil(minX / GRID_STEP);
+    const ix1 = Math.floor(maxX / GRID_STEP);
+    const iz0 = Math.ceil(minZ / GRID_STEP);
+    const iz1 = Math.floor(maxZ / GRID_STEP);
+
+    let sampledAny = false;
+    for (let ix = ix0; ix <= ix1; ix++) {
+      const gx = ix * GRID_STEP;
+      for (let iz = iz0; iz <= iz1; iz++) {
+        const gz = iz * GRID_STEP;
+        const gy = samplePointInTriXZ(tri, gx, gz);
+        if (gy === null) continue;
+        sampledAny = true;
+        const cellKey = `${ix}:${iz}:${Math.round(gy * 2)}`;
+        if (testedGridKeys.has(cellKey)) continue;
+        testedGridKeys.add(cellKey);
+        if (!isPlayablePointReachable(gx, gy, gz)) {
+          recordUnreachable(tri, gx, gy, gz);
+        }
+      }
+    }
+
+    if (!sampledAny) {
+      const area = triangleArea3D(tri);
+      if (area >= 0.04) {
+        const cx = (tri.a[0] + tri.b[0] + tri.c[0]) / 3;
+        const cy = (tri.a[1] + tri.b[1] + tri.c[1]) / 3;
+        const cz = (tri.a[2] + tri.b[2] + tri.c[2]) / 3;
+        const cellKey = `c:${Math.round(cx / GRID_STEP)}:${Math.round(cz / GRID_STEP)}:${Math.round(cy * 2)}`;
+        if (!testedGridKeys.has(cellKey)) {
+          testedGridKeys.add(cellKey);
+          if (!isPlayablePointReachable(cx, cy, cz)) {
+            recordUnreachable(tri, cx, cy, cz);
+          }
+        }
+      }
+    }
+  }
+
+  const found: HoleQualityIssue[] = [];
+  for (const stats of byOwner.values()) {
+    if (stats.unreachableSamples < 1) continue;
+    const pos: Vec3Tuple = [
+      stats.sumX / stats.unreachableSamples,
+      stats.sumY / stats.unreachableSamples,
+      stats.sumZ / stats.unreachableSamples,
+    ];
+    const kindLabel =
+      stats.kind === 'polygon'
+        ? 'shape'
+        : stats.kind === 'piece'
+          ? 'track piece'
+          : stats.kind === 'spline'
+            ? 'spline'
+            : stats.kind === 'solid'
+              ? 'solid'
+              : stats.kind;
+    const validSelKind =
+      stats.kind === 'polygon' ||
+      stats.kind === 'piece' ||
+      stats.kind === 'spline' ||
+      stats.kind === 'solid';
+    found.push({
+      id: `warn-unreachable-playable-${stats.kind}-${stats.id}`,
+      severity: 'warning',
+      kind: 'unreachable_playable_area',
+      message: `Playable ${stats.material} area on ${kindLabel} "${stats.id}" cannot be stood over within 0.3 m and may be unreachable for standing VR players — remove overhead obstacles or use wood / another OOB surface so balls cannot come to rest there.`,
+      holeIndex,
+      position: pos,
+      highlightTriangles: toHighlightTris(stats.tris),
+      selection: validSelKind
+        ? ({ kind: stats.kind, id: stats.id } as DesignerSelection)
+        : undefined,
+      canFix: false,
+      entityId: stats.id,
+    });
+  }
+  return found;
 }
 
 function fixPinchedSpline(sp: SplineTrack): { changed: boolean; summary: string } {
@@ -1301,6 +1960,93 @@ export function applyQualityIssueFix(
       return {
         fixed: true,
         summary: 'Compacted coordinate precision & spline sampling density',
+      };
+    }
+
+    case 'subtle_slope': {
+      return {
+        fixed: false,
+        summary: 'Adjust slope angle or flatten surface manually',
+      };
+    }
+
+    case 'walkable_moving_hazard': {
+      if (!hole || !issue.entityId) {
+        return { fixed: false, summary: 'Animated object not found.' };
+      }
+      const memberIds = collectMotionAssemblyMemberIds(hole, issue.entityId);
+      let updatedCount = 0;
+      const markNonWalkable = (target: { walkable?: boolean }): void => {
+        if (target.walkable !== false) {
+          target.walkable = false;
+          updatedCount++;
+        }
+      };
+      for (const s of hole.solids ?? []) {
+        if (memberIds.has(s.id) && s.playable !== true) {
+          markNonWalkable(s);
+        }
+      }
+      for (const obs of hole.obstacles) {
+        if (memberIds.has(obs.id)) {
+          markNonWalkable(obs);
+        }
+      }
+      for (const pr of hole.props) {
+        if (memberIds.has(pr.id)) {
+          markNonWalkable(pr);
+        }
+      }
+      for (const bm of hole.bumpers ?? []) {
+        if (memberIds.has(bm.id)) {
+          markNonWalkable(bm);
+        }
+      }
+      for (const p of hole.pieces) {
+        if (
+          memberIds.has(p.id) &&
+          !isPlayableGreenMaterial(p.surface ?? 'fairway')
+        ) {
+          markNonWalkable(p);
+        }
+      }
+      for (const sp of hole.splines) {
+        if (
+          memberIds.has(sp.id) &&
+          (sp.profile === 'walkway' ||
+            sp.profile === 'river' ||
+            !isPlayableGreenMaterial(sp.surface ?? 'fairway'))
+        ) {
+          markNonWalkable(sp);
+        }
+      }
+      for (const poly of hole.polygons) {
+        if (
+          memberIds.has(poly.id) &&
+          !isPlayableGreenMaterial(poly.surface)
+        ) {
+          markNonWalkable(poly);
+        }
+      }
+      if (updatedCount === 0) {
+        return {
+          fixed: false,
+          summary: 'Animated object is already non-walkable.',
+        };
+      }
+      return {
+        fixed: true,
+        summary: `Set Walkable = false on ${updatedCount} animated object(s) for "${issue.entityId}"`,
+        focusPosition: issue.position,
+        selection: issue.selection ?? null,
+      };
+    }
+
+    case 'unreachable_playable_area': {
+      return {
+        fixed: false,
+        summary:
+          'Remove overhead obstacles or switch the covered floor to wood or another OOB surface',
       };
     }
 

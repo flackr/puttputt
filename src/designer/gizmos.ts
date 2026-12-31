@@ -37,6 +37,7 @@ import {
   isSelectionLocked,
 } from './grouping.ts';
 import {
+  collectMotionAssemblyMemberIds,
   findMotionOwnerInHole,
   getBumperHandlePosition,
   getEntityHandlePosition,
@@ -569,52 +570,21 @@ export class DesignerGizmos {
     const owners = listAllMotionOwnersInHole(hole);
     if (owners.length === 0) return;
 
-    // Collect only top-level active motion roots (ignore children inside an already-animated ancestor)
+    // Preserve nested articulated motion roots: map each entity to its nearest
+    // enclosing active motion owner (smallest superset) so child gizmos follow
+    // compound hierarchical motion!
     const activeOwners = owners.filter((o) => hasActiveMotionPath(o.getMotion()));
     if (activeOwners.length === 0) return;
 
-    const anchorMap = new Map<string, string>();
-    for (const s of hole.solids ?? []) if (s.anchorId) anchorMap.set(s.id, s.anchorId);
-    for (const p of hole.pieces) if (p.anchorId) anchorMap.set(p.id, p.anchorId);
-    for (const sp of hole.splines) if (sp.anchorId) anchorMap.set(sp.id, sp.anchorId);
-    for (const poly of hole.polygons) if (poly.anchorId) anchorMap.set(poly.id, poly.anchorId);
-    for (const obs of hole.obstacles) if (obs.anchorId) anchorMap.set(obs.id, obs.anchorId);
-    for (const pr of hole.props) if (pr.anchorId) anchorMap.set(pr.id, pr.anchorId);
-    for (const bm of hole.bumpers ?? []) if (bm.anchorId) anchorMap.set(bm.id, bm.anchorId);
-    for (const g of hole.groups ?? []) if (g.anchorId) anchorMap.set(g.id, g.anchorId);
-    if (hole.tee.anchorId) anchorMap.set('tee', hole.tee.anchorId);
-    for (const c of hole.cups) if (c.anchorId) anchorMap.set(c.id, c.anchorId);
+    const expanded = activeOwners.map((owner) => ({
+      owner,
+      members: collectMotionAssemblyMemberIds(hole, owner.id),
+    }));
+    // Sort largest (outermost) first so inner/nested owners overwrite entityRootGroup
+    // entries for their direct members!
+    expanded.sort((a, b) => b.members.size - a.members.size);
 
-    const claimed = new Set<string>();
-    for (const owner of activeOwners) {
-      if (claimed.has(owner.id)) continue;
-      const members = new Set<string>([owner.id]);
-      let grew = true;
-      while (grew) {
-        grew = false;
-        for (const id of Array.from(members)) {
-          const desc = collectGroupDescendantIds(hole, id);
-          for (const e of desc.entityIds) {
-            if (!members.has(e)) {
-              members.add(e);
-              grew = true;
-            }
-          }
-          for (const cg of desc.childGroupIds) {
-            if (!members.has(cg)) {
-              members.add(cg);
-              grew = true;
-            }
-          }
-        }
-        for (const [childId, parentId] of anchorMap) {
-          if (members.has(parentId) && !members.has(childId)) {
-            members.add(childId);
-            grew = true;
-          }
-        }
-      }
-
+    for (const { owner, members } of expanded) {
       const grp = new THREE.Group();
       grp.matrixAutoUpdate = false;
       this.dynamicGroup.add(grp);
@@ -630,7 +600,6 @@ export class DesignerGizmos {
       });
       this.motionRootIds.add(owner.id);
       for (const mId of members) {
-        claimed.add(mId);
         this.entityRootGroup.set(mId, grp);
       }
     }

@@ -55,11 +55,13 @@ import {
 } from '../designer/motion-tools.ts';
 import { computeMotionCycleDuration } from '../physics/motion-path.ts';
 import {
+  getSelectionPivotInfo,
   isSubPointSelection,
   type BumperToolMode,
   type DesignerSelection,
   type DesignerSnapshot,
   type DesignerToolMode,
+  type PivotPresetKind,
 } from '../designer/editor-state.ts';
 import {
   CORE_PIECE_PRESETS,
@@ -822,6 +824,47 @@ function renderMotionCard(
   `;
 }
 
+function renderPivotCard(
+  hole: HoleDefinition,
+  sel: DesignerSelection,
+  isLocked: boolean
+): string {
+  const info = getSelectionPivotInfo(hole, sel);
+  if (!info) return '';
+  const [px, py, pz] = info.worldPivot;
+  const disabledAttr = isLocked ? 'disabled' : '';
+  return `
+    <div class="des-sel-card">
+      <div class="des-sel-header">
+        <strong>🎯 Pivot / Handle</strong>
+        ${info.isCustom ? '<span class="muted small">Rotation &amp; motion center</span>' : '<span class="muted small">Default</span>'}
+      </div>
+      <div class="des-num-grid">
+        <label class="des-num-field">
+          <span>Pivot X</span>
+          <input type="number" step="0.1" value="${Number(px.toFixed(3))}" data-pivot-axis="0" ${disabledAttr} />
+        </label>
+        <label class="des-num-field">
+          <span>Pivot Y</span>
+          <input type="number" step="0.1" value="${Number(py.toFixed(3))}" data-pivot-axis="1" ${disabledAttr} />
+        </label>
+        <label class="des-num-field">
+          <span>Pivot Z</span>
+          <input type="number" step="0.1" value="${Number(pz.toFixed(3))}" data-pivot-axis="2" ${disabledAttr} />
+        </label>
+      </div>
+      <div class="des-hole-ops" style="margin-top:6px;">
+        <button class="chip-btn" data-pivot-preset="center" ${disabledAttr} title="Move pivot to object center without moving geometry">Center</button>
+        ${
+          info.supportsBottom
+            ? `<button class="chip-btn" data-pivot-preset="bottom" ${disabledAttr} title="Move pivot to bottom-center without moving geometry">Bottom</button>`
+            : `<button class="chip-btn" data-pivot-preset="reset" ${disabledAttr} title="Reset pivot to default origin without moving geometry">Reset</button>`
+        }
+      </div>
+    </div>
+  `;
+}
+
 function renderSelectionInspector(state: AppUiState): string {
   const snap = state.designer.snapshot;
   if (!snap) return '';
@@ -964,8 +1007,9 @@ function renderSelectionInspector(state: AppUiState): string {
            }
          </div>`
       : '';
+  const pivotCard = renderPivotCard(hole, sel, isLocked);
   const motionCard = renderMotionCard(hole, sel, snap.motionPreviewPlaying);
-  return `${editGroupBanner}${lockedBanner}${mainCard}${clipRow}${motionCard}${renderAnchorCard(hole, sel, snap.tool === 'pick_anchor')}`;
+  return `${editGroupBanner}${lockedBanner}${mainCard}${clipRow}${pivotCard}${motionCard}${renderAnchorCard(hole, sel, snap.tool === 'pick_anchor')}`;
 }
 
 function renderSelectionInspectorCard(
@@ -3135,6 +3179,14 @@ export function attachDesignerEvents(
       return;
     }
 
+    const pivotPresetBtn = target.closest<HTMLElement>('[data-pivot-preset]');
+    if (pivotPresetBtn?.dataset.pivotPreset) {
+      handlers.designerApplyPivotPreset?.(
+        pivotPresetBtn.dataset.pivotPreset as PivotPresetKind
+      );
+      return;
+    }
+
     const quickBoolBtn = target.closest<HTMLElement>('[data-sel-quick-bool]');
     if (quickBoolBtn?.dataset.selQuickBool) {
       const [k, raw] = quickBoolBtn.dataset.selQuickBool.split(':');
@@ -3270,6 +3322,25 @@ export function attachDesignerEvents(
         handlers.designerUpdateFeaturedView?.({
           [el.dataset.desViewNum]: val,
         });
+      }
+      return;
+    }
+
+    if (el.dataset.pivotAxis !== undefined) {
+      const axis = Number(el.dataset.pivotAxis);
+      const input = el as HTMLInputElement;
+      const val = Number(input.value);
+      const snap = store.getState().designer.snapshot;
+      const hole = snap?.course.holes[snap.activeHoleIndex];
+      const info = hole && snap?.selection ? getSelectionPivotInfo(hole, snap.selection) : null;
+      if (info && Number.isFinite(val) && (axis === 0 || axis === 1 || axis === 2)) {
+        const next: [number, number, number] = [
+          info.worldPivot[0],
+          info.worldPivot[1],
+          info.worldPivot[2],
+        ];
+        next[axis] = val;
+        handlers.designerSetPivot?.(next);
       }
       return;
     }

@@ -386,6 +386,9 @@ export function surfaceNormalToPitchRollDeg(
 
 function makeTransform(solid: SolidPrimitive): (local: Vec3Tuple) => Vec3Tuple {
   const [px, py, pz] = solid.position;
+  const pivX = solid.pivot?.[0] ?? 0;
+  const pivY = solid.pivot?.[1] ?? 0;
+  const pivZ = solid.pivot?.[2] ?? 0;
   const sx = Math.max(0.04, solid.scale[0]);
   const sy = Math.max(0.04, solid.scale[1]);
   const sz = Math.max(0.04, solid.scale[2]);
@@ -396,9 +399,9 @@ function makeTransform(solid: SolidPrimitive): (local: Vec3Tuple) => Vec3Tuple {
   );
 
   return (local: Vec3Tuple): Vec3Tuple => {
-    const x = local[0] * sx;
-    const y = local[1] * sy;
-    const z = local[2] * sz;
+    const x = local[0] * sx - pivX;
+    const y = local[1] * sy - pivY;
+    const z = local[2] * sz - pivZ;
     return [
       px + m00 * x + m01 * y + m02 * z,
       py + m10 * x + m11 * y + m12 * z,
@@ -815,10 +818,13 @@ export interface SolidWorldBasis {
 export function getSolidBasisWorld(
   solid: Pick<
     SolidPrimitive,
-    'position' | 'scale' | 'yawDeg' | 'pitchDeg' | 'rollDeg'
+    'position' | 'scale' | 'yawDeg' | 'pitchDeg' | 'rollDeg' | 'pivot'
   >
 ): SolidWorldBasis {
   const [px, py, pz] = solid.position;
+  const pivX = solid.pivot?.[0] ?? 0;
+  const pivY = solid.pivot?.[1] ?? 0;
+  const pivZ = solid.pivot?.[2] ?? 0;
   const sx = Math.max(0.04, solid.scale[0]);
   const sy = Math.max(0.04, solid.scale[1]);
   const sz = Math.max(0.04, solid.scale[2]);
@@ -846,15 +852,20 @@ export function getSolidBasisWorld(
   ];
   const forward: Vec3Tuple = [syr * cx, -sxr, cy * cx];
 
+  // Base origin of local geometry [0, 0, 0] in world space = position - R * pivot
+  const ox = px - (right[0] * pivX + up[0] * pivY + forward[0] * pivZ);
+  const oy = py - (right[1] * pivX + up[1] * pivY + forward[1] * pivZ);
+  const oz = pz - (right[2] * pivX + up[2] * pivY + forward[2] * pivZ);
+
   const halfY = sy * 0.5;
   const center: Vec3Tuple = [
-    px + up[0] * halfY,
-    py + up[1] * halfY,
-    pz + up[2] * halfY,
+    ox + up[0] * halfY,
+    oy + up[1] * halfY,
+    oz + up[2] * halfY,
   ];
 
   return {
-    origin: [px, py, pz],
+    origin: [ox, oy, oz],
     center,
     right,
     up,

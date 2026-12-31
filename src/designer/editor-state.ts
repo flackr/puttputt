@@ -1,6 +1,7 @@
 import type { StorageLike } from '../core/settings.ts';
 import type { SurfaceMaterialId, Vec3Tuple } from '../core/types.ts';
 import type { CompiledHole } from '../course/compiler.ts';
+import { buildModularPiece } from '../course/modular-pieces.ts';
 import {
   pointInPolygon2D,
   samplePolygonPerimeter,
@@ -29,7 +30,9 @@ import {
 } from '../course/schema.ts';
 import {
   defaultSolidSegments,
+  eulerYXZMatrix3,
   getSolidBasisWorld,
+  getSolidCenter,
   hasSolidArchHeightParam,
   hasSolidRadiusParam,
   hasSolidThicknessParam,
@@ -186,6 +189,105 @@ export interface DesignerSelection {
     | 'motion_node';
   id: string;
   subIndex?: number;
+}
+
+export type PivotPresetKind = 'center' | 'bottom' | 'reset';
+
+export interface SelectionPivotInfo {
+  worldPivot: Vec3Tuple;
+  isCustom: boolean;
+  supportsBottom: boolean;
+}
+
+/**
+ * Returns the editable world-space pivot/handle information for a whole-object
+ * Designer selection, or `null` for non-pivotable selections (sub-points, tee, cup, etc.).
+ */
+export function getSelectionPivotInfo(
+  hole: HoleDefinition,
+  sel: DesignerSelection | null
+): SelectionPivotInfo | null {
+  if (!sel) return null;
+  const nonZero = (v: Vec3Tuple | undefined): boolean =>
+    Boolean(
+      v &&
+        (Math.abs(v[0]) > 1e-4 ||
+          Math.abs(v[1]) > 1e-4 ||
+          Math.abs(v[2]) > 1e-4)
+    );
+  if (sel.kind === 'group') {
+    const grp = hole.groups?.find((g) => g.id === sel.id);
+    if (!grp) return null;
+    return {
+      worldPivot: [grp.position[0], grp.position[1], grp.position[2]],
+      isCustom: true,
+      supportsBottom: true,
+    };
+  }
+  if (sel.kind === 'solid') {
+    const solid = hole.solids?.find((s) => s.id === sel.id);
+    if (!solid) return null;
+    return {
+      worldPivot: [solid.position[0], solid.position[1], solid.position[2]],
+      isCustom: nonZero(solid.pivot),
+      supportsBottom: true,
+    };
+  }
+  if (sel.kind === 'piece') {
+    const p = hole.pieces.find((x) => x.id === sel.id);
+    if (!p) return null;
+    return {
+      worldPivot: [p.position[0], p.position[1], p.position[2]],
+      isCustom: nonZero(p.pivot),
+      supportsBottom: false,
+    };
+  }
+  if (sel.kind === 'obstacle') {
+    const obs = hole.obstacles.find((x) => x.id === sel.id);
+    if (!obs || obs.kind === 'sliding_gate') return null;
+    return {
+      worldPivot: [obs.position[0], obs.position[1], obs.position[2]],
+      isCustom: nonZero(obs.pivot),
+      supportsBottom: false,
+    };
+  }
+  if (sel.kind === 'prop') {
+    const pr = hole.props.find((x) => x.id === sel.id);
+    if (!pr) return null;
+    return {
+      worldPivot: [pr.position[0], pr.position[1], pr.position[2]],
+      isCustom: nonZero(pr.pivot),
+      supportsBottom: false,
+    };
+  }
+  if (sel.kind === 'polygon') {
+    const poly = hole.polygons.find((x) => x.id === sel.id);
+    if (!poly) return null;
+    return {
+      worldPivot: getPolygonPivotWorld(poly),
+      isCustom: Boolean(poly.pivot),
+      supportsBottom: false,
+    };
+  }
+  if (sel.kind === 'spline') {
+    const sp = hole.splines.find((x) => x.id === sel.id);
+    if (!sp || sp.points.length === 0) return null;
+    return {
+      worldPivot: getSplinePivotWorld(sp),
+      isCustom: Boolean(sp.pivot),
+      supportsBottom: false,
+    };
+  }
+  if (sel.kind === 'bumper') {
+    const bm = hole.bumpers?.find((x) => x.id === sel.id);
+    if (!bm || bm.points.length === 0) return null;
+    return {
+      worldPivot: getBumperPivotWorld(bm),
+      isCustom: Boolean(bm.pivot),
+      supportsBottom: false,
+    };
+  }
+  return null;
 }
 
 export function isSubPointSelection(sel: DesignerSelection | null): boolean {
@@ -362,17 +464,21 @@ import {
   findMotionOwnerInHole,
   getBumperCentroid,
   getBumperHandlePosition,
+  getBumperPivotWorld,
   getEntityHandlePosition,
   getMotionNodePose,
   getPolygonCentroidWorld,
   getPolygonHandlePosition,
+  getPolygonPivotWorld,
   getSplineCentroid,
   getSplineHandlePosition,
+  getSplinePivotWorld,
   listAllMotionOwnersInHole,
   shouldFreezeMotionOwnerAtBase,
 } from './motion-tools.ts';
 import {
   evaluateMotionPoseAt,
+  hasActiveMotionPath,
   type EvaluatedMotionPose,
 } from '../physics/motion-path.ts';
 import {
@@ -1576,6 +1682,13 @@ export class CourseDesignerEngine {
           round3(pt.position[2] + dz),
         ];
       }
+      if (sp.pivot) {
+        sp.pivot = [
+          round3(sp.pivot[0] + dx),
+          round3(sp.pivot[1] + dy),
+          round3(sp.pivot[2] + dz),
+        ];
+      }
     } else if (poly) {
       poly.position = [
         round3(poly.position[0] + dx),
@@ -1614,6 +1727,13 @@ export class CourseDesignerEngine {
         round3(pt[1] + dy),
         round3(pt[2] + dz),
       ]);
+      if (bm.pivot) {
+        bm.pivot = [
+          round3(bm.pivot[0] + dx),
+          round3(bm.pivot[1] + dy),
+          round3(bm.pivot[2] + dz),
+        ];
+      }
     }
 
     owner.setMotion(savedMotion);
@@ -4129,6 +4249,10 @@ export class CourseDesignerEngine {
             pt.position[0] = Number((pt.position[0] + dx).toFixed(3));
             pt.position[2] = Number((pt.position[2] + dz).toFixed(3));
           }
+          if (sp.pivot) {
+            sp.pivot[0] = Number((sp.pivot[0] + dx).toFixed(3));
+            sp.pivot[2] = Number((sp.pivot[2] + dz).toFixed(3));
+          }
           translateMotionPath(sp.motion, dx, 0, dz);
           moved = true;
         }
@@ -4196,6 +4320,10 @@ export class CourseDesignerEngine {
           for (const p of bm.points) {
             p[0] = Number((p[0] + dx).toFixed(3));
             p[2] = Number((p[2] + dz).toFixed(3));
+          }
+          if (bm.pivot) {
+            bm.pivot[0] = Number((bm.pivot[0] + dx).toFixed(3));
+            bm.pivot[2] = Number((bm.pivot[2] + dz).toFixed(3));
           }
           translateMotionPath(bm.motion, dx, 0, dz);
           moved = true;
@@ -4502,6 +4630,9 @@ export class CourseDesignerEngine {
             for (const pt of sp.points) {
               pt.position[1] = Number((pt.position[1] + dy).toFixed(3));
             }
+            if (sp.pivot) {
+              sp.pivot[1] = Number((sp.pivot[1] + dy).toFixed(3));
+            }
             translateMotionPath(sp.motion, 0, dy, 0);
             changed = true;
           }
@@ -4568,6 +4699,9 @@ export class CourseDesignerEngine {
             const dy = ty - baseY;
             for (const p of bm.points) {
               p[1] = Number((p[1] + dy).toFixed(3));
+            }
+            if (bm.pivot) {
+              bm.pivot[1] = Number((bm.pivot[1] + dy).toFixed(3));
             }
             translateMotionPath(bm.motion, 0, dy, 0);
             changed = true;
@@ -5209,7 +5343,7 @@ export class CourseDesignerEngine {
         ) {
           const poly = hole.polygons.find((x) => x.id === sel.id);
           if (poly && poly.vertices.length > 0) {
-            const c = getPolygonCentroidWorld(poly);
+            const c = getPolygonPivotWorld(poly);
             const clx = c[0] - poly.position[0];
             const clz = c[2] - poly.position[2];
             for (const v of poly.vertices) {
@@ -5245,7 +5379,7 @@ export class CourseDesignerEngine {
         } else if (sel.kind === 'spline' || sel.kind === 'spline_point') {
           const sp = hole.splines.find((x) => x.id === sel.id);
           if (sp && sp.points.length > 0) {
-            const c = getSplineCentroid(sp);
+            const c = getSplinePivotWorld(sp);
             for (const pt of sp.points) {
               const [nx, nz] = rotXZ(pt.position[0], pt.position[2], c[0], c[2]);
               pt.position[0] = nx;
@@ -5256,7 +5390,7 @@ export class CourseDesignerEngine {
         } else if (sel.kind === 'bumper' || sel.kind === 'bumper_point') {
           const bm = hole.bumpers?.find((x) => x.id === sel.id);
           if (bm && bm.points.length > 0) {
-            const c = getBumperCentroid(bm);
+            const c = getBumperPivotWorld(bm);
             for (const pt of bm.points) {
               const [nx, nz] = rotXZ(pt[0], pt[2], c[0], c[2]);
               pt[0] = nx;
@@ -5293,6 +5427,441 @@ export class CourseDesignerEngine {
       rotCoalesceKey
     );
     return rotated;
+  }
+
+  /**
+   * Moves the active selection's pivot/handle point to `worldPivot` WITHOUT moving
+   * the object's rendered/collided geometry in world space. Any attached `MotionPath`
+   * keyframes are shifted by the same world delta so animations stay coherent.
+   */
+  setSelectedPivotWorld(worldPivot: Vec3Tuple): boolean {
+    if (!this.selection) return false;
+    if (
+      !Number.isFinite(worldPivot[0]) ||
+      !Number.isFinite(worldPivot[1]) ||
+      !Number.isFinite(worldPivot[2])
+    ) {
+      return false;
+    }
+    const sel = this.selection;
+    const holeNow = this.getActiveHole();
+    if (!holeNow || isSelectionLocked(holeNow, sel)) return false;
+    if (!getSelectionPivotInfo(holeNow, sel)) return false;
+
+    const r3 = (v: number): number => Number(v.toFixed(3));
+    const target: Vec3Tuple = [r3(worldPivot[0]), r3(worldPivot[1]), r3(worldPivot[2])];
+    let changed = false;
+
+    const applyLocalPivotEntity = (
+      entity: {
+        position: Vec3Tuple;
+        pivot?: Vec3Tuple;
+        motion?: import('../course/schema.ts').MotionPath;
+      },
+      yawDeg: number,
+      pitchDeg: number,
+      rollDeg: number
+    ): boolean => {
+      const dx = target[0] - entity.position[0];
+      const dy = target[1] - entity.position[1];
+      const dz = target[2] - entity.position[2];
+      if (Math.abs(dx) < 1e-6 && Math.abs(dy) < 1e-6 && Math.abs(dz) < 1e-6) {
+        return false;
+      }
+      const [r00, r01, r02, r10, r11, r12, r20, r21, r22] = eulerYXZMatrix3(
+        yawDeg,
+        pitchDeg,
+        rollDeg
+      );
+      const dlx = r00 * dx + r10 * dy + r20 * dz;
+      const dly = r01 * dx + r11 * dy + r21 * dz;
+      const dlz = r02 * dx + r12 * dy + r22 * dz;
+      const curPv = entity.pivot ?? [0, 0, 0];
+      const nextPv: Vec3Tuple = [
+        r3(curPv[0] + dlx),
+        r3(curPv[1] + dly),
+        r3(curPv[2] + dlz),
+      ];
+      if (
+        Math.abs(nextPv[0]) < 1e-3 &&
+        Math.abs(nextPv[1]) < 1e-3 &&
+        Math.abs(nextPv[2]) < 1e-3
+      ) {
+        delete entity.pivot;
+      } else {
+        entity.pivot = nextPv;
+      }
+      entity.position = [target[0], target[1], target[2]];
+      translateMotionPath(entity.motion, dx, dy, dz);
+      return true;
+    };
+
+    const coalesceKey = `pivot:${this.activeHoleIndex}:${sel.kind}:${sel.id}`;
+    this.mutateCourse(
+      (_, hole) => {
+        if (sel.kind === 'group') {
+          const grp = hole.groups?.find((g) => g.id === sel.id);
+          if (!grp) return;
+          const dx = target[0] - grp.position[0];
+          const dy = target[1] - grp.position[1];
+          const dz = target[2] - grp.position[2];
+          if (Math.abs(dx) < 1e-6 && Math.abs(dy) < 1e-6 && Math.abs(dz) < 1e-6) {
+            return;
+          }
+          grp.position = [target[0], target[1], target[2]];
+          translateMotionPath(grp.motion, dx, dy, dz);
+          changed = true;
+        } else if (sel.kind === 'solid') {
+          const solid = hole.solids?.find((s) => s.id === sel.id);
+          if (solid) {
+            changed = applyLocalPivotEntity(
+              solid,
+              solid.yawDeg ?? 0,
+              solid.pitchDeg ?? 0,
+              solid.rollDeg ?? 0
+            );
+          }
+        } else if (sel.kind === 'piece') {
+          const p = hole.pieces.find((x) => x.id === sel.id);
+          if (p) {
+            changed = applyLocalPivotEntity(p, p.yawDeg, 0, 0);
+          }
+        } else if (sel.kind === 'obstacle') {
+          const obs = hole.obstacles.find((x) => x.id === sel.id);
+          if (obs && obs.kind !== 'sliding_gate') {
+            changed = applyLocalPivotEntity(
+              obs,
+              obs.yawDeg,
+              obs.pitchDeg ?? 0,
+              obs.rollDeg ?? 0
+            );
+          }
+        } else if (sel.kind === 'prop') {
+          const pr = hole.props.find((x) => x.id === sel.id);
+          if (pr) {
+            changed = applyLocalPivotEntity(
+              pr,
+              pr.yawDeg ?? 0,
+              pr.pitchDeg ?? 0,
+              pr.rollDeg ?? 0
+            );
+          }
+        } else if (sel.kind === 'polygon') {
+          const poly = hole.polygons.find((x) => x.id === sel.id);
+          if (!poly) return;
+          const oldBase: Vec3Tuple = poly.pivot
+            ? getPolygonPivotWorld(poly)
+            : [poly.position[0], poly.position[1], poly.position[2]];
+          poly.pivot = [
+            r3(target[0] - poly.position[0]),
+            r3(target[1] - poly.position[1]),
+            r3(target[2] - poly.position[2]),
+          ];
+          translateMotionPath(
+            poly.motion,
+            target[0] - oldBase[0],
+            target[1] - oldBase[1],
+            target[2] - oldBase[2]
+          );
+          changed = true;
+        } else if (sel.kind === 'spline') {
+          const sp = hole.splines.find((x) => x.id === sel.id);
+          if (!sp || sp.points.length === 0) return;
+          const oldBase: Vec3Tuple = sp.pivot
+            ? [...sp.pivot]
+            : [...sp.points[0].position];
+          sp.pivot = [target[0], target[1], target[2]];
+          translateMotionPath(
+            sp.motion,
+            target[0] - oldBase[0],
+            target[1] - oldBase[1],
+            target[2] - oldBase[2]
+          );
+          changed = true;
+        } else if (sel.kind === 'bumper') {
+          const bm = hole.bumpers?.find((x) => x.id === sel.id);
+          if (!bm || bm.points.length === 0) return;
+          const oldBase: Vec3Tuple = bm.pivot
+            ? [...bm.pivot]
+            : [...bm.points[0]];
+          bm.pivot = [target[0], target[1], target[2]];
+          translateMotionPath(
+            bm.motion,
+            target[0] - oldBase[0],
+            target[1] - oldBase[1],
+            target[2] - oldBase[2]
+          );
+          changed = true;
+        }
+      },
+      true,
+      'set_pivot',
+      coalesceKey
+    );
+    return changed;
+  }
+
+  /**
+   * Moves the active selection's pivot to a convenient preset (`'center'`, `'bottom'`,
+   * or `'reset'`) while keeping its world geometry stationary.
+   */
+  applySelectedPivotPreset(preset: PivotPresetKind): boolean {
+    if (!this.selection) return false;
+    const sel = this.selection;
+    const hole = this.getActiveHole();
+    if (!hole || isSelectionLocked(hole, sel)) return false;
+
+    const r3 = (v: number): number => Number(v.toFixed(3));
+    const computeLocalOriginWorld = (
+      position: Vec3Tuple,
+      pivot: Vec3Tuple | undefined,
+      yawDeg: number,
+      pitchDeg: number,
+      rollDeg: number
+    ): Vec3Tuple => {
+      if (!pivot) return [position[0], position[1], position[2]];
+      const [r00, r01, r02, r10, r11, r12, r20, r21, r22] = eulerYXZMatrix3(
+        yawDeg,
+        pitchDeg,
+        rollDeg
+      );
+      return [
+        r3(position[0] - (r00 * pivot[0] + r01 * pivot[1] + r02 * pivot[2])),
+        r3(position[1] - (r10 * pivot[0] + r11 * pivot[1] + r12 * pivot[2])),
+        r3(position[2] - (r20 * pivot[0] + r21 * pivot[1] + r22 * pivot[2])),
+      ];
+    };
+
+    if (sel.kind === 'solid') {
+      const solid = hole.solids?.find((s) => s.id === sel.id);
+      if (!solid) return false;
+      if (preset === 'center') {
+        return this.setSelectedPivotWorld(getSolidCenter(solid));
+      }
+      // Both 'bottom' and 'reset' return a solid's pivot to its bottom-center local origin.
+      return this.setSelectedPivotWorld(getSolidBasisWorld(solid).origin);
+    }
+
+    if (sel.kind === 'group') {
+      const grp = hole.groups?.find((g) => g.id === sel.id);
+      if (!grp) return false;
+      const desc = collectGroupDescendantIds(hole, grp.id);
+      let sx = 0;
+      let sy = 0;
+      let sz = 0;
+      let minY = Infinity;
+      let count = 0;
+      for (const eid of desc.entityIds) {
+        const s = hole.solids?.find((x) => x.id === eid);
+        if (s) {
+          const b = getSolidBasisWorld(s);
+          sx += b.center[0];
+          sy += b.center[1];
+          sz += b.center[2];
+          minY = Math.min(minY, b.origin[1], b.center[1] - s.scale[1] * 0.5);
+          count++;
+          continue;
+        }
+        const a = getEntityWorldAnchor(hole, eid);
+        if (a) {
+          sx += a[0];
+          sy += a[1];
+          sz += a[2];
+          minY = Math.min(minY, a[1]);
+          count++;
+        }
+      }
+      if (count === 0) return false;
+      const cx = r3(sx / count);
+      const cy = r3(sy / count);
+      const cz = r3(sz / count);
+      if (preset === 'bottom') {
+        return this.setSelectedPivotWorld([cx, r3(minY), cz]);
+      }
+      return this.setSelectedPivotWorld([cx, cy, cz]);
+    }
+
+    if (sel.kind === 'piece') {
+      const p = hole.pieces.find((x) => x.id === sel.id);
+      if (!p) return false;
+      if (preset === 'center') {
+        const built = buildModularPiece(p);
+        if (built.surfaceTriangles.length > 0) {
+          let minX = Infinity,
+            minY = Infinity,
+            minZ = Infinity;
+          let maxX = -Infinity,
+            maxY = -Infinity,
+            maxZ = -Infinity;
+          for (const tri of built.surfaceTriangles) {
+            for (const v of [tri.a, tri.b, tri.c]) {
+              if (v[0] < minX) minX = v[0];
+              if (v[1] < minY) minY = v[1];
+              if (v[2] < minZ) minZ = v[2];
+              if (v[0] > maxX) maxX = v[0];
+              if (v[1] > maxY) maxY = v[1];
+              if (v[2] > maxZ) maxZ = v[2];
+            }
+          }
+          return this.setSelectedPivotWorld([
+            r3((minX + maxX) * 0.5),
+            r3((minY + maxY) * 0.5),
+            r3((minZ + maxZ) * 0.5),
+          ]);
+        }
+      }
+      return this.setSelectedPivotWorld(
+        computeLocalOriginWorld(p.position, p.pivot, p.yawDeg, 0, 0)
+      );
+    }
+
+    if (sel.kind === 'obstacle') {
+      const obs = hole.obstacles.find((x) => x.id === sel.id);
+      if (!obs || obs.kind === 'sliding_gate') return false;
+      const origin = computeLocalOriginWorld(
+        obs.position,
+        obs.pivot,
+        obs.yawDeg,
+        obs.pitchDeg ?? 0,
+        obs.rollDeg ?? 0
+      );
+      if (preset === 'center') {
+        const [, r01, , , r11, , , r21] = eulerYXZMatrix3(
+          obs.yawDeg,
+          obs.pitchDeg ?? 0,
+          obs.rollDeg ?? 0
+        );
+        const halfH = Math.max(0.2, (obs.height ?? 0.9) * 0.5);
+        return this.setSelectedPivotWorld([
+          r3(origin[0] + r01 * halfH),
+          r3(origin[1] + r11 * halfH),
+          r3(origin[2] + r21 * halfH),
+        ]);
+      }
+      return this.setSelectedPivotWorld(origin);
+    }
+
+    if (sel.kind === 'prop') {
+      const pr = hole.props.find((x) => x.id === sel.id);
+      if (!pr) return false;
+      const origin = computeLocalOriginWorld(
+        pr.position,
+        pr.pivot,
+        pr.yawDeg ?? 0,
+        pr.pitchDeg ?? 0,
+        pr.rollDeg ?? 0
+      );
+      if (preset === 'center') {
+        const [, r01, , , r11, , , r21] = eulerYXZMatrix3(
+          pr.yawDeg ?? 0,
+          pr.pitchDeg ?? 0,
+          pr.rollDeg ?? 0
+        );
+        const sy = Array.isArray(pr.scale) ? pr.scale[1] : (pr.scale ?? 1);
+        const halfH = Math.max(0.25, sy * 0.55);
+        return this.setSelectedPivotWorld([
+          r3(origin[0] + r01 * halfH),
+          r3(origin[1] + r11 * halfH),
+          r3(origin[2] + r21 * halfH),
+        ]);
+      }
+      return this.setSelectedPivotWorld(origin);
+    }
+
+    if (sel.kind === 'polygon') {
+      const poly = hole.polygons.find((x) => x.id === sel.id);
+      if (!poly) return false;
+      if (preset === 'center') {
+        const c = getPolygonCentroidWorld(poly);
+        if (hasActiveMotionPath(poly.motion)) {
+          return this.setSelectedPivotWorld(c);
+        }
+        if (!poly.pivot) return false;
+        this.mutateCourse((_, h) => {
+          const targetPoly = h.polygons.find((x) => x.id === sel.id);
+          if (targetPoly) delete targetPoly.pivot;
+        }, true, 'reset_pivot');
+        return true;
+      }
+      if (!poly.pivot) return false;
+      this.mutateCourse((_, h) => {
+        const targetPoly = h.polygons.find((x) => x.id === sel.id);
+        if (!targetPoly || !targetPoly.pivot) return;
+        const oldBase = getPolygonPivotWorld(targetPoly);
+        delete targetPoly.pivot;
+        translateMotionPath(
+          targetPoly.motion,
+          targetPoly.position[0] - oldBase[0],
+          targetPoly.position[1] - oldBase[1],
+          targetPoly.position[2] - oldBase[2]
+        );
+      }, true, 'reset_pivot');
+      return true;
+    }
+
+    if (sel.kind === 'spline') {
+      const sp = hole.splines.find((x) => x.id === sel.id);
+      if (!sp || sp.points.length === 0) return false;
+      if (preset === 'center') {
+        const c = getSplineCentroid(sp);
+        if (hasActiveMotionPath(sp.motion)) {
+          return this.setSelectedPivotWorld(c);
+        }
+        if (!sp.pivot) return false;
+        this.mutateCourse((_, h) => {
+          const targetSp = h.splines.find((x) => x.id === sel.id);
+          if (targetSp) delete targetSp.pivot;
+        }, true, 'reset_pivot');
+        return true;
+      }
+      if (!sp.pivot) return false;
+      this.mutateCourse((_, h) => {
+        const targetSp = h.splines.find((x) => x.id === sel.id);
+        if (!targetSp || !targetSp.pivot || targetSp.points.length === 0) return;
+        const oldBase: Vec3Tuple = [...targetSp.pivot];
+        delete targetSp.pivot;
+        translateMotionPath(
+          targetSp.motion,
+          targetSp.points[0].position[0] - oldBase[0],
+          targetSp.points[0].position[1] - oldBase[1],
+          targetSp.points[0].position[2] - oldBase[2]
+        );
+      }, true, 'reset_pivot');
+      return true;
+    }
+
+    if (sel.kind === 'bumper') {
+      const bm = hole.bumpers?.find((x) => x.id === sel.id);
+      if (!bm || bm.points.length === 0) return false;
+      if (preset === 'center') {
+        const c = getBumperCentroid(bm);
+        if (hasActiveMotionPath(bm.motion)) {
+          return this.setSelectedPivotWorld(c);
+        }
+        if (!bm.pivot) return false;
+        this.mutateCourse((_, h) => {
+          const targetBm = h.bumpers?.find((x) => x.id === sel.id);
+          if (targetBm) delete targetBm.pivot;
+        }, true, 'reset_pivot');
+        return true;
+      }
+      if (!bm.pivot) return false;
+      this.mutateCourse((_, h) => {
+        const targetBm = h.bumpers?.find((x) => x.id === sel.id);
+        if (!targetBm || !targetBm.pivot || targetBm.points.length === 0) return;
+        const oldBase: Vec3Tuple = [...targetBm.pivot];
+        delete targetBm.pivot;
+        translateMotionPath(
+          targetBm.motion,
+          targetBm.points[0][0] - oldBase[0],
+          targetBm.points[0][1] - oldBase[1],
+          targetBm.points[0][2] - oldBase[2]
+        );
+      }, true, 'reset_pivot');
+      return true;
+    }
+
+    return false;
   }
 
   /**

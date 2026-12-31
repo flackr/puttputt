@@ -856,6 +856,13 @@ export function translateEntityIds(
           round3(pt.position[2] + dz),
         ];
       }
+      if (sp.pivot) {
+        sp.pivot = [
+          round3(sp.pivot[0] + dx),
+          round3(sp.pivot[1] + dy),
+          round3(sp.pivot[2] + dz),
+        ];
+      }
       translateMotionPath(sp.motion, dx, dy, dz);
     }
   }
@@ -910,6 +917,13 @@ export function translateEntityIds(
         round3(pt[1] + dy),
         round3(pt[2] + dz),
       ]);
+      if (bm.pivot) {
+        bm.pivot = [
+          round3(bm.pivot[0] + dx),
+          round3(bm.pivot[1] + dy),
+          round3(bm.pivot[2] + dz),
+        ];
+      }
       translateMotionPath(bm.motion, dx, dy, dz);
     }
   }
@@ -975,6 +989,8 @@ export function rotateGroupAroundPivot(
     s.rollDeg = next.rollDeg;
   };
 
+  const isPureYaw = Math.abs(dPitchDeg) < 1e-4 && Math.abs(dRollDeg) < 1e-4;
+
   for (const g of hole.groups ?? []) {
     if (!childGroupIds.has(g.id)) continue;
     g.position = rotatePointAroundPivot(g.position, pivot, rDelta);
@@ -983,18 +999,21 @@ export function rotateGroupAroundPivot(
     g.yawDeg = next.yawDeg;
     g.pitchDeg = next.pitchDeg;
     g.rollDeg = next.rollDeg;
+    rotateMotionPathAroundPivot(g.motion, pivot, rDelta, dYawDeg, isPureYaw);
   }
 
   for (const s of hole.solids ?? []) {
     if (!entityIds.has(s.id)) continue;
     s.position = rotatePointAroundPivot(s.position, pivot, rDelta);
     composeSolidAngles(s);
+    rotateMotionPathAroundPivot(s.motion, pivot, rDelta, dYawDeg, isPureYaw);
   }
 
   for (const p of hole.pieces) {
     if (!entityIds.has(p.id)) continue;
     p.position = rotatePointAroundPivot(p.position, pivot, rDelta);
     p.yawDeg = normDeg(p.yawDeg + dYawDeg);
+    rotateMotionPathAroundPivot(p.motion, pivot, rDelta, dYawDeg, isPureYaw);
   }
 
   for (const sp of hole.splines) {
@@ -1002,6 +1021,10 @@ export function rotateGroupAroundPivot(
     for (const pt of sp.points) {
       pt.position = rotatePointAroundPivot(pt.position, pivot, rDelta);
     }
+    if (sp.pivot) {
+      sp.pivot = rotatePointAroundPivot(sp.pivot, pivot, rDelta);
+    }
+    rotateMotionPathAroundPivot(sp.motion, pivot, rDelta, dYawDeg, isPureYaw);
   }
 
   for (const poly of hole.polygons) {
@@ -1026,6 +1049,12 @@ export function rotateGroupAroundPivot(
         ip.z = round3(nz);
       }
     }
+    if (poly.pivot) {
+      const px = poly.pivot[0] * cosY + poly.pivot[2] * sinY;
+      const pz = -poly.pivot[0] * sinY + poly.pivot[2] * cosY;
+      poly.pivot = [round3(px), poly.pivot[1], round3(pz)];
+    }
+    rotateMotionPathAroundPivot(poly.motion, pivot, rDelta, dYawDeg, isPureYaw);
   }
 
   for (const obs of hole.obstacles) {
@@ -1048,6 +1077,7 @@ export function rotateGroupAroundPivot(
     if (obs.pointB) {
       obs.pointB = rotatePointAroundPivot(obs.pointB, pivot, rDelta);
     }
+    rotateMotionPathAroundPivot(obs.motion, pivot, rDelta, dYawDeg, isPureYaw);
   }
 
   for (const prop of hole.props) {
@@ -1064,6 +1094,7 @@ export function rotateGroupAroundPivot(
     else delete prop.pitchDeg;
     if (Math.abs(next.rollDeg) > 0.05) prop.rollDeg = next.rollDeg;
     else delete prop.rollDeg;
+    rotateMotionPathAroundPivot(prop.motion, pivot, rDelta, dYawDeg, isPureYaw);
   }
 
   for (const bm of hole.bumpers ?? []) {
@@ -1071,6 +1102,10 @@ export function rotateGroupAroundPivot(
     bm.points = bm.points.map((pt) =>
       rotatePointAroundPivot(pt, pivot, rDelta)
     );
+    if (bm.pivot) {
+      bm.pivot = rotatePointAroundPivot(bm.pivot, pivot, rDelta);
+    }
+    rotateMotionPathAroundPivot(bm.motion, pivot, rDelta, dYawDeg, isPureYaw);
   }
 
   for (const wo of hole.wallOpenings ?? []) {
@@ -1083,7 +1118,6 @@ export function rotateGroupAroundPivot(
   group.yawDeg = normDeg(group.yawDeg + dYawDeg);
   group.pitchDeg = normDeg((group.pitchDeg ?? 0) + dPitchDeg);
   group.rollDeg = normDeg((group.rollDeg ?? 0) + dRollDeg);
-  const isPureYaw = Math.abs(dPitchDeg) < 1e-4 && Math.abs(dRollDeg) < 1e-4;
   rotateMotionPathAroundPivot(
     group.motion,
     pivot,

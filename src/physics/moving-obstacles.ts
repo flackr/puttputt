@@ -22,6 +22,8 @@ import {
 
 export interface AnimatedMotionAssemblySpec {
   ownerId: string;
+  /** Optional parent animated assembly ID for hierarchical/articulated motion chains */
+  parentOwnerId?: string;
   motion: MotionPath;
   /** Base pose of the animated root acting as Node #1 (Start) */
   basePose?: EvaluatedMotionPose;
@@ -31,6 +33,8 @@ export interface AnimatedMotionAssemblySpec {
 
 export interface AnimatedMotionAssemblyVisual {
   ownerId: string;
+  /** Optional parent animated assembly ID for hierarchical/articulated motion chains */
+  parentOwnerId?: string;
   motion: MotionPath;
   /** Base pose of the animated root acting as Node #1 (Start) */
   basePose?: EvaluatedMotionPose;
@@ -41,8 +45,13 @@ export interface AnimatedMotionAssemblyVisual {
 
 interface MotionPhysicsEntry {
   ownerId: string;
+  parentOwnerId?: string;
+  parentIndex: number;
   motion: MotionPath;
   basePose?: EvaluatedMotionPose;
+  invBaseMatrix: Float64Array;
+  worldDelta: Float64Array;
+  worldDeltaNext: Float64Array;
   localTriangles: PhysicsTriangle[];
   worldTriangles: PhysicsTriangle[];
   surfaceMotion: DynamicSurfaceMotion;
@@ -334,6 +343,97 @@ function makeIdentityMat64(): Float64Array {
   return arr;
 }
 
+function mulMatrix4(
+  out: Float64Array,
+  a: Float64Array,
+  b: Float64Array
+): void {
+  const a00 = a[0], a10 = a[1], a20 = a[2], a30 = a[3];
+  const a01 = a[4], a11 = a[5], a21 = a[6], a31 = a[7];
+  const a02 = a[8], a12 = a[9], a22 = a[10], a32 = a[11];
+  const a03 = a[12], a13 = a[13], a23 = a[14], a33 = a[15];
+
+  for (let col = 0; col < 4; col++) {
+    const off = col * 4;
+    const b0 = b[off], b1 = b[off + 1], b2 = b[off + 2], b3 = b[off + 3];
+    out[off] = a00 * b0 + a01 * b1 + a02 * b2 + a03 * b3;
+    out[off + 1] = a10 * b0 + a11 * b1 + a12 * b2 + a13 * b3;
+    out[off + 2] = a20 * b0 + a21 * b1 + a22 * b2 + a23 * b3;
+    out[off + 3] = a30 * b0 + a31 * b1 + a32 * b2 + a33 * b3;
+  }
+}
+
+function writeAngularVelocityFromMatrices(
+  out: Vec3Tuple,
+  mCurr: Float64Array,
+  mNext: Float64Array,
+  dt: number
+): void {
+  const invLen = (x: number, y: number, z: number): number => {
+    const l = Math.sqrt(x * x + y * y + z * z);
+    return l > 1e-8 ? 1 / l : 0;
+  };
+  const s0x = invLen(mCurr[0], mCurr[1], mCurr[2]);
+  const s0y = invLen(mCurr[4], mCurr[5], mCurr[6]);
+  const s0z = invLen(mCurr[8], mCurr[9], mCurr[10]);
+  const s1x = invLen(mNext[0], mNext[1], mNext[2]);
+  const s1y = invLen(mNext[4], mNext[5], mNext[6]);
+  const s1z = invLen(mNext[8], mNext[9], mNext[10]);
+
+  const r00 = mCurr[0] * s0x, r10 = mCurr[1] * s0x, r20 = mCurr[2] * s0x;
+  const r01 = mCurr[4] * s0y, r11 = mCurr[5] * s0y, r21 = mCurr[6] * s0y;
+  const r02 = mCurr[8] * s0z, r12 = mCurr[9] * s0z, r22 = mCurr[10] * s0z;
+
+  const n00 = mNext[0] * s1x, n10 = mNext[1] * s1x, n20 = mNext[2] * s1x;
+  const n01 = mNext[4] * s1y, n11 = mNext[5] * s1y, n21 = mNext[6] * s1y;
+  const n02 = mNext[8] * s1z, n12 = mNext[9] * s1z, n22 = mNext[10] * s1z;
+
+  // dR = R_next * R_curr^T => skew part gives exact compound world angular velocity
+  const dR01 = n00 * r10 + n01 * r11 + n02 * r12;
+  const dR02 = n00 * r20 + n01 * r21 + n02 * r22;
+  const dR10 = n10 * r00 + n11 * r01 + n12 * r02;
+  const dR12 = n10 * r20 + n11 * r21 + n12 * r22;
+  const dR20 = n20 * r00 + n21 * r01 + n22 * r02;
+  const dR21 = n20 * r10 + n21 * r11 + n22 * r12;
+
+  const inv2Dt = 1 / (2 * dt);
+  const wx = (dR21 - dR12) * inv2Dt;
+  const wy = (dR02 - dR20) * inv2Dt;
+  const wz = (dR10 - dR01) * inv2Dt;
+  if (wx * wx + wy * wy + wz * wz <= 40 * 40) {
+    out[0] = wx;
+    out[1] = wy;
+    out[2] = wz;
+  } else {
+    out[0] = 0;
+    out[1] = 0;
+    out[2] = 0;
+  }
+}
+
+function sortMotionSpecsTopologically(
+  specs: readonly AnimatedMotionAssemblySpec[]
+): AnimatedMotionAssemblySpec[] {
+  if (specs.length <= 1) return [...specs];
+  const byId = new Map<string, AnimatedMotionAssemblySpec>();
+  for (const s of specs) byId.set(s.ownerId, s);
+  const ordered: AnimatedMotionAssemblySpec[] = [];
+  const state = new Map<string, 1 | 2>(); // 1 = visiting, 2 = done
+  const visit = (s: AnimatedMotionAssemblySpec): void => {
+    const st = state.get(s.ownerId);
+    if (st === 2 || st === 1) return;
+    state.set(s.ownerId, 1);
+    if (s.parentOwnerId) {
+      const p = byId.get(s.parentOwnerId);
+      if (p) visit(p);
+    }
+    state.set(s.ownerId, 2);
+    ordered.push(s);
+  };
+  for (const s of specs) visit(s);
+  return ordered;
+}
+
 /**
  * Pure headless deterministic collider evaluator for animated obstacles
  * (`rotating_windmill`, `sliding_gate`, `pendulum_blocker`).
@@ -367,6 +467,10 @@ export class MovingObstaclePhysics {
     scale: [1, 1, 1],
   };
   private readonly scratchMatElems = new Float64Array(16);
+  private readonly scratchLocalMatElems = new Float64Array(16);
+  private readonly scratchLocalNextMatElems = new Float64Array(16);
+  private readonly scratchNextMatElems = new Float64Array(16);
+  private readonly scratchLocalDeltaElems = new Float64Array(16);
 
   constructor(
     obstacles: readonly ObstacleInstance[],
@@ -384,9 +488,6 @@ export class MovingObstaclePhysics {
 
       const gateSpec =
         obs.kind === 'sliding_gate' ? resolveSlidingGateSpec(obs) : null;
-      const rootPos: Vec3Tuple = gateSpec
-        ? [gateSpec.center[0], gateSpec.center[1], gateSpec.center[2]]
-        : [obs.position[0], obs.position[1], obs.position[2]];
       const rootYawDeg = gateSpec ? gateSpec.yawDeg : obs.yawDeg;
       const rootYawRad = (rootYawDeg * Math.PI) / 180;
       const [r00, r01, r02, r10, r11, r12, r20, r21, r22] = eulerYXZMatrix3(
@@ -394,6 +495,16 @@ export class MovingObstaclePhysics {
         obs.pitchDeg ?? 0,
         obs.rollDeg ?? 0
       );
+      const pv = !gateSpec ? obs.pivot : undefined;
+      const rootPos: Vec3Tuple = gateSpec
+        ? [gateSpec.center[0], gateSpec.center[1], gateSpec.center[2]]
+        : pv
+          ? [
+              obs.position[0] - (r00 * pv[0] + r01 * pv[1] + r02 * pv[2]),
+              obs.position[1] - (r10 * pv[0] + r11 * pv[1] + r12 * pv[2]),
+              obs.position[2] - (r20 * pv[0] + r21 * pv[1] + r22 * pv[2]),
+            ]
+          : [obs.position[0], obs.position[1], obs.position[2]];
       const rootMat = new THREE.Matrix4().set(
         r00,
         r01,
@@ -509,7 +620,10 @@ export class MovingObstaclePhysics {
       });
     }
 
-    for (const spec of motionAssemblies) {
+    const sortedSpecs = sortMotionSpecsTopologically(motionAssemblies);
+    const ownerToIndex = new Map<string, number>();
+    const tempBaseMat = makeIdentityMat64();
+    for (const spec of sortedSpecs) {
       computeSmoothVertexNormals(spec.localTriangles);
       const surfaceMotion: DynamicSurfaceMotion = {
         ownerId: spec.ownerId,
@@ -601,10 +715,33 @@ export class MovingObstaclePhysics {
           motionPeriodSec = cycle;
         }
       }
+      const invBaseMatrix = makeIdentityMat64();
+      if (spec.basePose) {
+        writePoseMatrix(spec.basePose, tempBaseMat);
+        invertAffineMatrix4(tempBaseMat, invBaseMatrix);
+      } else {
+        const defaultPose: EvaluatedMotionPose = {
+          position: [0, 0, 0],
+          rotation: [0, 0, 0],
+          scale: [1, 1, 1],
+        };
+        writePoseMatrix(defaultPose, tempBaseMat);
+        invertAffineMatrix4(tempBaseMat, invBaseMatrix);
+      }
+      const parentIndex =
+        spec.parentOwnerId !== undefined
+          ? (ownerToIndex.get(spec.parentOwnerId) ?? -1)
+          : -1;
+      ownerToIndex.set(spec.ownerId, this.motionEntries.length);
       this.motionEntries.push({
         ownerId: spec.ownerId,
+        ...(spec.parentOwnerId ? { parentOwnerId: spec.parentOwnerId } : {}),
+        parentIndex,
         motion: spec.motion,
         basePose: spec.basePose,
+        invBaseMatrix,
+        worldDelta: makeIdentityMat64(),
+        worldDeltaNext: makeIdentityMat64(),
         localTriangles: spec.localTriangles,
         worldTriangles,
         surfaceMotion,
@@ -888,10 +1025,13 @@ export class MovingObstaclePhysics {
       }
     }
 
-    // Update keyframe motion-path assemblies in-place (zero heap allocations!)
+    // Update keyframe motion-path assemblies in topological order (parents before children; zero allocations!)
     const m = this.scratchMatElems;
+    const mNext = this.scratchNextMatElems;
+    const mLocal = this.scratchLocalMatElems;
+    const mLocalNext = this.scratchLocalNextMatElems;
+    const dLocal = this.scratchLocalDeltaElems;
     const VEL_DT = 0.002;
-    const DEG2RAD = Math.PI / 180;
     for (let i = 0; i < this.motionEntries.length; i++) {
       const me = this.motionEntries[i];
       const override = this.previewOverrides?.get(me.ownerId);
@@ -905,12 +1045,8 @@ export class MovingObstaclePhysics {
         this.scratchPose.scale[0] = override.scale[0];
         this.scratchPose.scale[1] = override.scale[1];
         this.scratchPose.scale[2] = override.scale[2];
-        me.surfaceMotion.linearVel[0] = 0;
-        me.surfaceMotion.linearVel[1] = 0;
-        me.surfaceMotion.linearVel[2] = 0;
-        me.surfaceMotion.angularVel[0] = 0;
-        me.surfaceMotion.angularVel[1] = 0;
-        me.surfaceMotion.angularVel[2] = 0;
+        writePoseMatrix(this.scratchPose, mLocal);
+        mLocalNext.set(mLocal);
       } else {
         evaluateMotionPoseAt(
           me.motion,
@@ -924,17 +1060,44 @@ export class MovingObstaclePhysics {
           this.scratchPoseNext,
           me.basePose
         );
-        const vx =
-          (this.scratchPoseNext.position[0] - this.scratchPose.position[0]) /
-          VEL_DT;
-        const vy =
-          (this.scratchPoseNext.position[1] - this.scratchPose.position[1]) /
-          VEL_DT;
-        const vz =
-          (this.scratchPoseNext.position[2] - this.scratchPose.position[2]) /
-          VEL_DT;
-        const vMagSq = vx * vx + vy * vy + vz * vz;
-        if (vMagSq <= 35 * 35) {
+        writePoseMatrix(this.scratchPose, mLocal);
+        writePoseMatrix(this.scratchPoseNext, mLocalNext);
+      }
+
+      const parentEntry =
+        me.parentIndex >= 0 ? this.motionEntries[me.parentIndex] : null;
+      if (parentEntry) {
+        mulMatrix4(dLocal, mLocal, me.invBaseMatrix);
+        mulMatrix4(me.worldDelta, parentEntry.worldDelta, dLocal);
+        mulMatrix4(m, parentEntry.worldDelta, mLocal);
+
+        mulMatrix4(dLocal, mLocalNext, me.invBaseMatrix);
+        mulMatrix4(me.worldDeltaNext, parentEntry.worldDeltaNext, dLocal);
+        mulMatrix4(mNext, parentEntry.worldDeltaNext, mLocalNext);
+      } else {
+        mulMatrix4(me.worldDelta, mLocal, me.invBaseMatrix);
+        m.set(mLocal);
+
+        mulMatrix4(me.worldDeltaNext, mLocalNext, me.invBaseMatrix);
+        mNext.set(mLocalNext);
+      }
+
+      me.surfaceMotion.pivot[0] = m[12];
+      me.surfaceMotion.pivot[1] = m[13];
+      me.surfaceMotion.pivot[2] = m[14];
+
+      if (override && !parentEntry) {
+        me.surfaceMotion.linearVel[0] = 0;
+        me.surfaceMotion.linearVel[1] = 0;
+        me.surfaceMotion.linearVel[2] = 0;
+        me.surfaceMotion.angularVel[0] = 0;
+        me.surfaceMotion.angularVel[1] = 0;
+        me.surfaceMotion.angularVel[2] = 0;
+      } else {
+        const vx = (mNext[12] - m[12]) / VEL_DT;
+        const vy = (mNext[13] - m[13]) / VEL_DT;
+        const vz = (mNext[14] - m[14]) / VEL_DT;
+        if (vx * vx + vy * vy + vz * vz <= 35 * 35) {
           me.surfaceMotion.linearVel[0] = vx;
           me.surfaceMotion.linearVel[1] = vy;
           me.surfaceMotion.linearVel[2] = vz;
@@ -943,46 +1106,14 @@ export class MovingObstaclePhysics {
           me.surfaceMotion.linearVel[1] = 0;
           me.surfaceMotion.linearVel[2] = 0;
         }
-        const wrapDegDelta = (delta: number): number => {
-          let d = delta % 360;
-          if (d > 180) d -= 360;
-          if (d < -180) d += 360;
-          return d;
-        };
-        const ax =
-          (wrapDegDelta(
-            this.scratchPoseNext.rotation[1] - this.scratchPose.rotation[1]
-          ) *
-            DEG2RAD) /
-          VEL_DT;
-        const ay =
-          (wrapDegDelta(
-            this.scratchPoseNext.rotation[0] - this.scratchPose.rotation[0]
-          ) *
-            DEG2RAD) /
-          VEL_DT;
-        const az =
-          (wrapDegDelta(
-            this.scratchPoseNext.rotation[2] - this.scratchPose.rotation[2]
-          ) *
-            DEG2RAD) /
-          VEL_DT;
-        const aMagSq = ax * ax + ay * ay + az * az;
-        if (aMagSq <= 40 * 40) {
-          me.surfaceMotion.angularVel[0] = ax;
-          me.surfaceMotion.angularVel[1] = ay;
-          me.surfaceMotion.angularVel[2] = az;
-        } else {
-          me.surfaceMotion.angularVel[0] = 0;
-          me.surfaceMotion.angularVel[1] = 0;
-          me.surfaceMotion.angularVel[2] = 0;
-        }
+        writeAngularVelocityFromMatrices(
+          me.surfaceMotion.angularVel,
+          m,
+          mNext,
+          VEL_DT
+        );
       }
-      me.surfaceMotion.pivot[0] = this.scratchPose.position[0];
-      me.surfaceMotion.pivot[1] = this.scratchPose.position[1];
-      me.surfaceMotion.pivot[2] = this.scratchPose.position[2];
 
-      writePoseMatrix(this.scratchPose, m);
       if (me.surfaceMotion.worldMatrix && me.surfaceMotion.invWorldMatrix) {
         me.surfaceMotion.worldMatrix.set(m);
         invertAffineMatrix4(
@@ -1144,13 +1275,6 @@ export class MovingObstacleController {
   private readonly motionVisuals: AnimatedMotionAssemblyVisual[] = [];
   private readonly entries: AnimatedObstacleVisualEntry[] = [];
   private readonly disposables: Array<{ dispose(): void }> = [];
-  private previewOverrides: ReadonlyMap<string, EvaluatedMotionPose> | null =
-    null;
-  private readonly scratchVisPose: EvaluatedMotionPose = {
-    position: [0, 0, 0],
-    rotation: [0, 0, 0],
-    scale: [1, 1, 1],
-  };
 
   constructor(
     obstacles: readonly ObstacleInstance[],
@@ -1218,7 +1342,21 @@ export class MovingObstacleController {
           obsRollRad
         );
       } else {
-        root.position.set(obs.position[0], obs.position[1], obs.position[2]);
+        const pv = obs.pivot;
+        if (pv) {
+          const [r00, r01, r02, r10, r11, r12, r20, r21, r22] = eulerYXZMatrix3(
+            obs.yawDeg,
+            obs.pitchDeg ?? 0,
+            obs.rollDeg ?? 0
+          );
+          root.position.set(
+            obs.position[0] - (r00 * pv[0] + r01 * pv[1] + r02 * pv[2]),
+            obs.position[1] - (r10 * pv[0] + r11 * pv[1] + r12 * pv[2]),
+            obs.position[2] - (r20 * pv[0] + r21 * pv[1] + r22 * pv[2])
+          );
+        } else {
+          root.position.set(obs.position[0], obs.position[1], obs.position[2]);
+        }
         root.rotation.set(obsPitchRad, (obs.yawDeg * Math.PI) / 180, obsRollRad);
       }
 
@@ -1362,7 +1500,7 @@ export class MovingObstacleController {
     }
 
     for (const mv of motionVisuals) {
-      mv.visualPivot.rotation.order = 'YXZ';
+      mv.visualPivot.matrixAutoUpdate = false;
       this.group.add(mv.visualPivot);
       this.motionVisuals.push(mv);
       for (const d of mv.disposables) {
@@ -1385,7 +1523,6 @@ export class MovingObstacleController {
   setPreviewOverrides(
     overrides: ReadonlyMap<string, EvaluatedMotionPose> | null
   ): void {
-    this.previewOverrides = overrides;
     this.physics.setPreviewOverrides(overrides);
     this.update(0);
   }
@@ -1398,7 +1535,6 @@ export class MovingObstacleController {
     for (let i = 0; i < this.motionVisuals.length; i++) {
       const mv = this.motionVisuals[i];
       if (mv.ownerId === ownerId) {
-        mv.visualPivot.updateMatrix();
         out.copy(mv.visualPivot.matrix);
         return true;
       }
@@ -1437,44 +1573,17 @@ export class MovingObstacleController {
       }
     }
 
-    const DEG2RAD = Math.PI / 180;
     for (let i = 0; i < this.motionVisuals.length; i++) {
       const mv = this.motionVisuals[i];
-      const override = this.previewOverrides?.get(mv.ownerId);
-      if (override) {
-        this.scratchVisPose.position[0] = override.position[0];
-        this.scratchVisPose.position[1] = override.position[1];
-        this.scratchVisPose.position[2] = override.position[2];
-        this.scratchVisPose.rotation[0] = override.rotation[0];
-        this.scratchVisPose.rotation[1] = override.rotation[1];
-        this.scratchVisPose.rotation[2] = override.rotation[2];
-        this.scratchVisPose.scale[0] = override.scale[0];
-        this.scratchVisPose.scale[1] = override.scale[1];
-        this.scratchVisPose.scale[2] = override.scale[2];
-      } else {
-        evaluateMotionPoseAt(
-          mv.motion,
-          elapsedSec,
-          this.scratchVisPose,
-          mv.basePose
-        );
+      const dynMotion = this.physics.getDynamicSurfaceMotion(mv.ownerId);
+      const wm = dynMotion?.worldMatrix;
+      if (wm) {
+        const els = mv.visualPivot.matrix.elements;
+        for (let k = 0; k < 16; k++) {
+          els[k] = wm[k];
+        }
+        mv.visualPivot.matrixWorldNeedsUpdate = true;
       }
-      mv.visualPivot.position.set(
-        this.scratchVisPose.position[0],
-        this.scratchVisPose.position[1],
-        this.scratchVisPose.position[2]
-      );
-      mv.visualPivot.rotation.set(
-        this.scratchVisPose.rotation[1] * DEG2RAD,
-        this.scratchVisPose.rotation[0] * DEG2RAD,
-        this.scratchVisPose.rotation[2] * DEG2RAD,
-        'YXZ'
-      );
-      mv.visualPivot.scale.set(
-        this.scratchVisPose.scale[0],
-        this.scratchVisPose.scale[1],
-        this.scratchVisPose.scale[2]
-      );
     }
   }
 

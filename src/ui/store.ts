@@ -499,6 +499,8 @@ export interface UiActionHandlers {
   designerUpdateSelected(patch: Record<string, number | boolean | string | null>): void;
   designerSetAnchor(parentId: string | null): void;
   designerStartPickAnchor(): void;
+  designerSetPivot?(worldPivot: [number, number, number]): void;
+  designerApplyPivotPreset?(preset: 'center' | 'bottom' | 'reset'): void;
   designerInsertSubPoint(): void;
   designerDeleteSelected(): void;
   designerDeleteParent(): void;

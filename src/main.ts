@@ -8609,6 +8609,14 @@ async function boot(): Promise<void> {
       designerEngine.startPickAnchor();
     },
 
+    designerSetPivot(worldPivot) {
+      designerEngine.setSelectedPivotWorld(worldPivot);
+    },
+
+    designerApplyPivotPreset(preset) {
+      designerEngine.applySelectedPivotPreset(preset);
+    },
+
     designerInsertSubPoint() {
       designerEngine.insertSubPointOnSelected();
     },

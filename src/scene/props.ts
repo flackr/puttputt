@@ -495,6 +495,29 @@ export function buildPropObject(prop: PropInstance): THREE.Object3D {
       break;
   }
 
+  const [sx, sy, sz] = normalizeScale(prop.scale);
+  const piv = prop.pivot;
+  if (
+    piv &&
+    (Math.abs(piv[0]) > 1e-5 ||
+      Math.abs(piv[1]) > 1e-5 ||
+      Math.abs(piv[2]) > 1e-5)
+  ) {
+    const wrapper = new THREE.Group();
+    wrapper.position.set(prop.position[0], prop.position[1], prop.position[2]);
+    wrapper.rotation.order = 'YXZ';
+    wrapper.rotation.set(
+      ((prop.pitchDeg ?? 0) * Math.PI) / 180,
+      ((prop.yawDeg ?? 0) * Math.PI) / 180,
+      ((prop.rollDeg ?? 0) * Math.PI) / 180
+    );
+    obj.position.set(-piv[0], -piv[1], -piv[2]);
+    obj.scale.set(sx, sy, sz);
+    wrapper.add(obj);
+    wrapper.name = `prop:${prop.id}`;
+    return wrapper;
+  }
+
   obj.position.set(prop.position[0], prop.position[1], prop.position[2]);
   obj.rotation.order = 'YXZ';
   obj.rotation.set(
@@ -502,7 +525,6 @@ export function buildPropObject(prop: PropInstance): THREE.Object3D {
     ((prop.yawDeg ?? 0) * Math.PI) / 180,
     ((prop.rollDeg ?? 0) * Math.PI) / 180
   );
-  const [sx, sy, sz] = normalizeScale(prop.scale);
   obj.scale.set(sx, sy, sz);
   obj.name = `prop:${prop.id}`;
   return obj;

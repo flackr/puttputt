@@ -1030,7 +1030,12 @@ function appendObstacleTriangles(
     obs.rollDeg ?? 0
   );
   const upNormal: Vec3Tuple = [m01, m11, m21];
-  const [ox, oy, oz] = obs.position;
+  const pivX = obs.pivot?.[0] ?? 0;
+  const pivY = obs.pivot?.[1] ?? 0;
+  const pivZ = obs.pivot?.[2] ?? 0;
+  const ox = obs.position[0] - (m00 * pivX + m01 * pivY + m02 * pivZ);
+  const oy = obs.position[1] - (m10 * pivX + m11 * pivY + m12 * pivZ);
+  const oz = obs.position[2] - (m20 * pivX + m21 * pivY + m22 * pivZ);
   const W = (x: number, y: number, z: number): Vec3Tuple => [
     ox + m00 * x + m01 * y + m02 * z,
     oy + m10 * x + m11 * y + m12 * z,
@@ -2584,9 +2589,13 @@ function cutTubePortalsFromSkirts(
 
 interface CompiledMotionRootInfo {
   id: string;
+  parentOwnerId?: string;
   motion: MotionPath;
   basePose: EvaluatedMotionPose;
+  /** All descendant IDs under this root (including nested animated sub-roots). */
   memberIds: Set<string>;
+  /** Direct non-sub-animated member IDs whose geometry belongs to this assembly. */
+  directMemberIds: Set<string>;
 }
 
 /**
@@ -2645,11 +2654,14 @@ function collectHoleMotionRoots(hole: HoleDefinition): {
   }
   for (const sp of hole.splines) {
     if (hasActiveMotionPath(sp.motion) && sp.points.length > 0) {
+      const basePos: Vec3Tuple = sp.pivot
+        ? [...sp.pivot]
+        : [...sp.points[0].position];
       candidates.push({
         id: sp.id,
         motion: sp.motion,
         basePose: {
-          position: [...sp.points[0].position],
+          position: basePos,
           rotation: [0, 0, 0],
           scale: [1, 1, 1],
         },
@@ -2658,11 +2670,18 @@ function collectHoleMotionRoots(hole: HoleDefinition): {
   }
   for (const poly of hole.polygons) {
     if (hasActiveMotionPath(poly.motion)) {
+      const basePos: Vec3Tuple = poly.pivot
+        ? [
+            poly.position[0] + poly.pivot[0],
+            poly.position[1] + poly.pivot[1],
+            poly.position[2] + poly.pivot[2],
+          ]
+        : [...poly.position];
       candidates.push({
         id: poly.id,
         motion: poly.motion,
         basePose: {
-          position: [...poly.position],
+          position: basePos,
           rotation: [0, 0, 0],
           scale: [1, 1, 1],
         },
@@ -2697,11 +2716,12 @@ function collectHoleMotionRoots(hole: HoleDefinition): {
   }
   for (const bm of hole.bumpers ?? []) {
     if (hasActiveMotionPath(bm.motion) && bm.points.length > 0) {
+      const basePos: Vec3Tuple = bm.pivot ? [...bm.pivot] : [...bm.points[0]];
       candidates.push({
         id: bm.id,
         motion: bm.motion,
         basePose: {
-          position: [...bm.points[0]],
+          position: basePos,
           rotation: [0, 0, 0],
           scale: [1, 1, 1],
         },
@@ -2764,17 +2784,75 @@ function collectHoleMotionRoots(hole: HoleDefinition): {
     memberIds: expandMembers(c.id),
   }));
 
-  // Keep outermost roots only (drop any motion root already owned by a parent moving root)
-  const motionRoots: CompiledMotionRootInfo[] = [];
-  const animatedIds = new Set<string>();
+  // Preserve nested articulated motion roots! For each animated root, find its
+  // nearest enclosing animated ancestor (smallest superset containing `cand.id`)
+  // and subtract nested animated sub-roots from `directMemberIds` so every entity
+  // belongs to exactly one assembly while inheriting parent motion hierarchically.
+  const parentMap = new Map<string, string>();
+  const childrenByParent = new Map<string, number[]>();
   for (let i = 0; i < expanded.length; i++) {
     const cand = expanded[i];
-    const ownedByOther = expanded.some(
-      (other, j) => j !== i && other.memberIds.has(cand.id)
-    );
-    if (ownedByOther) continue;
-    motionRoots.push(cand);
+    let bestParentIdx = -1;
+    let bestParentSize = Infinity;
+    for (let j = 0; j < expanded.length; j++) {
+      if (i === j) continue;
+      const other = expanded[j];
+      if (!other.memberIds.has(cand.id)) continue;
+      // Tie-break cycles safely: strictly larger superset, or lower index if identical
+      if (
+        other.memberIds.size < bestParentSize &&
+        (other.memberIds.size > cand.memberIds.size || j < i)
+      ) {
+        bestParentSize = other.memberIds.size;
+        bestParentIdx = j;
+      }
+    }
+    if (bestParentIdx >= 0) {
+      const parentId = expanded[bestParentIdx].id;
+      parentMap.set(cand.id, parentId);
+      let list = childrenByParent.get(parentId);
+      if (!list) {
+        list = [];
+        childrenByParent.set(parentId, list);
+      }
+      list.push(i);
+    }
+  }
+
+  // Topological order (parents before children) so hierarchical matrix composition
+  // runs in a single linear pass in MovingObstaclePhysics.
+  const motionRoots: CompiledMotionRootInfo[] = [];
+  const animatedIds = new Set<string>();
+  const visited = new Set<number>();
+  const emitSubtree = (idx: number): void => {
+    if (visited.has(idx)) return;
+    visited.add(idx);
+    const cand = expanded[idx];
+    const childIndices = childrenByParent.get(cand.id) ?? [];
+    const directMemberIds = new Set<string>(cand.memberIds);
+    for (const cIdx of childIndices) {
+      for (const subId of expanded[cIdx].memberIds) {
+        directMemberIds.delete(subId);
+      }
+    }
+    const parentOwnerId = parentMap.get(cand.id);
+    motionRoots.push({
+      ...cand,
+      ...(parentOwnerId ? { parentOwnerId } : {}),
+      directMemberIds,
+    });
     for (const id of cand.memberIds) animatedIds.add(id);
+    for (const cIdx of childIndices) {
+      emitSubtree(cIdx);
+    }
+  };
+  for (let i = 0; i < expanded.length; i++) {
+    if (!parentMap.has(expanded[i].id)) {
+      emitSubtree(i);
+    }
+  }
+  for (let i = 0; i < expanded.length; i++) {
+    emitSubtree(i);
   }
 
   return { motionRoots, animatedIds };
@@ -2845,15 +2923,16 @@ function buildMotionAssemblies(
     const worldSkirtTris: PhysicsTriangle[] = [];
     const propObjs: THREE.Object3D[] = [];
 
+    const owned = root.directMemberIds;
     for (const s of rawHole.solids ?? []) {
-      if (root.memberIds.has(s.id)) {
+      if (owned.has(s.id)) {
         const startIdx = worldSurfTris.length;
         worldSurfTris.push(...buildSolidTriangles(s));
         tagTrianglesOwner(worldSurfTris, { kind: 'solid', id: s.id }, startIdx);
       }
     }
     for (const p of rawHole.pieces) {
-      if (!root.memberIds.has(p.id)) continue;
+      if (!owned.has(p.id)) continue;
       const built = buildModularPiece(p);
       const sStart = worldSurfTris.length;
       const kStart = worldSkirtTris.length;
@@ -2869,7 +2948,7 @@ function buildMotionAssemblies(
       }
     }
     for (const sp of rawHole.splines) {
-      if (!root.memberIds.has(sp.id)) continue;
+      if (!owned.has(sp.id)) continue;
       const built = buildSplineTrack(sp);
       const sStart = worldSurfTris.length;
       const kStart = worldSkirtTris.length;
@@ -2885,7 +2964,7 @@ function buildMotionAssemblies(
       }
     }
     for (const poly of rawHole.polygons) {
-      if (!root.memberIds.has(poly.id)) continue;
+      if (!owned.has(poly.id)) continue;
       const built = buildPolygonSurface(poly);
       const sStart = worldSurfTris.length;
       const kStart = worldSkirtTris.length;
@@ -2901,20 +2980,20 @@ function buildMotionAssemblies(
       }
     }
     const memberBumpers = (rawHole.bumpers ?? []).filter((bm) =>
-      root.memberIds.has(bm.id)
+      owned.has(bm.id)
     );
     if (memberBumpers.length > 0) {
       buildAutoJoinedBumpers(worldSurfTris, memberBumpers);
     }
     for (const obs of rawHole.obstacles) {
-      if (!root.memberIds.has(obs.id)) continue;
+      if (!owned.has(obs.id)) continue;
       const sStart = worldSurfTris.length;
       appendObstacleTriangles(obs, worldSurfTris);
       tagTrianglesOwner(worldSurfTris, { kind: 'obstacle', id: obs.id }, sStart);
       tagTrianglesColor(worldSurfTris, obs.color, sStart);
     }
     for (const prop of rawHole.props) {
-      if (!root.memberIds.has(prop.id)) continue;
+      if (!owned.has(prop.id)) continue;
       const obj = buildPropObject(prop);
       obj.userData.designerOwner = { kind: 'prop', id: prop.id };
       propObjs.push(obj);
@@ -3016,12 +3095,14 @@ function buildMotionAssemblies(
 
     specs.push({
       ownerId: root.id,
+      ...(root.parentOwnerId ? { parentOwnerId: root.parentOwnerId } : {}),
       motion: root.motion,
       basePose: root.basePose,
       localTriangles: localColliderTris,
     });
     visuals.push({
       ownerId: root.id,
+      ...(root.parentOwnerId ? { parentOwnerId: root.parentOwnerId } : {}),
       motion: root.motion,
       basePose: root.basePose,
       visualPivot,

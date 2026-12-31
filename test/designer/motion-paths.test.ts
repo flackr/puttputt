@@ -838,4 +838,161 @@ describe('CourseDesignerEngine Motion Path Workflow', () => {
     expect(engine.updateSelected({ speedMps: 2.0 })).toBe(true);
     expect(kf.durationSec).toBeCloseTo(4.0, 2);
   });
+
+  test('composes hierarchical articulated animations (animated group containing animated child) with exact world pose, velocity, and zero duplicate triangles', () => {
+    const course = createNewCustomCourse('Articulated Tentacle Test', 'Tester');
+    const hole = course.holes[0];
+
+    // Base segment: extends from [0, 0, 0] to [0, 0, -2] (centered at [0, 0, -1], length 2m)
+    // Pivot of outer group is at [0, 0, 0] (shoulder), rotating +90° yaw in 1s.
+    // Forearm solid: pivot at [0, 0, -2] (elbow), geometry extends from [0, 0, -2] to [0, 0, -4]
+    // (local box centered at [0, 0, -1] via pivot=[0, 0, 1] at position=[0, 0, -2]), rotating +90° yaw in 1s.
+    hole.solids = [
+      {
+        id: 'upper-arm',
+        shape: 'box',
+        position: [0, 0, -1],
+        scale: [0.3, 0.3, 2.0],
+        yawDeg: 0,
+        color: '#8b5cf6',
+        materialPreset: 'wood_bumper',
+      },
+      {
+        id: 'forearm',
+        shape: 'box',
+        position: [0, 0, -2],
+        pivot: [0, 0, 1],
+        scale: [0.25, 0.25, 2.0],
+        yawDeg: 0,
+        color: '#ec4899',
+        materialPreset: 'wood_bumper',
+        motion: {
+          enabled: true,
+          alternate: false,
+          phaseSec: 0,
+          keyframes: [
+            {
+              position: [0, 0, -2],
+              rotation: [90, 0, 0],
+              scale: [1, 1, 1],
+              durationSec: 1.0,
+              delaySec: 0,
+              easing: 'linear',
+            },
+          ],
+        },
+      },
+    ];
+    hole.groups = [
+      {
+        id: 'grp-tentacle',
+        name: 'Articulated Tentacle',
+        position: [0, 0, 0],
+        yawDeg: 0,
+        pitchDeg: 0,
+        rollDeg: 0,
+        scale: [1, 1, 1],
+        memberIds: ['upper-arm', 'forearm'],
+        motion: {
+          enabled: true,
+          alternate: false,
+          phaseSec: 0,
+          keyframes: [
+            {
+              position: [0, 0, 0],
+              rotation: [90, 0, 0],
+              scale: [1, 1, 1],
+              durationSec: 1.0,
+              delaySec: 0,
+              easing: 'linear',
+            },
+          ],
+        },
+      },
+    ];
+
+    const compiled = compileHole(hole);
+    // Each box has 12 triangles -> 24 dynamic triangles total (ZERO duplicates!)
+    expect(compiled.movingObstacles.dynamicTriangles).toHaveLength(24);
+
+    // At t = 0.5s:
+    // - Shoulder rotates +45° around Y: elbow moves from (0, 0, -2) to (-sqrt(2), 0, -sqrt(2))
+    // - Forearm ALSO rotates +45° locally around elbow -> total forearm yaw = +90°!
+    // - So forearm tip (2m ahead along local -Z from elbow) is at (-sqrt(2) - 2, 0, -sqrt(2))!
+    compiled.movingObstacles.update(0.5);
+    const sampler = compiled.movingObstacles.createPhysicsSampler();
+    sampler.update(0.5);
+
+    const sqrt2 = Math.SQRT2;
+    const expectedElbowX = -sqrt2;
+    const expectedElbowZ = -sqrt2;
+    const expectedTipX = -sqrt2 - 2.0;
+    const expectedTipZ = -sqrt2;
+
+    // Check forearm world matrix directly from controller
+    const forearmMat = new THREE.Matrix4();
+    expect(
+      compiled.movingObstacles.getMotionWorldMatrix('forearm', forearmMat)
+    ).toBe(true);
+    // Forearm's origin in its local frame is its pivot (the elbow)
+    const elbowPos = new THREE.Vector3(0, 0, 0).applyMatrix4(forearmMat);
+    expect(elbowPos.x).toBeCloseTo(expectedElbowX, 3);
+    expect(elbowPos.z).toBeCloseTo(expectedElbowZ, 3);
+
+    // Forearm tip in forearm's local frame is (0, 0, -2)
+    const tipPos = new THREE.Vector3(0, 0, -2).applyMatrix4(forearmMat);
+    expect(tipPos.x).toBeCloseTo(expectedTipX, 3);
+    expect(tipPos.z).toBeCloseTo(expectedTipZ, 3);
+
+    // Verify dynamic triangles match headless physics sampler bit-for-bit
+    expect(sampler.dynamicTriangles).toHaveLength(24);
+    let minX = Infinity;
+    for (let i = 0; i < 24; i++) {
+      expect(sampler.dynamicTriangles[i].a[0]).toBeCloseTo(
+        compiled.movingObstacles.dynamicTriangles[i].a[0],
+        5
+      );
+      expect(sampler.dynamicTriangles[i].a[2]).toBeCloseTo(
+        compiled.movingObstacles.dynamicTriangles[i].a[2],
+        5
+      );
+      for (const v of [
+        sampler.dynamicTriangles[i].a,
+        sampler.dynamicTriangles[i].b,
+        sampler.dynamicTriangles[i].c,
+      ]) {
+        if (v[0] < minX) minX = v[0];
+      }
+    }
+    // Forearm tip has width 0.25 -> minX ≈ -sqrt(2) - 2.0 = -3.414
+    expect(minX).toBeCloseTo(expectedTipX, 2);
+
+    // Compound angular velocity of forearm around Y = shoulder (pi/2 rad/s) + elbow (pi/2 rad/s) = pi rad/s!
+    const forearmMotion =
+      compiled.movingObstacles.physics.getDynamicSurfaceMotion('forearm');
+    expect(forearmMotion).not.toBeNull();
+    expect(forearmMotion!.angularVel[1]).toBeCloseTo(Math.PI, 2);
+    // Elbow's world linear velocity is omega_shoulder x r_elbow:
+    // r_elbow = (-sqrt(2), 0, -sqrt(2)), omega = (0, pi/2, 0)
+    // v = (-omega*z, 0, omega*x) -> wait: right-hand rule (0, w, 0) x (x, 0, z) = (w*z, 0, -w*x)
+    // = ( (pi/2)*(-sqrt(2)), 0, -(pi/2)*(-sqrt(2)) ) = (-pi*sqrt(2)/2, 0, +pi*sqrt(2)/2)
+    const expectedElbowVx = -(Math.PI * 0.5) * sqrt2;
+    const expectedElbowVz = (Math.PI * 0.5) * sqrt2;
+    expect(forearmMotion!.linearVel[0]).toBeCloseTo(expectedElbowVx, 1);
+    expect(forearmMotion!.linearVel[2]).toBeCloseTo(expectedElbowVz, 1);
+
+    // Rotating the outer parent group in Designer preserves the child forearm's relative +90° swing!
+    const engine = new CourseDesignerEngine(course);
+    engine.setSelection({ kind: 'group', id: 'grp-tentacle' });
+    expect(engine.rotateSelectedBy(45)).toBe(true);
+    const updatedForearm = engine
+      .getActiveHole()
+      .solids!.find((s) => s.id === 'forearm')!;
+    const relForearmSwing =
+      updatedForearm.motion!.keyframes[0].rotation[0] -
+      (updatedForearm.yawDeg ?? 0);
+    expect(relForearmSwing).toBeCloseTo(90, 1);
+
+    compiled.dispose();
+  });
 });

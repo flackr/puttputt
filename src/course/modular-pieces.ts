@@ -894,7 +894,16 @@ export function buildModularPiece(
   const yawRad = (piece.yawDeg * Math.PI) / 180;
   const cosY = detCos(yawRad);
   const sinY = detSin(yawRad);
-  const W = (v: Vec3Tuple) => toWorld(v, piece.position, cosY, sinY);
+  const piv = piece.pivot;
+  const W = piv
+    ? (v: Vec3Tuple) =>
+        toWorld(
+          [v[0] - piv[0], v[1] - piv[1], v[2] - piv[2]],
+          piece.position,
+          cosY,
+          sinY
+        )
+    : (v: Vec3Tuple) => toWorld(v, piece.position, cosY, sinY);
   const WDir = (x: number, z: number): [number, number] => [
     x * cosY + z * sinY,
     -x * sinY + z * cosY,

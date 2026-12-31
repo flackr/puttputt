@@ -535,4 +535,343 @@ describe('Solids, Nested Grouping & Cross-Course Copy/Paste', () => {
     expect(badRes.errors.some((e) => e.includes('.thickness'))).toBe(true);
     expect(badRes.errors.some((e) => e.includes('.archHeight'))).toBe(true);
   });
+
+  it('edits object pivot/handle point without moving geometry, pivots rotations around it, and supports Center/Bottom presets', () => {
+    const storage = createMemoryStorage();
+    const engine = new CourseDesignerEngine(
+      createNewCustomCourse('Pivot Edit Test'),
+      storage
+    );
+    engine.setSnapOptions(0, false);
+
+    // 1. Rotated solid box at [2, 0, -1], scale [2, 1, 1], yaw 30°
+    engine.setSolidOptions({ shape: 'box', color: '#38bdf8' });
+    const solId = engine.placeSolidAt([2, 0, -1], 30, true);
+    engine.setSelection({ kind: 'solid', id: solId });
+    engine.updateSelected({ scaleX: 2.0, scaleY: 1.0, scaleZ: 1.0 });
+
+    const solBefore = engine.getActiveHole().solids!.find((s) => s.id === solId)!;
+    const trisBefore = buildSolidTriangles(solBefore);
+    const vertsBefore = trisBefore.flatMap((t) => [t.a, t.b, t.c]);
+
+    // Move pivot to [3.0, 0.5, -1.5] -> geometry vertices MUST stay stationary!
+    expect(engine.setSelectedPivotWorld([3.0, 0.5, -1.5])).toBe(true);
+    const solAfter = engine.getActiveHole().solids!.find((s) => s.id === solId)!;
+    expect(solAfter.position).toEqual([3, 0.5, -1.5]);
+    expect(solAfter.pivot).toBeDefined();
+
+    const trisAfter = buildSolidTriangles(solAfter);
+    const vertsAfter = trisAfter.flatMap((t) => [t.a, t.b, t.c]);
+    expect(vertsAfter).toHaveLength(vertsBefore.length);
+    for (let i = 0; i < vertsBefore.length; i++) {
+      expect(vertsAfter[i][0]).toBeCloseTo(vertsBefore[i][0], 2);
+      expect(vertsAfter[i][1]).toBeCloseTo(vertsBefore[i][1], 2);
+      expect(vertsAfter[i][2]).toBeCloseTo(vertsBefore[i][2], 2);
+    }
+
+    // Center preset moves pivot to geometric center (y = 0.5) while keeping geometry stationary
+    expect(engine.applySelectedPivotPreset('center')).toBe(true);
+    const solCentered = engine.getActiveHole().solids!.find((s) => s.id === solId)!;
+    expect(solCentered.position[0]).toBeCloseTo(2, 2);
+    expect(solCentered.position[1]).toBeCloseTo(0.5, 2);
+    expect(solCentered.position[2]).toBeCloseTo(-1, 2);
+    expect(solCentered.pivot?.[1]).toBeCloseTo(0.5, 2);
+
+    // Bottom preset restores default bottom-center origin (deletes pivot)
+    expect(engine.applySelectedPivotPreset('bottom')).toBe(true);
+    const solBottom = engine.getActiveHole().solids!.find((s) => s.id === solId)!;
+    expect(solBottom.position[0]).toBeCloseTo(2, 2);
+    expect(solBottom.position[1]).toBeCloseTo(0, 2);
+    expect(solBottom.position[2]).toBeCloseTo(-1, 2);
+    expect(solBottom.pivot).toBeUndefined();
+
+    // Properties UI renders Pivot / Handle card with axis inputs and Center/Bottom shortcuts
+    const store = new AppStore({ platform: 'desktop', mode: 'designer' });
+    store.updateDesigner({ snapshot: engine.getSnapshot() });
+    const html = renderDesignerStudioHtml(store.getState(), '', '');
+    expect(html).toContain('Pivot / Handle');
+    expect(html).toContain('data-pivot-axis="0"');
+    expect(html).toContain('data-pivot-preset="center"');
+    expect(html).toContain('data-pivot-preset="bottom"');
+
+    // 2. Group pivot edit moves ONLY grp.position, NOT child entities, and rotates children around the new pivot!
+    const sol2Id = engine.placeSolidAt([4, 0, -1], 0, true);
+    engine.setSelection({ kind: 'solid', id: solId });
+    engine.toggleMultiSelect({ kind: 'solid', id: sol2Id });
+    const grpId = engine.groupSelection('Pivot Group')!;
+    const childPosBefore = [
+      ...engine.getActiveHole().solids!.find((s) => s.id === solId)!.position,
+    ];
+    expect(engine.setSelectedPivotWorld([0, 0, 0])).toBe(true);
+    const childPosAfterPivot = engine
+      .getActiveHole()
+      .solids!.find((s) => s.id === solId)!.position;
+    expect(childPosAfterPivot).toEqual(childPosBefore);
+
+    // Rotating group +90° around world origin [0, 0, 0] moves child from [2, 0, -1] to [-1, 0, -2]
+    expect(engine.rotateSelectedBy(90)).toBe(true);
+    const childRotated = engine
+      .getActiveHole()
+      .solids!.find((s) => s.id === solId)!.position;
+    expect(childRotated[0]).toBeCloseTo(-1, 2);
+    expect(childRotated[2]).toBeCloseTo(-2, 2);
+    expect(engine.getActiveHole().groups!.find((g) => g.id === grpId)!.position).toEqual([
+      0, 0, 0,
+    ]);
+
+    // 3. Polygon pivot edit rotates vertices around custom pivot
+    const polyId = engine.placePolygonAt([0, 0, 0], 'square');
+    engine.setSelection({ kind: 'polygon', id: polyId });
+    expect(engine.setSelectedPivotWorld([2, 0, 0])).toBe(true);
+    const polyBeforeRot = engine
+      .getActiveHole()
+      .polygons.find((p) => p.id === polyId)!;
+    expect(polyBeforeRot.pivot).toEqual([2, 0, 0]);
+    expect(engine.rotateSelectedBy(90)).toBe(true);
+    const polyAfterRot = engine
+      .getActiveHole()
+      .polygons.find((p) => p.id === polyId)!;
+    // Centroid originally at [0, 0, 0], rotated +90° around [2, 0, 0] -> [2, 0, 2]
+    const avgX =
+      polyAfterRot.vertices.reduce((s, v) => s + v.x, 0) /
+      polyAfterRot.vertices.length +
+      polyAfterRot.position[0];
+    const avgZ =
+      polyAfterRot.vertices.reduce((s, v) => s + v.z, 0) /
+      polyAfterRot.vertices.length +
+      polyAfterRot.position[2];
+    expect(avgX).toBeCloseTo(2, 2);
+    expect(avgZ).toBeCloseTo(2, 2);
+  });
+
+  it('flags subtle_slope quality warnings for large gently-tilted greens/ice without false positives on flat or steep slopes', () => {
+    const course = createNewCustomCourse('Subtle Slope Quality Test');
+    const engine = new CourseDesignerEngine(course);
+    const hole = engine.getActiveHole();
+
+    // Baseline flat starter hole has zero subtle_slope warnings
+    const flatReport = engine.runQualityCheck(compileHole(hole));
+    expect(flatReport.issues.some((i) => i.kind === 'subtle_slope')).toBe(false);
+
+    // Add a large 4m x 4m fairway polygon with a subtle 2.0° tilt -> MUST flag subtle_slope!
+    hole.polygons.push({
+      id: 'poly-subtle-fairway',
+      position: [0, 0, -6],
+      surface: 'fairway',
+      tiltXDeg: 2.0,
+      vertices: [
+        { x: -2, z: -2 },
+        { x: 2, z: -2 },
+        { x: 2, z: 2 },
+        { x: -2, z: 2 },
+      ],
+    });
+    const subtleReport = engine.runQualityCheck(compileHole(hole));
+    const subtleIssue = subtleReport.issues.find(
+      (i) => i.kind === 'subtle_slope'
+    );
+    expect(subtleIssue).toBeDefined();
+    expect(subtleIssue!.severity).toBe('warning');
+    expect(subtleIssue!.selection).toEqual({
+      kind: 'polygon',
+      id: 'poly-subtle-fairway',
+    });
+    expect(subtleIssue!.highlightTriangles?.length ?? 0).toBeGreaterThan(0);
+
+    // Increase tilt to a clearly visible 10° slope -> warning disappears!
+    hole.polygons[hole.polygons.length - 1].tiltXDeg = 10.0;
+    const steepReport = engine.runQualityCheck(compileHole(hole));
+    expect(steepReport.issues.some((i) => i.kind === 'subtle_slope')).toBe(
+      false
+    );
+
+    // Subtle 1.2° ice sheet is also flagged because ice rolls easily on shallow slopes
+    hole.polygons[hole.polygons.length - 1].surface = 'ice';
+    hole.polygons[hole.polygons.length - 1].tiltXDeg = 1.2;
+    const iceReport = engine.runQualityCheck(compileHole(hole));
+    expect(iceReport.issues.some((i) => i.kind === 'subtle_slope')).toBe(true);
+  });
+
+  it('warns on short walkable animated hazards over playable greens (with one-click Fix) and excludes playable platforms & tall walls', () => {
+    const course = createNewCustomCourse('Walkable Moving Hazard Test');
+    const engine = new CourseDesignerEngine(course);
+    const hole = engine.getActiveHole();
+
+    // Add a short (0.35m tall) non-playable animated solid sweeping over the starter green
+    hole.solids = [
+      {
+        id: 'short-sweeper',
+        shape: 'box',
+        position: [-0.6, 0, 0],
+        scale: [0.4, 0.35, 0.5],
+        color: '#ef4444',
+        materialPreset: 'wood_bumper',
+        playable: false,
+        motion: {
+          enabled: true,
+          alternate: true,
+          phaseSec: 0,
+          keyframes: [
+            {
+              position: [0.6, 0, 0],
+              rotation: [0, 0, 0],
+              scale: [1, 1, 1],
+              durationSec: 2,
+              delaySec: 0,
+              easing: 'linear',
+            },
+          ],
+        },
+      },
+      // A tall 1.4m animated wall cannot be stepped onto (exceeds player step-up height) -> NOT flagged
+      {
+        id: 'tall-gate',
+        shape: 'box',
+        position: [-0.6, 0, -1.5],
+        scale: [0.3, 1.4, 0.3],
+        color: '#64748b',
+        materialPreset: 'stone',
+        playable: false,
+        motion: {
+          enabled: true,
+          alternate: true,
+          phaseSec: 0,
+          keyframes: [
+            {
+              position: [0.6, 0, -1.5],
+              rotation: [0, 0, 0],
+              scale: [1, 1, 1],
+              durationSec: 2,
+              delaySec: 0,
+              easing: 'linear',
+            },
+          ],
+        },
+      },
+      // An intentionally playable moving fairway ferry/platform -> NOT flagged
+      {
+        id: 'moving-ferry',
+        shape: 'box',
+        position: [3.5, -0.2, 0],
+        scale: [1.2, 0.25, 1.2],
+        color: '#22c55e',
+        materialPreset: 'fairway',
+        playable: true,
+        motion: {
+          enabled: true,
+          alternate: true,
+          phaseSec: 0,
+          keyframes: [
+            {
+              position: [5.5, -0.2, 0],
+              rotation: [0, 0, 0],
+              scale: [1, 1, 1],
+              durationSec: 2,
+              delaySec: 0,
+              easing: 'linear',
+            },
+          ],
+        },
+      },
+    ];
+
+    const compiledBefore = compileHole(hole);
+    const reportBefore = engine.runQualityCheck(compiledBefore);
+    compiledBefore.dispose();
+
+    const hazardIssues = reportBefore.issues.filter(
+      (i) => i.kind === 'walkable_moving_hazard'
+    );
+    expect(hazardIssues).toHaveLength(1);
+    expect(hazardIssues[0].entityId).toBe('short-sweeper');
+    expect(hazardIssues[0].canFix).toBe(true);
+    expect(hazardIssues[0].highlightTriangles?.length ?? 0).toBeGreaterThan(0);
+
+    // Applying one-click Fix sets walkable = false and clears the warning
+    const fixRes = engine.fixQualityIssue(hazardIssues[0]);
+    expect(fixRes.fixed).toBe(true);
+    expect(
+      engine.getActiveHole().solids!.find((s) => s.id === 'short-sweeper')!
+        .walkable
+    ).toBe(false);
+
+    const compiledAfter = compileHole(engine.getActiveHole());
+    const reportAfter = engine.runQualityCheck(compiledAfter);
+    compiledAfter.dispose();
+    expect(
+      reportAfter.issues.some((i) => i.kind === 'walkable_moving_hazard')
+    ).toBe(false);
+  });
+
+  it('warns on playable areas blocked overhead within 0.3m for standing VR players and clears when roof is raised or floor is wood/OOB', () => {
+    const course = createNewCustomCourse('VR Unreachable Playable Area Test');
+    const engine = new CourseDesignerEngine(course);
+    const hole = engine.getActiveHole();
+
+    // Add a 3m x 3m fairway pad covered by a low roof slab at y = 1.0m
+    hole.polygons.push({
+      id: 'poly-under-roof',
+      position: [6, 0, 0],
+      surface: 'fairway',
+      vertices: [
+        { x: -1.5, z: -1.5 },
+        { x: 1.5, z: -1.5 },
+        { x: 1.5, z: 1.5 },
+        { x: -1.5, z: 1.5 },
+      ],
+    });
+    hole.solids = [
+      {
+        id: 'low-roof',
+        shape: 'box',
+        position: [6, 1.0, 0],
+        scale: [2.4, 0.2, 2.4],
+        color: '#78716c',
+        materialPreset: 'stone',
+        playable: false,
+      },
+      // Narrow 0.2m beam at y = 1.0m over the starter green (player can easily stand within 0.3m to either side)
+      {
+        id: 'narrow-beam',
+        shape: 'box',
+        position: [0, 1.0, 0],
+        scale: [0.2, 0.15, 1.8],
+        color: '#b67b4b',
+        materialPreset: 'wood_bumper',
+        playable: false,
+      },
+    ];
+
+    const compiledBlocked = compileHole(hole);
+    const blockedReport = engine.runQualityCheck(compiledBlocked);
+    compiledBlocked.dispose();
+
+    const unreachable = blockedReport.issues.filter(
+      (i) => i.kind === 'unreachable_playable_area'
+    );
+    expect(unreachable).toHaveLength(1);
+    expect(unreachable[0].entityId).toBe('poly-under-roof');
+    expect(unreachable[0].message).toContain('0.3 m');
+    expect(unreachable[0].message.toLowerCase()).toContain('wood');
+    expect(unreachable[0].highlightTriangles?.length ?? 0).toBeGreaterThan(0);
+
+    // 1. Raising the roof above standing headroom (y = 2.0m) clears the warning
+    hole.solids[0].position[1] = 2.0;
+    const compiledTall = compileHole(hole);
+    const tallReport = engine.runQualityCheck(compiledTall);
+    compiledTall.dispose();
+    expect(
+      tallReport.issues.some((i) => i.kind === 'unreachable_playable_area')
+    ).toBe(false);
+
+    // 2. Lowering roof back to y = 1.0m but switching floor surface to wood_bumper (OOB) also clears the warning
+    hole.solids[0].position[1] = 1.0;
+    hole.polygons[hole.polygons.length - 1].surface = 'wood_bumper';
+    const compiledWood = compileHole(hole);
+    const woodReport = engine.runQualityCheck(compiledWood);
+    compiledWood.dispose();
+    expect(
+      woodReport.issues.some((i) => i.kind === 'unreachable_playable_area')
+    ).toBe(false);
+  });
 });

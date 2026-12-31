@@ -104,7 +104,8 @@ export interface HoleDefinition {
 
 ### 2.1 Common Object Properties
 
-Most placeable entities (`ModularPieceInstance`, `SplineTrack`, `PolygonSurface`, `ObstacleInstance`, `PropInstance`, `BumperPath`, `SolidPrimitive`) share three optional authoring fields:
+Most placeable entities (`ModularPieceInstance`, `SplineTrack`, `PolygonSurface`, `ObstacleInstance`, `PropInstance`, `BumperPath`, `SolidPrimitive`) share four optional authoring fields:
+- `pivot?: [number, number, number]`: Optional custom pivot/handle point (local-space offset in meters after scale before rotation on solids/pieces/obstacles/props, relative to `position` on polygons, or world-space point on splines/bumpers). The pivot serves as the object's 3D Designer handle, rotation center, and `MotionPath` origin; editing it in Designer Properties keeps rendered/collided geometry stationary.
 - `anchorId?: string`: Parent object ID this entity moves/rotates/animates with in the Course Designer and at runtime.
 - `motion?: MotionPath`: Deterministic keyframe animation path driving the object (and any anchored children or group members).
 - `walkable?: boolean`: Controls whether players can stand/walk on the object (`false` tags all compiled triangles `nonWalkable: true` while keeping ball physics untouched). Defaults to `true` for all objects (including non-playable `SolidPrimitive`s), and defaults to `false` only on the animated moving pieces (blades/gates/bobs/sweepers) of built-in obstacles.
@@ -254,7 +255,7 @@ export interface SolidPrimitive {
   - The object's or group's own base pose always acts as **Node #1 (Start)** (`startDelaySec` sets dwell time at start); `keyframes[]` stores subsequent target nodes (Node #2, #3, ...) with world-space `position`, `rotation` (`[yawDeg, pitchDeg, rollDeg]`), `scale`, `durationSec`, `delaySec`, and `easing` (`'linear' | 'ease' | 'ease-in' | 'ease-out' | 'ease-in-out'`).
   - `alternate: true` plays forward then reverses back to Node #1; `alternate: false` plays Node #1 → last node and wraps seamlessly back to Node #1 (ideal for continuous spinners).
   - `phaseSec` offsets animation timing so copied moving objects can run out of phase.
-  - **Physics Integration:** Moving assemblies compute exact rigid linear & angular surface velocities (`DynamicSurfaceMotion`) at every 240 Hz physics substep, imparting impact momentum to balls and carrying resting balls and standing players smoothly along with moving platforms.
+  - **Physics Integration & Hierarchical Articulation:** Moving assemblies compute exact rigid linear & angular surface velocities (`DynamicSurfaceMotion`) at every 240 Hz physics substep, imparting impact momentum to balls and carrying resting balls and standing players smoothly along with moving platforms. Animated groups may contain already-animated child objects or nested animated groups: the compiler assigns each geometry element exclusively to its nearest enclosing animated owner (zero duplicate triangles) and evaluates parent-before-child matrix chains (`W_child(t) = D_parent(t) * M_local(t)`) with exact compound world linear and angular velocities for articulated rigs (such as jointed tentacles or multi-stage arms).
 
 ### 2.7 Obstacles (`ObstacleInstance`), Bumpers & Props
 
@@ -298,9 +299,9 @@ The Course Designer runs inside the 3D viewport for both offline solo editing an
   - Snap preview highlights showing exact attachment points while hovering before placing pieces.
   - Drag-to-move snapping for track pieces, `Alt`/`Option+Click` with `-` hover badge to delete spline/polygon points, and `Shift+Click` multi-selection with multi-object highlight.
   - **Solids & Grouping:** Create arbitrary colored/custom-physics solids, group/ungroup selections (including nested groups), enter groups to edit children, and **Copy/Paste** objects or entire holes across courses.
-  - **Motion Paths:** Add keyframe nodes in the properties panel or drag path nodes in 3D; objects animate live in the Designer when idle (with animated wireframes/handles) and auto-freeze at Keyframe #1 when editing vertices, sub-handles, or group children.
+  - **Motion Paths & Pivot Editing:** Edit any object's or group's pivot/handle point in the Properties panel (with **Center** and **Bottom** / **Reset** stay-in-place shortcuts); add keyframe nodes in the properties panel or drag path nodes in 3D, including nesting animated objects inside animated groups for articulated motion. Objects animate live in the Designer when idle (with animated wireframes/handles) and auto-freeze at Keyframe #1 when editing vertices, sub-handles, or group children.
   - **Walkable Toggle:** Configure `Walkable (Player Can Stand)` per object in the inspector.
-- **Quality Guardrails & Undo/Redo:** Full undo/redo stack, live quality checklist (tee, cup, pinched triangles with **Locate** & **Auto-Fix**, OOB plane, `< 128 KB` Lobby payload guard).
+- **Quality Guardrails & Undo/Redo:** Full undo/redo stack, live quality checklist (tee, cup, pinched triangles with **Locate** & **Auto-Fix**, subtle large-area slope warnings, short walkable moving-hazard warnings with one-click **Fix** to uncheck Walkable, VR standing-reachability warnings for playable areas blocked overhead within 0.3 m, OOB plane, `< 128 KB` Lobby payload guard).
 
 ---
 

@@ -98,7 +98,7 @@ export function findMotionOwnerInHole(
       id: sp.id,
       label: `〰 Spline`,
       basePose: {
-        position: [...sp.points[0].position],
+        position: sp.pivot ? [...sp.pivot] : [...sp.points[0].position],
         rotation: [0, 0, 0],
         scale: [1, 1, 1],
       },
@@ -116,7 +116,13 @@ export function findMotionOwnerInHole(
       id: poly.id,
       label: `⬟ ${poly.surface}`,
       basePose: {
-        position: [...poly.position],
+        position: poly.pivot
+          ? [
+              poly.position[0] + poly.pivot[0],
+              poly.position[1] + poly.pivot[1],
+              poly.position[2] + poly.pivot[2],
+            ]
+          : [...poly.position],
         rotation: [0, 0, 0],
         scale: [1, 1, 1],
       },
@@ -170,7 +176,7 @@ export function findMotionOwnerInHole(
       id: bm.id,
       label: `🪵 Bumper`,
       basePose: {
-        position: [...bm.points[0]],
+        position: bm.pivot ? [...bm.pivot] : [...bm.points[0]],
         rotation: [0, 0, 0],
         scale: [1, 1, 1],
       },
@@ -309,22 +315,27 @@ export function getSplineCentroid(sp: SplineTrack): Vec3Tuple {
   ];
 }
 
+export function getSplinePivotWorld(sp: SplineTrack): Vec3Tuple {
+  return sp.pivot ? [...sp.pivot] : getSplineCentroid(sp);
+}
+
 /**
- * Whole-object 3D Designer handle position for a drawn spline track: sits at the
- * center of gravity of all drawn nodes (shifted by motion centroid when animated).
+ * Whole-object 3D Designer handle position for a drawn spline track: sits at its
+ * custom `pivot` if set, otherwise at the center of gravity of all drawn nodes
+ * (shifted by motion centroid when animated).
  */
 export function getSplineHandlePosition(sp: SplineTrack): Vec3Tuple {
-  const centroid = getSplineCentroid(sp);
+  const pivot = getSplinePivotWorld(sp);
   if (hasActiveMotionPath(sp.motion) && sp.points.length > 0) {
-    const base0 = sp.points[0].position;
+    const base0 = sp.pivot ?? sp.points[0].position;
     const motionHandle = getEntityHandlePosition(base0, sp.motion);
     return [
-      Number((centroid[0] + (motionHandle[0] - base0[0])).toFixed(3)),
-      Number((centroid[1] + (motionHandle[1] - base0[1])).toFixed(3)),
-      Number((centroid[2] + (motionHandle[2] - base0[2])).toFixed(3)),
+      Number((pivot[0] + (motionHandle[0] - base0[0])).toFixed(3)),
+      Number((pivot[1] + (motionHandle[1] - base0[1])).toFixed(3)),
+      Number((pivot[2] + (motionHandle[2] - base0[2])).toFixed(3)),
     ];
   }
-  return centroid;
+  return pivot;
 }
 
 /**
@@ -356,21 +367,34 @@ export function getPolygonCentroidWorld(poly: PolygonSurface): Vec3Tuple {
   ];
 }
 
-/**
- * Whole-object 3D Designer handle position for a polygon surface: sits at the
- * center of gravity of all drawn vertices (shifted by motion centroid when animated).
- */
-export function getPolygonHandlePosition(poly: PolygonSurface): Vec3Tuple {
-  const centroid = getPolygonCentroidWorld(poly);
-  if (hasActiveMotionPath(poly.motion)) {
-    const motionHandle = getEntityHandlePosition(poly.position, poly.motion);
+export function getPolygonPivotWorld(poly: PolygonSurface): Vec3Tuple {
+  if (poly.pivot) {
     return [
-      Number((centroid[0] + (motionHandle[0] - poly.position[0])).toFixed(3)),
-      Number((centroid[1] + (motionHandle[1] - poly.position[1])).toFixed(3)),
-      Number((centroid[2] + (motionHandle[2] - poly.position[2])).toFixed(3)),
+      Number((poly.position[0] + poly.pivot[0]).toFixed(3)),
+      Number((poly.position[1] + poly.pivot[1]).toFixed(3)),
+      Number((poly.position[2] + poly.pivot[2]).toFixed(3)),
     ];
   }
-  return centroid;
+  return getPolygonCentroidWorld(poly);
+}
+
+/**
+ * Whole-object 3D Designer handle position for a polygon surface: sits at its
+ * custom `pivot` if set, otherwise at the center of gravity of all drawn vertices
+ * (shifted by motion centroid when animated).
+ */
+export function getPolygonHandlePosition(poly: PolygonSurface): Vec3Tuple {
+  const pivot = getPolygonPivotWorld(poly);
+  if (hasActiveMotionPath(poly.motion)) {
+    const base0 = poly.pivot ? pivot : poly.position;
+    const motionHandle = getEntityHandlePosition(base0, poly.motion);
+    return [
+      Number((pivot[0] + (motionHandle[0] - base0[0])).toFixed(3)),
+      Number((pivot[1] + (motionHandle[1] - base0[1])).toFixed(3)),
+      Number((pivot[2] + (motionHandle[2] - base0[2])).toFixed(3)),
+    ];
+  }
+  return pivot;
 }
 
 /**
@@ -394,22 +418,27 @@ export function getBumperCentroid(bm: BumperPath): Vec3Tuple {
   ];
 }
 
+export function getBumperPivotWorld(bm: BumperPath): Vec3Tuple {
+  return bm.pivot ? [...bm.pivot] : getBumperCentroid(bm);
+}
+
 /**
- * Whole-object 3D Designer handle position for a standalone bumper: sits at the
- * center of gravity of all drawn points (shifted by motion centroid when animated).
+ * Whole-object 3D Designer handle position for a standalone bumper: sits at its
+ * custom `pivot` if set, otherwise at the center of gravity of all drawn points
+ * (shifted by motion centroid when animated).
  */
 export function getBumperHandlePosition(bm: BumperPath): Vec3Tuple {
-  const centroid = getBumperCentroid(bm);
+  const pivot = getBumperPivotWorld(bm);
   if (hasActiveMotionPath(bm.motion) && bm.points.length > 0) {
-    const base0 = bm.points[0];
+    const base0 = bm.pivot ?? bm.points[0];
     const motionHandle = getEntityHandlePosition(base0, bm.motion);
     return [
-      Number((centroid[0] + (motionHandle[0] - base0[0])).toFixed(3)),
-      Number((centroid[1] + (motionHandle[1] - base0[1])).toFixed(3)),
-      Number((centroid[2] + (motionHandle[2] - base0[2])).toFixed(3)),
+      Number((pivot[0] + (motionHandle[0] - base0[0])).toFixed(3)),
+      Number((pivot[1] + (motionHandle[1] - base0[1])).toFixed(3)),
+      Number((pivot[2] + (motionHandle[2] - base0[2])).toFixed(3)),
     ];
   }
-  return centroid;
+  return pivot;
 }
 
 /**

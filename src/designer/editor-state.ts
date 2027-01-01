@@ -2367,6 +2367,8 @@ export class CourseDesignerEngine {
     }
     if (
       sel.kind === 'cup' ||
+      sel.kind === 'group' ||
+      sel.kind === 'solid' ||
       sel.kind === 'piece' ||
       sel.kind === 'spline' ||
       sel.kind === 'polygon' ||
@@ -7596,6 +7598,10 @@ export class CourseDesignerEngine {
         );
         for (const gid of dropGroups) {
           pruneDeletedIdFromGroups(hole, gid);
+          reparentChildrenOnDelete(hole, gid, prevAnchor);
+        }
+        for (const eid of dropEntities) {
+          reparentChildrenOnDelete(hole, eid, prevAnchor);
         }
         if (this.activeEditGroupId && dropGroups.has(this.activeEditGroupId)) {
           this.activeEditGroupId = null;

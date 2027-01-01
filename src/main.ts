@@ -4598,14 +4598,26 @@ async function boot(): Promise<void> {
           designerEngine.completePickAnchorAt(pickedHandle.selection);
           return;
         }
+        const holeNow = designerEngine.getActiveHole();
         const objHit = designerGizmos.pickCourseObject(
           ndcX,
           ndcY,
           sceneRenderer.camera,
           activeHole.renderGroup,
-          designerEngine.getActiveHole()
+          holeNow
         );
-        designerEngine.completePickAnchorAt(objHit?.selection ?? null);
+        let pickedSel = objHit?.selection ?? null;
+        if (pickedSel && pickedSel.kind !== 'tee' && pickedSel.kind !== 'cup') {
+          const topGroup = findTopLevelGroup(
+            holeNow,
+            pickedSel.id,
+            dSnap.activeEditGroupId
+          );
+          if (topGroup) {
+            pickedSel = { kind: 'group', id: topGroup.id };
+          }
+        }
+        designerEngine.completePickAnchorAt(pickedSel);
         return;
       }
 

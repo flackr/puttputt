@@ -6,9 +6,19 @@ import {
   type ElevationNode,
   type HoleDefinition,
 } from '../course/schema.ts';
+import {
+  collectGroupDescendantIds,
+  eulerYXZToMatrix,
+  matrixToEulerYXZ,
+  mulMat3,
+  rotateMotionPathAroundPivot,
+  translateMotionPath,
+} from './grouping.ts';
 import { findNearestSocket, findNearestWallTarget } from './piece-palette.ts';
 
 export type AnchorableKind =
+  | 'group'
+  | 'solid'
   | 'piece'
   | 'spline'
   | 'polygon'
@@ -26,12 +36,16 @@ export interface AnchorableObjectInfo {
   label: string;
   position: Vec3Tuple;
   yawDeg: number;
+  pitchDeg?: number;
+  rollDeg?: number;
   anchorId?: string;
 }
 
 export interface AnchorTransformFrame {
   position: Vec3Tuple;
   yawDeg: number;
+  pitchDeg?: number;
+  rollDeg?: number;
   exitPosition?: Vec3Tuple;
   exitYawDeg?: number;
 }
@@ -46,20 +60,35 @@ function round1(n: number): number {
   return Number(n.toFixed(1));
 }
 
-function rotatePointAroundY(
+type Mat3Tuple = [
+  number,
+  number,
+  number,
+  number,
+  number,
+  number,
+  number,
+  number,
+  number,
+];
+
+function transposeMat3(m: Mat3Tuple): Mat3Tuple {
+  return [m[0], m[3], m[6], m[1], m[4], m[7], m[2], m[5], m[8]];
+}
+
+function transformPoint3D(
   pt: Vec3Tuple,
   pivotBefore: Vec3Tuple,
   pivotAfter: Vec3Tuple,
-  cosY: number,
-  sinY: number
+  rDelta: Mat3Tuple
 ): Vec3Tuple {
   const dx = pt[0] - pivotBefore[0];
   const dy = pt[1] - pivotBefore[1];
   const dz = pt[2] - pivotBefore[2];
   return [
-    round3(pivotAfter[0] + dx * cosY + dz * sinY),
-    round3(pivotAfter[1] + dy),
-    round3(pivotAfter[2] - dx * sinY + dz * cosY),
+    round3(pivotAfter[0] + rDelta[0] * dx + rDelta[1] * dy + rDelta[2] * dz),
+    round3(pivotAfter[1] + rDelta[3] * dx + rDelta[4] * dy + rDelta[5] * dz),
+    round3(pivotAfter[2] + rDelta[6] * dx + rDelta[7] * dy + rDelta[8] * dz),
   ];
 }
 
@@ -107,6 +136,8 @@ export function getAnchorableIdFromSelection(
       return node ? holeElevationNodeId(node, sel.subIndex) : null;
     }
     case 'cup':
+    case 'group':
+    case 'solid':
     case 'piece':
     case 'spline':
     case 'spline_point':
@@ -132,6 +163,32 @@ export function listAnchorableObjects(
   hole: HoleDefinition
 ): AnchorableObjectInfo[] {
   const out: AnchorableObjectInfo[] = [];
+
+  for (const grp of hole.groups ?? []) {
+    out.push({
+      id: grp.id,
+      kind: 'group',
+      label: `Group: ${grp.name} (${grp.id})`,
+      position: [...grp.position],
+      yawDeg: grp.yawDeg,
+      pitchDeg: grp.pitchDeg ?? 0,
+      rollDeg: grp.rollDeg ?? 0,
+      anchorId: grp.anchorId,
+    });
+  }
+
+  for (const solid of hole.solids ?? []) {
+    out.push({
+      id: solid.id,
+      kind: 'solid',
+      label: `Solid: ${solid.shape} (${solid.id})`,
+      position: [...solid.position],
+      yawDeg: solid.yawDeg ?? 0,
+      pitchDeg: solid.pitchDeg ?? 0,
+      rollDeg: solid.rollDeg ?? 0,
+      anchorId: solid.anchorId,
+    });
+  }
 
   for (const p of hole.pieces) {
     const rawAngle = p.angleDeg ?? (p.kind === 'curve' ? 90 : 0);
@@ -273,6 +330,10 @@ export function getObjectAnchorId(
   id: string
 ): string | undefined {
   if (id === TEE_ANCHOR_ID) return hole.tee.anchorId;
+  const grp = (hole.groups ?? []).find((g) => g.id === id);
+  if (grp) return grp.anchorId;
+  const solid = (hole.solids ?? []).find((s) => s.id === id);
+  if (solid) return solid.anchorId;
   const cup = hole.cups.find((c) => c.id === id);
   if (cup) return cup.anchorId;
   const piece = hole.pieces.find((p) => p.id === id);
@@ -304,14 +365,23 @@ export function wouldCreateAnchorCycle(
   parentId: string
 ): boolean {
   if (childId === parentId) return true;
+  // Walk upward from parentId via BOTH anchorId links and enclosing groups
+  // so neither anchor cycles nor group-member/anchor cycles can form.
   const visited = new Set<string>([childId]);
-  let cur: string | undefined = parentId;
+  const queue: string[] = [parentId];
   let guard = 0;
-  while (cur && guard < 128) {
+  while (queue.length > 0 && guard < 256) {
+    guard++;
+    const cur = queue.pop()!;
     if (visited.has(cur)) return true;
     visited.add(cur);
-    cur = getObjectAnchorId(hole, cur);
-    guard++;
+    const anc = getObjectAnchorId(hole, cur);
+    if (anc) queue.push(anc);
+    for (const g of hole.groups ?? []) {
+      if (g.memberIds.includes(cur)) {
+        queue.push(g.id);
+      }
+    }
   }
   return false;
 }
@@ -340,6 +410,10 @@ export function setObjectAnchorId(
   };
 
   if (childId === TEE_ANCHOR_ID) return assign(hole.tee);
+  const grp = (hole.groups ?? []).find((g) => g.id === childId);
+  if (grp) return assign(grp);
+  const solid = (hole.solids ?? []).find((s) => s.id === childId);
+  if (solid) return assign(solid);
   const cup = hole.cups.find((c) => c.id === childId);
   if (cup) return assign(cup);
   const piece = hole.pieces.find((p) => p.id === childId);
@@ -389,6 +463,24 @@ export function captureAnchorFrame(
   if (id === TEE_ANCHOR_ID) {
     return { position: [...hole.tee.position], yawDeg: hole.tee.yawDeg };
   }
+  const grp = (hole.groups ?? []).find((g) => g.id === id);
+  if (grp) {
+    return {
+      position: [...grp.position],
+      yawDeg: grp.yawDeg,
+      pitchDeg: grp.pitchDeg ?? 0,
+      rollDeg: grp.rollDeg ?? 0,
+    };
+  }
+  const solid = (hole.solids ?? []).find((s) => s.id === id);
+  if (solid) {
+    return {
+      position: [...solid.position],
+      yawDeg: solid.yawDeg ?? 0,
+      pitchDeg: solid.pitchDeg ?? 0,
+      rollDeg: solid.rollDeg ?? 0,
+    };
+  }
   const cup = hole.cups.find((c) => c.id === id);
   if (cup) return { position: [...cup.position], yawDeg: 0 };
 
@@ -411,22 +503,53 @@ export function captureAnchorFrame(
 
   const sp = hole.splines.find((s) => s.id === id);
   if (sp && sp.points.length > 0) {
-    return { position: [...sp.points[0].position], yawDeg: 0 };
+    return {
+      position: sp.pivot ? [...sp.pivot] : [...sp.points[0].position],
+      yawDeg: 0,
+    };
   }
 
   const poly = hole.polygons.find((p) => p.id === id);
-  if (poly) return { position: [...poly.position], yawDeg: 0 };
+  if (poly) {
+    return {
+      position: poly.pivot
+        ? [
+            poly.position[0] + poly.pivot[0],
+            poly.position[1] + poly.pivot[1],
+            poly.position[2] + poly.pivot[2],
+          ]
+        : [...poly.position],
+      yawDeg: 0,
+    };
+  }
 
   const bm = (hole.bumpers ?? []).find((b) => b.id === id);
   if (bm && bm.points.length > 0) {
-    return { position: [...bm.points[0]], yawDeg: 0 };
+    return {
+      position: bm.pivot ? [...bm.pivot] : [...bm.points[0]],
+      yawDeg: 0,
+    };
   }
 
   const obs = hole.obstacles.find((o) => o.id === id);
-  if (obs) return { position: [...obs.position], yawDeg: obs.yawDeg };
+  if (obs) {
+    return {
+      position: [...obs.position],
+      yawDeg: obs.yawDeg,
+      pitchDeg: obs.pitchDeg ?? 0,
+      rollDeg: obs.rollDeg ?? 0,
+    };
+  }
 
   const prop = hole.props.find((p) => p.id === id);
-  if (prop) return { position: [...prop.position], yawDeg: prop.yawDeg ?? 0 };
+  if (prop) {
+    return {
+      position: [...prop.position],
+      yawDeg: prop.yawDeg ?? 0,
+      pitchDeg: prop.pitchDeg ?? 0,
+      rollDeg: prop.rollDeg ?? 0,
+    };
+  }
 
   const sculpt = findHoleElevationNode(hole, id);
   if (sculpt) {
@@ -456,19 +579,99 @@ function applyRigidTransformToObject(
   id: string,
   pivotBefore: Vec3Tuple,
   pivotAfter: Vec3Tuple,
-  dYawDeg: number
+  rDelta: Mat3Tuple,
+  dYawDeg: number,
+  isPureYaw: boolean,
+  hasRot: boolean
 ): void {
+  const dxMove = pivotAfter[0] - pivotBefore[0];
+  const dyMove = pivotAfter[1] - pivotBefore[1];
+  const dzMove = pivotAfter[2] - pivotBefore[2];
   const rad = (dYawDeg * Math.PI) / 180;
   const cosY = Math.cos(rad);
   const sinY = Math.sin(rad);
-  const hasRot = Math.abs(dYawDeg) > 1e-4;
 
   const xform = (pt: Vec3Tuple): Vec3Tuple =>
-    rotatePointAroundY(pt, pivotBefore, pivotAfter, cosY, sinY);
+    transformPoint3D(pt, pivotBefore, pivotAfter, rDelta);
+
+  const xformMotion = (
+    motion: HoleDefinition['pieces'][number]['motion']
+  ): void => {
+    if (!motion) return;
+    if (hasRot) {
+      rotateMotionPathAroundPivot(
+        motion,
+        pivotBefore,
+        rDelta,
+        dYawDeg,
+        isPureYaw
+      );
+    }
+    if (
+      Math.abs(dxMove) > 1e-6 ||
+      Math.abs(dyMove) > 1e-6 ||
+      Math.abs(dzMove) > 1e-6
+    ) {
+      translateMotionPath(motion, dxMove, dyMove, dzMove);
+    }
+  };
+
+  const applyFull3DRotation = (target: {
+    yawDeg?: number;
+    pitchDeg?: number;
+    rollDeg?: number;
+  }): void => {
+    if (!hasRot) return;
+    if (isPureYaw) {
+      target.yawDeg = round1((target.yawDeg ?? 0) + dYawDeg);
+      return;
+    }
+    const rCur = eulerYXZToMatrix(
+      target.yawDeg ?? 0,
+      target.pitchDeg ?? 0,
+      target.rollDeg ?? 0
+    );
+    const next = matrixToEulerYXZ(mulMat3(rDelta, rCur));
+    target.yawDeg = next.yawDeg;
+    if (Math.abs(next.pitchDeg) < 0.05) delete target.pitchDeg;
+    else target.pitchDeg = next.pitchDeg;
+    if (Math.abs(next.rollDeg) < 0.05) delete target.rollDeg;
+    else target.rollDeg = next.rollDeg;
+  };
 
   if (id === TEE_ANCHOR_ID) {
     hole.tee.position = xform(hole.tee.position);
     if (hasRot) hole.tee.yawDeg = round1(hole.tee.yawDeg + dYawDeg);
+    return;
+  }
+
+  const grp = (hole.groups ?? []).find((g) => g.id === id);
+  if (grp) {
+    grp.position = xform(grp.position);
+    if (hasRot) {
+      if (isPureYaw) {
+        grp.yawDeg = round1(grp.yawDeg + dYawDeg);
+      } else {
+        const rCur = eulerYXZToMatrix(
+          grp.yawDeg,
+          grp.pitchDeg ?? 0,
+          grp.rollDeg ?? 0
+        );
+        const next = matrixToEulerYXZ(mulMat3(rDelta, rCur));
+        grp.yawDeg = next.yawDeg;
+        grp.pitchDeg = next.pitchDeg;
+        grp.rollDeg = next.rollDeg;
+      }
+    }
+    xformMotion(grp.motion);
+    return;
+  }
+
+  const solid = (hole.solids ?? []).find((s) => s.id === id);
+  if (solid) {
+    solid.position = xform(solid.position);
+    applyFull3DRotation(solid);
+    xformMotion(solid.motion);
     return;
   }
 
@@ -482,6 +685,7 @@ function applyRigidTransformToObject(
   if (piece) {
     piece.position = xform(piece.position);
     if (hasRot) piece.yawDeg = round1(piece.yawDeg + dYawDeg);
+    xformMotion(piece.motion);
     return;
   }
 
@@ -490,6 +694,10 @@ function applyRigidTransformToObject(
     for (const pt of sp.points) {
       pt.position = xform(pt.position);
     }
+    if (sp.pivot) {
+      sp.pivot = xform(sp.pivot);
+    }
+    xformMotion(sp.motion);
     return;
   }
 
@@ -497,6 +705,15 @@ function applyRigidTransformToObject(
   if (poly) {
     poly.position = xform(poly.position);
     if (hasRot) {
+      if (poly.pivot) {
+        const px = poly.pivot[0];
+        const pz = poly.pivot[2];
+        poly.pivot = [
+          round3(px * cosY + pz * sinY),
+          poly.pivot[1],
+          round3(-px * sinY + pz * cosY),
+        ];
+      }
       for (const v of poly.vertices) {
         const vx = v.x;
         const vz = v.z;
@@ -511,6 +728,14 @@ function applyRigidTransformToObject(
           ];
         }
       }
+      if (poly.interiorPoints) {
+        for (const ip of poly.interiorPoints) {
+          const ix = ip.x;
+          const iz = ip.z;
+          ip.x = round3(ix * cosY + iz * sinY);
+          ip.z = round3(-ix * sinY + iz * cosY);
+        }
+      }
       if (poly.elevationNodes) {
         for (const node of poly.elevationNodes) {
           const nx = node.x;
@@ -520,19 +745,24 @@ function applyRigidTransformToObject(
         }
       }
     }
+    xformMotion(poly.motion);
     return;
   }
 
   const bm = (hole.bumpers ?? []).find((b) => b.id === id);
   if (bm) {
     bm.points = bm.points.map((pt) => xform(pt));
+    if (bm.pivot) {
+      bm.pivot = xform(bm.pivot);
+    }
+    xformMotion(bm.motion);
     return;
   }
 
   const obs = hole.obstacles.find((o) => o.id === id);
   if (obs) {
     obs.position = xform(obs.position);
-    if (hasRot) obs.yawDeg = round1(obs.yawDeg + dYawDeg);
+    applyFull3DRotation(obs);
     if (obs.pointA) obs.pointA = xform(obs.pointA);
     if (obs.pointB) obs.pointB = xform(obs.pointB);
     if (obs.kind === 'sliding_gate' && obs.pointA && obs.pointB) {
@@ -540,13 +770,15 @@ function applyRigidTransformToObject(
       obs.position = [...spec.center];
       obs.yawDeg = Number(spec.yawDeg.toFixed(2));
     }
+    xformMotion(obs.motion);
     return;
   }
 
   const prop = hole.props.find((p) => p.id === id);
   if (prop) {
     prop.position = xform(prop.position);
-    if (hasRot) prop.yawDeg = round1((prop.yawDeg ?? 0) + dYawDeg);
+    applyFull3DRotation(prop);
+    xformMotion(prop.motion);
     return;
   }
 
@@ -569,9 +801,9 @@ function applyRigidTransformToObject(
 }
 
 /**
- * Propagates a parent object's transform change (translation, yaw rotation, and
- * for modular track pieces, exit-socket motion when length/arc/rise changes!)
- * recursively to every anchored child and descendant.
+ * Propagates a parent object's transform change (translation, full 3D rotation
+ * around its pivot, and for modular track pieces, exit-socket motion when
+ * length/arc/rise changes!) recursively to every anchored child and descendant.
  */
 export function propagateAnchorDelta(
   hole: HoleDefinition,
@@ -581,12 +813,21 @@ export function propagateAnchorDelta(
   const afterFrame = captureAnchorFrame(hole, parentId);
   if (!afterFrame) return 0;
 
+  const pitchBefore = beforeFrame.pitchDeg ?? 0;
+  const rollBefore = beforeFrame.rollDeg ?? 0;
+  const pitchAfter = afterFrame.pitchDeg ?? 0;
+  const rollAfter = afterFrame.rollDeg ?? 0;
+
+  const rootRotChanged =
+    Math.abs(afterFrame.yawDeg - beforeFrame.yawDeg) > 1e-4 ||
+    Math.abs(pitchAfter - pitchBefore) > 1e-4 ||
+    Math.abs(rollAfter - rollBefore) > 1e-4;
   const rootMoved =
     Math.hypot(
       afterFrame.position[0] - beforeFrame.position[0],
       afterFrame.position[1] - beforeFrame.position[1],
       afterFrame.position[2] - beforeFrame.position[2]
-    ) > 1e-5 || Math.abs(afterFrame.yawDeg - beforeFrame.yawDeg) > 1e-4;
+    ) > 1e-5 || rootRotChanged;
 
   const hasExitFrames = Boolean(
     beforeFrame.exitPosition &&
@@ -617,33 +858,99 @@ export function propagateAnchorDelta(
     list.push(obj);
   }
 
+  const rootSourceIds: string[] = [parentId];
   const visited = new Set<string>([parentId]);
+  // If parentId itself is a DesignerGroup, its own members were already moved/rotated
+  // by translateGroup/rotateGroupAroundPivot — seed visited so they are never double-transformed,
+  // while still propagating to external objects anchored to the group OR any member inside it!
+  if (hole.groups?.some((g) => g.id === parentId)) {
+    const desc = collectGroupDescendantIds(hole, parentId);
+    for (const eid of desc.entityIds) {
+      visited.add(eid);
+      rootSourceIds.push(eid);
+    }
+    for (const gid of desc.childGroupIds) {
+      visited.add(gid);
+      rootSourceIds.push(gid);
+    }
+  }
+
   let propagatedCount = 0;
 
-  const walkSubtree = (
+  const transformNodeAndSubtree = (
     nodeId: string,
     pivotBefore: Vec3Tuple,
     pivotAfter: Vec3Tuple,
-    dYawDeg: number
+    rDelta: Mat3Tuple,
+    dYawDeg: number,
+    isPureYaw: boolean,
+    hasRot: boolean
   ): void => {
+    applyRigidTransformToObject(
+      hole,
+      nodeId,
+      pivotBefore,
+      pivotAfter,
+      rDelta,
+      dYawDeg,
+      isPureYaw,
+      hasRot
+    );
+    propagatedCount++;
+
+    // If an anchored child is a DesignerGroup, transform all its direct/nested members too!
+    const grp = hole.groups?.find((g) => g.id === nodeId);
+    if (grp) {
+      for (const memberId of grp.memberIds) {
+        if (visited.has(memberId)) continue;
+        visited.add(memberId);
+        transformNodeAndSubtree(
+          memberId,
+          pivotBefore,
+          pivotAfter,
+          rDelta,
+          dYawDeg,
+          isPureYaw,
+          hasRot
+        );
+      }
+    }
+
     const kids = childrenByParent.get(nodeId);
     if (!kids) return;
     for (const child of kids) {
       if (visited.has(child.id)) continue;
       visited.add(child.id);
-      applyRigidTransformToObject(
-        hole,
+      transformNodeAndSubtree(
         child.id,
         pivotBefore,
         pivotAfter,
-        dYawDeg
+        rDelta,
+        dYawDeg,
+        isPureYaw,
+        hasRot
       );
-      propagatedCount++;
-      walkSubtree(child.id, pivotBefore, pivotAfter, dYawDeg);
     }
   };
 
-  const directKids = childrenByParent.get(parentId) ?? [];
+  const rBeforeRoot = eulerYXZToMatrix(
+    beforeFrame.yawDeg,
+    pitchBefore,
+    rollBefore
+  );
+  const rAfterRoot = eulerYXZToMatrix(afterFrame.yawDeg, pitchAfter, rollAfter);
+  const rDeltaRoot = mulMat3(rAfterRoot, transposeMat3(rBeforeRoot));
+  const isPureYawRoot =
+    Math.abs(pitchBefore) < 1e-4 &&
+    Math.abs(rollBefore) < 1e-4 &&
+    Math.abs(pitchAfter) < 1e-4 &&
+    Math.abs(rollAfter) < 1e-4;
+
+  const directKids: AnchorableObjectInfo[] = [];
+  for (const srcId of rootSourceIds) {
+    const list = childrenByParent.get(srcId);
+    if (list) directKids.push(...list);
+  }
   for (const child of directKids) {
     if (visited.has(child.id)) continue;
     visited.add(child.id);
@@ -669,6 +976,11 @@ export function propagateAnchorDelta(
     const dYaw = attachedToExit
       ? afterFrame.exitYawDeg! - beforeFrame.exitYawDeg!
       : afterFrame.yawDeg - beforeFrame.yawDeg;
+    const isPureYaw = attachedToExit ? true : isPureYawRoot;
+    const hasRot = attachedToExit ? Math.abs(dYaw) > 1e-4 : rootRotChanged;
+    const rDelta = attachedToExit
+      ? eulerYXZToMatrix(dYaw, 0, 0)
+      : rDeltaRoot;
 
     if (
       Math.hypot(
@@ -676,11 +988,17 @@ export function propagateAnchorDelta(
         pAfter[1] - pBefore[1],
         pAfter[2] - pBefore[2]
       ) > 1e-5 ||
-      Math.abs(dYaw) > 1e-4
+      hasRot
     ) {
-      applyRigidTransformToObject(hole, child.id, pBefore, pAfter, dYaw);
-      propagatedCount++;
-      walkSubtree(child.id, pBefore, pAfter, dYaw);
+      transformNodeAndSubtree(
+        child.id,
+        pBefore,
+        pAfter,
+        rDelta,
+        dYaw,
+        isPureYaw,
+        hasRot
+      );
     }
   }
 
@@ -718,6 +1036,8 @@ export function reparentChildrenOnDelete(
     }
   }
   for (const cup of hole.cups) fix(cup);
+  for (const grp of hole.groups ?? []) fix(grp);
+  for (const solid of hole.solids ?? []) fix(solid);
   for (const p of hole.pieces) fix(p);
   for (const s of hole.splines) fix(s);
   for (const poly of hole.polygons) fix(poly);

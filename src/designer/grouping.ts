@@ -29,7 +29,7 @@ function normDeg(deg: number): number {
 }
 
 /** Builds 3x3 rotation matrix for Euler(pitch, yaw, roll, 'YXZ') matching solid-geometry.ts */
-function eulerYXZToMatrix(
+export function eulerYXZToMatrix(
   yawDeg: number,
   pitchDeg: number,
   rollDeg: number
@@ -56,7 +56,7 @@ function eulerYXZToMatrix(
   ];
 }
 
-function mulMat3(
+export function mulMat3(
   a: [number, number, number, number, number, number, number, number, number],
   b: [number, number, number, number, number, number, number, number, number]
 ): [number, number, number, number, number, number, number, number, number] {
@@ -74,7 +74,7 @@ function mulMat3(
 }
 
 /** Extracts Euler(pitch, yaw, roll, 'YXZ') in degrees from a 3x3 rotation matrix. */
-function matrixToEulerYXZ(
+export function matrixToEulerYXZ(
   m: [number, number, number, number, number, number, number, number, number]
 ): { yawDeg: number; pitchDeg: number; rollDeg: number } {
   // m[5] = -sin(pitch)
@@ -762,7 +762,7 @@ function unwrapAngleDeg(targetDeg: number, referenceDeg: number): number {
   return Number((referenceDeg + delta).toFixed(1));
 }
 
-function rotateMotionPathAroundPivot(
+export function rotateMotionPathAroundPivot(
   motion: MotionPath | undefined,
   pivot: Vec3Tuple,
   rDelta: [number, number, number, number, number, number, number, number, number],

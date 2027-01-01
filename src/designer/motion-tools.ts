@@ -505,8 +505,14 @@ export function shouldFreezeMotionOwnerAtBase(
   if (activeEditGroupId && members.has(activeEditGroupId)) {
     return true;
   }
-  if (!selection || selection.kind === 'motion_node') {
+  if (!selection) {
     return false;
+  }
+  if (selection.kind === 'motion_node') {
+    // When editing a keyframe on an anchored or nested child motion owner,
+    // freeze this ancestor owner at Keyframe #1 so the child's local keyframe
+    // gizmo stays steady in world space.
+    return selection.id !== ownerId && members.has(selection.id);
   }
 
   let targetId: string | null = null;

@@ -995,4 +995,228 @@ describe('CourseDesignerEngine Motion Path Workflow', () => {
 
     compiled.dispose();
   });
+
+  test('supports anchoring solids & groups at their pivots with full 3D Designer propagation, ancestor freeze on keyframe edit, and 3-segment articulated runtime motion', async () => {
+    const { renderDesignerStudioHtml } = await import(
+      '../../src/ui/designer-ui.ts'
+    );
+    const { AppStore } = await import('../../src/ui/store.ts');
+    const course = createNewCustomCourse('Anchored Solids Chain Test', 'Tester');
+    const engine = new CourseDesignerEngine(course);
+    engine.setSnapOptions(0, false);
+    const hole = engine.getActiveHole();
+
+    // 3-segment tentacle built purely with Solids + custom Pivots + Anchors (no wrapper groups needed!)
+    hole.solids = [
+      {
+        id: 'seg1',
+        shape: 'box',
+        position: [0, 0, 0],
+        pivot: [0, 0, 1], // extends from z=0 to z=-2
+        scale: [0.3, 0.3, 2.0],
+        yawDeg: 0,
+        color: '#8b5cf6',
+        materialPreset: 'wood_bumper',
+      },
+      {
+        id: 'seg2',
+        shape: 'box',
+        position: [0, 0, -2],
+        pivot: [0, 0, 1], // extends from z=-2 to z=-4
+        scale: [0.25, 0.25, 2.0],
+        yawDeg: 0,
+        color: '#ec4899',
+        materialPreset: 'wood_bumper',
+      },
+      {
+        id: 'seg3',
+        shape: 'box',
+        position: [0, 0, -4],
+        pivot: [0, 0, 1], // extends from z=-4 to z=-6
+        scale: [0.2, 0.2, 2.0],
+        yawDeg: 0,
+        color: '#f59e0b',
+        materialPreset: 'wood_bumper',
+      },
+    ];
+
+    // 1. Anchor card renders for Solids and sets anchorId cleanly (while rejecting cycles)
+    engine.setSelection({ kind: 'solid', id: 'seg2' });
+    const store = new AppStore({ platform: 'desktop', mode: 'designer' });
+    store.updateDesigner({ snapshot: engine.getSnapshot() });
+    const html = renderDesignerStudioHtml(store.getState(), '', '');
+    expect(html).toContain('data-sel-anchor');
+    expect(html).toContain('Solid: box (seg1)');
+
+    expect(engine.setSelectedAnchor('seg1')).toBe(true);
+    engine.setSelection({ kind: 'solid', id: 'seg3' });
+    expect(engine.setSelectedAnchor('seg2')).toBe(true);
+    // Cycle prevention: cannot anchor seg1 to its descendant seg3
+    engine.setSelection({ kind: 'solid', id: 'seg1' });
+    expect(engine.setSelectedAnchor('seg3')).toBe(false);
+
+    // 2. Full 3D pitch rotation on seg1 around its pivot [0,0,0] transforms anchored seg2 & seg3 in 3D!
+    expect(engine.updateSelected({ pitchDeg: 90 })).toBe(true);
+    const s2Pitched = engine.getActiveHole().solids!.find((s) => s.id === 'seg2')!;
+    const s3Pitched = engine.getActiveHole().solids!.find((s) => s.id === 'seg3')!;
+    expect(s2Pitched.position[0]).toBeCloseTo(0, 2);
+    expect(s2Pitched.position[1]).toBeCloseTo(2, 2);
+    expect(s2Pitched.position[2]).toBeCloseTo(0, 2);
+    expect(s2Pitched.pitchDeg).toBeCloseTo(90, 1);
+    expect(s3Pitched.position[1]).toBeCloseTo(4, 2);
+    expect(s3Pitched.position[2]).toBeCloseTo(0, 2);
+    expect(s3Pitched.pitchDeg).toBeCloseTo(90, 1);
+
+    // Undo restores horizontal rest pose
+    expect(engine.undo()).toBe(true);
+    const holeRest = engine.getActiveHole();
+    const seg1 = holeRest.solids!.find((s) => s.id === 'seg1')!;
+    const seg2 = holeRest.solids!.find((s) => s.id === 'seg2')!;
+    const seg3 = holeRest.solids!.find((s) => s.id === 'seg3')!;
+    expect(seg2.position).toEqual([0, 0, -2]);
+    expect(seg3.position).toEqual([0, 0, -4]);
+
+    // 3. Attach articulated 3-segment MotionPaths purely via anchorId:
+    //    seg1 pitches +45°, seg2 pitches +45° (total +90° up!), seg3 yaws +90° in seg2's frame (-X)!
+    seg1.motion = {
+      enabled: true,
+      alternate: false,
+      phaseSec: 0,
+      keyframes: [
+        {
+          position: [0, 0, 0],
+          rotation: [0, 45, 0],
+          scale: [1, 1, 1],
+          durationSec: 1.0,
+          delaySec: 0,
+          easing: 'linear',
+        },
+      ],
+    };
+    seg2.motion = {
+      enabled: true,
+      alternate: false,
+      phaseSec: 0,
+      keyframes: [
+        {
+          position: [0, 0, -2],
+          rotation: [0, 45, 0],
+          scale: [1, 1, 1],
+          durationSec: 1.0,
+          delaySec: 0,
+          easing: 'linear',
+        },
+      ],
+    };
+    seg3.motion = {
+      enabled: true,
+      alternate: false,
+      phaseSec: 0,
+      keyframes: [
+        {
+          position: [0, 0, -4],
+          rotation: [90, 0, 0],
+          scale: [1, 1, 1],
+          durationSec: 1.0,
+          delaySec: 0,
+          easing: 'linear',
+        },
+      ],
+    };
+
+    // Editing seg2's Keyframe #2 freezes ancestor seg1 at Keyframe #1 (basePose)
+    engine.setSelection({ kind: 'motion_node', id: 'seg2', subIndex: 1 });
+    const overrides = engine.getMotionPreviewOverrides();
+    expect(overrides?.get('seg1')?.rotation).toEqual([0, 0, 0]);
+    expect(overrides?.get('seg2')?.rotation).toEqual([0, 45, 0]);
+
+    // Compile & evaluate at t = 0.999s (end of 1s linear sweep, just before wrap)
+    const compiled = compileHole(holeRest);
+    expect(compiled.movingObstacles.dynamicTriangles).toHaveLength(36);
+    compiled.movingObstacles.update(0.999);
+
+    const sqrt2 = Math.SQRT2;
+    const mat2 = new THREE.Matrix4();
+    const mat3 = new THREE.Matrix4();
+    expect(compiled.movingObstacles.getMotionWorldMatrix('seg2', mat2)).toBe(
+      true
+    );
+    expect(compiled.movingObstacles.getMotionWorldMatrix('seg3', mat3)).toBe(
+      true
+    );
+
+    // seg2 pivot sits at seg1's pitched tip: (0, +sqrt(2), -sqrt(2))
+    const p2 = new THREE.Vector3(0, 0, 0).applyMatrix4(mat2);
+    expect(p2.x).toBeCloseTo(0, 2);
+    expect(p2.y).toBeCloseTo(sqrt2, 2);
+    expect(p2.z).toBeCloseTo(-sqrt2, 2);
+
+    // seg3 pivot sits at seg2's compound tip (+90° pitch = straight up 2m from p2): (0, sqrt(2)+2, -sqrt(2))
+    const p3 = new THREE.Vector3(0, 0, 0).applyMatrix4(mat3);
+    expect(p3.x).toBeCloseTo(0, 2);
+    expect(p3.y).toBeCloseTo(sqrt2 + 2, 2);
+    expect(p3.z).toBeCloseTo(-sqrt2, 2);
+
+    // seg3 tip (2m along local -Z, yawed +90° -> -X in world): (-2, sqrt(2)+2, -sqrt(2))
+    const tip3 = new THREE.Vector3(0, 0, -2).applyMatrix4(mat3);
+    expect(tip3.x).toBeCloseTo(-2, 2);
+    expect(tip3.y).toBeCloseTo(sqrt2 + 2, 2);
+    expect(tip3.z).toBeCloseTo(-sqrt2, 2);
+
+    compiled.dispose();
+
+    // 4. Grouping seg1 and anchoring an external solid to either the group OR a member inside it
+    //    moves/rotates them rigidly around the group's pivot with zero double-transforms!
+    const grpCourse = createNewCustomCourse('Group Anchor Test', 'Tester');
+    const grpEngine = new CourseDesignerEngine(grpCourse);
+    grpEngine.setSnapOptions(0, false);
+    const gHole = grpEngine.getActiveHole();
+    gHole.solids = [
+      {
+        id: 'g-arm',
+        shape: 'box',
+        position: [0, 0, -1],
+        scale: [0.3, 0.3, 2.0],
+        yawDeg: 0,
+        color: '#8b5cf6',
+        materialPreset: 'wood_bumper',
+      },
+      {
+        id: 'g-tip-anchored-to-member',
+        shape: 'box',
+        position: [0, 0, -2],
+        pivot: [0, 0, 1],
+        scale: [0.25, 0.25, 2.0],
+        yawDeg: 0,
+        color: '#ec4899',
+        materialPreset: 'wood_bumper',
+        anchorId: 'g-arm',
+      },
+    ];
+    gHole.groups = [
+      {
+        id: 'grp-base',
+        name: 'Base Arm Group',
+        position: [0, 0, 0],
+        yawDeg: 0,
+        pitchDeg: 0,
+        rollDeg: 0,
+        scale: [1, 1, 1],
+        memberIds: ['g-arm'],
+      },
+    ];
+    grpEngine.setSelection({ kind: 'group', id: 'grp-base' });
+    expect(grpEngine.updateSelected({ pitchDeg: 90 })).toBe(true);
+    const gArmAfter = grpEngine
+      .getActiveHole()
+      .solids!.find((s) => s.id === 'g-arm')!;
+    const gTipAfter = grpEngine
+      .getActiveHole()
+      .solids!.find((s) => s.id === 'g-tip-anchored-to-member')!;
+    expect(gArmAfter.position[1]).toBeCloseTo(1, 2);
+    expect(gArmAfter.position[2]).toBeCloseTo(0, 2);
+    expect(gTipAfter.position[1]).toBeCloseTo(2, 2);
+    expect(gTipAfter.position[2]).toBeCloseTo(0, 2);
+    expect(gTipAfter.pitchDeg).toBeCloseTo(90, 1);
+  });
 });

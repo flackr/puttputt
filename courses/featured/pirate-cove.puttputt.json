@@ -5,7 +5,7 @@
   "author": "Sarah",
   "description": "Swashbuckling 9-hole shipwreck lagoon featuring Walk the Plank, rum-barrel wharf, Crow's Nest mast chute, broadside cannon volleys, Maelstrom rogue-wave 360° loop, Smuggler's Sea Cave, swinging ship's anchor, Kraken tentacles, and Dead Man's Treasure Chest.",
   "theme": "coastal",
-  "updatedAt": 1798523935980,
+  "updatedAt": 1798765035675,
   "featuredHoleIndex": 7,
   "environment": {
     "skyTopColor": "#0284c7",
@@ -1175,7 +1175,25 @@
           ]
         }
       ],
-      "obstacles": [],
+      "obstacles": [
+        {
+          "id": "ob-bank_ramp-hdqq",
+          "kind": "bank_ramp",
+          "position": [
+            -3.5,
+            0,
+            2.5
+          ],
+          "yawDeg": -90,
+          "size": [
+            1,
+            0.17,
+            0.38
+          ],
+          "material": "wood_bumper",
+          "anchorId": "pc-h2-tee-pad"
+        }
+      ],
       "groups": [
         {
           "id": "pc-h2-b1-grp",
@@ -1258,6 +1276,28 @@
               }
             ]
           }
+        },
+        {
+          "id": "grp-zrw6sh",
+          "name": "Group 3",
+          "position": [
+            0.5,
+            -0.1,
+            2.25
+          ],
+          "yawDeg": 180,
+          "pitchDeg": 0,
+          "rollDeg": 0,
+          "scale": [
+            1,
+            1,
+            1
+          ],
+          "memberIds": [
+            "pc-h2-boat",
+            "pc-h2-bseat",
+            "pc-h2-bprow"
+          ]
         }
       ],
       "solids": [
@@ -1277,7 +1317,8 @@
           "color": "#78350f",
           "materialPreset": "elastic_bumper",
           "anchorId": "pc-h2-b1-grp",
-          "walkable": false
+          "walkable": false,
+          "yawDeg": 5
         },
         {
           "id": "pc-h2-b1-k2",
@@ -1293,7 +1334,7 @@
             0.56
           ],
           "color": "#451a03",
-          "yawDeg": 45,
+          "yawDeg": 50,
           "materialPreset": "elastic_bumper",
           "anchorId": "pc-h2-b1-grp",
           "walkable": false
@@ -1314,7 +1355,8 @@
           "color": "#78350f",
           "materialPreset": "elastic_bumper",
           "anchorId": "pc-h2-b2-grp",
-          "walkable": false
+          "walkable": false,
+          "yawDeg": 5
         },
         {
           "id": "pc-h2-b2-k2",
@@ -1330,7 +1372,7 @@
             0.56
           ],
           "color": "#451a03",
-          "yawDeg": 45,
+          "yawDeg": 50,
           "materialPreset": "elastic_bumper",
           "anchorId": "pc-h2-b2-grp",
           "walkable": false
@@ -1339,9 +1381,9 @@
           "id": "pc-h2-boat",
           "shape": "box",
           "position": [
-            0,
+            0.736,
             -0.1,
-            1.65
+            2.19
           ],
           "scale": [
             1.95,
@@ -1349,16 +1391,18 @@
             0.85
           ],
           "color": "#78350f",
-          "yawDeg": 14,
-          "materialPreset": "wood_bumper"
+          "yawDeg": -166,
+          "materialPreset": "wood_bumper",
+          "pitchDeg": 0,
+          "rollDeg": 0
         },
         {
           "id": "pc-h2-bseat",
           "shape": "box",
           "position": [
-            0,
+            0.736,
             0.14,
-            1.65
+            2.19
           ],
           "scale": [
             0.34,
@@ -1366,16 +1410,18 @@
             0.78
           ],
           "color": "#b45309",
-          "yawDeg": 14,
-          "materialPreset": "wood_bumper"
+          "yawDeg": -166,
+          "materialPreset": "wood_bumper",
+          "pitchDeg": 0,
+          "rollDeg": 0
         },
         {
           "id": "pc-h2-bprow",
           "shape": "wedge",
           "position": [
-            1.15,
+            -0.413,
             -0.1,
-            1.36
+            2.477
           ],
           "scale": [
             0.85,
@@ -1383,8 +1429,10 @@
             0.56
           ],
           "color": "#451a03",
-          "yawDeg": -76,
-          "materialPreset": "wood_bumper"
+          "yawDeg": 104,
+          "materialPreset": "wood_bumper",
+          "pitchDeg": 0,
+          "rollDeg": 0
         },
         {
           "id": "pc-h2-sb1-b",
@@ -6356,138 +6404,70 @@
       "obstacles": [],
       "groups": [
         {
-          "id": "pc-h8-t1-grp",
-          "name": "Kraken Tentacle pc-h8-t1",
+          "id": "grp-orlf5u",
+          "name": "Group 3",
           "position": [
             -1.8,
-            0,
-            1
+            -0.007,
+            0.907
           ],
           "yawDeg": 0,
           "pitchDeg": 0,
-          "rollDeg": -26,
+          "rollDeg": 0,
+          "scale": [
+            1,
+            1,
+            1
+          ],
           "memberIds": [
             "pc-h8-t1-s1",
             "pc-h8-t1-s2",
             "pc-h8-t1-tip"
-          ],
-          "motion": {
-            "enabled": true,
-            "alternate": true,
-            "startDelaySec": 0,
-            "keyframes": [
-              {
-                "position": [
-                  -1.8,
-                  0,
-                  1
-                ],
-                "rotation": [
-                  0,
-                  0,
-                  26
-                ],
-                "scale": [
-                  1,
-                  1,
-                  1
-                ],
-                "durationSec": 1.8,
-                "delaySec": 0.2,
-                "easing": "ease-in-out"
-              }
-            ]
-          }
+          ]
         },
         {
-          "id": "pc-h8-t2-grp",
-          "name": "Kraken Tentacle pc-h8-t2",
+          "id": "grp-plhx5x",
+          "name": "Group 3",
           "position": [
-            0.2,
-            0,
-            0.3
+            0.25,
+            -0.007,
+            0.25
           ],
           "yawDeg": 0,
           "pitchDeg": 0,
-          "rollDeg": -26,
-          "memberIds": [
-            "pc-h8-t2-s1",
-            "pc-h8-t2-s2",
-            "pc-h8-t2-tip"
+          "rollDeg": 0,
+          "scale": [
+            1,
+            1,
+            1
           ],
-          "motion": {
-            "enabled": true,
-            "alternate": true,
-            "phaseSec": 0.9,
-            "startDelaySec": 0,
-            "keyframes": [
-              {
-                "position": [
-                  0.2,
-                  0,
-                  0.3
-                ],
-                "rotation": [
-                  0,
-                  0,
-                  26
-                ],
-                "scale": [
-                  1,
-                  1,
-                  1
-                ],
-                "durationSec": 1.8,
-                "delaySec": 0.2,
-                "easing": "ease-in-out"
-              }
-            ]
-          }
+          "memberIds": [
+            "sol-box-plhxpu",
+            "sol-box-plhxe7",
+            "sol-pyramid-plhxfr"
+          ]
         },
         {
-          "id": "pc-h8-t3-grp",
-          "name": "Kraken Tentacle pc-h8-t3",
+          "id": "grp-wbrqlv",
+          "name": "Group 3",
           "position": [
             2,
-            0,
-            -0.7
+            -0.007,
+            -0.75
           ],
           "yawDeg": 0,
           "pitchDeg": 0,
-          "rollDeg": -26,
-          "memberIds": [
-            "pc-h8-t3-s1",
-            "pc-h8-t3-s2",
-            "pc-h8-t3-tip"
+          "rollDeg": 0,
+          "scale": [
+            1,
+            1,
+            1
           ],
-          "motion": {
-            "enabled": true,
-            "alternate": true,
-            "phaseSec": 1.8,
-            "startDelaySec": 0,
-            "keyframes": [
-              {
-                "position": [
-                  2,
-                  0,
-                  -0.7
-                ],
-                "rotation": [
-                  0,
-                  0,
-                  26
-                ],
-                "scale": [
-                  1,
-                  1,
-                  1
-                ],
-                "durationSec": 1.8,
-                "delaySec": 0.2,
-                "easing": "ease-in-out"
-              }
-            ]
-          }
+          "memberIds": [
+            "sol-box-wbrqvf",
+            "sol-box-wbrqbc",
+            "sol-pyramid-wbrqfd"
+          ]
         }
       ],
       "solids": [
@@ -6506,14 +6486,43 @@
           ],
           "color": "#6d28d9",
           "materialPreset": "elastic_bumper",
-          "anchorId": "pc-h8-t1-grp"
+          "anchorId": "pc-h8-t1-grp",
+          "motion": {
+            "enabled": true,
+            "alternate": true,
+            "phaseSec": 0,
+            "startDelaySec": 0,
+            "keyframes": [
+              {
+                "position": [
+                  -1.8,
+                  0.04,
+                  1
+                ],
+                "rotation": [
+                  0,
+                  0,
+                  15
+                ],
+                "scale": [
+                  1,
+                  1,
+                  1
+                ],
+                "durationSec": 2,
+                "delaySec": 0,
+                "easing": "ease-in-out"
+              }
+            ]
+          },
+          "rollDeg": -15
         },
         {
           "id": "pc-h8-t1-s2",
           "shape": "box",
           "position": [
-            -1.8,
-            0.85,
+            -1.564,
+            0.919,
             0.86
           ],
           "scale": [
@@ -6522,17 +6531,52 @@
             0.28
           ],
           "color": "#8b5cf6",
-          "pitchDeg": -22,
+          "pitchDeg": -21.2,
           "materialPreset": "elastic_bumper",
-          "anchorId": "pc-h8-t1-grp"
+          "anchorId": "pc-h8-t1-s1",
+          "pivot": [
+            0,
+            0.093,
+            0.037
+          ],
+          "motion": {
+            "enabled": true,
+            "alternate": true,
+            "phaseSec": -0.5,
+            "startDelaySec": 0,
+            "keyframes": [
+              {
+                "position": [
+                  -1.564,
+                  0.919,
+                  0.86
+                ],
+                "rotation": [
+                  6,
+                  -21.2,
+                  -1.1
+                ],
+                "scale": [
+                  1,
+                  1,
+                  1
+                ],
+                "durationSec": 2,
+                "delaySec": 0,
+                "easing": "ease-in-out"
+              }
+            ]
+          },
+          "rollDeg": -31.1,
+          "yawDeg": 6
         },
         {
           "id": "pc-h8-t1-tip",
           "shape": "pyramid",
           "position": [
-            -1.8,
-            1.62,
-            0.62
+            -1.219,
+            1.498,
+            0.629
           ],
           "scale": [
             0.24,
@@ -6540,115 +6584,44 @@
             0.24
           ],
           "color": "#f472b6",
-          "pitchDeg": -36,
+          "pitchDeg": -33,
           "materialPreset": "elastic_bumper",
-          "anchorId": "pc-h8-t1-grp"
-        },
-        {
-          "id": "pc-h8-t2-s1",
-          "shape": "box",
-          "position": [
-            0.2,
-            0.04,
-            0.3
+          "anchorId": "pc-h8-t1-s2",
+          "pivot": [
+            -0.042,
+            -0.006,
+            0
           ],
-          "scale": [
-            0.36,
-            0.95,
-            0.36
-          ],
-          "color": "#6d28d9",
-          "materialPreset": "elastic_bumper",
-          "anchorId": "pc-h8-t2-grp"
-        },
-        {
-          "id": "pc-h8-t2-s2",
-          "shape": "box",
-          "position": [
-            0.2,
-            0.85,
-            0.16
-          ],
-          "scale": [
-            0.28,
-            0.9,
-            0.28
-          ],
-          "color": "#8b5cf6",
-          "pitchDeg": -22,
-          "materialPreset": "elastic_bumper",
-          "anchorId": "pc-h8-t2-grp"
-        },
-        {
-          "id": "pc-h8-t2-tip",
-          "shape": "pyramid",
-          "position": [
-            0.2,
-            1.62,
-            -0.08
-          ],
-          "scale": [
-            0.24,
-            0.52,
-            0.24
-          ],
-          "color": "#f472b6",
-          "pitchDeg": -36,
-          "materialPreset": "elastic_bumper",
-          "anchorId": "pc-h8-t2-grp"
-        },
-        {
-          "id": "pc-h8-t3-s1",
-          "shape": "box",
-          "position": [
-            2,
-            0.04,
-            -0.7
-          ],
-          "scale": [
-            0.36,
-            0.95,
-            0.36
-          ],
-          "color": "#6d28d9",
-          "materialPreset": "elastic_bumper",
-          "anchorId": "pc-h8-t3-grp"
-        },
-        {
-          "id": "pc-h8-t3-s2",
-          "shape": "box",
-          "position": [
-            2,
-            0.85,
-            -0.84
-          ],
-          "scale": [
-            0.28,
-            0.9,
-            0.28
-          ],
-          "color": "#8b5cf6",
-          "pitchDeg": -22,
-          "materialPreset": "elastic_bumper",
-          "anchorId": "pc-h8-t3-grp"
-        },
-        {
-          "id": "pc-h8-t3-tip",
-          "shape": "pyramid",
-          "position": [
-            2,
-            1.62,
-            -1.08
-          ],
-          "scale": [
-            0.24,
-            0.52,
-            0.24
-          ],
-          "color": "#f472b6",
-          "pitchDeg": -36,
-          "materialPreset": "elastic_bumper",
-          "anchorId": "pc-h8-t3-grp"
+          "motion": {
+            "enabled": true,
+            "alternate": true,
+            "phaseSec": -1,
+            "startDelaySec": 0,
+            "keyframes": [
+              {
+                "position": [
+                  -1.219,
+                  1.498,
+                  0.629
+                ],
+                "rotation": [
+                  14.5,
+                  -33,
+                  -20
+                ],
+                "scale": [
+                  1,
+                  1,
+                  1
+                ],
+                "durationSec": 2,
+                "delaySec": 0,
+                "easing": "ease-in-out"
+              }
+            ]
+          },
+          "rollDeg": -50,
+          "yawDeg": 14.5
         },
         {
           "id": "pc-h8-khead",
@@ -6891,6 +6864,308 @@
           ],
           "color": "#ef4444",
           "materialPreset": "stone"
+        },
+        {
+          "id": "sol-box-plhxpu",
+          "shape": "box",
+          "position": [
+            0.25,
+            0.04,
+            0.343
+          ],
+          "scale": [
+            0.36,
+            0.95,
+            0.36
+          ],
+          "color": "#6d28d9",
+          "materialPreset": "elastic_bumper",
+          "motion": {
+            "enabled": true,
+            "alternate": true,
+            "phaseSec": 0.6,
+            "startDelaySec": 0,
+            "keyframes": [
+              {
+                "position": [
+                  0.25,
+                  0.04,
+                  0.343
+                ],
+                "rotation": [
+                  0,
+                  0,
+                  15
+                ],
+                "scale": [
+                  1,
+                  1,
+                  1
+                ],
+                "durationSec": 2,
+                "delaySec": 0,
+                "easing": "ease-in-out"
+              }
+            ]
+          },
+          "rollDeg": -15
+        },
+        {
+          "id": "sol-box-plhxe7",
+          "shape": "box",
+          "position": [
+            0.486,
+            0.919,
+            0.203
+          ],
+          "scale": [
+            0.28,
+            0.9,
+            0.28
+          ],
+          "color": "#8b5cf6",
+          "pitchDeg": -21.2,
+          "materialPreset": "elastic_bumper",
+          "anchorId": "sol-box-plhxpu",
+          "pivot": [
+            0,
+            0.093,
+            0.037
+          ],
+          "motion": {
+            "enabled": true,
+            "alternate": true,
+            "phaseSec": 0.1,
+            "startDelaySec": 0,
+            "keyframes": [
+              {
+                "position": [
+                  0.486,
+                  0.919,
+                  0.203
+                ],
+                "rotation": [
+                  6,
+                  -21.2,
+                  -1.1
+                ],
+                "scale": [
+                  1,
+                  1,
+                  1
+                ],
+                "durationSec": 2,
+                "delaySec": 0,
+                "easing": "ease-in-out"
+              }
+            ]
+          },
+          "rollDeg": -31.1,
+          "yawDeg": 6
+        },
+        {
+          "id": "sol-pyramid-plhxfr",
+          "shape": "pyramid",
+          "position": [
+            0.831,
+            1.498,
+            -0.028
+          ],
+          "scale": [
+            0.24,
+            0.52,
+            0.24
+          ],
+          "color": "#f472b6",
+          "pitchDeg": -33,
+          "materialPreset": "elastic_bumper",
+          "anchorId": "sol-box-plhxe7",
+          "pivot": [
+            -0.042,
+            -0.006,
+            0
+          ],
+          "motion": {
+            "enabled": true,
+            "alternate": true,
+            "phaseSec": -0.4,
+            "startDelaySec": 0,
+            "keyframes": [
+              {
+                "position": [
+                  0.831,
+                  1.498,
+                  -0.028
+                ],
+                "rotation": [
+                  14.5,
+                  -33,
+                  -20
+                ],
+                "scale": [
+                  1,
+                  1,
+                  1
+                ],
+                "durationSec": 2,
+                "delaySec": 0,
+                "easing": "ease-in-out"
+              }
+            ]
+          },
+          "rollDeg": -50,
+          "yawDeg": 14.5
+        },
+        {
+          "id": "sol-box-wbrqvf",
+          "shape": "box",
+          "position": [
+            2,
+            0.04,
+            -0.657
+          ],
+          "scale": [
+            0.36,
+            0.95,
+            0.36
+          ],
+          "color": "#6d28d9",
+          "materialPreset": "elastic_bumper",
+          "motion": {
+            "enabled": true,
+            "alternate": true,
+            "phaseSec": 1.2,
+            "startDelaySec": 0,
+            "keyframes": [
+              {
+                "position": [
+                  2,
+                  0.04,
+                  -0.657
+                ],
+                "rotation": [
+                  0,
+                  0,
+                  15
+                ],
+                "scale": [
+                  1,
+                  1,
+                  1
+                ],
+                "durationSec": 2,
+                "delaySec": 0,
+                "easing": "ease-in-out"
+              }
+            ]
+          },
+          "rollDeg": -15
+        },
+        {
+          "id": "sol-box-wbrqbc",
+          "shape": "box",
+          "position": [
+            2.236,
+            0.919,
+            -0.797
+          ],
+          "scale": [
+            0.28,
+            0.9,
+            0.28
+          ],
+          "color": "#8b5cf6",
+          "pitchDeg": -21.2,
+          "materialPreset": "elastic_bumper",
+          "anchorId": "sol-box-wbrqvf",
+          "pivot": [
+            0,
+            0.093,
+            0.037
+          ],
+          "motion": {
+            "enabled": true,
+            "alternate": true,
+            "phaseSec": 0.6,
+            "startDelaySec": 0,
+            "keyframes": [
+              {
+                "position": [
+                  2.236,
+                  0.919,
+                  -0.797
+                ],
+                "rotation": [
+                  6,
+                  -21.2,
+                  -1.1
+                ],
+                "scale": [
+                  1,
+                  1,
+                  1
+                ],
+                "durationSec": 2,
+                "delaySec": 0,
+                "easing": "ease-in-out"
+              }
+            ]
+          },
+          "rollDeg": -31.1,
+          "yawDeg": 6
+        },
+        {
+          "id": "sol-pyramid-wbrqfd",
+          "shape": "pyramid",
+          "position": [
+            2.581,
+            1.498,
+            -1.028
+          ],
+          "scale": [
+            0.24,
+            0.52,
+            0.24
+          ],
+          "color": "#f472b6",
+          "pitchDeg": -33,
+          "materialPreset": "elastic_bumper",
+          "anchorId": "sol-box-wbrqbc",
+          "pivot": [
+            -0.042,
+            -0.006,
+            0
+          ],
+          "motion": {
+            "enabled": true,
+            "alternate": true,
+            "phaseSec": 0.1,
+            "startDelaySec": 0,
+            "keyframes": [
+              {
+                "position": [
+                  2.581,
+                  1.498,
+                  -1.028
+                ],
+                "rotation": [
+                  14.5,
+                  -33,
+                  -20
+                ],
+                "scale": [
+                  1,
+                  1,
+                  1
+                ],
+                "durationSec": 2,
+                "delaySec": 0,
+                "easing": "ease-in-out"
+              }
+            ]
+          },
+          "rollDeg": -50,
+          "yawDeg": 14.5
         }
       ],
       "props": [
@@ -6930,7 +7205,9 @@
           ],
           "scale": 0.9
         }
-      ]
+      ],
+      "bumpers": [],
+      "wallOpenings": []
     },
     {
       "id": "pc-h9",

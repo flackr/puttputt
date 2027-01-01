@@ -305,12 +305,93 @@ The Course Designer runs inside the 3D viewport for both offline solo editing an
 
 ---
 
-## 5. Course Storage, Screenshots & Lobby Sync (`src/course/storage.ts`)
+## 5. Course Storage, Screenshots & Visual Verification (`src/course/storage.ts`)
 
 1. **Built-in Official & Featured Courses:** Drop `.puttputt.json` files into `courses/official/` or `courses/featured/`. `scripts/generate-builtin-courses.mjs` (`npm run sync-courses`) automatically compiles the catalog (`src/course/builtin/catalog.ts`).
-2. **Course Thumbnails & Verification:**
-   - Built-in courses use `npm run generate-screenshots` (`scripts/generate-course-screenshots.mjs`) to render each course's `featuredHoleIndex` from its `featuredView` into `public/assets/courses/` (skipping unchanged courses via content hash).
-   - Production builds run `npm run verify-screenshots` (`--verify`) to ensure every built-in course has an up-to-date screenshot without invoking headless Chrome in CI.
-   - Custom courses capture and cache thumbnails automatically in browser storage when saved in the Designer (only regenerating when the featured hole actually changed).
-3. **Local Custom Courses & JSON Import/Export:** Saved in `localStorage` (`puttputt:courses:v1:*`) with export/import as `<slug>.puttputt.json`.
-4. **Zero-Upload Multiplayer Sharing via Lobby:** Custom courses sync via `state.ordered.coursePayload` with a content hash (`courseHash`) and `< 128 KB` size guard so peers compile and play instantly without external hosting.
+2. **Generating Course Catalog Screenshots (`npm run screenshots`):**
+   - Set each course's showcase hole (`featuredHoleIndex`, 0-based) and ideal camera framing (`featuredView: { position, yawDeg, pitchDeg }`) in the Designer's **Hole Settings** panel (or directly in JSON).
+   - Run `npm run screenshots` (`scripts/generate-course-screenshots.mjs`) to render each official/featured course's featured hole into `public/course-screenshots/` (640×400 JPEG) and update `public/course-screenshots/manifest.json`. Unchanged courses are automatically skipped using a deterministic SHA-256 hash of the featured hole and environment.
+   - Useful flags:
+     ```bash
+     npm run screenshots                       # Generate/refresh only changed courses
+     npm run screenshots -- --force            # Regenerate all built-in course screenshots
+     npm run screenshots -- --chrome /path/to/chromium
+     npm run verify-screenshots                # Verify manifest & files without launching Chrome (runs in prebuild)
+     ```
+   - Custom courses edited in the browser capture and cache thumbnails automatically in local storage when saved in the Designer (only regenerating when the featured hole actually changes).
+3. **Rendering Any Hole or Custom Angle (`npm run render`):**
+   - Use the headless WebGL CLI (`scripts/render-course.mjs`) to inspect geometry seams, lighting, slopes, water carving, and obstacles from any angle:
+     ```bash
+     # Render a built-in course's featured hole:
+     npm run render -- coastal-breeze --out /tmp/coastal.png
+
+     # Render a specific 1-based hole from a JSON file or built-in ID:
+     npm run render -- courses/official/alpine-peaks.puttputt.json --hole 4 --out /tmp/alpine-h4.png
+
+     # Render from a custom camera position + look-at target (or --yaw / --pitch):
+     npm run render -- path/to/course.puttputt.json --hole 1 --pos -2.8,2.2,-1.2 --target 2.2,0.7,-4.8 --out /tmp/angle.png
+     ```
+   - Supported flags: `--course <path-or-id>`, `--hole <1..N>`, `--out <file.png>`, `--pos <x,y,z>`, `--target <x,y,z>`, `--yaw <deg>` (`0` = `-Z`, `+90` = `-X`), `--pitch <deg>` (negative looks down), `--width <px>`, `--height <px>`, `--time <sec>` (animation warmup for water/obstacles), `--chrome <path>`.
+4. **Local Custom Courses & JSON Import/Export:** Saved in `localStorage` (`puttputt:courses:v1:*`) with export/import as `<slug>.puttputt.json`.
+5. **Zero-Upload Multiplayer Sharing via Lobby:** Custom courses sync via `state.ordered.coursePayload` with a content hash (`courseHash`) and `< 128 KB` size guard so peers compile and play instantly without external hosting.
+
+---
+
+## 6. Running AI Course Analysis
+
+PuttPutt includes a deterministic headless AI physics solver (documented in detail in [docs/AI.md](AI.md)) that discovers distinct tee-to-cup routes, simulates **Pro**, **Average**, and **Beginner** golfers, estimates par and difficulty, scores fun/risk-reward/accessibility, and flags broken paths or high-OOB traps.
+
+### CLI Analysis (`npm run analyze`)
+
+```bash
+# Analyze a course JSON file or built-in course ID (default preset: standard):
+npm run analyze -- courses/official/coastal-breeze.puttputt.json
+npm run analyze -- coastal-breeze
+
+# Deep-analyze a single 1-based hole:
+npm run analyze -- courses/official/icy-pass.puttputt.json --hole 3 --preset deep
+
+# Analyze all bundled official & featured courses in a compact summary table:
+npm run analyze -- --all --compact
+
+# Export the full structured JSON analysis report:
+npm run analyze -- path/to/course.puttputt.json --preset standard --json /tmp/report.json
+```
+
+Supported flags: `--course / -c <path|id>`, `--all`, `--hole <1..N>`, `--preset fast|standard|deep`, `--seed <int>`, `--workers <int>`, `--json <file.json>`, `--compact`.
+
+### In-Designer AI Analysis
+
+Open the **🧠 Analyze** panel inside the Course Designer to run `Fast`, `Standard`, or `Deep` analysis on the active hole without leaving the viewport:
+- View solvability, **Suggested Par** (with one-click undoable **Apply Suggested Par**), Difficulty, Fun, Risk/Reward, and Accessibility scores, plus per-tier expected strokes, median, P90, and OOB%.
+- Click any discovered route card to highlight its 3D trajectory ribbon, inspect OOB and landing hotspots, and click **▶ Watch** to see the simulated shots play out live.
+
+---
+
+## 7. Course Design Guidelines & Lessons Learned
+
+Follow these guidelines when authoring official, featured, or custom courses—they combine gameplay craft with practical lessons from VR/desktop playtesting and AI analysis:
+
+### 7.1 Gameplay & Route Design
+- **Design multiple routes with real risk vs. reward:** Great mini-golf holes reward creativity and precision. Offer daring lines—bank shots, bounce rocks, jump ramps, narrow ledges, split paths, or timed moving-obstacle windows—that save 1–2 strokes when executed cleanly, paired with a meaningful hazard or OOB cost on a miss.
+- **Always provide a safe, accessible route:** Every hole should have a forgiving, reliable route that takes more strokes so beginners and average players can always make steady progress without getting trapped in frustrating OOB loops. Check the AI Analyzer's **Beginner/Average OOB%**, **P90 strokes**, and **Accessibility** score to confirm no hole forces low-margin trick shots just to finish.
+- **Set fair par and pace the course:** Use the AI Analyzer's suggested par alongside real playtesting to tune hole pars, and vary hole rhythm across a course (clean technical openers, split risk/reward holes, sweeping curves/elevation changes, and memorable obstacle finales).
+
+### 7.2 Slope Readability & Physics Craft
+- **Avoid subtle slopes over large areas:** Large `fairway` or `ice` surfaces with shallow uniform tilts (`~0.8°–4.5°` on fairway, `~0.4°–3.0°` on ice) look flat to players while still causing unexpected roll-off. Keep flat putting areas truly flat (`0°`) and make intentional slopes bold enough to read visually (via sculpted mounds/bowls, clear grade breaks, or banking). Heed the Designer's `subtle_slope` quality warning.
+- **Keep flat plateaus and edges clean:** Toggle `smooth: true` intentionally on sculpted curves/mounds rather than across sharp plateau crests so flat landings stay dead-flat.
+- **Prevent pinched geometry & tight jams:** Fix all `pinched_turf` warnings in the Designer Quality Check, avoid coplanar overlapping faces, and keep ball passages (arches, gates, pipe mouths) comfortably wider than the ball (`>= 0.35–0.45 m` clearance).
+- **Use wood or OOB surfaces where balls should not come to rest:** Only `fairway`, `sand`, `ice`, and `boost` are treated as in-bounds restable surfaces. Use `wood_bumper`, `stone`, `rough`, `dirt`, or `oob` for enclosed tubes/pipes, narrow bridge rims, rooftops, and decorative geometry so a stray ball resets cleanly instead of getting stuck in an unplayable spot.
+
+### 7.3 VR Comfort, Walkability & Reachability
+- **Make moving hazards non-walkable (`walkable: false`):** Short animated objects moving over the playable green (`<= 0.60 m` above the green, within player step-up height) will catch a walking or VR player's feet and unexpectedly carry them around. Uncheck **Walkable** on animated blockers, tentacles, sweepers, and decorative moving props (keep `walkable: true` only for intentional moving platforms, ferries, or gondolas). Use the Designer's `walkable_moving_hazard` warning and its one-click **Fix** to catch these automatically.
+- **Ensure every playable surface is reachable by standing VR players:** Any `fairway`, `sand`, or `ice` area where a ball can stop must allow a standing player (~1.65 m headroom) to stand unobstructed within **0.3 m** of the lie. Avoid low roofs, bridges, tunnels, or rock overhangs directly above playable greens—either raise overhead clearance above `~1.75 m`, remove the overhang, or switch the covered floor to `wood_bumper` / `stone` / `oob` so balls cannot come to rest underneath. Check the Designer's `unreachable_playable_area` warning.
+- **Support natural walking navigation:** Connect elevated tiers or islands with `walkway` splines / `walkway_connector` hubs and leave comfortable margins around greens so players in VR Smooth Walk or Teleport mode can move smoothly around every lie.
+
+### 7.4 Articulated Animation, Performance & Quality Workflow
+- **Build articulated rigs with Pivots + Anchors (or Groups):** Place each segment's **Pivot / Handle** at its rotation joint (using the Properties **Pivot / Handle** card so geometry stays stationary), then chain segments via **Anchor** (or group multi-part segments and anchor/nest them) so child motion composes cleanly in the parent's moving frame.
+- **Respect VR performance & Lobby sync budgets:** Keep courses under the **128 KB** Lobby sync payload limit, avoid excessive spline subdivision, and rely on batched `SolidPrimitive`s and standard props to stay well within the 90 fps standalone-VR draw-call budget.
+- **Pre-publish checklist:**
+  1. Run the Designer **Quality Check** and resolve errors/warnings (`pinched_turf`, `subtle_slope`, `walkable_moving_hazard`, `unreachable_playable_area`, payload budget).
+  2. Run `npm run analyze -- <course>` (or in-Designer **Analyze**) to verify solvability, route variety, risk/reward balance, beginner accessibility, and par.
+  3. Visually inspect holes with `npm run render` and regenerate catalog thumbnails with `npm run screenshots` (then verify with `npm test && npm run build`).

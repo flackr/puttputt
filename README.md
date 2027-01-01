@@ -33,7 +33,8 @@ Play together in VR with hand controllers, on desktop with a real-time mouse swi
 | [AGENTS.md](AGENTS.md) | Engineering rules, conventions, invariants, and workflow for coding agents |
 | [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) | Module layout, Three.js/WebXR rendering pipeline, Clubhouse UI architecture, and build/CI setup |
 | [docs/CONTROLS_AND_PHYSICS.md](docs/CONTROLS_AND_PHYSICS.md) | Deterministic mini-golf physics engine, putter impact model, and VR / Mouse / Touch / Motion controls |
-| [docs/COURSE_FORMAT.md](docs/COURSE_FORMAT.md) | Hybrid course JSON schema, geometry compiler, modular + freeform authoring, and sharing |
+| [docs/COURSE_FORMAT.md](docs/COURSE_FORMAT.md) | Hybrid course JSON schema, geometry compiler, modular + freeform authoring, screenshots, AI analysis, and course design guidelines |
+| [docs/AI.md](docs/AI.md) | Headless AI Course Analyzer, route solver, skill simulation, and live bot shot planning |
 | [docs/MULTIPLAYER.md](docs/MULTIPLAYER.md) | Lobby authentication, room lifecycle, shared state tiers, ball sync, and 3D spatial voice chat |
 | [docs/PLAN.md](docs/PLAN.md) | Phased implementation roadmap, milestones, and acceptance criteria |
 
@@ -49,6 +50,9 @@ npm run dev        # Rollup watch mode
 npm test           # Runs Jest unit & simulation tests (headless, no WebGL required)
 npm run lint       # Runs ESLint
 npm run format     # Formats src/ and test/ with Prettier
+npm run render -- <course> --hole 1 --out hole1.png  # Renders any hole/angle to PNG
+npm run screenshots                                  # Regenerates changed built-in course thumbnails
+npm run analyze -- <course>                          # Runs headless AI route, par & risk/reward analysis
 ```
 
 ### Featuring Custom Courses
